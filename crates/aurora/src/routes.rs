@@ -343,8 +343,16 @@ pub fn api_router(store: Store) -> Router<Store> {
         .router
         .layer(middleware::from_fn(idem::layer))
         .layer(middleware::from_fn_with_state(store, auth::require_auth));
-    public.router.merge(protected)
+    public
+        .router
+        .merge(protected)
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BYTES))
 }
+
+/// The largest request body the API reads; a bigger one is answered 413. Above
+/// the longest document body (200,000 characters, up to 4 bytes each is 800 KB)
+/// with room for the JSON around it.
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 /// The route table, so a client can discover the API; see `docs/api.md`.
 async fn api_index() -> Json<serde_json::Value> {
@@ -393,6 +401,14 @@ impl From<StoreError> for ApiError {
                 (StatusCode::UNAUTHORIZED, reason)
             }
             StoreError::Rejected(Rejection::Forbidden(reason)) => (StatusCode::FORBIDDEN, reason),
+            other if other.is_disk_full() => {
+                tracing::error!(error = %other, "the disk is full");
+                (
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "the disk is full; nothing was saved. Free some space and repeat the request"
+                        .to_string(),
+                )
+            }
             other => {
                 tracing::error!(error = %other, "store operation failed");
                 (
@@ -433,6 +449,12 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
                 status: rejection.status(),
                 message: "expected a JSON body (Content-Type: application/json)".into(),
             }),
+            Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(ApiError {
+                    status: StatusCode::PAYLOAD_TOO_LARGE,
+                    message: format!("the request body is larger than {MAX_REQUEST_BYTES} bytes"),
+                })
+            }
             Err(rejection) => Err(ApiError {
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 message: format!("invalid JSON body: {}", rejection.body_text()),

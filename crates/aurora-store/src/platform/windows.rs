@@ -7,10 +7,27 @@ use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 // windows-sys only exposes this under another feature; the value is fixed by the Win32 API.
 const DRIVE_REMOTE: u32 = 4;
 
-/// Windows cannot flush a directory handle through std; NTFS journals the
-/// rename itself.
-pub fn sync_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
+/// Flushes a folder by opening it with backup semantics and flushing the
+/// handle. Some volumes refuse a folder handle with write access (and NTFS
+/// journals the rename itself), so that refusal is not an error.
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const SHARE_ALL: u32 = 0x7;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(GENERIC_WRITE)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir);
+    match opened {
+        Ok(handle) => match handle.sync_all() {
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+            other => other,
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Why `path` (already absolute) is on a network location, if it is.

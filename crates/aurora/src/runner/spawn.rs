@@ -5,7 +5,6 @@
 //! `platform`.
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -58,15 +57,8 @@ fn substitute(arg: &str, spec: &Spec<'_>, mcp: Option<&Path>) -> String {
     out
 }
 
-/// Written to a temporary name, flushed, then renamed into place.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(text.as_bytes())?;
-    file.flush()?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+    aurora_store::fsio::write_atomic(path, text.as_bytes())
 }
 
 fn is_claude(command: &str) -> bool {

@@ -17,6 +17,7 @@ pub mod comments;
 pub mod documents;
 pub mod events;
 pub mod failpoints;
+pub mod fsio;
 pub mod initiatives;
 mod integrity;
 pub mod invariants;
@@ -34,7 +35,6 @@ pub mod request_log;
 pub mod runs;
 pub mod search;
 
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -106,6 +106,20 @@ pub enum StoreError {
         #[source]
         source: std::io::Error,
     },
+}
+
+impl StoreError {
+    /// Whether the operation failed because the disk is full. Nothing was
+    /// changed; the same call works again once space returns.
+    pub fn is_disk_full(&self) -> bool {
+        match self {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => {
+                failure.code == rusqlite::ErrorCode::DiskFull
+            }
+            StoreError::Marker { source, .. } => fsio::is_disk_full(source),
+            _ => false,
+        }
+    }
 }
 
 /// Settings for [`Store::open_with`].
@@ -187,10 +201,7 @@ pub fn now_millis() -> i64 {
 }
 
 fn write_marker(path: &Path) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
-    writeln!(file, "pid {}", std::process::id())?;
-    file.flush()?;
-    file.sync_all()
+    fsio::write_atomic(path, format!("pid {}\n", std::process::id()).as_bytes())
 }
 
 type WriteJob = Box<dyn FnOnce(&mut Connection) + Send>;
