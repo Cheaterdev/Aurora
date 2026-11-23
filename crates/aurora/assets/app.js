@@ -381,6 +381,10 @@
       on_mention: e.on_mention.checked,
       projects: $$('input[name="project"]:checked', form).map(function (box) { return box.value; })
     };
+    var seconds = e.max_run_seconds.value.trim();
+    if (seconds !== '') { payload.max_run_seconds = Number(seconds); } else if (!creating) { payload.max_run_seconds = null; }
+    var dollars = e.max_cost_usd.value.trim();
+    if (dollars !== '') { payload.max_cost_micros = Math.round(Number(dollars) * 1e6); } else if (!creating) { payload.max_cost_micros = null; }
     ['model', 'work_dir'].forEach(function (name) {
       var text = e[name].value.trim();
       if (text !== '') { payload[name] = text; } else if (!creating) { payload[name] = null; }

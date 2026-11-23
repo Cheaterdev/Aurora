@@ -521,8 +521,8 @@ Body: exactly one of `{"issue": number}` or `{"initiative": id}`. `201` with
 The agent registry describes how an agent runs and what it may reach. It
 holds no secrets: an agent's credentials are its keys, which stay in the keys
 endpoints. An agent is `{id, user_id, name, description, on_assign,
-on_mention, enabled, max_concurrent, timeout_seconds, projects, created,
-updated}` plus, for the owner only, `{command, args, model, instructions,
+on_mention, enabled, max_concurrent, timeout_seconds, max_run_seconds,
+max_cost_micros, projects, created, updated}` plus, for the owner only, `{command, args, model, instructions,
 work_dir}`. Everyone else gets the first set (the command, arguments,
 instructions and working directory are redacted). `projects` is the sorted
 list of allowed project keys.
@@ -534,7 +534,8 @@ key.
 Limits: `command` 1-500 characters, at most 50 `args` of at most 2000
 characters, `instructions` at most 20000, `work_dir` (absolute path) at most
 1000, `description` at most 1000, `model` at most 200, `max_concurrent` 1-16
-(default 1), `timeout_seconds` 60-86400 (default 3600). `on_assign` and
+(default 1), `timeout_seconds` 60-86400 (default 3600), `max_run_seconds` 1-86400 and
+`max_cost_micros` at least 1 (budget limits, default none; see Runs). `on_assign` and
 `on_mention` default to true, `enabled` to true.
 
 ### `GET /api/v1/agents`
@@ -547,8 +548,8 @@ sees only its allowed projects in each `projects` list.
 Owner only (`403` otherwise). Body: `name` (creates the agent user in the same
 transaction) or `user_id` (registers an existing agent user, once), `command`,
 and optionally `description`, `args`, `model`, `instructions`, `work_dir`,
-`max_concurrent`, `timeout_seconds`, `on_assign`, `on_mention`, `enabled`,
-`projects`, and `create_key`. `201` with the agent. With `"create_key": true`
+`max_concurrent`, `timeout_seconds`, `max_run_seconds`, `max_cost_micros`,
+`on_assign`, `on_mention`, `enabled`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
 the response is `{"agent": {...}, "key": "aur_...", "key_info": {...}}`: a
 `write`-scope key named "agent key", shown once, created in the same
 transaction (`Cache-Control: no-store`). `409` for a taken name or an already
@@ -562,8 +563,8 @@ One agent, redacted unless you are the owner. `404`.
 ### `PATCH /api/v1/agents/{id}`
 
 Owner only. Any of the create fields except `name`, `user_id` and
-`create_key`; only the fields present change. `model` and `work_dir` accept
-`null` to clear. `projects` replaces the whole set. `200` with the agent. A
+`create_key`; only the fields present change. `model`, `work_dir`,
+`max_run_seconds` and `max_cost_micros` accept `null` to clear. `projects` replaces the whole set. `200` with the agent. A
 patch that changes nothing writes nothing and emits no event.
 
 ### `DELETE /api/v1/agents/{id}`
@@ -771,6 +772,33 @@ Standard output and error are read as they arrive and kept as the run's
 `output_tail`; the exit status is the result. There is at most one active run
 (`queued`, `starting` or `running`) per issue; a trigger that arrives meanwhile
 is dropped.
+
+**Cost and time.** Every run has `duration_ms`, measured by the runner from
+the start of the process to the end of the run (`null` for a run that never
+started). The agent may also report usage on its standard output; the runner
+reads JSON lines that are objects with `"type": "result"` or a top-level
+`total_cost_usd` (Claude Code's `stream-json` ends with such a line):
+`total_cost_usd`, `duration_ms` and `usage` with `input_tokens`,
+`output_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`.
+The latest report wins (reports are running totals, nothing is added up) and
+every field is optional. The run then has `cost_micros` (millionths of a US
+dollar), `input_tokens` (all input tokens, cached ones included),
+`output_tokens` and `reported_duration_ms`. **An agent that reports nothing
+leaves them `null`: "not reported", never 0.** They are written in the
+transaction that ends the run (and shown in `run.finished`) as absolute
+values, so a repeated report cannot count twice. See `GET /usage` for the sums.
+
+**Budget.** An agent may have `max_run_seconds` (1-86400) and `max_cost_micros`
+(a positive number of millionths of a dollar); `null` is no limit. When a run
+is over one of them the runner stops its process tree the way a cancel does and
+the run ends `canceled` with `budget_stop` set to `duration` or `cost`, an
+`error` that says so, and `budget_stop: {limit, max, observed}` in the
+`run.finished` event. It is not `failed`, and no person is its actor. The
+duration limit counts from the start of the process and needs nothing from the
+agent (it is not the timeout, which fails the run). **The cost limit can only
+act on a cost the agent reports while it runs** (a line with `total_cost_usd`,
+see above): an agent that reports its cost only in its last line, or not at
+all, is not stopped by it; the cost is just recorded afterwards.
 
 **Limits and the queue.** At most `AURORA_MAX_RUNS` (`--max-runs`, 1 to 64,
 default 4) runs are `starting` or `running` at the same time, all agents
@@ -988,6 +1016,24 @@ their agent's queue was full (it restarts at 0). Query `agent` (id) narrows
 agent's key sees only the entries of its allowed projects, and `running` counts
 only runs of those projects; `limit` and `queue_full_drops` are server-wide.
 `401` without a key, `503` when this server has no runner.
+
+### `GET /api/v1/usage`
+
+Read scope. What runs cost and how long they took, summed over the runs that
+**finished** on the UTC days `from` to `to` (both `YYYY-MM-DD`, inclusive;
+default: today and the 29 days before it). The answer is
+`{"from", "to", "total", "by_project", "by_agent", "by_day"}`; `total` and every
+entry of the three lists carry `{runs, runs_with_cost, runs_with_tokens,
+input_tokens, output_tokens, cost_micros, duration_ms}`, and the entries also
+`name`: the project key, the agent's name (with `agent_id`) or the UTC day
+(`by_day` is oldest first). `cost_micros` is millionths of a US dollar.
+
+A run whose agent reported no cost is **counted in `runs` but not in the cost
+sum**; `runs_with_cost` (and `runs_with_tokens`) say how many runs the sums are
+of, so "0" never hides "not reported". `duration_ms` is the runner-measured
+duration and covers every run that started. A restricted agent key sees only
+its allowed projects. `422` for a malformed date or `from` after `to`; `401`
+without a key.
 
 ### `GET /api/v1/admin/housekeeping`
 

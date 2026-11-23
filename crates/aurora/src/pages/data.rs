@@ -12,7 +12,7 @@ use aurora_store::issues::{self, Issue, IssueDetail, IssueFilter};
 use aurora_store::links::{self, Blocker};
 use aurora_store::projects::{self, Column, IssueType, Label, Project};
 use aurora_store::prompt::{self, PromptTemplate, TemplateSource, VariableInfo};
-use aurora_store::runs::{self, Run, RunDetail, RunFilter};
+use aurora_store::runs::{self, Run, RunDetail, RunFilter, UsageTotals};
 use aurora_store::rusqlite::Connection;
 use aurora_store::search::{self, Kind, SearchQuery, SearchResults};
 use aurora_store::{Rejection, StoreError, now_millis};
@@ -54,6 +54,7 @@ pub struct IssueData {
     pub activity: Vec<Event>,
     pub comments: Vec<Comment>,
     pub runs: Vec<Run>,
+    pub usage: UsageTotals,
     pub last_event: i64,
 }
 
@@ -63,6 +64,7 @@ const ISSUE_RUNS: i64 = 10;
 pub struct RunsData {
     pub project: String,
     pub runs: Vec<Run>,
+    pub usage: UsageTotals,
 }
 
 pub fn load_issue_runs(conn: &Connection, key: &str, number: i64) -> Result<RunsData, StoreError> {
@@ -70,6 +72,7 @@ pub fn load_issue_runs(conn: &Connection, key: &str, number: i64) -> Result<Runs
     Ok(RunsData {
         project: key.to_string(),
         runs: issue_runs(conn, key, number)?,
+        usage: runs::issue_usage(conn, key, number)?,
     })
 }
 
@@ -441,6 +444,7 @@ pub fn load_issue(
         activity,
         comments: comments::list_comments(conn, key, number)?,
         runs: issue_runs(conn, key, number)?,
+        usage: runs::issue_usage(conn, key, number)?,
         last_event,
     })
 }

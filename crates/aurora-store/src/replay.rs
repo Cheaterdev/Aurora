@@ -264,6 +264,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     "enabled" => agent.enabled = flag(to)?,
                     "max_concurrent" => agent.max_concurrent = int(to)?,
                     "timeout_seconds" => agent.timeout_seconds = int(to)?,
+                    // Budget limits are not modelled here.
+                    "max_cost_micros" | "max_run_seconds" => {}
                     "projects" => agent.projects = strings(to)?,
                     // Text that may hold a secret: the log only says it changed.
                     "description" | "command" | "args" | "model" | "instructions" | "work_dir" => {

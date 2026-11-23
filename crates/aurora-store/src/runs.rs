@@ -80,7 +80,11 @@
 //!   transcript_bytes?}` (`transcript_bytes` is the size of the transcript file
 //!   when the runner finished it, absent when the run was canceled by a person:
 //!   the cancel is committed before the process is stopped, see below). The
-//!   replay reads only `status`, so the additive field changes nothing there.
+//!   replay reads only `status`, so the additive fields change nothing there.
+//!   `duration_ms` (measured), `usage: {input_tokens, output_tokens,
+//!   cost_micros}` (only what the agent reported) and `budget_stop: {limit,
+//!   max, observed}` (a run the runner stopped over a budget limit, status
+//!   `canceled`) are added when they exist.
 //!
 //! The per-run key's own `key.created` and `key.revoked` events (actor: the
 //! agent's user) are written in the same transactions.
@@ -414,6 +418,19 @@ pub struct Run {
     /// `process already gone`, `pid reused, left alone` or `pid unknown`.
     /// `None` for every other run. Hidden from agents (it names a pid).
     pub reaped: Option<String>,
+    /// Tokens the agent reported (all input tokens, cached ones included).
+    /// `None` is "not reported", never 0.
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    /// The cost the agent reported, in millionths of a US dollar.
+    pub cost_micros: Option<i64>,
+    /// The duration the agent reported for itself.
+    pub reported_duration_ms: Option<i64>,
+    /// Start to end as the runner measured it; `None` for a run that never
+    /// started.
+    pub duration_ms: Option<i64>,
+    /// The budget limit that stopped the run (`cost` or `duration`).
+    pub budget_stop: Option<BudgetLimit>,
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -436,7 +453,9 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
         CASE WHEN r.status = 'queued' THEN
             (SELECT COUNT(*) FROM run q WHERE q.status = 'queued'
                 AND (q.queued_at < r.queued_at OR (q.queued_at = r.queued_at AND q.id <= r.id)))
-        END, r.reaped
+        END, r.reaped,
+        r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
+        r.budget_stop
      FROM run r
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
@@ -482,6 +501,12 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             queued_at: row.get(32)?,
             queue_position: row.get(33)?,
             reaped: row.get(34)?,
+            input_tokens: row.get(35)?,
+            output_tokens: row.get(36)?,
+            cost_micros: row.get(37)?,
+            reported_duration_ms: row.get(38)?,
+            duration_ms: row.get(39)?,
+            budget_stop: row.get(40)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -1327,9 +1352,84 @@ pub fn mark_running_process(
     )
 }
 
+/// Which of an agent's budget limits ended a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BudgetLimit {
+    Cost,
+    Duration,
+}
+
+impl BudgetLimit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BudgetLimit::Cost => "cost",
+            BudgetLimit::Duration => "duration",
+        }
+    }
+}
+
+impl ToSql for BudgetLimit {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        self.as_str().to_sql()
+    }
+}
+
+impl FromSql for BudgetLimit {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "cost" => Ok(BudgetLimit::Cost),
+            "duration" => Ok(BudgetLimit::Duration),
+            _ => Err(FromSqlError::InvalidType),
+        }
+    }
+}
+
+/// A budget limit that was exceeded. `max` and `observed` are in the limit's
+/// unit: millionths of a dollar for `Cost`, milliseconds for `Duration`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BudgetStop {
+    pub limit: BudgetLimit,
+    pub max: i64,
+    pub observed: i64,
+}
+
+/// What an agent reported about a run. Every field is optional: an agent that
+/// says nothing leaves the run without usage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    /// Millionths of a US dollar.
+    pub cost_micros: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+impl Usage {
+    pub fn is_empty(&self) -> bool {
+        *self == Usage::default()
+    }
+
+    /// Negative numbers are not usage; they are dropped.
+    fn sane(self) -> Usage {
+        let keep = |v: Option<i64>| v.filter(|v| *v >= 0);
+        Usage {
+            input_tokens: keep(self.input_tokens),
+            output_tokens: keep(self.output_tokens),
+            cost_micros: keep(self.cost_micros),
+            duration_ms: keep(self.duration_ms),
+        }
+    }
+}
+
 /// How a run ended.
 #[derive(Debug, Clone)]
 pub struct Outcome {
+    /// What the agent reported, if anything.
+    pub usage: Option<Usage>,
+    /// Set when the runner stopped the run because a budget limit was
+    /// exceeded; the status is then `canceled` and no person is the actor.
+    pub budget_stop: Option<BudgetStop>,
     /// `succeeded`, `failed`, `interrupted` or `canceled`.
     pub status: RunStatus,
     pub exit_code: Option<i64>,
@@ -1363,6 +1463,8 @@ pub fn transcript_path(root: &std::path::Path, run_id: i64) -> std::path::PathBu
 impl Outcome {
     pub fn new(status: RunStatus) -> Outcome {
         Outcome {
+            usage: None,
+            budget_stop: None,
             status,
             exit_code: None,
             error: None,
@@ -1392,25 +1494,39 @@ pub fn finish_run(
     if outcome.status.is_active() {
         return Err(invalid("a run can only finish with a final status"));
     }
-    let found: Option<(RunStatus, Option<i64>, i64, i64)> = tx
+    // Status, key id, the agent's user, project and start time.
+    type Row = (RunStatus, Option<i64>, i64, i64, Option<i64>);
+    let found: Option<Row> = tx
         .query_row(
-            "SELECT r.status, r.key_id, a.user_id, r.project_id
+            "SELECT r.status, r.key_id, a.user_id, r.project_id, r.started
              FROM run r JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
             [run_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((status, key_id, user_id, project_id)) = found else {
+    let Some((status, key_id, user_id, project_id, started)) = found else {
         return Err(not_found("run"));
     };
     if !status.is_active() {
         return Ok(false);
     }
     let error = outcome.error.as_deref().map(|e| clip(e, MAX_ERROR_CHARS));
+    let duration_ms = started.map(|at| (now - at).max(0));
+    let usage = outcome.usage.map(Usage::sane).unwrap_or_default();
     tx.execute(
         "UPDATE run SET status = ?1, exit_code = ?2, error = ?3, output_tail = ?4,
                         output_truncated = ?5, finished = ?6, transcript_bytes = ?7,
-                        transcript_truncated = ?8
+                        transcript_truncated = ?8, duration_ms = ?10, input_tokens = ?11,
+                        output_tokens = ?12, cost_micros = ?13, reported_duration_ms = ?14,
+                        budget_stop = ?15
          WHERE id = ?9",
         params![
             outcome.status,
@@ -1423,7 +1539,13 @@ pub fn finish_run(
             outcome
                 .transcript
                 .is_some_and(|t| t.truncated && t.bytes > 0),
-            run_id
+            run_id,
+            duration_ms,
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cost_micros,
+            usage.duration_ms,
+            outcome.budget_stop.map(|stop| stop.limit)
         ],
     )?;
     if let Some(key_id) = key_id {
@@ -1455,6 +1577,27 @@ pub fn finish_run(
     }
     if let (Some(transcript), Some(map)) = (outcome.transcript, payload.as_object_mut()) {
         map.insert("transcript_bytes".into(), json!(transcript.bytes.max(0)));
+    }
+    if let Some(map) = payload.as_object_mut() {
+        if let Some(ms) = duration_ms {
+            map.insert("duration_ms".into(), json!(ms));
+        }
+        if !usage.is_empty() {
+            map.insert(
+                "usage".into(),
+                json!({
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "cost_micros": usage.cost_micros,
+                }),
+            );
+        }
+        if let Some(stop) = outcome.budget_stop {
+            map.insert(
+                "budget_stop".into(),
+                json!({ "limit": stop.limit, "max": stop.max, "observed": stop.observed }),
+            );
+        }
     }
     emit_as(
         tx,
@@ -1611,6 +1754,181 @@ pub fn record_transcript(
         params![end.bytes, end.truncated, run_id],
     )?;
     Ok(changed > 0)
+}
+
+/// Records what the agent reported for a run that is already finished (a
+/// person's cancel finishes the run before the process has ended, and the
+/// final report arrives after that). Absolute values, written only while the
+/// run has no usage yet, so a repeated report changes nothing and nothing is
+/// counted twice. Returns whether it recorded.
+pub fn record_usage(tx: &Transaction<'_>, run_id: i64, usage: Usage) -> Result<bool, StoreError> {
+    let usage = usage.sane();
+    if usage.is_empty() {
+        return Ok(false);
+    }
+    let changed = tx.execute(
+        "UPDATE run SET input_tokens = ?1, output_tokens = ?2, cost_micros = ?3,
+                        reported_duration_ms = ?4
+         WHERE id = ?5 AND status NOT IN ('queued', 'starting', 'running')
+           AND input_tokens IS NULL AND output_tokens IS NULL AND cost_micros IS NULL
+           AND reported_duration_ms IS NULL",
+        params![
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cost_micros,
+            usage.duration_ms,
+            run_id
+        ],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Sums of what runs reported and took. A run that reported nothing adds to
+/// `runs` and `duration_ms` only: usage it did not report is never counted as
+/// zero, and the `runs_with_*` counts say how many runs the sums are of.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct UsageTotals {
+    pub runs: i64,
+    pub runs_with_cost: i64,
+    pub runs_with_tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// Millionths of a US dollar, over the runs that reported a cost.
+    pub cost_micros: i64,
+    /// The runner-measured durations, over the runs that started.
+    pub duration_ms: i64,
+}
+
+/// One line of a usage report: a project key, an agent name (with its id) or a
+/// UTC day, and its sums.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsageGroup {
+    pub name: String,
+    pub agent_id: Option<i64>,
+    #[serde(flatten)]
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsageReport {
+    pub from: String,
+    pub to: String,
+    pub total: UsageTotals,
+    pub by_project: Vec<UsageGroup>,
+    pub by_agent: Vec<UsageGroup>,
+    pub by_day: Vec<UsageGroup>,
+}
+
+const TOTALS_SELECT: &str = "COUNT(*),
+        COUNT(r.cost_micros),
+        COUNT(CASE WHEN r.input_tokens IS NOT NULL OR r.output_tokens IS NOT NULL THEN 1 END),
+        COALESCE(SUM(r.input_tokens), 0), COALESCE(SUM(r.output_tokens), 0),
+        COALESCE(SUM(r.cost_micros), 0), COALESCE(SUM(r.duration_ms), 0)";
+
+fn totals_at(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageTotals> {
+    Ok(UsageTotals {
+        runs: row.get(at)?,
+        runs_with_cost: row.get(at + 1)?,
+        runs_with_tokens: row.get(at + 2)?,
+        input_tokens: row.get(at + 3)?,
+        output_tokens: row.get(at + 4)?,
+        cost_micros: row.get(at + 5)?,
+        duration_ms: row.get(at + 6)?,
+    })
+}
+
+/// What every run of an issue reported and took, finished or not.
+pub fn issue_usage(conn: &Connection, key: &str, number: i64) -> Result<UsageTotals, StoreError> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT {TOTALS_SELECT} FROM run r
+             JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id
+             WHERE p.key = ?1 AND i.number = ?2"
+        ),
+        params![key, number],
+        |row| totals_at(row, 0),
+    )?)
+}
+
+/// Sums of the runs that finished on the UTC days `from` to `to` (both
+/// `YYYY-MM-DD`, inclusive; default: the last 30 days up to today), per project, per agent and per day, oldest day
+/// first. `allowed_projects` limits it to those projects (`None`: no limit).
+pub fn usage_report(
+    conn: &Connection,
+    from: Option<&str>,
+    to: Option<&str>,
+    allowed_projects: Option<&[String]>,
+) -> Result<UsageReport, StoreError> {
+    let day = |text: &str, what: &str| -> Result<String, StoreError> {
+        let well_formed = text.len() == 10
+            && text.char_indices().all(|(i, c)| {
+                if i == 4 || i == 7 {
+                    c == '-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
+        let parsed: Option<String> = if well_formed {
+            conn.query_row("SELECT date(?1)", [text], |row| row.get(0))?
+        } else {
+            None
+        };
+        match parsed {
+            Some(parsed) if parsed == text => Ok(parsed),
+            _ => Err(invalid(format!("{what} must be a date like 2026-01-31"))),
+        }
+    };
+    let to = match to {
+        Some(text) => day(text, "to")?,
+        None => conn.query_row("SELECT date('now')", [], |row| row.get(0))?,
+    };
+    let from = match from {
+        Some(text) => day(text, "from")?,
+        None => conn.query_row("SELECT date(?1, '-29 days')", [&to], |row| row.get(0))?,
+    };
+    if from > to {
+        return Err(invalid("from must not be after to"));
+    }
+    let mut filter = String::from(
+        "r.finished IS NOT NULL AND date(r.finished / 1000, 'unixepoch') BETWEEN ?1 AND ?2",
+    );
+    let mut values: Vec<rusqlite::types::Value> = vec![from.clone().into(), to.clone().into()];
+    if let Some(allowed) = allowed_projects {
+        let marks = vec!["?"; allowed.len()].join(", ");
+        filter.push_str(&format!(" AND p.key IN ({marks})"));
+        values.extend(allowed.iter().map(|key| key.clone().into()));
+    }
+    let from_where = format!(
+        "FROM run r JOIN project p ON p.id = r.project_id
+         JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+         WHERE {filter}"
+    );
+    let grouped = |select: &str, group: &str| -> Result<Vec<UsageGroup>, StoreError> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {select}, {TOTALS_SELECT} {from_where} GROUP BY {group} ORDER BY {group}"
+        ))?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
+            Ok(UsageGroup {
+                name: row.get(0)?,
+                agent_id: row.get(1)?,
+                totals: totals_at(row, 2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let total = conn.query_row(
+        &format!("SELECT {TOTALS_SELECT} {from_where}"),
+        params_from_iter(values.iter()),
+        |row| totals_at(row, 0),
+    )?;
+    Ok(UsageReport {
+        total,
+        by_project: grouped("p.key, NULL", "p.key")?,
+        by_agent: grouped("u.name, a.id", "a.id")?,
+        by_day: grouped("date(r.finished / 1000, 'unixepoch'), NULL", "1")?,
+        from,
+        to,
+    })
 }
 
 /// Selects what [`list_runs`] returns.

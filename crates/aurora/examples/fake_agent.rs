@@ -25,6 +25,9 @@
 //! * `--echo-key`         print `KEY=<the API key>`, so a test can prove the
 //!   transcript scrubs it (otherwise it never prints the key)
 //!
+//! * `--cost <usd>`       print one line reporting a running total cost, flushed
+//! * `--report <in>,<out>,<usd>`  print the final result line with usage
+//!
 //! It never prints the key unless asked to with `--echo-key`.
 
 use std::io::{Read, Write};
@@ -137,6 +140,20 @@ fn main() {
                     eprintln!("ERR {n}");
                     std::thread::sleep(Duration::from_millis(line_ms));
                 }
+            }
+            "--cost" => {
+                println!("{{\"total_cost_usd\":{value}}}");
+                let _ = std::io::stdout().flush();
+            }
+            "--report" => {
+                let mut parts = value.split(',');
+                let input = parts.next().unwrap_or("0");
+                let output = parts.next().unwrap_or("0");
+                let usd = parts.next().unwrap_or("0");
+                println!(
+                    "{{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":{usd},\"duration_ms\":123,\"usage\":{{\"input_tokens\":{input},\"output_tokens\":{output}}}}}"
+                );
+                let _ = std::io::stdout().flush();
             }
             "--stderr" => eprintln!("{value}"),
             "--say" => {

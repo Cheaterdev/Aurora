@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use super::usage::Feed;
 use crate::transcript::{Stream, TranscriptWriter};
 
 /// The last `cap` bytes written, however much was.
@@ -68,12 +69,20 @@ pub struct Sink {
 
 /// Reads `reader` to its end into the tail and the transcript. Never stops
 /// early on a full tail or a full transcript.
-pub async fn pump<R: AsyncRead + Unpin>(mut reader: R, tail: SharedTail, sink: Option<Sink>) {
+pub async fn pump<R: AsyncRead + Unpin>(
+    mut reader: R,
+    tail: SharedTail,
+    sink: Option<Sink>,
+    usage: Option<Arc<Feed>>,
+) {
     let mut chunk = vec![0_u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => return,
             Ok(n) => {
+                if let Some(usage) = &usage {
+                    usage.push(&chunk[..n]);
+                }
                 tail.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push(&chunk[..n]);

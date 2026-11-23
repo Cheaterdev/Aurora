@@ -65,6 +65,7 @@ mod capture;
 mod platform;
 pub mod reap;
 mod spawn;
+mod usage;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -80,8 +81,8 @@ use aurora_store::failpoints::{self, Point};
 use aurora_store::projects::Rejection;
 use aurora_store::prompt::{self, PromptRequest, TriggerCtx, TriggerKind};
 use aurora_store::runs::{
-    self, Created, Limits, NewRun, OUTPUT_TAIL_BYTES, Outcome, RunDetail, RunReason, RunStatus,
-    Scheduled, TranscriptEnd, WorktreeEnd, WorktreeState, WorktreeTarget,
+    self, BudgetLimit, BudgetStop, Created, Limits, NewRun, OUTPUT_TAIL_BYTES, Outcome, RunDetail,
+    RunReason, RunStatus, Scheduled, TranscriptEnd, WorktreeEnd, WorktreeState, WorktreeTarget,
 };
 use aurora_store::rusqlite::Transaction;
 use aurora_store::{Store, StoreError, now_millis};
@@ -312,6 +313,25 @@ where
             }
             Err(_) => return,
         }
+    }
+}
+
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// What a budget stop says on the run (and in the transcript's end marker).
+fn budget_text(stop: &BudgetStop) -> String {
+    match stop.limit {
+        BudgetLimit::Cost => format!(
+            "stopped by budget limit: reported cost ${:.4} is above the limit of ${:.4}",
+            stop.observed as f64 / 1e6,
+            stop.max as f64 / 1e6
+        ),
+        BudgetLimit::Duration => format!(
+            "stopped by budget limit: the run took longer than {} s",
+            stop.max / 1000
+        ),
     }
 }
 
@@ -1011,6 +1031,16 @@ impl Runner {
                             tracing::warn!(run = run_id, error = %err, "could not keep the output of a canceled run");
                         }
                     }
+                    if let Some(usage) = outcome.usage {
+                        let kept = self
+                            .inner
+                            .store
+                            .write_background(move |tx| runs::record_usage(tx, run_id, usage))
+                            .await;
+                        if let Err(err) = kept {
+                            tracing::warn!(run = run_id, error = %err, "could not keep the usage of a run");
+                        }
+                    }
                     if let Some(end) = outcome.transcript {
                         self.record_transcript(run_id, end).await;
                     }
@@ -1165,12 +1195,23 @@ impl Runner {
             })
         });
         let sink = |stream| transcript.clone().map(|writer| Sink { writer, stream });
+        let feed = Arc::new(usage::Feed::new());
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
-            readers.push(tokio::spawn(pump(out, tail.clone(), sink(Stream::Out))));
+            readers.push(tokio::spawn(pump(
+                out,
+                tail.clone(),
+                sink(Stream::Out),
+                Some(feed.clone()),
+            )));
         }
         if let Some(err) = child.stderr.take() {
-            readers.push(tokio::spawn(pump(err, tail.clone(), sink(Stream::Err))));
+            readers.push(tokio::spawn(pump(
+                err,
+                tail.clone(),
+                sink(Stream::Err),
+                None,
+            )));
         }
         if let Some(mut input) = child.stdin.take() {
             tokio::spawn(async move {
@@ -1195,8 +1236,15 @@ impl Runner {
             Exited(std::io::Result<std::process::ExitStatus>),
             TimedOut,
             Stopped(Stop),
+            Budget(BudgetStop),
             Lost(String),
         }
+        let max_cost = agent.max_cost_micros;
+        let max_duration = agent
+            .max_run_seconds
+            .and_then(|s| u64::try_from(s).ok())
+            .map(Duration::from_secs);
+        let began = std::time::Instant::now();
         let end = match started {
             Err(StoreError::Rejected(_)) => {
                 // Canceled while starting: whoever canceled already finished it.
@@ -1215,6 +1263,26 @@ impl Runner {
             Ok(()) => tokio::select! {
                 status = child.wait() => End::Exited(status),
                 () = tokio::time::sleep(timeout) => End::TimedOut,
+                observed = async {
+                    match max_cost {
+                        Some(max) => feed.cost_above(max).await,
+                        None => std::future::pending().await,
+                    }
+                } => End::Budget(BudgetStop {
+                    limit: BudgetLimit::Cost,
+                    max: max_cost.unwrap_or_default(),
+                    observed,
+                }),
+                () = async {
+                    match max_duration {
+                        Some(max) => tokio::time::sleep(max).await,
+                        None => std::future::pending().await,
+                    }
+                } => End::Budget(BudgetStop {
+                    limit: BudgetLimit::Duration,
+                    max: max_duration.map_or(0, millis),
+                    observed: millis(began.elapsed()),
+                }),
                 changed = stop.wait_for(|s| s.is_some()) => match changed {
                     Ok(reason) => End::Stopped((*reason).unwrap_or(Stop::Shutdown)),
                     Err(_) => End::Stopped(Stop::Shutdown),
@@ -1228,7 +1296,7 @@ impl Runner {
                 contained.release();
             }
             End::Exited(Err(_)) => contained.release(),
-            End::TimedOut | End::Stopped(_) | End::Lost(_) => {
+            End::TimedOut | End::Stopped(_) | End::Budget(_) | End::Lost(_) => {
                 contained.kill(pid).await;
                 let _ = child.kill().await;
                 if let Ok(status) = child.wait().await {
@@ -1256,6 +1324,7 @@ impl Runner {
             End::TimedOut => Some("run timed out".to_string()),
             End::Stopped(Stop::Cancel(_)) => Some("run canceled".to_string()),
             End::Stopped(Stop::Shutdown) => Some("server stopped".to_string()),
+            End::Budget(stop) => Some(format!("run stopped: {}", budget_text(stop))),
             End::Lost(_) => Some("could not record the start of the run".to_string()),
         };
         let transcript_end = finish_transcript(transcript, marker.as_deref()).await;
@@ -1274,8 +1343,14 @@ impl Runner {
             End::Stopped(Stop::Shutdown) => {
                 Outcome::new(RunStatus::Interrupted).error("server stopped")
             }
+            End::Budget(stop) => {
+                let mut outcome = Outcome::new(RunStatus::Canceled).error(budget_text(stop));
+                outcome.budget_stop = Some(*stop);
+                outcome
+            }
             End::Lost(why) => Outcome::new(RunStatus::Failed).error(why.clone()),
         };
+        outcome.usage = feed.finish();
         outcome.exit_code = code.map(i64::from);
         outcome.output_tail = output_tail;
         outcome.truncated = truncated;

@@ -18,7 +18,7 @@ use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::projects::{Column, IssueType, Label, Project};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
-use aurora_store::runs::{Run, RunStatus, WorktreeState};
+use aurora_store::runs::{Run, RunStatus, UsageTotals, WorktreeState};
 use aurora_store::search::{Hit, Kind, Segment};
 use maud::{DOCTYPE, Markup, html};
 use serde_json::Value;
@@ -1311,6 +1311,19 @@ fn agent_fields(agent: Option<&Agent>, projects: &[Project]) -> Markup {
             input #a-timeout name="timeout_seconds" type="number" min="60" max="86400"
                 value=(timeout);
         }
+        div.field {
+            label for="a-max-run" { "Budget: stop a run after this many seconds (optional)" }
+            input #a-max-run name="max_run_seconds" type="number" min="1" max="86400"
+                value=[agent.and_then(|a| a.max_run_seconds)];
+        }
+        div.field {
+            label for="a-max-cost" { "Budget: stop a run above this cost in US dollars (optional)" }
+            input #a-max-cost name="max_cost_usd" type="number" min="0.000001" step="any"
+                value=[agent.and_then(|a| a.max_cost_micros).map(|m| format!("{}", m as f64 / 1e6))];
+            p.hint {
+                "Needs an agent that reports its running cost; otherwise only the time limit acts."
+            }
+        }
         fieldset.field.checks {
             legend { "Allowed projects" }
             p.hint {
@@ -1710,6 +1723,17 @@ pub fn agent_page(data: &AgentData) -> Markup {
                         }
                         dt { "Max concurrent runs" } dd { (agent.max_concurrent) }
                         dt { "Timeout" } dd { (agent.timeout_seconds) " seconds" }
+                        dt { "Budget per run" }
+                        dd {
+                            @match (agent.max_run_seconds, agent.max_cost_micros) {
+                                (None, None) => { "no limit" }
+                                (seconds, cost) => {
+                                    @if let Some(seconds) = seconds { (seconds) " seconds" }
+                                    @if seconds.is_some() && cost.is_some() { ", " }
+                                    @if let Some(cost) = cost { (cost_text(cost)) }
+                                }
+                            }
+                        }
                         dt { "Allowed projects" }
                         dd {
                             @if agent.projects.is_empty() { "none" } @else { (agent.projects.join(", ")) }
@@ -2322,7 +2346,92 @@ fn run_time(label: &str, at: Option<i64>) -> Markup {
     }
 }
 
-fn runs_list(key: &str, runs: &[Run]) -> Markup {
+/// `45 s`, `3 min 05 s`, `2 h 03 min`.
+fn duration_text(ms: i64) -> String {
+    let secs = (ms.max(0) + 500) / 1000;
+    match secs {
+        0..=59 => format!("{secs} s"),
+        60..=3599 => format!("{} min {:02} s", secs / 60, secs % 60),
+        _ => format!("{} h {:02} min", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+/// US dollars from millionths, to four places.
+fn cost_text(micros: i64) -> String {
+    let tenths_of_cent = (micros.max(0) + 50) / 100;
+    format!(
+        "${}.{:04}",
+        tenths_of_cent / 10_000,
+        tenths_of_cent % 10_000
+    )
+}
+
+/// `12,345` with thousands separators.
+fn count_text(n: i64) -> String {
+    let digits = n.max(0).to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn tokens_text(input: Option<i64>, output: Option<i64>) -> Option<String> {
+    match (input, output) {
+        (None, None) => None,
+        (input, output) => Some(format!(
+            "{} in / {} out tokens",
+            input.map_or("?".to_string(), count_text),
+            output.map_or("?".to_string(), count_text)
+        )),
+    }
+}
+
+/// What one finished run took and reported; nothing for a run that has not
+/// started. Usage an agent did not report says so instead of showing 0.
+fn run_usage(run: &Run) -> Markup {
+    let Some(duration) = run.duration_ms else {
+        return html! {};
+    };
+    let tokens = tokens_text(run.input_tokens, run.output_tokens);
+    html! {
+        span.meta.usage {
+            "took " (duration_text(duration)) ", "
+            @if let Some(tokens) = &tokens { (tokens) ", " } @else { "tokens not reported, " }
+            @if let Some(cost) = run.cost_micros { "cost " (cost_text(cost)) } @else { "cost not reported" }
+        }
+    }
+}
+
+fn usage_total(usage: &UsageTotals) -> Markup {
+    let tokens = (usage.runs_with_tokens > 0).then(|| {
+        format!(
+            "{} in / {} out tokens",
+            count_text(usage.input_tokens),
+            count_text(usage.output_tokens)
+        )
+    });
+    html! {
+        p.meta.usage-total {
+            "Total for this issue: " (usage.runs) @if usage.runs == 1 { " run" } @else { " runs" }
+            ", " (duration_text(usage.duration_ms)) ", "
+            @if let Some(tokens) = &tokens { (tokens) ", " } @else { "tokens not reported, " }
+            @if usage.runs_with_cost > 0 {
+                "cost " (cost_text(usage.cost_micros))
+                @if usage.runs_with_cost < usage.runs {
+                    " (" (usage.runs_with_cost) " of " (usage.runs) " runs reported a cost)"
+                }
+            } @else {
+                "cost not reported"
+            }
+        }
+    }
+}
+
+fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
     // The newest active run is the one whose output the issue page follows.
     let live = runs
         .iter()
@@ -2354,6 +2463,12 @@ fn runs_list(key: &str, runs: &[Run]) -> Markup {
                             @if let Some(code) = run.exit_code {
                                 " " span.meta { "exit " (code) }
                             }
+                            @if run.budget_stop.is_some() {
+                                " " span.meta { "stopped by budget limit" }
+                            }
+                            @if run.finished.is_some() {
+                                " " (run_usage(run))
+                            }
                             @if run.status.is_active() {
                                 " "
                                 button type="button" data-action="cancel-run" data-run-id=(run.id) {
@@ -2372,13 +2487,14 @@ fn runs_list(key: &str, runs: &[Run]) -> Markup {
                         }
                     }
                 }
+                (usage_total(usage))
             }
         }
     }
 }
 
 pub fn runs_fragment(data: &RunsData) -> Markup {
-    runs_list(&data.project, &data.runs)
+    runs_list(&data.project, &data.runs, &data.usage)
 }
 
 /// What changes while a run goes on: facts, the stop button, the first
@@ -2443,6 +2559,26 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                 @if let Some(error) = &run.error {
                     dt { "Error" }
                     dd { (error) }
+                }
+                @if let Some(limit) = run.budget_stop {
+                    dt { "Stopped by" }
+                    dd { "the agent's " (limit.as_str()) " budget limit" }
+                }
+                @if let Some(ms) = run.duration_ms {
+                    dt { "Duration" }
+                    dd { (duration_text(ms)) }
+                }
+                @if run.finished.is_some() {
+                    dt { "Tokens" }
+                    dd {
+                        @if let Some(tokens) = tokens_text(run.input_tokens, run.output_tokens) {
+                            (tokens)
+                        } @else { "not reported" }
+                    }
+                    dt { "Cost" }
+                    dd {
+                        @if let Some(cost) = run.cost_micros { (cost_text(cost)) } @else { "not reported" }
+                    }
                 }
                 dt { "Working copy" }
                 dd {
@@ -2644,7 +2780,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         (links_section(&data.detail.links, issue.blocked, key, &lookup))
                         (documents_section(&data.detail.documents, key))
-                        (runs_list(key, &data.runs))
+                        (runs_list(key, &data.runs, &data.usage))
                         (output_panel("issue-output", None, ""))
                         (comments_list(&data.comments, &data.user))
                         (activity_list(&data.activity, &lookup))

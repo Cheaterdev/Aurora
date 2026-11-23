@@ -304,6 +304,30 @@ queued run never times out while it waits.
   the agent's queued runs; it shows the state at page load).
   `queue_full_drops` in the API counts dropped triggers since the server started.
 
+## Cost and budget
+
+What a run cost and took is recorded when it ends (fields and the JSON are in
+`docs/api.md`, Runs and `GET /usage`).
+
+- **Duration** is always recorded: the runner measures it from the process
+  start to the end of the run.
+- **Tokens and cost** are recorded only when the agent reports them on its
+  standard output (a JSON line with `"type": "result"` or `total_cost_usd`,
+  as Claude Code's `stream-json` prints). A run whose agent reports nothing
+  shows "not reported" and adds nothing to the cost sums; the sums say how many
+  runs reported.
+- **Budget per agent**: `max_run_seconds` and `max_cost_micros` (agent page, or
+  `PATCH /agents/{id}`). A run over a limit is stopped like a cancel (the whole
+  process tree) and ends `canceled`, marked "stopped by budget limit", with the
+  limit in its `run.finished` event. The time limit always works. The cost limit
+  needs an agent that reports its running cost while it works; an agent that
+  reports only at the end, or never, is not stopped by it (its cost is recorded
+  afterwards). Lowering a limit does not affect a run that is already going: the
+  limits are read when the process starts.
+- **Crash behaviour**: usage is written in the same transaction as the end of the
+  run, so a crash leaves either the finished run with its usage or an active run
+  that start-up marks `interrupted` without usage.
+
 ## Transcripts (live output)
 
 The output of a run is written, as it arrives, to `<data folder>/transcripts/<run

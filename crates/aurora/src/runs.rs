@@ -223,6 +223,36 @@ pub(crate) async fn get_run(
     Ok(Json(detail).into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageQuery {
+    /// First UTC day, `YYYY-MM-DD`; default 29 days before `to`.
+    from: Option<String>,
+    /// Last UTC day, inclusive; default today.
+    to: Option<String>,
+}
+
+/// What runs cost and took, summed per project, per agent and per UTC day of
+/// the day they finished. A restricted key sees only its allowed projects.
+pub(crate) async fn get_usage(
+    State(store): State<Store>,
+    Extension(access): Extension<Access>,
+    ApiQuery(query): ApiQuery<UsageQuery>,
+) -> ApiResult<Response> {
+    let allowed = access.allowed().map(<[String]>::to_vec);
+    let report = store
+        .read(move |c| {
+            runs::usage_report(
+                c,
+                query.from.as_deref().filter(|s| !s.is_empty()),
+                query.to.as_deref().filter(|s| !s.is_empty()),
+                allowed.as_deref(),
+            )
+        })
+        .await?;
+    Ok(Json(report).into_response())
+}
+
 /// Cancels a run: it becomes `canceled` and its key is revoked in this
 /// request's transaction (that transaction also records the request id, so a
 /// repeat is replayed, not applied twice); the process tree is stopped right

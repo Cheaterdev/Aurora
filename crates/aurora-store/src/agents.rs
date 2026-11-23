@@ -41,9 +41,11 @@
 //! owner as actor, written in the transaction of the change:
 //!
 //! * `agent.created` `{name, user_id, on_assign, on_mention, enabled,
-//!   max_concurrent, timeout_seconds, projects: [key]}`
+//!   max_concurrent, timeout_seconds, projects: [key], max_cost_micros?,
+//!   max_run_seconds?}`
 //! * `agent.updated` `{changes: {field: {from, to}}}` for `on_assign`,
-//!   `on_mention`, `enabled`, `max_concurrent`, `timeout_seconds` and
+//!   `on_mention`, `enabled`, `max_concurrent`, `timeout_seconds`,
+//!   `max_cost_micros`, `max_run_seconds` (null is no limit) and
 //!   `projects`; `{"changed": true}` for `description`, `command`, `args`,
 //!   `model`, `instructions` and `work_dir`
 //! * `agent.deleted` `{name, user_id}`; the user and its keys stay, the agent's
@@ -75,6 +77,10 @@ pub const DEFAULT_MAX_CONCURRENT: i64 = 1;
 pub const DEFAULT_TIMEOUT_SECONDS: i64 = 3600;
 const CONCURRENT_RANGE: (i64, i64) = (1, 16);
 const TIMEOUT_RANGE: (i64, i64) = (60, 86_400);
+/// The budget limits: a run's cost in millionths of a dollar (up to a million
+/// dollars) and its duration in seconds.
+const COST_RANGE: (i64, i64) = (1, 1_000_000_000_000);
+const RUN_SECONDS_RANGE: (i64, i64) = (1, 86_400);
 
 /// What only the owner sees of an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -99,6 +105,13 @@ pub struct Agent {
     pub enabled: bool,
     pub max_concurrent: i64,
     pub timeout_seconds: i64,
+    /// Budget: stop a run whose reported cost exceeds this many millionths of
+    /// a dollar. `None`: no limit.
+    pub max_cost_micros: Option<i64>,
+    /// Budget: stop a run that has taken longer than this many seconds. Unlike
+    /// the timeout (which fails the run) the run ends as stopped by a budget
+    /// limit. `None`: no limit.
+    pub max_run_seconds: Option<i64>,
     /// Keys of the allowed projects, sorted. Empty means none.
     pub projects: Vec<String>,
     pub created: i64,
@@ -124,6 +137,8 @@ pub struct NewAgent {
     pub work_dir: Option<String>,
     pub max_concurrent: Option<i64>,
     pub timeout_seconds: Option<i64>,
+    pub max_cost_micros: Option<i64>,
+    pub max_run_seconds: Option<i64>,
     pub on_assign: Option<bool>,
     pub on_mention: Option<bool>,
     pub enabled: Option<bool>,
@@ -147,6 +162,10 @@ pub struct AgentPatch {
     pub work_dir: Option<Option<String>>,
     pub max_concurrent: Option<i64>,
     pub timeout_seconds: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    pub max_cost_micros: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "present")]
+    pub max_run_seconds: Option<Option<i64>>,
     pub on_assign: Option<bool>,
     pub on_mention: Option<bool>,
     pub enabled: Option<bool>,
@@ -285,7 +304,8 @@ fn resolve_projects(conn: &Connection, keys: &[String]) -> Result<Vec<(i64, Stri
 
 const AGENT_SELECT: &str = "SELECT a.id, a.user_id, u.name, a.description, a.command, a.args,
         a.model, a.instructions, a.work_dir, a.max_concurrent, a.timeout_seconds,
-        a.on_assign, a.on_mention, a.enabled, a.created, a.updated
+        a.on_assign, a.on_mention, a.enabled, a.created, a.updated,
+        a.max_cost_micros, a.max_run_seconds
      FROM agent a JOIN user u ON u.id = a.user_id";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
@@ -302,6 +322,8 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         enabled: row.get(13)?,
         max_concurrent: row.get(9)?,
         timeout_seconds: row.get(10)?,
+        max_cost_micros: row.get(16)?,
+        max_run_seconds: row.get(17)?,
         projects: Vec::new(),
         created: row.get(14)?,
         updated: row.get(15)?,
@@ -430,6 +452,14 @@ pub fn create_agent(
         new.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
         TIMEOUT_RANGE,
     )?;
+    let max_cost_micros = new
+        .max_cost_micros
+        .map(|v| in_range("max_cost_micros", v, COST_RANGE))
+        .transpose()?;
+    let max_run_seconds = new
+        .max_run_seconds
+        .map(|v| in_range("max_run_seconds", v, RUN_SECONDS_RANGE))
+        .transpose()?;
     let on_assign = new.on_assign.unwrap_or(true);
     let on_mention = new.on_mention.unwrap_or(true);
     let enabled = new.enabled.unwrap_or(true);
@@ -453,8 +483,8 @@ pub fn create_agent(
     tx.execute(
         "INSERT INTO agent (user_id, description, command, args, model, instructions, work_dir,
                             max_concurrent, timeout_seconds, on_assign, on_mention, enabled,
-                            created, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+                            created, updated, max_cost_micros, max_run_seconds)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
         params![
             user.id,
             description,
@@ -468,7 +498,9 @@ pub fn create_agent(
             on_assign,
             on_mention,
             enabled,
-            now
+            now,
+            max_cost_micros,
+            max_run_seconds
         ],
     )
     .map_err(|err| {
@@ -483,6 +515,24 @@ pub fn create_agent(
             params![id, project_id],
         )?;
     }
+    let mut created = json!({
+        "name": user.name,
+        "user_id": user.id,
+        "on_assign": on_assign,
+        "on_mention": on_mention,
+        "enabled": enabled,
+        "max_concurrent": max_concurrent,
+        "timeout_seconds": timeout_seconds,
+        "projects": projects.iter().map(|(_, key)| key.as_str()).collect::<Vec<_>>(),
+    });
+    if let Some(map) = created.as_object_mut() {
+        if let Some(cost) = max_cost_micros {
+            map.insert("max_cost_micros".into(), json!(cost));
+        }
+        if let Some(seconds) = max_run_seconds {
+            map.insert("max_run_seconds".into(), json!(seconds));
+        }
+    }
     emit_as(
         tx,
         now,
@@ -491,16 +541,7 @@ pub fn create_agent(
         "agent",
         id,
         "agent.created",
-        &json!({
-            "name": user.name,
-            "user_id": user.id,
-            "on_assign": on_assign,
-            "on_mention": on_mention,
-            "enabled": enabled,
-            "max_concurrent": max_concurrent,
-            "timeout_seconds": timeout_seconds,
-            "projects": projects.iter().map(|(_, key)| key.as_str()).collect::<Vec<_>>(),
-        }),
+        &created,
     )?;
     agent_config(tx, id)
 }
@@ -588,6 +629,30 @@ pub fn update_agent(
             );
         }
     }
+    for (field, wanted, range, was, target) in [
+        (
+            "max_cost_micros",
+            patch.max_cost_micros,
+            COST_RANGE,
+            current.max_cost_micros,
+            &mut next.max_cost_micros,
+        ),
+        (
+            "max_run_seconds",
+            patch.max_run_seconds,
+            RUN_SECONDS_RANGE,
+            current.max_run_seconds,
+            &mut next.max_run_seconds,
+        ),
+    ] {
+        if let Some(value) = wanted {
+            let value = value.map(|v| in_range(field, v, range)).transpose()?;
+            *target = value;
+            if value != was {
+                from_to(&mut changes, field, json!(was), json!(value));
+            }
+        }
+    }
     for (field, wanted, was, target) in [
         (
             "on_assign",
@@ -634,7 +699,8 @@ pub fn update_agent(
         "UPDATE agent SET description = ?1, command = ?2, args = ?3, model = ?4,
                           instructions = ?5, work_dir = ?6, max_concurrent = ?7,
                           timeout_seconds = ?8, on_assign = ?9, on_mention = ?10,
-                          enabled = ?11, updated = ?12
+                          enabled = ?11, updated = ?12, max_cost_micros = ?14,
+                          max_run_seconds = ?15
          WHERE id = ?13",
         params![
             next.description,
@@ -649,7 +715,9 @@ pub fn update_agent(
             next.on_mention,
             next.enabled,
             now,
-            id
+            id,
+            next.max_cost_micros,
+            next.max_run_seconds
         ],
     )?;
     if let Some(list) = &new_projects {

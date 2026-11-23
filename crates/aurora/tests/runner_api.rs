@@ -1055,3 +1055,195 @@ async fn the_database_check_passes_after_runs() {
     let report = aurora_store::invariants::check_file(&server.db).unwrap();
     assert!(report.ok(), "{:#?}", report.failed());
 }
+
+// ---- cost and time per run ----
+
+#[tokio::test]
+async fn reported_usage_is_recorded_shown_on_the_issue_and_summed() {
+    let mut server = Server::start().await;
+    server.project("AA").await;
+    let (_, user, _) = server
+        .agent(&fake_agent(), &["--report", "100,40,0.25"])
+        .await;
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["input_tokens"], 100);
+    assert_eq!(run["output_tokens"], 40);
+    assert_eq!(run["cost_micros"], 250_000);
+    assert_eq!(run["reported_duration_ms"], 123);
+    assert!(run["duration_ms"].as_i64().unwrap() >= 0, "{run}");
+    assert!(run["budget_stop"].is_null());
+
+    let issue = server.page("/p/AA/1").await;
+    assert!(
+        issue.body.contains("100 in / 40 out tokens"),
+        "{}",
+        issue.body
+    );
+    assert!(issue.body.contains("cost $0.2500"), "{}", issue.body);
+    assert!(
+        issue.body.contains("Total for this issue: 1 run"),
+        "{}",
+        issue.body
+    );
+    let page = server.page(&format!("/p/AA/runs/{}", run["id"])).await;
+    assert!(page.body.contains("$0.2500"), "{}", page.body);
+
+    let usage = server.owner("GET", "/usage", None).await;
+    assert_eq!(usage["total"]["runs"], 1);
+    assert_eq!(usage["total"]["cost_micros"], 250_000);
+    assert_eq!(usage["total"]["input_tokens"], 100);
+    assert_eq!(usage["by_project"][0]["name"], "AA");
+    assert_eq!(usage["by_agent"][0]["name"], "bot");
+    assert_eq!(usage["by_day"].as_array().unwrap().len(), 1);
+    assert_eq!(usage["by_day"][0]["cost_micros"], 250_000);
+    assert_eq!(usage["by_day"][0]["name"], usage["to"]);
+    let bad = server
+        .api("GET", "/usage?from=nope", Some(&server.owner), None)
+        .await;
+    assert_eq!(bad.status, 422, "{}", bad.body);
+    let before = server
+        .owner("GET", "/usage?to=2000-01-01&from=1999-01-01", None)
+        .await;
+    assert_eq!(before["total"]["runs"], 0);
+
+    server.shutdown().await;
+    let report = aurora_store::invariants::check_file(&server.db).unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn an_agent_that_reports_nothing_has_no_usage_but_a_measured_duration() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let (_, user, _) = server.agent(&fake_agent(), &[]).await;
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    assert!(run["input_tokens"].is_null(), "{run}");
+    assert!(run["output_tokens"].is_null());
+    assert!(run["cost_micros"].is_null());
+    assert!(run["duration_ms"].is_number());
+    let issue = server.page("/p/AA/1").await;
+    assert!(issue.body.contains("tokens not reported"), "{}", issue.body);
+    assert!(issue.body.contains("cost not reported"), "{}", issue.body);
+    let usage = server.owner("GET", "/usage", None).await;
+    assert_eq!(usage["total"]["runs"], 1);
+    assert_eq!(usage["total"]["runs_with_cost"], 0);
+    assert_eq!(usage["total"]["cost_micros"], 0);
+}
+
+#[tokio::test]
+async fn a_duration_budget_stops_the_run_without_calling_it_failed() {
+    let mut server = Server::start().await;
+    server.project("AA").await;
+    let (agent, user, _) = server.agent(&fake_agent(), &["--sleep", "60"]).await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_run_seconds": 1})),
+        )
+        .await;
+    server.assign(1, user).await;
+    let started = Instant::now();
+    let run = server.wait_run(None, true).await;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(run["status"], "canceled", "{run}");
+    assert_eq!(run["budget_stop"], "duration");
+    assert!(
+        run["error"].as_str().unwrap().contains("budget limit"),
+        "{run}"
+    );
+    assert!(run["duration_ms"].as_i64().unwrap() >= 1000, "{run}");
+    assert_eq!(server.key_of_run(run["id"].as_i64().unwrap()), (true, 1));
+    let issue = server.page("/p/AA/1").await;
+    assert!(
+        issue.body.contains("stopped by budget limit"),
+        "{}",
+        issue.body
+    );
+
+    server.shutdown().await;
+    let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+    let payload: String = conn
+        .query_row(
+            "SELECT payload_json FROM event WHERE kind = 'run.finished'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["budget_stop"]["limit"], "duration");
+    assert_eq!(payload["budget_stop"]["max"], 1000);
+    assert_eq!(payload["status"], "canceled");
+    let report = aurora_store::invariants::check_file(&server.db).unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn a_cost_budget_stops_a_run_whose_agent_reports_its_running_cost() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let (agent, user, _) = server
+        .agent(&fake_agent(), &["--cost", "0.5", "--sleep", "60"])
+        .await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_cost_micros": 100_000})),
+        )
+        .await;
+    server.assign(1, user).await;
+    let started = Instant::now();
+    let run = server.wait_run(None, true).await;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(run["status"], "canceled", "{run}");
+    assert_eq!(run["budget_stop"], "cost");
+    assert_eq!(run["cost_micros"], 500_000, "what it reported is kept");
+    assert!(run["error"].as_str().unwrap().contains("$0.5000"), "{run}");
+}
+
+#[tokio::test]
+async fn a_run_within_its_budget_is_left_alone_and_the_limits_are_checked() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let (agent, user, _) = server.agent(&fake_agent(), &["--report", "1,1,0.01"]).await;
+    let set = server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_run_seconds": 600, "max_cost_micros": 5_000_000})),
+        )
+        .await;
+    assert_eq!(set["max_run_seconds"], 600);
+    assert_eq!(set["max_cost_micros"], 5_000_000);
+    for bad in [
+        json!({"max_run_seconds": 0}),
+        json!({"max_cost_micros": 0}),
+        json!({"max_cost_micros": -5}),
+    ] {
+        let reply = server
+            .api(
+                "PATCH",
+                &format!("/agents/{agent}"),
+                Some(&server.owner),
+                Some(bad),
+            )
+            .await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+    }
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert!(run["budget_stop"].is_null());
+    let cleared = server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_run_seconds": null, "max_cost_micros": null})),
+        )
+        .await;
+    assert!(cleared["max_run_seconds"].is_null() && cleared["max_cost_micros"].is_null());
+}
