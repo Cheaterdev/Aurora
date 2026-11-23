@@ -328,6 +328,19 @@ What a run cost and took is recorded when it ends (fields and the JSON are in
   run, so a crash leaves either the finished run with its usage or an active run
   that start-up marks `interrupted` without usage.
 
+## Completion checks
+
+The build check of a project's completion policy (`docs/api.md`) is a command
+the server runs itself, so it must be installed on the server's machine and
+work from the configured folder. It is started like an agent's process: no
+shell, no `AURORA_*` variables, no standard input, the whole process tree killed
+at its time limit (default 600 s, at most 3600 s) and at shutdown (Windows: a job
+object; elsewhere a process group). At most two checks run at once. Nothing is
+written while a check runs; a crash or kill leaves the card where it was and
+the agent repeats the move. Decisions are in the event log:
+`issue.completion_refused` for a refusal, a `policy` note (`bypassed` or `check`) in
+the `issue.moved` payload, `completion_policy.updated` for a setting.
+
 ## Transcripts (live output)
 
 The output of a run is written, as it arrives, to `<data folder>/transcripts/<run

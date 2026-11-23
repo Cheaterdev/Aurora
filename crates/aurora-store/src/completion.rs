@@ -1,0 +1,710 @@
+//! The completion policy of a project: what an *agent* must show before a card
+//! reaches a column of the completed kind.
+//!
+//! Two rules, both off by default (no row means no rule):
+//!
+//! * `require_blockers_done`: every issue that blocks the card is in a completed
+//!   column (an archived blocker does not count; a canceled one is not done).
+//! * `require_check`: a command configured on the project (an argument list, a
+//!   working folder and a time limit) exits 0. The store never runs it: the
+//!   server does, outside the writer, and hands the result to
+//!   [`settle_move`], which writes the final move in one short transaction.
+//!
+//! The rules bind agents only. A person can always move a card; when a rule
+//! was on, the move event says `policy.bypassed`. Refused moves change nothing
+//! but add one comment on the card and one `issue.completion_refused` event, in
+//! the same transaction.
+//!
+//! [`crate::issues::move_issue`] enforces the rules too, as a second line: it
+//! refuses an agent's move that needs a check unless it is given the
+//! [`Passed`] token that only this module can make.
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::StoreError;
+use crate::auth::{Principal, Role};
+use crate::comments::{self, NewComment};
+use crate::issues::{self, IssueDetail, MoveTarget, present};
+use crate::projects::{Project, StateType, conflict, emit, get_project, invalid};
+
+pub const DEFAULT_TIMEOUT_SECONDS: i64 = 600;
+pub const MAX_TIMEOUT_SECONDS: i64 = 3600;
+/// How much of a check's output a refusal keeps (the end of it).
+pub const MAX_OUTPUT_TAIL_BYTES: usize = 16 * 1024;
+const MAX_COMMAND_ARGS: usize = 64;
+const MAX_ARG_CHARS: usize = 1000;
+const MAX_DIR_CHARS: usize = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Policy {
+    pub require_blockers_done: bool,
+    pub require_check: bool,
+    /// The program, then its arguments.
+    pub check_command: Option<Vec<String>>,
+    pub check_dir: Option<String>,
+    pub check_timeout_seconds: i64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy {
+            require_blockers_done: false,
+            require_check: false,
+            check_command: None,
+            check_dir: None,
+            check_timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+        }
+    }
+}
+
+impl Policy {
+    pub fn active(&self) -> bool {
+        self.require_blockers_done || self.require_check
+    }
+
+    /// What an agent may read: the rules, not the command or its folder.
+    pub fn for_agents(&self) -> Value {
+        json!({
+            "require_blockers_done": self.require_blockers_done,
+            "require_check": self.require_check,
+            "check_timeout_seconds": self.check_timeout_seconds,
+        })
+    }
+}
+
+/// Only the fields that are present change. Owners only.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyPatch {
+    pub require_blockers_done: Option<bool>,
+    pub require_check: Option<bool>,
+    /// `null` clears the command (which needs `require_check` off).
+    #[serde(default, deserialize_with = "present")]
+    pub check_command: Option<Option<Vec<String>>>,
+    /// `null` or blank text clears the folder (the server's own folder is used).
+    #[serde(default, deserialize_with = "present")]
+    pub check_dir: Option<Option<String>>,
+    pub check_timeout_seconds: Option<i64>,
+}
+
+pub fn get_policy(conn: &Connection, project_key: &str) -> Result<Policy, StoreError> {
+    let project = get_project(conn, project_key)?;
+    policy_of(conn, project.id)
+}
+
+fn policy_of(conn: &Connection, project_id: i64) -> Result<Policy, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT require_blockers_done, require_check, check_command, check_dir,
+                    check_timeout_seconds
+             FROM completion_policy WHERE project_id = ?1",
+            [project_id],
+            |row| {
+                Ok((
+                    row.get::<_, bool>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((blockers, check, command, dir, timeout)) = row else {
+        return Ok(Policy::default());
+    };
+    let check_command = command
+        .map(|text| serde_json::from_str::<Vec<String>>(&text))
+        .transpose()
+        .map_err(|_| StoreError::Panicked)?;
+    Ok(Policy {
+        require_blockers_done: blockers,
+        require_check: check,
+        check_command,
+        check_dir: dir,
+        check_timeout_seconds: timeout,
+    })
+}
+
+fn clean_command(command: &[String]) -> Result<Vec<String>, StoreError> {
+    if command.is_empty() || command.len() > MAX_COMMAND_ARGS {
+        return Err(invalid(format!(
+            "check_command is the program followed by its arguments, 1-{MAX_COMMAND_ARGS} items"
+        )));
+    }
+    if command[0].trim().is_empty() {
+        return Err(invalid("check_command must start with the program to run"));
+    }
+    for arg in command {
+        if arg.chars().count() > MAX_ARG_CHARS || arg.contains('\0') {
+            return Err(invalid(format!(
+                "each check_command item is at most {MAX_ARG_CHARS} characters and has no NUL"
+            )));
+        }
+    }
+    Ok(command.to_vec())
+}
+
+fn clean_dir(dir: Option<&str>) -> Result<Option<String>, StoreError> {
+    let Some(dir) = dir.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Ok(None);
+    };
+    if dir.chars().count() > MAX_DIR_CHARS || dir.contains('\0') {
+        return Err(invalid(format!(
+            "check_dir is at most {MAX_DIR_CHARS} characters"
+        )));
+    }
+    Ok(Some(dir.to_string()))
+}
+
+pub fn set_policy(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    patch: PolicyPatch,
+) -> Result<Policy, StoreError> {
+    if actor.role != Role::Owner {
+        return Err(crate::Rejection::Forbidden(
+            "only the owner can change the completion policy of a project".into(),
+        )
+        .into());
+    }
+    if patch.require_blockers_done.is_none()
+        && patch.require_check.is_none()
+        && patch.check_command.is_none()
+        && patch.check_dir.is_none()
+        && patch.check_timeout_seconds.is_none()
+    {
+        return Err(invalid(
+            "give at least one of require_blockers_done, require_check, check_command, \
+             check_dir and check_timeout_seconds",
+        ));
+    }
+    let project = get_project(tx, project_key)?;
+    let current = policy_of(tx, project.id)?;
+    let mut next = current.clone();
+    if let Some(on) = patch.require_blockers_done {
+        next.require_blockers_done = on;
+    }
+    if let Some(on) = patch.require_check {
+        next.require_check = on;
+    }
+    if let Some(command) = &patch.check_command {
+        next.check_command = command.as_deref().map(clean_command).transpose()?;
+    }
+    if let Some(dir) = &patch.check_dir {
+        next.check_dir = clean_dir(dir.as_deref())?;
+    }
+    if let Some(seconds) = patch.check_timeout_seconds {
+        if !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds) {
+            return Err(invalid(format!(
+                "check_timeout_seconds is 1-{MAX_TIMEOUT_SECONDS}"
+            )));
+        }
+        next.check_timeout_seconds = seconds;
+    }
+    if next.require_check && next.check_command.is_none() {
+        return Err(invalid(
+            "require_check needs a check_command: set one first or in the same request",
+        ));
+    }
+    if next == current {
+        return Ok(current);
+    }
+    let command_json = next
+        .check_command
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| StoreError::Panicked)?;
+    tx.execute(
+        "INSERT INTO completion_policy
+             (project_id, require_blockers_done, require_check, check_command, check_dir,
+              check_timeout_seconds)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (project_id) DO UPDATE SET
+             require_blockers_done = excluded.require_blockers_done,
+             require_check = excluded.require_check,
+             check_command = excluded.check_command,
+             check_dir = excluded.check_dir,
+             check_timeout_seconds = excluded.check_timeout_seconds",
+        params![
+            project.id,
+            next.require_blockers_done,
+            next.require_check,
+            command_json,
+            next.check_dir,
+            next.check_timeout_seconds
+        ],
+    )?;
+    // The command and folder may hold secrets: the log only says they changed.
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "project",
+        project.id,
+        "completion_policy.updated",
+        &json!({
+            "require_blockers_done": next.require_blockers_done,
+            "require_check": next.require_check,
+            "check_command": { "changed": next.check_command != current.check_command },
+            "check_dir": { "changed": next.check_dir != current.check_dir },
+            "check_timeout_seconds": next.check_timeout_seconds,
+        }),
+    )?;
+    Ok(next)
+}
+
+// ---- deciding ----
+
+/// What the server has to run for a check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSpec {
+    pub command: Vec<String>,
+    pub dir: Option<String>,
+    pub timeout_seconds: i64,
+}
+
+/// A blocker that is not done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OpenBlocker {
+    pub identifier: String,
+    pub title: String,
+    pub column: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Passed,
+    Failed {
+        exit_code: Option<i64>,
+    },
+    TimedOut,
+    /// The command could not be started; the text says why.
+    NotStarted(String),
+}
+
+/// What running the check gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckResult {
+    pub outcome: CheckOutcome,
+    /// The end of the output, at most [`MAX_OUTPUT_TAIL_BYTES`].
+    pub tail: String,
+    /// Output before `tail` was dropped.
+    pub truncated: bool,
+}
+
+/// Why a move was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    Blockers(Vec<OpenBlocker>),
+    Check {
+        outcome: CheckOutcome,
+        tail: String,
+        truncated: bool,
+    },
+}
+
+impl Refusal {
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Refusal::Blockers(_) => "blockers_done",
+            Refusal::Check { .. } => "check",
+        }
+    }
+
+    /// The machine-readable reason, as the API and the tools answer with it.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Refusal::Blockers(blockers) => json!({
+                "refused": true,
+                "rule": self.rule(),
+                "blockers": blockers,
+            }),
+            Refusal::Check {
+                outcome,
+                tail,
+                truncated,
+            } => {
+                let (name, exit_code, detail) = match outcome {
+                    CheckOutcome::Passed => ("passed", None, None),
+                    CheckOutcome::Failed { exit_code } => ("failed", *exit_code, None),
+                    CheckOutcome::TimedOut => ("timed_out", None, None),
+                    CheckOutcome::NotStarted(why) => ("not_started", None, Some(why.as_str())),
+                };
+                json!({
+                    "refused": true,
+                    "rule": self.rule(),
+                    "outcome": name,
+                    "exit_code": exit_code,
+                    "detail": detail,
+                    "output_tail": tail,
+                    "output_truncated": truncated,
+                })
+            }
+        }
+    }
+
+    fn summary(&self) -> String {
+        match self {
+            Refusal::Blockers(blockers) => {
+                let list: Vec<String> = blockers
+                    .iter()
+                    .map(|b| format!("{} \"{}\" (in {})", b.identifier, b.title, b.column))
+                    .collect();
+                format!("these blockers are not done yet: {}", list.join(", "))
+            }
+            Refusal::Check { outcome, .. } => match outcome {
+                CheckOutcome::Passed => "the build check passed".to_string(),
+                CheckOutcome::Failed {
+                    exit_code: Some(code),
+                } => format!("the build check failed (exit code {code})"),
+                CheckOutcome::Failed { exit_code: None } => {
+                    "the build check failed (it ended without an exit code)".to_string()
+                }
+                CheckOutcome::TimedOut => "the build check timed out and was stopped".to_string(),
+                CheckOutcome::NotStarted(why) => {
+                    format!("the build check could not be started: {why}")
+                }
+            },
+        }
+    }
+
+    /// One line for errors.
+    pub fn message(&self) -> String {
+        format!("completion refused: {}", self.summary())
+    }
+
+    fn comment(&self, identifier: &str, column: &str) -> String {
+        let mut body = format!(
+            "[Aurora] Moving {identifier} to {column} was refused: {}. The card stays where it is.",
+            self.summary()
+        );
+        if let Refusal::Check {
+            tail, truncated, ..
+        } = self
+            && !tail.trim().is_empty()
+        {
+            body.push_str(if *truncated {
+                "\n\nEnd of the output:\n```\n"
+            } else {
+                "\n\nOutput:\n```\n"
+            });
+            body.push_str(tail.trim_end());
+            body.push_str("\n```");
+        }
+        body
+    }
+}
+
+/// Proof that the check passed for one move; only [`settle_move`] makes it.
+#[derive(Debug)]
+pub struct Passed(());
+
+/// What deciding a move came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// No rule applies.
+    Free,
+    /// A person moves the card and a rule was on: it goes through, flagged.
+    Bypass,
+    Refuse(Refusal),
+    /// The agent may move the card once this check passes.
+    Check(CheckSpec),
+}
+
+struct Column {
+    name: String,
+    state: StateType,
+}
+
+fn column_of(conn: &Connection, id: i64) -> Result<Option<Column>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT name, state_type FROM \"column\" WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(Column {
+                    name: row.get(0)?,
+                    state: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn open_blockers(
+    conn: &Connection,
+    project: &Project,
+    issue_id: i64,
+) -> Result<Vec<OpenBlocker>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT b.number, b.title, c.name
+         FROM issue_link l
+         JOIN issue b ON b.id = l.from_issue_id
+         JOIN \"column\" c ON c.id = b.column_id
+         WHERE l.kind = 'blocks' AND l.to_issue_id = ?1
+           AND b.archived = 0 AND c.state_type <> 'completed'
+         ORDER BY b.number",
+    )?;
+    let rows = stmt
+        .query_map([issue_id], |row| {
+            Ok(OpenBlocker {
+                identifier: format!("{}-{}", project.key, row.get::<_, i64>(0)?),
+                title: row.get(1)?,
+                column: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Decides whether `actor` may move `issue_id` from `from_column` to
+/// `to_column`. Only a move *into* a completed column from outside one is
+/// governed.
+fn plan(
+    conn: &Connection,
+    actor: &Principal,
+    project: &Project,
+    issue_id: i64,
+    from_column: i64,
+    to_column: i64,
+) -> Result<Plan, StoreError> {
+    let (Some(to), Some(from)) = (column_of(conn, to_column)?, column_of(conn, from_column)?)
+    else {
+        return Ok(Plan::Free);
+    };
+    if to.state != StateType::Completed || from.state == StateType::Completed {
+        return Ok(Plan::Free);
+    }
+    let policy = policy_of(conn, project.id)?;
+    if !policy.active() {
+        return Ok(Plan::Free);
+    }
+    if actor.role != Role::Agent {
+        return Ok(Plan::Bypass);
+    }
+    if policy.require_blockers_done {
+        let open = open_blockers(conn, project, issue_id)?;
+        if !open.is_empty() {
+            return Ok(Plan::Refuse(Refusal::Blockers(open)));
+        }
+    }
+    if policy.require_check
+        && let Some(command) = policy.check_command
+    {
+        return Ok(Plan::Check(CheckSpec {
+            command,
+            dir: policy.check_dir,
+            timeout_seconds: policy.check_timeout_seconds,
+        }));
+    }
+    Ok(Plan::Free)
+}
+
+/// What the server should do before it writes the move of `number`: nothing,
+/// refuse, or run a check. A read; the answer is re-derived by
+/// [`settle_move`] in the transaction that writes.
+pub fn plan_move(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    to_column: i64,
+) -> Result<(Plan, i64), StoreError> {
+    let project = get_project(conn, project_key)?;
+    let (issue_id, from_column) = issue_at(conn, &project, number)?;
+    let plan = plan(conn, actor, &project, issue_id, from_column, to_column)?;
+    Ok((plan, from_column))
+}
+
+fn issue_at(conn: &Connection, project: &Project, number: i64) -> Result<(i64, i64), StoreError> {
+    conn.query_row(
+        "SELECT id, column_id FROM issue WHERE project_id = ?1 AND number = ?2",
+        [project.id, number],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()?
+    .ok_or_else(|| crate::projects::not_found("issue"))
+}
+
+/// Used by [`issues::move_issue_with`]: the note for the move event, or the
+/// refusal as an error when the move may not happen without more evidence.
+pub(crate) fn guard_move(
+    conn: &Connection,
+    actor: &Principal,
+    project: &Project,
+    issue_id: i64,
+    from_column: i64,
+    to_column: i64,
+    passed: Option<Passed>,
+) -> Result<Option<Value>, StoreError> {
+    Ok(
+        match plan(conn, actor, project, issue_id, from_column, to_column)? {
+            Plan::Free => None,
+            Plan::Bypass => Some(json!({ "bypassed": true })),
+            Plan::Refuse(refusal) => return Err(conflict(refusal.message())),
+            Plan::Check(_) => match passed {
+                Some(Passed(())) => Some(json!({ "check": "passed" })),
+                None => {
+                    return Err(conflict(
+                        "completion refused: the project requires a passing build check \
+                         before an agent completes a card",
+                    ));
+                }
+            },
+        },
+    )
+}
+
+/// A new card cannot have passed a check: an agent may not create one in a
+/// completed column while the check is required.
+pub(crate) fn guard_create(
+    conn: &Connection,
+    actor: &Principal,
+    project: &Project,
+    column_id: i64,
+) -> Result<(), StoreError> {
+    if actor.role != Role::Agent {
+        return Ok(());
+    }
+    let completed = column_of(conn, column_id)?.is_some_and(|c| c.state == StateType::Completed);
+    if completed && policy_of(conn, project.id)?.require_check {
+        return Err(conflict(
+            "completion refused: the project requires a passing build check; \
+             create the card in another column and move it",
+        ));
+    }
+    Ok(())
+}
+
+/// The evidence a check gave for moving a card that was in `from_column`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    pub from_column: i64,
+    pub result: CheckResult,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Settled {
+    Moved(Box<IssueDetail>),
+    Refused(Refusal),
+}
+
+/// Writes the outcome of a move in one transaction: the move when the rules
+/// are met, or the refusal (a comment and an event) when they are not. The
+/// decision is made again here, so a card that was edited, moved or got a new
+/// blocker while a check ran is judged as it is now. `evidence` is what a
+/// check gave; without it a move that needs a check is a conflict, as is
+/// evidence for a card that has moved since.
+pub fn settle_move(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    target: MoveTarget,
+    evidence: Option<Evidence>,
+) -> Result<Settled, StoreError> {
+    let project = get_project(tx, project_key)?;
+    let (issue_id, from_column) = issue_at(tx, &project, number)?;
+    let mut passed = None;
+    match plan(tx, actor, &project, issue_id, from_column, target.column_id)? {
+        Plan::Refuse(refusal) => {
+            record_refusal(
+                tx,
+                now,
+                actor,
+                &project,
+                issue_id,
+                number,
+                target.column_id,
+                &refusal,
+            )?;
+            return Ok(Settled::Refused(refusal));
+        }
+        Plan::Check(_) => {
+            let Some(evidence) = evidence else {
+                return Err(conflict(
+                    "the project's completion rules changed; repeat the request",
+                ));
+            };
+            if evidence.from_column != from_column {
+                return Err(conflict(
+                    "the card was moved while its check ran; repeat the request",
+                ));
+            }
+            match evidence.result.outcome {
+                CheckOutcome::Passed => passed = Some(Passed(())),
+                outcome => {
+                    let refusal = Refusal::Check {
+                        outcome,
+                        tail: evidence.result.tail,
+                        truncated: evidence.result.truncated,
+                    };
+                    record_refusal(
+                        tx,
+                        now,
+                        actor,
+                        &project,
+                        issue_id,
+                        number,
+                        target.column_id,
+                        &refusal,
+                    )?;
+                    return Ok(Settled::Refused(refusal));
+                }
+            }
+        }
+        Plan::Free | Plan::Bypass => {}
+    }
+    let detail = issues::move_issue_with(tx, now, actor, project_key, number, target, passed)?;
+    Ok(Settled::Moved(Box::new(detail)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_refusal(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    issue_id: i64,
+    number: i64,
+    to_column: i64,
+    refusal: &Refusal,
+) -> Result<(), StoreError> {
+    let column = column_of(tx, to_column)?.map_or_else(String::new, |c| c.name);
+    let identifier = format!("{}-{number}", project.key);
+    comments::add_comment(
+        tx,
+        now,
+        actor,
+        &project.key,
+        number,
+        NewComment {
+            body: refusal.comment(&identifier, &column),
+            parent: None,
+        },
+    )?;
+    let mut payload = refusal.to_json();
+    if let Some(map) = payload.as_object_mut() {
+        // The output is in the comment; the log keeps the facts.
+        map.remove("output_tail");
+        map.insert("to_column_id".into(), json!(to_column));
+    }
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "issue",
+        issue_id,
+        "issue.completion_refused",
+        &payload,
+    )
+}

@@ -615,6 +615,9 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         "run.finished" => {
             entry(&mut s.runs, e.entity_id, "run")?.3 = text(&p["status"])?;
         }
+        // The policy and a refused move change no modelled state (the refusal's
+        // comment is its own `comment.created` event).
+        "completion_policy.updated" | "issue.completion_refused" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())

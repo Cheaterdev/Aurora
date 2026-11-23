@@ -415,6 +415,7 @@ async fn a_body_with_a_secret_is_stored_as_its_replacement() {
                         status: 201,
                         body: "{\"key\":\"aur_secret\"}".into(),
                         stored_body: Some("{\"key\":null}".into()),
+                        keep: false,
                     })
                 })
             }

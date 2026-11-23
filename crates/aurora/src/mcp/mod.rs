@@ -19,15 +19,16 @@ mod tools;
 
 use aurora_store::auth::Principal;
 use aurora_store::{Rejection, Store, StoreError};
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use axum::{Extension, Router};
 use serde_json::{Value, json};
 
 use crate::auth::{Access, authenticate};
+use crate::completion::Checks;
 use crate::routes::ApiError;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -127,6 +128,7 @@ async fn principal_of(store: &Store, headers: &HeaderMap) -> Result<(Principal, 
 
 struct Session<'a> {
     store: &'a Store,
+    checks: &'a Checks,
     principal: Principal,
     /// A registered agent's project allow-list; the tools apply it.
     access: Access,
@@ -140,7 +142,12 @@ enum Handled {
     Invalid(Value),
 }
 
-async fn post_mcp(State(store): State<Store>, headers: HeaderMap, body: Body) -> Response {
+async fn post_mcp(
+    State(store): State<Store>,
+    Extension(checks): Extension<Checks>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     if !origin_allowed(&headers) {
         return http_error(
             StatusCode::FORBIDDEN,
@@ -188,6 +195,7 @@ async fn post_mcp(State(store): State<Store>, headers: HeaderMap, body: Body) ->
 
     let session = Session {
         store: &store,
+        checks: &checks,
         principal,
         access,
     };
@@ -312,6 +320,7 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
     };
     match tools::call(
         session.store,
+        session.checks,
         &session.principal,
         &session.access,
         name,

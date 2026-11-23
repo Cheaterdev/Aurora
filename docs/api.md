@@ -252,6 +252,85 @@ decide which folder of this machine runs work in.
 - The event carries only `{"repo_path": {"changed": true, "set": true|false}}`
   (and the same for `base_branch`), never the folder or the branch name.
 
+### `GET /api/v1/projects/{key}/completion-policy`
+
+The project's completion policy (see "Completion policy" below):
+`{"require_blockers_done", "require_check", "check_command", "check_dir",
+"check_timeout_seconds"}`. A project that never set one has both rules `false`,
+no command or folder and a timeout of 600. An agent's key gets the two rules and
+the timeout only, never the command or the folder.
+
+### `PATCH /api/v1/projects/{key}/completion-policy`
+
+Owner only (`403` otherwise). Only the fields present change; at least one is
+required.
+
+- `require_blockers_done` (bool): an agent may move a card into a completed
+  column only when every issue that blocks it is in a completed column
+  (archived blockers are ignored; a canceled blocker is not done).
+- `require_check` (bool): an agent may do so only when the project's check
+  passes. It needs a `check_command` (`422` otherwise).
+- `check_command`: the program followed by its arguments, an array of 1-64
+  strings, never a shell string. `null` clears it (only while `require_check`
+  is off).
+- `check_dir`: the folder the command runs in; `null` or blank means the
+  server's own folder.
+- `check_timeout_seconds`: 1-3600, default 600.
+
+`200` with the policy, `403`, `404`, `422`. A request that changes nothing
+writes no event. The `completion_policy.updated` event says which rules are on
+and that the command or folder *changed*, never what they are.
+
+## Completion policy
+
+A project can require evidence before an **agent** moves a card into a column
+of the completed kind, by `POST .../move`, by the MCP `move_issue` tool, or by
+creating the card there. Both rules are off by default, so a project without a
+policy behaves as before. They bind agent users only: a person can always move a
+card, and when a rule was on, that move's `issue.moved` event carries
+`"policy": {"bypassed": true}`.
+
+Moves that do not enter a completed column from outside one are not affected.
+
+When a rule is not met the move is **not applied**: the card stays where it is,
+the request answers `409` and one comment (starting with `[Aurora]`, written as
+the agent) and one `issue.completion_refused` event are added in the same
+transaction. The answer is
+`{"error": "completion refused: ...", "refusal": {...}}`, where `refusal` is
+machine-readable:
+
+```json
+{"refused": true, "rule": "blockers_done",
+ "blockers": [{"identifier": "TRK-1", "title": "...", "column": "In Progress"}]}
+
+{"refused": true, "rule": "check", "outcome": "failed",
+ "exit_code": 3, "detail": null,
+ "output_tail": "...the end of the output, at most 16 KiB...",
+ "output_truncated": false}
+```
+
+`outcome` is `failed` (a non-zero exit, `exit_code` says which; `null` when the
+process ended without one), `timed_out` or `not_started` (`detail` says why: the
+program was not found, the folder is missing, ...). The blockers rule is judged
+first. The `issue.completion_refused` event carries the same facts without the
+output, which is in the comment.
+
+The check runs on the server's machine, in the contained way agents' processes
+run (killed with its whole process tree at the time limit or at shutdown),
+without any `AURORA_*` variable, with no standard input. Its output is the last
+16 KiB. Because it is slow it runs outside the database writer; the move is
+written afterwards in one short transaction that decides again, so a card that
+changed while the check ran is judged as it is then (`409` "the card was moved
+while its check ran; repeat the request" if it moved). At most one check runs
+per issue (a second move gets `409` "already running") and at most two run at
+once on the server; the others wait. A check still running at shutdown is
+killed and its request answers `409` "the server is stopping ... repeat the
+request"; nothing was written.
+
+A refusal is recorded under the request id like a success (see Idempotency): a
+repeat gets the same answer, does not run the check again and does not add a
+second comment.
+
 ### `GET /api/v1/projects/{key}/columns`
 
 Query `state_type`. Columns `{id, project_id, name, state_type, position}` in
@@ -349,7 +428,9 @@ parent cycle.
 
 Body `{"column_id", "before"?, "after"?, "position"?}`; at most one of the
 last three; `before` / `after` are issue numbers in the target column; none
-puts the issue at the end. `200` with the issue detail.
+puts the issue at the end. `200` with the issue detail. An agent's move into a
+completed column is subject to the project's completion policy and may answer
+`409` with a `refusal` (see "Completion policy").
 
 ### `POST /api/v1/projects/{key}/issues/{number}/archive`
 

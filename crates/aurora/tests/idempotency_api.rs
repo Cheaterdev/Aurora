@@ -668,6 +668,16 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample("PATCH", "/projects/{key}", p, 200)
             .body(json!({"name": "Renamed"}), json!({"name": "Renamed again"})),
+        sample(
+            "PATCH",
+            "/projects/{key}/completion-policy",
+            "/projects/TRK/completion-policy",
+            200,
+        )
+        .body(
+            json!({"require_blockers_done": true}),
+            json!({"check_timeout_seconds": 90}),
+        ),
         // Before the column is added: the order must list every column.
         sample(
             "PUT",

@@ -67,6 +67,9 @@ pub mod reap;
 mod spawn;
 mod usage;
 
+// What the completion checks reuse to start a contained process.
+pub(crate) use platform::{prepare as prepare_command, resolve_command, spawn as spawn_contained};
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -91,7 +94,7 @@ use tokio::task::JoinHandle;
 
 use crate::gitwork::Git;
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
-use capture::{SharedTail, Sink, Tail, pump};
+pub(crate) use capture::{SharedTail, Sink, Tail, pump};
 
 /// The name of the dispatcher's consumer cursor.
 pub const CONSUMER: &str = "runner";

@@ -641,6 +641,7 @@ pub fn create_issue(
         }
         None => default_column(tx, &project)?,
     };
+    crate::completion::guard_create(tx, actor, &project, column_id)?;
     if let Some(id) = new.assignee_id {
         check_assignee(tx, id)?;
     }
@@ -962,7 +963,10 @@ fn position_for(
 }
 
 /// Changes column and/or position. Moving to where the issue already is
-/// changes nothing and writes no event.
+/// changes nothing and writes no event. An agent's move into a completed
+/// column is subject to the project's completion policy and is refused when
+/// that needs a check; see [`crate::completion::settle_move`] for the path
+/// that carries one.
 pub fn move_issue(
     tx: &Transaction<'_>,
     now: i64,
@@ -971,9 +975,30 @@ pub fn move_issue(
     number: i64,
     target: MoveTarget,
 ) -> Result<IssueDetail, StoreError> {
+    move_issue_with(tx, now, actor, project_key, number, target, None)
+}
+
+pub(crate) fn move_issue_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    target: MoveTarget,
+    passed: Option<crate::completion::Passed>,
+) -> Result<IssueDetail, StoreError> {
     let project = get_project(tx, project_key)?;
     let current = find(tx, &project, number)?;
     check_column(tx, &project, target.column_id)?;
+    let policy_note = crate::completion::guard_move(
+        tx,
+        actor,
+        &project,
+        current.id,
+        current.column_id,
+        target.column_id,
+        passed,
+    )?;
     let given = [
         target.before.is_some(),
         target.after.is_some(),
@@ -1024,6 +1049,14 @@ pub fn move_issue(
         "UPDATE issue SET column_id = ?1, position = ?2, updated = ?3 WHERE id = ?4",
         params![target.column_id, position, now, current.id],
     )?;
+    let mut payload = json!({
+        "from": { "column_id": current.column_id, "position": current.position },
+        "to": { "column_id": target.column_id, "position": position },
+        "renumbered": renumbered,
+    });
+    if let (Some(note), Some(map)) = (policy_note, payload.as_object_mut()) {
+        map.insert("policy".into(), note);
+    }
     emit(
         tx,
         now,
@@ -1032,11 +1065,7 @@ pub fn move_issue(
         "issue",
         current.id,
         "issue.moved",
-        &json!({
-            "from": { "column_id": current.column_id, "position": current.position },
-            "to": { "column_id": target.column_id, "position": position },
-            "renumbered": renumbered,
-        }),
+        &payload,
     )?;
     detail(tx, &project, number)
 }

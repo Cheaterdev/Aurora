@@ -179,6 +179,13 @@ clears `description`, `assignee_id`, `assignee`, `parent`, `initiative` and
 optionally one of `before` / `after` (issue numbers in the target column).
 Without them the issue goes to the end of the column. Optional `request_id`.
 
+A project can require a passing check and done blockers before an agent moves a
+card to a completed column (`docs/api.md`, "Completion policy"). When the rule
+is not met the call fails (`isError`) and the card stays: the text says which
+rule and gives the details as JSON (the open blockers, or the exit code and the
+end of the check's output). The check can take minutes; the call waits for it.
+Fix what it names, then call again.
+
 ```json
 {"name": "move_issue", "arguments": {"issue": "TRK-12", "state_type": "completed"}}
 ```

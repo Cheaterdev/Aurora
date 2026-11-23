@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod auth;
 pub mod check;
+pub mod completion;
 pub mod config;
 pub mod gitwork;
 pub mod housekeeping;
@@ -38,6 +39,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tower_http::catch_panic::CatchPanicLayer;
 
+use completion::Checks;
 use pages::Live;
 pub use runner::Runner;
 pub use shutdown::ShutdownHooks;
@@ -66,18 +68,24 @@ async fn health(State(store): State<Store>) -> Json<Health> {
 fn app_routes(store: Store) -> Router<Store> {
     // Nothing stops these streams; only `serve` can end them at shutdown.
     let (live, _control) = Live::start(store.clone());
-    app_routes_with(store, live, None)
+    app_routes_with(store, live, None, Checks::default())
 }
 
 /// `runner` is `None` for a server without one (most tests): the routes that
 /// start or cancel a run then answer 503.
-fn app_routes_with(store: Store, live: Live, runner: Option<Runner>) -> Router<Store> {
+fn app_routes_with(
+    store: Store,
+    live: Live,
+    runner: Option<Runner>,
+    checks: Checks,
+) -> Router<Store> {
     Router::new()
         .route("/health", get(health))
         .nest("/api/v1", routes::api_router(store.clone()))
         .merge(mcp::router())
         .merge(pages::router(store, live))
         .layer(axum::Extension(runner))
+        .layer(axum::Extension(checks))
 }
 
 fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
@@ -134,9 +142,15 @@ pub async fn serve_with(
     // Open event streams never finish on their own: they must end when
     // shutdown starts, or the drain would wait for them.
     let (live, control) = Live::start(store.clone());
-    let app = with_layers(app_routes_with(store.clone(), live, runner).with_state(store.clone()));
+    // A check that is still running must not hold the drain: it is killed as
+    // shutdown starts, and its request is answered "repeat it".
+    let checks = Checks::default();
+    let app = with_layers(
+        app_routes_with(store.clone(), live, runner, checks.clone()).with_state(store.clone()),
+    );
     let shutdown = async move {
         shutdown.await;
+        checks.stop_all();
         control.stop();
     };
     serve_router(listener, app, store, shutdown, hooks, HTTP_DRAIN_TIMEOUT).await

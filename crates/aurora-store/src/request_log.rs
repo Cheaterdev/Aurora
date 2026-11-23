@@ -78,6 +78,9 @@ pub struct Reply {
     /// Kept for replays instead of `body`, when `body` must not be stored
     /// (it carries a secret).
     pub stored_body: Option<String>,
+    /// Record the reply although it is not a success: for a refusal that
+    /// itself changed state (and so must not be repeated by a retry).
+    pub keep: bool,
 }
 
 impl Reply {
@@ -86,6 +89,15 @@ impl Reply {
             status,
             body,
             stored_body: None,
+            keep: false,
+        }
+    }
+
+    /// A refusal that is recorded under the request id like a success.
+    pub fn kept(status: u16, body: String) -> Reply {
+        Reply {
+            keep: true,
+            ..Reply::new(status, body)
         }
     }
 }
@@ -128,7 +140,7 @@ pub fn run(
         return Ok(Run::Replayed(replayed));
     }
     let reply = change()?;
-    if is_success(reply.status) {
+    if is_success(reply.status) || reply.keep {
         record(tx, key, now, &reply)?;
     }
     Ok(Run::Fresh(reply))

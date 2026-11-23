@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::Access;
+use crate::completion::{self, Checks};
 use crate::gitwork::Git;
 use crate::{agents, auth, idem, markdown, prompts, runs};
 
@@ -160,6 +161,11 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}",
             &["GET", "PATCH"],
             get(get_project).patch(update_project),
+        )
+        .route(
+            "/projects/{key}/completion-policy",
+            &["GET", "PATCH"],
+            get(get_completion_policy).patch(update_completion_policy),
         )
         .route(
             "/projects/{key}/columns",
@@ -954,12 +960,48 @@ async fn update_issue(
 
 async fn move_issue(
     State(store): State<Store>,
+    Extension(checks): Extension<Checks>,
     Extension(actor): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
     ApiJson(body): ApiJson<MoveTarget>,
 ) -> ApiResult<Response> {
+    let card = completion::Card {
+        project: key,
+        number,
+        target: body,
+    };
+    let render = |detail: &issues::IssueDetail| Ok(serde_json::to_string(detail)?);
+    let run =
+        completion::move_issue(&store, &checks, actor, card, idem::request_key(), render).await?;
+    aurora_store::failpoints::hit(aurora_store::failpoints::Point::AfterCommitBeforeResponse);
+    Ok(idem::respond(run))
+}
+
+// ---- completion policy ----
+
+async fn get_completion_policy(
+    State(store): State<Store>,
+    Extension(reader): Extension<Principal>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let policy = store
+        .read(move |c| aurora_store::completion::get_policy(c, &key))
+        .await?;
+    Ok(if reader.role == Role::Agent {
+        Json(policy.for_agents()).into_response()
+    } else {
+        Json(policy).into_response()
+    })
+}
+
+async fn update_completion_policy(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<aurora_store::completion::PolicyPatch>,
+) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
-        issues::move_issue(tx, now_millis(), &actor, &key, number, body)
+        aurora_store::completion::set_policy(tx, now_millis(), &actor, &key, body)
     })
     .await
 }

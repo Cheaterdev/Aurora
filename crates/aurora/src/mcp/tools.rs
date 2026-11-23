@@ -29,6 +29,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::auth::Access;
+use crate::completion::{self, Checks};
 use crate::routes::LinkTarget;
 
 /// What a successful tool returns: a short sentence and the data.
@@ -1092,6 +1093,7 @@ fn guard(access: &Access, arguments: &Value) -> Result<(), String> {
 /// Runs a tool. `None` means there is no such tool (a protocol error).
 pub async fn call(
     store: &Store,
+    checks: &Checks,
     principal: &Principal,
     access: &Access,
     name: &str,
@@ -1116,7 +1118,7 @@ pub async fn call(
         }
     };
     let outcome = match Args::new(arguments) {
-        Ok(args) => run(store, *principal, access, name, args, key).await,
+        Ok(args) => run(store, checks, *principal, access, name, args, key).await,
         Err(message) => Err(message),
     };
     Some(render(outcome))
@@ -1124,6 +1126,7 @@ pub async fn call(
 
 async fn run(
     store: &Store,
+    checks: &Checks,
     p: Principal,
     access: &Access,
     name: &str,
@@ -1138,7 +1141,7 @@ async fn run(
         "get_issue" => get_issue(store, args).await,
         "create_issue" => create_issue(store, p, args, key).await,
         "update_issue" => update_issue(store, p, args, key).await,
-        "move_issue" => move_issue(store, p, args, key).await,
+        "move_issue" => move_issue(store, checks, p, args, key).await,
         "archive_issue" => set_archived(store, p, args, key, true).await,
         "unarchive_issue" => set_archived(store, p, args, key, false).await,
         "add_comment" => add_comment(store, p, args, key).await,
@@ -1571,6 +1574,7 @@ async fn update_issue(
 
 async fn move_issue(
     store: &Store,
+    checks: &Checks,
     p: Principal,
     mut args: Args,
     request: Option<RequestKey>,
@@ -1585,18 +1589,58 @@ async fn move_issue(
     if before.is_some() && after.is_some() {
         return Err("give only one of before and after".into());
     }
-    write_tool(store, request, move |tx| {
-        let column_id = resolve_column(tx, &key, column)?;
-        let target = MoveTarget {
+    let column_id = {
+        let key = key.clone();
+        store
+            .read(move |conn| resolve_column(conn, &key, column))
+            .await
+            .map_err(describe)?
+    };
+    let card = completion::Card {
+        project: key,
+        number,
+        target: MoveTarget {
             column_id,
             before,
             after,
             position: None,
-        };
-        let detail = issues::move_issue(tx, now_millis(), &p, &key, number, target)?;
-        Ok(issue_made("Moved", &detail))
+        },
+    };
+    // The same body a `write_tool` records, so a replay reads it the same way.
+    let render = |detail: &issues::IssueDetail| {
+        let done = issue_made("Moved", detail);
+        Ok(json!({ "summary": done.summary, "data": done.data }).to_string())
+    };
+    let run = completion::move_issue(store, checks, p, card, request, render)
+        .await
+        .map_err(describe)?;
+    failpoints::hit(Point::AfterCommitBeforeResponse);
+    let (reply_status, body, replayed) = match run {
+        Run::Fresh(reply) => (reply.status, Some(reply.body), false),
+        Run::Replayed(replayed) => (replayed.status, replayed.body, true),
+    };
+    let Some(body) = body else {
+        return Ok(Done {
+            summary: "This call was already applied; the original result is too large to replay"
+                .into(),
+            data: json!({ "replayed": true, "note": "original response too large to replay" }),
+            replayed: true,
+        });
+    };
+    let stored: Value =
+        serde_json::from_str(&body).map_err(|_| "internal error; try again".to_string())?;
+    if reply_status != 200 {
+        return Err(format!(
+            "{}. Details: {}",
+            stored["error"].as_str().unwrap_or("completion refused"),
+            stored["refusal"]
+        ));
+    }
+    Ok(Done {
+        summary: stored["summary"].as_str().unwrap_or_default().to_string(),
+        data: stored["data"].clone(),
+        replayed,
     })
-    .await
 }
 
 async fn set_archived(

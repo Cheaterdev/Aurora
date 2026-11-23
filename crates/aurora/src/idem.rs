@@ -161,6 +161,25 @@ fn replay(replayed: Replayed) -> Response {
     answer(replayed.status, body, true)
 }
 
+/// The request id of the request being served, for a write that does its own
+/// transaction (it then owns recording the id, through `request_log::run`).
+pub(crate) fn request_key() -> Option<RequestKey> {
+    CONTEXT
+        .try_with(|context| {
+            context.used.store(true, Ordering::SeqCst);
+            context.key.clone()
+        })
+        .ok()
+}
+
+/// The response for the outcome of such a write.
+pub(crate) fn respond(run: Run) -> Response {
+    match run {
+        Run::Fresh(reply) => answer(reply.status, reply.body, false),
+        Run::Replayed(replayed) => replay(replayed),
+    }
+}
+
 /// Runs `change` in the writer's transaction and answers with its [`Reply`];
 /// when the request carries an id, the id is checked first and recorded before
 /// the commit.
@@ -260,6 +279,7 @@ where
             status: status.as_u16(),
             body: full.to_string(),
             stored_body: Some(redacted.to_string()),
+            keep: false,
         })
     })
     .await
