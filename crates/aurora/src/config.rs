@@ -30,7 +30,15 @@ Flags override environment variables.
   Runs the invariant checks on a database without changing it (see
   docs/operations.md). Works on an offline file, a copy, or beside a running
   server. Exit code 0: every check passed, 1: a check failed, 2: the database
-  could not be opened.";
+  could not be opened.
+
+       aurora reset-password <user> [--db <path>] [--password-stdin]
+
+  Sets a new password for a user straight in the data file and ends all of that
+  user's sessions. Run it on the server machine with the server stopped. It asks
+  for the password twice without showing it, or with --password-stdin reads one
+  line from standard input. It refuses while the server holds the file and on a
+  database that fails its integrity check (see docs/operations.md).";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -87,11 +95,69 @@ pub struct CheckConfig {
     pub json: bool,
 }
 
+/// What `aurora reset-password` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetConfig {
+    pub db_path: PathBuf,
+    pub user: String,
+    pub password_stdin: bool,
+    pub allow_unsafe_location: bool,
+}
+
 /// What the command line asked for.
 pub enum Command {
     Run(Config),
     Check(CheckConfig),
+    ResetPassword(ResetConfig),
     Help,
+}
+
+fn parse_reset(
+    args: impl Iterator<Item = String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Command> {
+    let mut db_path = env("AURORA_DB").map_or_else(|| Config::default().db_path, PathBuf::from);
+    let mut allow_unsafe_location = matches!(
+        env("AURORA_ALLOW_UNSAFE_LOCATION").as_deref(),
+        Some("1" | "true")
+    );
+    let mut password_stdin = false;
+    let mut user = None;
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => {
+                (flag.to_owned(), Some(value.to_owned()))
+            }
+            _ => (arg, None),
+        };
+        match (flag.as_str(), inline) {
+            ("--help" | "-h", _) => return Ok(Command::Help),
+            ("--password-stdin", None) => password_stdin = true,
+            ("--allow-unsafe-location", None) => allow_unsafe_location = true,
+            ("--db", inline) => {
+                let Some(value) = inline.or_else(|| args.next()) else {
+                    bail!("--db needs a value");
+                };
+                db_path = PathBuf::from(value);
+            }
+            (name, None) if !name.starts_with("--") => {
+                if user.replace(name.to_owned()).is_some() {
+                    bail!("`aurora reset-password` takes one user name\n\n{USAGE}");
+                }
+            }
+            _ => bail!("unknown argument {flag:?} for `aurora reset-password`\n\n{USAGE}"),
+        }
+    }
+    let Some(user) = user else {
+        bail!("`aurora reset-password` needs the name of the user\n\n{USAGE}");
+    };
+    Ok(Command::ResetPassword(ResetConfig {
+        db_path,
+        user,
+        password_stdin,
+        allow_unsafe_location,
+    }))
 }
 
 fn parse_check(
@@ -133,6 +199,10 @@ impl Config {
         if args.peek().is_some_and(|first| first == "check") {
             args.next();
             return parse_check(args, env);
+        }
+        if args.peek().is_some_and(|first| first == "reset-password") {
+            args.next();
+            return parse_reset(args, env);
         }
         let mut config = Config::default();
         if let Some(v) = env("AURORA_DB") {
@@ -312,6 +382,7 @@ mod tests {
         match Config::parse(args.iter().map(|s| s.to_string()), lookup)? {
             Command::Run(c) => Ok(c),
             Command::Check(_) => bail!("check"),
+            Command::ResetPassword(_) => bail!("reset-password"),
             Command::Help => bail!("help"),
         }
     }
@@ -338,6 +409,45 @@ mod tests {
         assert_eq!(c.db_path, PathBuf::from("y.db"));
         assert!(check(&["check", "--port", "1"], &[]).is_err());
         assert!(check(&["check", "--db"], &[]).is_err());
+    }
+
+    fn reset(args: &[&str], env: &[(&str, &str)]) -> Result<ResetConfig> {
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let lookup = move |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        match Config::parse(args.iter().map(|s| s.to_string()), lookup)? {
+            Command::ResetPassword(c) => Ok(c),
+            _ => bail!("not a reset"),
+        }
+    }
+
+    #[test]
+    fn reset_password_takes_one_user_a_database_and_flags() {
+        let c = reset(&["reset-password", "Ada"], &[]).unwrap();
+        assert_eq!(c.user, "Ada");
+        assert_eq!(c.db_path, PathBuf::from("aurora.db"));
+        assert!(!c.password_stdin && !c.allow_unsafe_location);
+        let c = reset(
+            &[
+                "reset-password",
+                "--db=x.db",
+                "Ada Lovelace",
+                "--password-stdin",
+            ],
+            &[("AURORA_DB", "e.db")],
+        )
+        .unwrap();
+        assert_eq!(c.user, "Ada Lovelace");
+        assert_eq!(c.db_path, PathBuf::from("x.db"));
+        assert!(c.password_stdin);
+        let c = reset(&["reset-password", "Ada"], &[("AURORA_DB", "e.db")]).unwrap();
+        assert_eq!(c.db_path, PathBuf::from("e.db"));
+        assert!(reset(&["reset-password"], &[]).is_err());
+        assert!(reset(&["reset-password", "a", "b"], &[]).is_err());
+        assert!(reset(&["reset-password", "a", "--port", "1"], &[]).is_err());
+        assert!(reset(&["reset-password", "a", "--db"], &[]).is_err());
     }
 
     #[test]

@@ -395,6 +395,54 @@ pub fn create_agent_user(
     insert_user(tx, now, Some(actor.user_id), &name, Role::Agent, None)
 }
 
+/// What [`reset_password`] changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordReset {
+    pub user: User,
+    pub sessions_ended: usize,
+}
+
+/// Sets a new password for the named user (case-insensitively) and ends all of
+/// that user's sessions, with the `user.password_reset` event in the same
+/// transaction. The event carries no password or hash. This is the
+/// command-line recovery path, so there is no actor. `NotFound` for an unknown
+/// name; `Invalid` for an agent, which has no password. API keys stay valid.
+pub fn reset_password(
+    tx: &Transaction<'_>,
+    now: i64,
+    name: &str,
+    password: &PasswordHash,
+) -> Result<PasswordReset, StoreError> {
+    let user = login_lookup(tx, name)?
+        .ok_or_else(|| not_found("user"))?
+        .user;
+    if user.role == Role::Agent {
+        return Err(invalid(format!(
+            "{} is an agent and has no password; it acts through its keys",
+            user.name
+        )));
+    }
+    tx.execute(
+        "UPDATE user SET password_hash = ?1 WHERE id = ?2",
+        params![password.as_str(), user.id],
+    )?;
+    let sessions_ended = tx.execute("DELETE FROM session WHERE user_id = ?1", [user.id])?;
+    emit_as(
+        tx,
+        now,
+        None,
+        None,
+        "user",
+        user.id,
+        "user.password_reset",
+        &json!({ "name": user.name, "sessions_ended": sessions_ended }),
+    )?;
+    Ok(PasswordReset {
+        user,
+        sessions_ended,
+    })
+}
+
 fn forbidden(reason: &str) -> StoreError {
     Rejection::Forbidden(reason.to_string()).into()
 }

@@ -24,6 +24,7 @@ async fn main() -> ExitCode {
     let config = match command {
         Command::Run(config) => config,
         Command::Check(check) => return aurora::check::run(&check),
+        Command::ResetPassword(reset) => return aurora::passwd::run(&reset).await,
         Command::Help => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

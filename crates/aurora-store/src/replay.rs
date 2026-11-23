@@ -238,7 +238,7 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
     let p = &e.payload;
     match e.kind.as_str() {
         // Users and keys are not modelled here.
-        "user.created" | "key.created" | "key.rotated" | "key.revoked" => {}
+        "user.created" | "user.password_reset" | "key.created" | "key.rotated" | "key.revoked" => {}
         "agent.created" => {
             s.agents.insert(
                 e.entity_id,

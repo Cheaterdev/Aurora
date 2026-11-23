@@ -81,6 +81,33 @@ database and proves the check notices. `runs.no_orphans` is a real check (see
 the table), and the run queue and process containment extend it for the
 supervisor and for processes that outlive the server.
 
+## `aurora reset-password`: regaining access
+
+```text
+aurora reset-password <user> [--db <path>] [--password-stdin]
+```
+
+For an owner who forgot their password or a server with no usable owner. Run it
+on the server machine **with the server stopped**. It asks for the new password
+twice without showing it; with `--password-stdin` it reads one line from standard
+input instead (for scripts). The password follows the usual rules (10 to 1024
+bytes). The user name is matched without regard to case.
+
+It sets the new password, ends every session of that user and records a
+`user.password_reset` event (name and number of sessions, never the password), in
+one transaction. API keys are not touched.
+
+It refuses, and changes nothing, when:
+
+* the `.running` marker exists: a server holds the file, or one stopped without
+  closing it. After a crash, start the server once and stop it normally, which
+  runs the full integrity check and clears the marker;
+* the database fails its integrity check (the full check, as after a crash);
+* the file does not exist (it never creates a database), the name matches no user,
+  or the user is an agent (agents have no password; they use keys).
+
+Exit code 0 on success, 1 on any refusal.
+
 ## Failpoints (development and tests only)
 
 Failpoints kill the process (`std::process::abort`, as power loss would) at a

@@ -1026,6 +1026,8 @@ session that made the change. Kinds: `project.*`, `column.*`, `issue_type.*`,
 `label.*`, `issue.created|updated|moved|archived|unarchived`,
 `link.added|removed`, `comment.created|edited|deleted`, `mention.created`,
 `initiative.*`, `document.*`, `key.*`, `user.created`,
+`user.password_reset` (made by the command line, so no actor; the payload has
+the name and the number of sessions ended, never the password),
 `agent.created|updated|deleted` (no project; the payload never carries the
 command, arguments, instructions or working directory). Delivery to consumers
 is at least once: tolerate repeats.

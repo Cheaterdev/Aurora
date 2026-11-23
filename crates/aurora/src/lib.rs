@@ -10,6 +10,7 @@ pub mod idem;
 pub mod markdown;
 pub mod mcp;
 pub mod pages;
+pub mod passwd;
 pub mod prompts;
 pub mod routes;
 pub mod runner;
