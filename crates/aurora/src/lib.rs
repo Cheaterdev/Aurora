@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod auth;
+pub mod backups;
 pub mod check;
 pub mod completion;
 pub mod config;

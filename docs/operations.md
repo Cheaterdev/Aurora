@@ -108,6 +108,44 @@ It refuses, and changes nothing, when:
 
 Exit code 0 on success, 1 on any refusal.
 
+## `aurora backup` and `aurora restore`
+
+```text
+aurora backup  [--db <path>] [--to <folder>] [--keep <n>]
+aurora restore <backup folder> [--db <path>]
+```
+
+A backup is a folder `aurora-backup-<UTC stamp>` with `aurora.db` (an online
+copy made with SQLite's backup API, so it is consistent and the server may keep
+running and writing), `files/transcripts/` (run transcripts) and
+`manifest.json` (schema version, row count of every table, SHA-256 of every
+file). It is built under a `.tmp` name, flushed and renamed, so a folder with
+the final name is complete. Working copies (`worktrees/`) are not included; they
+are git checkouts and their branches live in the repository. A transcript that
+is still being written is copied as it is at that moment.
+
+`--to` defaults to the backup folder (`<db>.backups`, or `--backup-dir`). With
+`--keep n`, older backups beyond n in that folder are deleted afterwards; only
+folders named `aurora-backup-*` that hold a manifest are ever touched.
+
+**Scheduled:** start the server with `--backup-every-hours <n>`
+(`AURORA_BACKUP_EVERY_HOURS`, 1 to 8760) and `--backup-keep <n>`
+(`AURORA_BACKUP_KEEP`, default 14). A backup is taken at start-up when none
+exists or the newest is older than the interval, then every interval. A failure
+is logged and the next attempt is on schedule. For off-machine safety copy the
+backup folder elsewhere.
+
+**Restore** works on a clean machine: install the same or a newer build, run
+`aurora restore <folder> --db <new path>`, start the server on that path. It
+first verifies the manifest, every file hash, the database integrity, the schema
+version and the row counts, and refuses on any difference. It refuses if the
+database file (or its `-wal`, `-shm`, `.running`) or the `transcripts` folder
+already exists: it never overwrites a data folder. Files are put in place
+first and the database last, so a database file only exists when the restore is
+complete. A backup of an older schema is migrated (with the usual backup first)
+when the server starts on it; a backup newer than the build is refused by the
+server at start.
+
 ## Failpoints (development and tests only)
 
 Failpoints kill the process (`std::process::abort`, as power loss would) at a

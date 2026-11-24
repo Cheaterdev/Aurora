@@ -120,7 +120,7 @@ fn remove_leftovers(backup_dir: &Path) {
 }
 
 /// `YYYYMMDDTHHMMSSZ` in UTC.
-fn utc_stamp(time: SystemTime) -> String {
+pub(crate) fn utc_stamp(time: SystemTime) -> String {
     let secs = time
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);

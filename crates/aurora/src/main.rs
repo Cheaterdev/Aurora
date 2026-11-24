@@ -25,6 +25,8 @@ async fn main() -> ExitCode {
         Command::Run(config) => config,
         Command::Check(check) => return aurora::check::run(&check),
         Command::ResetPassword(reset) => return aurora::passwd::run(&reset).await,
+        Command::Backup(backup) => return aurora::backups::run_backup(&backup),
+        Command::Restore(restore) => return aurora::backups::run_restore(&restore),
         Command::Help => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -93,8 +95,16 @@ async fn run(config: Config) -> Result<()> {
         }
     };
     let hooks = aurora::ShutdownHooks::new();
+    let schedule = config.backup_every.map(|every| {
+        aurora::backups::spawn_schedule(
+            config.db_path.clone(),
+            store.backup_dir().to_path_buf(),
+            every,
+            config.backup_keep.unwrap_or(aurora::backups::DEFAULT_KEEP),
+        )
+    });
 
-    aurora::serve_with(
+    let served = aurora::serve_with(
         listener,
         store,
         async move {
@@ -104,5 +114,9 @@ async fn run(config: Config) -> Result<()> {
         hooks,
         Some(runner),
     )
-    .await
+    .await;
+    if let Some(schedule) = schedule {
+        schedule.abort();
+    }
+    served
 }

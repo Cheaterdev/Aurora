@@ -37,6 +37,7 @@ pub mod replay;
 pub mod request_log;
 pub mod runs;
 pub mod search;
+pub mod snapshot;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -103,6 +104,8 @@ pub enum StoreError {
          refusing to start, nothing was migrated"
     )]
     BackupFailed { path: PathBuf, reason: String },
+    #[error("{0}")]
+    Snapshot(String),
     #[error("cannot write the run marker {path}: {source}")]
     Marker {
         path: PathBuf,
