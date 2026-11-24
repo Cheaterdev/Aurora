@@ -13,6 +13,8 @@
 //! owner), except fragment requests from the script, which get a 401.
 
 mod assets;
+mod automations;
+mod automations_view;
 mod contexts;
 mod contexts_view;
 mod data;
@@ -78,6 +80,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/documents/{id}/history/{number}",
             get(revision_page),
         )
+        .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/runs/{id}", get(run_page))
         .route("/p/{key}/runs/{id}/live", get(run_fragment))
         .route("/p/{key}/{number}", get(issue_page))
@@ -89,6 +92,12 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             require_page_auth,
         ));
     let forms = Router::new()
+        .route("/p/{key}/automations/new", post(automations::create))
+        .route("/p/{key}/automations/{id}/save", post(automations::save))
+        .route(
+            "/p/{key}/automations/{id}/toggle",
+            post(automations::toggle),
+        )
         .route("/agents/{id}/contexts", post(contexts::create))
         .route("/agents/{id}/context-rules", post(contexts::save_rules))
         .route("/agents/{id}/contexts/{context}/save", post(contexts::save))

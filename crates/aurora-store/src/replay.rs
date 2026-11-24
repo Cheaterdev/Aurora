@@ -278,7 +278,7 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     // Budget limits are not modelled here.
                     "max_cost_micros" | "max_run_seconds" => {}
                     // Context settings are not modelled here.
-                    "context_mode" | "manage_contexts" => {}
+                    "context_mode" | "manage_contexts" | "manage_automations" => {}
                     "projects" => agent.projects = strings(to)?,
                     // Text that may hold a secret: the log only says it changed.
                     "description" | "command" | "args" | "model" | "instructions" | "work_dir" => {

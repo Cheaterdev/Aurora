@@ -121,7 +121,7 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
 }
 
 /// A request id no other form has: random from the process's hasher state.
-fn fresh_request_id() -> String {
+pub(super) fn fresh_request_id() -> String {
     let word = || RandomState::new().build_hasher().finish();
     format!("form-{:016x}{:016x}", word(), word())
 }
@@ -318,7 +318,7 @@ pub(super) async fn preview(
 
 /// Runs `change` once per request id (when the form has one): the id is
 /// recorded in the same transaction as the change.
-async fn apply(
+pub(super) async fn apply(
     store: &Store,
     principal: &Principal,
     request_id: Option<&str>,

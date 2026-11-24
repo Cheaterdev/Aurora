@@ -68,6 +68,7 @@ pub fn excluded(method: &Method, path: &str) -> bool {
         segments.as_slice(),
         ["auth", "sign-out"]
             | ["projects", _, "documents", "preview"]
+            | ["projects", _, "automations", "test"]
             | ["agents", _, "prompt-preview"]
             | ["extensions", "self", "ack"]
     )

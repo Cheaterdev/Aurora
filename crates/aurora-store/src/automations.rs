@@ -50,20 +50,33 @@
 //! | `assignee_id` | user id, `null` when unassigned |
 //! | `type_id`, `priority` (`null` when none), `title`, `labels` (list of ids) | the issue now |
 //! | `actor_id` | the user who caused the event |
+//! | `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's status (`succeeded`, `failed`, `interrupted`, `canceled`) |
 //! | `payload.<name>[.<name>...]` | a field of the event's payload (at most 5 names) |
 //!
-//! A field that does not exist for this event (`to_column_id` on a comment)
-//! makes the comparison false, whatever the operator, so `ne` does not match it.
+//! A field that does not exist for this event (`to_column_id` on a comment,
+//! `run_outcome` on an issue event) makes the comparison false, whatever the
+//! operator, so `ne` does not match it. For a `run.*` event the issue fields
+//! describe the issue the run works on.
+//!
+//! # Triggers
+//!
+//! [`TRIGGERS`]: issue, comment and link events, and the run events
+//! `run.finished` and `run.limit_hit`. A rule only ever sees events of its own
+//! project.
 //!
 //! # Actions
 //!
 //! `{"kind": "move", "column_id": n}`, `{"kind": "assign", "assignee_id": n or
 //! null}`, `{"kind": "add_label", "label_id": n}`, `{"kind": "remove_label",
-//! "label_id": n}` and `{"kind": "comment", "text": "..."}`. The comment text
-//! may use `{issue}`, `{title}`, `{actor}` and `{rule}`; it is plain text, never
-//! code. Actions only touch the rule's own project and the issue of the event.
-//! If one action is refused or fails, none of the rule's actions stays applied
-//! and the firing is logged as `refused` or `failed`.
+//! "label_id": n}`, `{"kind": "comment", "text": "..."}` and
+//! `{"kind": "start_agent", "agent": "name", "context": "name"}` (`context` is
+//! optional). The comment text may use `{issue}`, `{title}`, `{actor}` and
+//! `{rule}`; it is plain text, never code. Actions only touch the rule's own
+//! project and the issue of the event. `start_agent` starts the agent on that
+//! issue through the same path as an assignment (queue, budgets, the agent's
+//! project list and context rules apply); the agent must be registered for the
+//! rule's project. If one action is refused or fails, none of the rule's
+//! actions stays applied and the firing is logged as `refused` or `failed`.
 //!
 //! Turning a rule on (or creating it) starts it from the current position of
 //! the log: events written before are never replayed to it.
@@ -79,6 +92,7 @@ use crate::auth::{self, Principal, Role, Scope};
 use crate::events::{self, Event, EventFilter, Start};
 use crate::issues::{IssuePatch, MoveTarget};
 use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
+use crate::runs;
 
 /// The name of the internal consumer's cursor.
 pub const CONSUMER: &str = "automations";
@@ -102,6 +116,8 @@ pub const TRIGGERS: &[&str] = &[
     "comment.created",
     "link.added",
     "link.removed",
+    "run.finished",
+    "run.limit_hit",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,20 +139,51 @@ impl Default for Limits {
 
 // ---- the model ----
 
+/// Written `{"event": "issue.moved"}`, or just `"issue.moved"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "TriggerForm")]
 pub struct Trigger {
     pub event: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TriggerForm {
+    Short(String),
+    Full { event: String },
+}
+
+impl From<TriggerForm> for Trigger {
+    fn from(form: TriggerForm) -> Self {
+        match form {
+            TriggerForm::Short(event) | TriggerForm::Full { event } => Trigger { event },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Move { column_id: i64 },
-    Assign { assignee_id: Option<i64> },
-    AddLabel { label_id: i64 },
-    RemoveLabel { label_id: i64 },
-    Comment { text: String },
+    Move {
+        column_id: i64,
+    },
+    Assign {
+        assignee_id: Option<i64>,
+    },
+    AddLabel {
+        label_id: i64,
+    },
+    RemoveLabel {
+        label_id: i64,
+    },
+    Comment {
+        text: String,
+    },
+    StartAgent {
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+    },
 }
 
 impl Action {
@@ -148,8 +195,56 @@ impl Action {
                 "issue.updated"
             }
             Action::Comment { .. } => "comment.created",
+            Action::StartAgent { .. } => "run.created",
         }
     }
+}
+
+/// What an automation asks of the runner to start an agent on an issue.
+pub struct StartAgent<'a> {
+    pub agent_id: i64,
+    pub project: &'a str,
+    pub number: i64,
+    /// The event the rule fired on: starting twice for it is one run.
+    pub trigger_event_id: i64,
+    /// The automation user.
+    pub actor: i64,
+    pub context_name: Option<&'a str>,
+}
+
+/// Starts runs for the `start_agent` action. The server's runner implements it
+/// with the path an assignment uses (queue, limits, context choice, first
+/// message), inside the transaction of the firing. The caller launches the
+/// processes of the runs [`step_with`] returns once that transaction commits.
+pub trait RunStarter {
+    fn start(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        request: &StartAgent<'_>,
+    ) -> Result<runs::Created, StoreError>;
+}
+
+/// For callers that run no agents: `start_agent` is refused.
+struct NoRunner;
+
+impl RunStarter for NoRunner {
+    fn start(
+        &self,
+        _tx: &Transaction<'_>,
+        _now: i64,
+        _request: &StartAgent<'_>,
+    ) -> Result<runs::Created, StoreError> {
+        Err(conflict("this server cannot start agents"))
+    }
+}
+
+/// What one pass of the engine needs besides the transaction.
+struct Engine<'a> {
+    limits: Limits,
+    starter: &'a dyn RunStarter,
+    /// Runs the firings of this pass created, for the caller to launch.
+    started: Vec<runs::Created>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -244,6 +339,9 @@ enum Field {
     Title,
     Labels,
     ActorId,
+    RunAgent,
+    RunAgentId,
+    RunOutcome,
     Payload(Vec<String>),
 }
 
@@ -261,12 +359,16 @@ fn parse_field(name: &str) -> Result<Field, String> {
         "title" => Field::Title,
         "labels" => Field::Labels,
         "actor_id" => Field::ActorId,
+        "run_agent" => Field::RunAgent,
+        "run_agent_id" => Field::RunAgentId,
+        "run_outcome" => Field::RunOutcome,
         _ => {
             let Some(path) = name.strip_prefix("payload.") else {
                 return Err(format!(
                     "unknown field {name:?}; use column_id, state_type, from_column_id, \
                      to_column_id, from_state_type, to_state_type, assignee_id, type_id, \
-                     priority, title, labels, actor_id or payload.<name>"
+                     priority, title, labels, actor_id, run_agent, run_agent_id, run_outcome \
+                     or payload.<name>"
                 ));
             };
             let parts: Vec<String> = path.split('.').map(String::from).collect();
@@ -395,10 +497,18 @@ struct Facts {
     from_state: Option<String>,
     to_state: Option<String>,
     actor: Option<i64>,
+    run: Option<RunFacts>,
     payload: Value,
 }
 
+struct RunFacts {
+    agent_id: i64,
+    agent_name: String,
+    outcome: String,
+}
+
 struct IssueFacts {
+    id: i64,
     number: i64,
     identifier: String,
     title: String,
@@ -432,6 +542,9 @@ impl Facts {
             Field::FromStateType => self.from_state.as_ref().map(|s| json!(s)),
             Field::ToStateType => self.to_state.as_ref().map(|s| json!(s)),
             Field::ActorId => self.actor.map(|a| json!(a)),
+            Field::RunAgent => self.run.as_ref().map(|r| json!(r.agent_name)),
+            Field::RunAgentId => self.run.as_ref().map(|r| json!(r.agent_id)),
+            Field::RunOutcome => self.run.as_ref().map(|r| json!(r.outcome)),
             Field::Payload(path) => {
                 let mut at = &self.payload;
                 for name in path {
@@ -478,19 +591,49 @@ fn state_of_column(conn: &Connection, id: i64) -> Result<Option<String>, StoreEr
         .optional()?)
 }
 
+fn run_facts(conn: &Connection, run_id: i64) -> Result<Option<(i64, RunFacts)>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT r.issue_id, r.agent_id, u.name, r.status
+             FROM run r JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+             WHERE r.id = ?1",
+            [run_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    RunFacts {
+                        agent_id: r.get(1)?,
+                        agent_name: r.get(2)?,
+                        outcome: r.get(3)?,
+                    },
+                ))
+            },
+        )
+        .optional()?)
+}
+
 fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
-    let issue = if event.entity_kind == "issue" {
+    let (issue_id, run) = match event.entity_kind.as_str() {
+        "issue" => (Some(event.entity_id), None),
+        "run" => match run_facts(conn, event.entity_id)? {
+            Some((issue_id, run)) => (Some(issue_id), Some(run)),
+            None => (None, None),
+        },
+        _ => (None, None),
+    };
+    let issue = if let Some(issue_id) = issue_id {
         conn.query_row(
             "SELECT i.number, p.key, i.title, i.column_id, c.state_type, i.assignee_id,
                     i.type_id, i.priority
              FROM issue i JOIN project p ON p.id = i.project_id
                           JOIN \"column\" c ON c.id = i.column_id
              WHERE i.id = ?1",
-            [event.entity_id],
+            [issue_id],
             |r| {
                 let number: i64 = r.get(0)?;
                 let key: String = r.get(1)?;
                 Ok(IssueFacts {
+                    id: issue_id,
                     number,
                     identifier: format!("{key}-{number}"),
                     title: r.get(2)?,
@@ -513,7 +656,7 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
                 "SELECT label_id FROM issue_label WHERE issue_id = ?1 ORDER BY label_id",
             )?;
             issue.labels = stmt
-                .query_map([event.entity_id], |r| r.get(0))?
+                .query_map([issue.id], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
             Some(issue)
         }
@@ -535,6 +678,7 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
         from_state,
         to_state,
         actor: event.actor,
+        run,
         payload: event.payload.clone(),
     })
 }
@@ -550,6 +694,17 @@ pub fn condition_holds(
 }
 
 // ---- validation ----
+
+fn agent_by_name(conn: &Connection, name: &str) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
+             WHERE u.name = ?1 COLLATE NOCASE",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
 
 fn clean_name(name: &str) -> Result<String, StoreError> {
     let name = name.trim();
@@ -634,6 +789,32 @@ fn parse_actions(
                     )));
                 }
             }
+            Action::StartAgent { agent, context } => {
+                let Some(agent_id) = agent_by_name(conn, agent)? else {
+                    return Err(invalid(format!(
+                        "action {at}: {agent:?} is not a registered agent"
+                    )));
+                };
+                let allowed: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM agent_project WHERE agent_id = ?1 AND project_id = ?2)",
+                    params![agent_id, project.id],
+                    |r| r.get(0),
+                )?;
+                if !allowed {
+                    return Err(invalid(format!(
+                        "action {at}: agent {agent} is not registered for project {}",
+                        project.key
+                    )));
+                }
+                if let Some(name) = context {
+                    let len = name.trim().chars().count();
+                    if len == 0 || len > 100 || name.chars().any(char::is_control) {
+                        return Err(invalid(format!(
+                            "action {at}: the context name must be 1-100 characters"
+                        )));
+                    }
+                }
+            }
         }
         actions.push(action);
     }
@@ -674,6 +855,18 @@ fn check(
              add a condition that stops it",
             trigger.event,
             action.writes()
+        )));
+    }
+    if parsed == Cond::All(Vec::new())
+        && trigger.event.starts_with("run.")
+        && actions
+            .iter()
+            .any(|a| matches!(a, Action::StartAgent { .. }))
+    {
+        return Err(invalid(format!(
+            "this rule would start a run every time a run ends ({}); add a condition \
+             (for example on run_agent or run_outcome)",
+            trigger.event
         )));
     }
     Ok(Checked {
@@ -739,14 +932,34 @@ pub fn list_rules(conn: &Connection, project_key: &str) -> Result<Vec<Rule>, Sto
 }
 
 /// Owners and members manage rules, and so do extensions (their permission is
-/// checked where the request enters). Registered agents do not.
-fn require_manager(conn: &Connection, actor: &Principal) -> Result<(), StoreError> {
+/// checked where the request enters). An agent does only when its registry
+/// entry has `manage_automations` and the project is on its list.
+fn require_manager(
+    conn: &Connection,
+    actor: &Principal,
+    project: &Project,
+) -> Result<(), StoreError> {
     if actor.role != Role::Agent
         || crate::extensions::extension_of_user(conn, actor.user_id)?.is_some()
     {
         return Ok(());
     }
-    Err(Rejection::Forbidden("agents may not manage automations".into()).into())
+    let allowed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent a JOIN agent_project ap ON ap.agent_id = a.id
+                        WHERE a.user_id = ?1 AND a.manage_automations = 1 AND a.enabled = 1
+                          AND ap.project_id = ?2)",
+        params![actor.user_id, project.id],
+        |r| r.get(0),
+    )?;
+    if allowed {
+        return Ok(());
+    }
+    Err(Rejection::Forbidden(
+        "this agent may not manage automations: an owner must turn on manage_automations \
+         for it, and the project must be on its list"
+            .into(),
+    )
+    .into())
 }
 
 fn rule_payload(rule: &Rule) -> Value {
@@ -759,6 +972,17 @@ fn rule_payload(rule: &Rule) -> Value {
     })
 }
 
+/// [`require_manager`] for a project given by key, for the calls that only
+/// read (the dry run and the page).
+pub fn require_manager_of(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+) -> Result<(), StoreError> {
+    let project = get_project(conn, project_key)?;
+    require_manager(conn, actor, &project)
+}
+
 pub fn create_rule(
     tx: &Transaction<'_>,
     now: i64,
@@ -766,8 +990,8 @@ pub fn create_rule(
     project_key: &str,
     new: NewRule,
 ) -> Result<Rule, StoreError> {
-    require_manager(tx, actor)?;
     let project = get_project(tx, project_key)?;
+    require_manager(tx, actor, &project)?;
     let checked = check(
         tx,
         &project,
@@ -825,8 +1049,8 @@ pub fn update_rule(
     id: i64,
     patch: RulePatch,
 ) -> Result<Rule, StoreError> {
-    require_manager(tx, actor)?;
     let project = get_project(tx, project_key)?;
+    require_manager(tx, actor, &project)?;
     let current = get_rule(tx, project_key, id)?;
     let current_actions: Vec<Value> = current
         .actions
@@ -890,8 +1114,8 @@ pub fn set_enabled(
     id: i64,
     enabled: bool,
 ) -> Result<Rule, StoreError> {
-    require_manager(tx, actor)?;
     let project = get_project(tx, project_key)?;
+    require_manager(tx, actor, &project)?;
     let current = get_rule(tx, project_key, id)?;
     if current.enabled == enabled {
         return Ok(current);
@@ -924,8 +1148,8 @@ pub fn delete_rule(
     project_key: &str,
     id: i64,
 ) -> Result<(), StoreError> {
-    require_manager(tx, actor)?;
     let project = get_project(tx, project_key)?;
+    require_manager(tx, actor, &project)?;
     let current = get_rule(tx, project_key, id)?;
     tx.execute("DELETE FROM automation WHERE id = ?1", [id])?;
     emit_as(
@@ -976,6 +1200,136 @@ pub fn list_firings(
         },
     )?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+// ---- the dry run ----
+
+/// What to try: a rule (a new definition, or a saved one by id) against an
+/// event of the project (`event_id`) or an issue as it is now (`issue`, its
+/// number; the event is taken to be the rule's trigger just having happened).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestRequest {
+    pub rule: Option<NewRule>,
+    pub rule_id: Option<i64>,
+    pub event_id: Option<i64>,
+    pub issue: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestResult {
+    /// The event is of the kind the rule triggers on.
+    pub trigger_matches: bool,
+    /// The rule would fire: the trigger matches and the condition holds.
+    pub matches: bool,
+    /// The actions that would run, in order (comment text as it would be
+    /// written); empty unless `matches`.
+    pub actions: Vec<Value>,
+    pub notes: Vec<String>,
+}
+
+/// Evaluates a rule against an event without changing anything: nothing is
+/// written, not even a firing, and no agent is started.
+pub fn test_rule(
+    conn: &Connection,
+    project_key: &str,
+    request: TestRequest,
+) -> Result<TestResult, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let (name, trigger, condition, actions) = match (request.rule, request.rule_id) {
+        (Some(new), None) => {
+            let c = check(
+                conn,
+                &project,
+                &new.name,
+                new.trigger,
+                new.condition,
+                &new.actions,
+            )?;
+            (c.name, c.trigger, c.condition, c.actions)
+        }
+        (None, Some(id)) => {
+            let rule = get_rule(conn, project_key, id)?;
+            (rule.name, rule.trigger, rule.condition, rule.actions)
+        }
+        _ => return Err(invalid("give exactly one of rule and rule_id")),
+    };
+    let cond = parse_condition(&condition).map_err(|why| invalid(format!("condition: {why}")))?;
+    let mut notes = Vec::new();
+    let event = match (request.event_id, request.issue) {
+        (Some(id), None) => {
+            let found =
+                events::read_events(conn, id.saturating_sub(1), Some(1), &EventFilter::default())?;
+            match found.into_iter().next() {
+                Some(event) if event.id == id && event.project_id == Some(project.id) => event,
+                _ => return Err(not_found("event")),
+            }
+        }
+        (None, Some(number)) => {
+            let issue_id: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+                    params![project.id, number],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(issue_id) = issue_id else {
+                return Err(not_found("issue"));
+            };
+            if trigger.event.starts_with("run.") {
+                notes.push(
+                    "a sample issue has no run: conditions on run_agent, run_agent_id and \
+                     run_outcome are false; try an event id of a run event"
+                        .to_string(),
+                );
+            }
+            Event {
+                id: 0,
+                project_id: Some(project.id),
+                project: Some(project.key.clone()),
+                kind: trigger.event.clone(),
+                entity_kind: "issue".into(),
+                entity_id: issue_id,
+                actor: None,
+                payload: json!({}),
+                created: 0,
+            }
+        }
+        _ => return Err(invalid("give exactly one of event_id and issue")),
+    };
+    let trigger_matches = event.kind == trigger.event;
+    if !trigger_matches {
+        notes.push(format!(
+            "the event is {} but the rule triggers on {}",
+            event.kind, trigger.event
+        ));
+    }
+    let facts = facts_of(conn, &event)?;
+    let holds = facts.holds(&cond);
+    if trigger_matches && !holds {
+        notes.push("the condition does not hold for this event".to_string());
+    }
+    let matches = trigger_matches && holds;
+    let mut would_run = Vec::new();
+    if matches {
+        let actor_name = actor_name_of(conn, &event)?;
+        for action in &actions {
+            let mut value = serde_json::to_value(action)?;
+            if let (Action::Comment { text }, Some(map)) = (action, value.as_object_mut()) {
+                map.insert(
+                    "rendered".into(),
+                    json!(render(text, &name, &facts, &actor_name)),
+                );
+            }
+            would_run.push(value);
+        }
+    }
+    Ok(TestResult {
+        trigger_matches,
+        matches,
+        actions: would_run,
+        notes,
+    })
 }
 
 // ---- the engine ----
@@ -1033,6 +1387,32 @@ fn actor_principal(tx: &Transaction<'_>, now: i64) -> Result<Principal, StoreErr
 /// moves the cursor past it, all in the caller's transaction. Returns whether
 /// an event was handled; `false` means the consumer is caught up.
 pub fn step(tx: &Transaction<'_>, now: i64, limits: Limits) -> Result<bool, StoreError> {
+    step_with(tx, now, limits, &NoRunner).map(|(more, _)| more)
+}
+
+/// [`step`] where `start_agent` starts runs through `starter`. Also returns
+/// the runs the pass created: launch them once the transaction has committed
+/// (a run that is not launched is found by the runner's start-up checks).
+pub fn step_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    limits: Limits,
+    starter: &dyn RunStarter,
+) -> Result<(bool, Vec<runs::Created>), StoreError> {
+    let mut engine = Engine {
+        limits,
+        starter,
+        started: Vec::new(),
+    };
+    let more = step_engine(tx, now, &mut engine)?;
+    Ok((more, engine.started))
+}
+
+fn step_engine(
+    tx: &Transaction<'_>,
+    now: i64,
+    engine: &mut Engine<'_>,
+) -> Result<bool, StoreError> {
     let cursor = events::get_cursor(tx, CONSUMER)?;
     let live: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM automation WHERE enabled = 1)",
@@ -1051,7 +1431,7 @@ pub fn step(tx: &Transaction<'_>, now: i64, limits: Limits) -> Result<bool, Stor
     let Some(event) = next.first() else {
         return Ok(false);
     };
-    process_event(tx, now, limits, event)?;
+    process_with(tx, now, engine, event)?;
     events::ack_background(tx, now, CONSUMER, event.id)?;
     Ok(true)
 }
@@ -1061,14 +1441,26 @@ struct Origin {
     chain: Vec<i64>,
 }
 
-fn origin_of(conn: &Connection, event_id: i64) -> Result<Origin, StoreError> {
-    let found: Option<(i64, String)> = conn
+/// The chain of firings that caused `event`: recorded for the events a firing
+/// wrote, and, for a run event, for the run a firing started (the run ends
+/// long after the firing, so its events are not written by it).
+fn origin_of(conn: &Connection, event: &Event) -> Result<Origin, StoreError> {
+    let mut found: Option<(i64, String)> = conn
         .query_row(
             "SELECT depth, chain FROM automation_origin WHERE event_id = ?1",
-            [event_id],
+            [event.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    if found.is_none() && event.entity_kind == "run" {
+        found = conn
+            .query_row(
+                "SELECT depth, chain FROM automation_run_origin WHERE run_id = ?1",
+                [event.entity_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+    }
     Ok(match found {
         Some((depth, chain)) => Origin {
             depth,
@@ -1089,6 +1481,21 @@ pub fn process_event(
     limits: Limits,
     event: &Event,
 ) -> Result<(), StoreError> {
+    let mut engine = Engine {
+        limits,
+        starter: &NoRunner,
+        started: Vec::new(),
+    };
+    process_with(tx, now, &mut engine, event)
+}
+
+fn process_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    engine: &mut Engine<'_>,
+    event: &Event,
+) -> Result<(), StoreError> {
+    let limits = engine.limits;
     let Some(project_id) = event.project_id else {
         return Ok(());
     };
@@ -1111,7 +1518,7 @@ pub fn process_event(
         r.get(0)
     })?;
     let facts = facts_of(tx, event)?;
-    let origin = origin_of(tx, event.id)?;
+    let origin = origin_of(tx, event)?;
     for id in ids {
         let rule = get_rule(tx, &key, id)?;
         let done: bool = tx.query_row(
@@ -1193,7 +1600,7 @@ pub fn process_event(
             )?;
             continue;
         }
-        fire(tx, now, &rule, event, &facts, &origin)?;
+        fire(tx, now, engine, &rule, event, &facts, &origin)?;
     }
     Ok(())
 }
@@ -1233,6 +1640,7 @@ fn warn_rate(
 fn fire(
     tx: &Transaction<'_>,
     now: i64,
+    engine: &mut Engine<'_>,
     rule: &Rule,
     event: &Event,
     facts: &Facts,
@@ -1240,8 +1648,9 @@ fn fire(
 ) -> Result<(), StoreError> {
     let actor = actor_principal(tx, now)?;
     let before = events::latest_event_id(tx)?;
+    let started_before = engine.started.len();
     tx.execute_batch("SAVEPOINT automation_fire")?;
-    let applied = apply_all(tx, now, &actor, rule, event, facts);
+    let applied = apply_all(tx, now, engine, &actor, rule, event, facts);
     match applied {
         Ok(()) => {
             tx.execute_batch("RELEASE automation_fire")?;
@@ -1253,12 +1662,18 @@ fn fire(
                  SELECT id, ?1, ?2, ?3 FROM event WHERE id > ?4",
                 params![event.id, origin.depth + 1, chain, before],
             )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO automation_run_origin (run_id, depth, chain)
+                 SELECT entity_id, ?1, ?2 FROM event WHERE id > ?3 AND kind = 'run.created'",
+                params![origin.depth + 1, chain, before],
+            )?;
             log(tx, now, rule, event, origin, "fired", "", &rule.actions)?;
             crate::failpoints::hit(crate::failpoints::Point::AutomationMidFire);
             Ok(())
         }
         Err(err) => {
             tx.execute_batch("ROLLBACK TO automation_fire; RELEASE automation_fire")?;
+            engine.started.truncate(started_before);
             let (outcome, why) = match &err {
                 StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why)) => {
                     ("refused", why.clone())
@@ -1271,7 +1686,17 @@ fn fire(
     }
 }
 
-fn render(text: &str, rule: &Rule, facts: &Facts, actor_name: &str) -> String {
+fn actor_name_of(conn: &Connection, event: &Event) -> Result<String, StoreError> {
+    Ok(match event.actor {
+        Some(id) => conn
+            .query_row("SELECT name FROM user WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or_else(|| "someone".into()),
+        None => "someone".into(),
+    })
+}
+
+fn render(text: &str, rule_name: &str, facts: &Facts, actor_name: &str) -> String {
     let (issue, title) = facts
         .issue
         .as_ref()
@@ -1281,12 +1706,13 @@ fn render(text: &str, rule: &Rule, facts: &Facts, actor_name: &str) -> String {
     text.replace("{issue}", &issue)
         .replace("{title}", &title)
         .replace("{actor}", actor_name)
-        .replace("{rule}", &rule.name)
+        .replace("{rule}", rule_name)
 }
 
 fn apply_all(
     tx: &Transaction<'_>,
     now: i64,
+    engine: &mut Engine<'_>,
     actor: &Principal,
     rule: &Rule,
     event: &Event,
@@ -1296,13 +1722,7 @@ fn apply_all(
         return Err(not_found("issue of the event"));
     };
     let key = &rule.project;
-    let actor_name: String = match event.actor {
-        Some(id) => tx
-            .query_row("SELECT name FROM user WHERE id = ?1", [id], |r| r.get(0))
-            .optional()?
-            .unwrap_or_else(|| "someone".into()),
-        None => "someone".into(),
-    };
+    let actor_name = actor_name_of(tx, event)?;
     for action in &rule.actions {
         match action {
             Action::Move { column_id } => {
@@ -1336,7 +1756,7 @@ fn apply_all(
                     let mut stmt = tx.prepare(
                         "SELECT label_id FROM issue_label WHERE issue_id = ?1 ORDER BY label_id",
                     )?;
-                    stmt.query_map([event.entity_id], |r| r.get(0))?
+                    stmt.query_map([issue.id], |r| r.get(0))?
                         .collect::<Result<_, _>>()?
                 };
                 let mut set: BTreeSet<i64> = current.into_iter().collect();
@@ -1365,10 +1785,30 @@ fn apply_all(
                     key,
                     issue.number,
                     crate::comments::NewComment {
-                        body: render(text, rule, facts, &actor_name),
+                        body: render(text, &rule.name, facts, &actor_name),
                         parent: None,
                     },
                 )?;
+            }
+            Action::StartAgent { agent, context } => {
+                let Some(agent_id) = agent_by_name(tx, agent)? else {
+                    return Err(invalid(format!("{agent:?} is not a registered agent")));
+                };
+                let created = engine.starter.start(
+                    tx,
+                    now,
+                    &StartAgent {
+                        agent_id,
+                        project: key,
+                        number: issue.number,
+                        trigger_event_id: event.id,
+                        actor: actor.user_id,
+                        context_name: context.as_deref(),
+                    },
+                )?;
+                if !created.duplicate {
+                    engine.started.push(created);
+                }
             }
         }
     }

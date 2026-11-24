@@ -1533,6 +1533,98 @@ a.button.danger {
   color: var(--danger);
 }
 
+/* Automations */
+.rule-list {
+  list-style: none;
+  margin: 0 0 var(--gap);
+  padding: 0;
+  display: grid;
+  gap: var(--gap);
+}
+
+.rule-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+
+.rule-card[data-enabled="false"] .rule-name {
+  color: var(--muted);
+}
+
+.rule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rule-name {
+  margin: 0;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.rule-meta {
+  margin: 6px 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.switch-form {
+  margin: 0;
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--target);
+  padding: 0 12px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.switch .knob {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.switch[aria-checked="true"] {
+  border-color: var(--success);
+}
+
+.switch[aria-checked="true"] .knob {
+  background: var(--success);
+  order: 2;
+}
+
+.switch[aria-checked="true"] .switch-text {
+  order: 1;
+}
+
+.rule-edit summary {
+  cursor: pointer;
+  min-height: var(--target);
+  display: flex;
+  align-items: center;
+}
+
+.json-box {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  white-space: pre;
+  overflow: auto;
+}
+
 .approval {
   border: 1px solid var(--danger);
   border-radius: var(--radius);

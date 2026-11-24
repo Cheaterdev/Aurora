@@ -119,6 +119,9 @@ pub struct Agent {
     pub context_mode: String,
     /// Whether the agent's own keys may create and edit its contexts.
     pub manage_contexts: bool,
+    /// Whether the agent's own keys may manage the automation rules of the
+    /// projects it is registered for.
+    pub manage_automations: bool,
     pub created: i64,
     pub updated: i64,
     /// `None` unless the reader is the owner; then flattened into the object.
@@ -149,6 +152,7 @@ pub struct NewAgent {
     pub enabled: Option<bool>,
     pub context_mode: Option<String>,
     pub manage_contexts: Option<bool>,
+    pub manage_automations: Option<bool>,
     /// Project keys. Empty or absent: no project is allowed.
     #[serde(default)]
     pub projects: Vec<String>,
@@ -178,6 +182,7 @@ pub struct AgentPatch {
     pub enabled: Option<bool>,
     pub context_mode: Option<String>,
     pub manage_contexts: Option<bool>,
+    pub manage_automations: Option<bool>,
     pub projects: Option<Vec<String>>,
 }
 
@@ -321,7 +326,8 @@ fn resolve_projects(conn: &Connection, keys: &[String]) -> Result<Vec<(i64, Stri
 const AGENT_SELECT: &str = "SELECT a.id, a.user_id, u.name, a.description, a.command, a.args,
         a.model, a.instructions, a.work_dir, a.max_concurrent, a.timeout_seconds,
         a.on_assign, a.on_mention, a.enabled, a.created, a.updated,
-        a.max_cost_micros, a.max_run_seconds, a.context_mode, a.manage_contexts
+        a.max_cost_micros, a.max_run_seconds, a.context_mode, a.manage_contexts,
+        a.manage_automations
      FROM agent a JOIN user u ON u.id = a.user_id";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
@@ -343,6 +349,7 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         projects: Vec::new(),
         context_mode: row.get(18)?,
         manage_contexts: row.get(19)?,
+        manage_automations: row.get(20)?,
         created: row.get(14)?,
         updated: row.get(15)?,
         private: Some(AgentPrivate {
@@ -483,6 +490,7 @@ pub fn create_agent(
     let enabled = new.enabled.unwrap_or(true);
     let context_mode = clean_context_mode(new.context_mode.as_deref().unwrap_or("multi"))?;
     let manage_contexts = new.manage_contexts.unwrap_or(false);
+    let manage_automations = new.manage_automations.unwrap_or(false);
     let projects = resolve_projects(tx, &new.projects)?;
 
     let user = match (new.user_id, new.name.as_deref()) {
@@ -504,8 +512,9 @@ pub fn create_agent(
         "INSERT INTO agent (user_id, description, command, args, model, instructions, work_dir,
                             max_concurrent, timeout_seconds, on_assign, on_mention, enabled,
                             created, updated, max_cost_micros, max_run_seconds,
-                            context_mode, manage_contexts)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17)",
+                            context_mode, manage_contexts, manage_automations)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17,
+                 ?18)",
         params![
             user.id,
             description,
@@ -523,7 +532,8 @@ pub fn create_agent(
             max_cost_micros,
             max_run_seconds,
             context_mode,
-            manage_contexts
+            manage_contexts,
+            manage_automations
         ],
     )
     .map_err(|err| {
@@ -549,6 +559,7 @@ pub fn create_agent(
         "projects": projects.iter().map(|(_, key)| key.as_str()).collect::<Vec<_>>(),
         "context_mode": context_mode,
         "manage_contexts": manage_contexts,
+        "manage_automations": manage_automations,
     });
     if let Some(map) = created.as_object_mut() {
         if let Some(cost) = max_cost_micros {
@@ -734,6 +745,17 @@ pub fn update_agent(
             );
         }
     }
+    if let Some(value) = patch.manage_automations {
+        next.manage_automations = value;
+        if value != current.manage_automations {
+            from_to(
+                &mut changes,
+                "manage_automations",
+                json!(current.manage_automations),
+                json!(value),
+            );
+        }
+    }
     let new_projects = match &patch.projects {
         Some(keys) => Some(resolve_projects(tx, keys)?),
         None => None,
@@ -759,7 +781,8 @@ pub fn update_agent(
                           instructions = ?5, work_dir = ?6, max_concurrent = ?7,
                           timeout_seconds = ?8, on_assign = ?9, on_mention = ?10,
                           enabled = ?11, updated = ?12, max_cost_micros = ?14,
-                          max_run_seconds = ?15, context_mode = ?16, manage_contexts = ?17
+                          max_run_seconds = ?15, context_mode = ?16, manage_contexts = ?17,
+                          manage_automations = ?18
          WHERE id = ?13",
         params![
             next.description,
@@ -778,7 +801,8 @@ pub fn update_agent(
             next.max_cost_micros,
             next.max_run_seconds,
             next.context_mode,
-            next.manage_contexts
+            next.manage_contexts,
+            next.manage_automations
         ],
     )?;
     if let Some(list) = &new_projects {

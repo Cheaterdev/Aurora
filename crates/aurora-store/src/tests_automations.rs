@@ -233,6 +233,8 @@ async fn checks_green(store: &Store) {
     assert_eq!(replay::diff(&from_log, &from_tables), Vec::<String>::new());
 }
 
+mod part2;
+
 // ---- the grammar ----
 
 #[tokio::test]
@@ -313,7 +315,7 @@ async fn saving_checks_the_trigger_the_actions_and_the_project() {
         other => panic!("expected invalid, got {other:?}"),
     };
     assert!(
-        invalid(add_rule_err(&w, case("a", "run.finished", vec![comment.clone()])).await)
+        invalid(add_rule_err(&w, case("a", "run.created", vec![comment.clone()])).await)
             .contains("cannot trigger on")
     );
     assert!(
@@ -1050,7 +1052,7 @@ async fn migration_on_a_populated_database_adds_the_tables_and_changes_nothing_e
     .unwrap();
     drop(raw);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 29);
+    assert_eq!(store.schema_version(), 30);
     let count: i64 = store
         .read(|c| {
             Ok(c.query_row(

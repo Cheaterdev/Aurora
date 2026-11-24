@@ -532,6 +532,13 @@ this is how to set and read it.
 | `AURORA_MAX_QUEUED_PER_AGENT` | `--max-queued-per-agent <n>` | 20 | 0 to 1000: queued runs one agent may have; a trigger beyond it is dropped and counted |
 | `AURORA_MAX_QUEUE_WAIT_SECS` | `--max-queue-wait-secs <n>` | 0 (never) | 0 to 604800: a queued run that waited this long is canceled with "queue wait exceeded" |
 
+Automation rules (`docs/automations.md`) have two limits against loops:
+
+| setting | flag | default | range |
+|---------|------|---------|-------|
+| `AURORA_AUTOMATION_MAX_DEPTH` | `--automation-max-depth <n>` | 5 | 1 to 20: how many firings deep a chain of rules may go |
+| `AURORA_AUTOMATION_PER_MINUTE` | `--automation-per-minute <n>` | 30 | 1 to 1000: how often one rule may fire in a minute |
+
 The per-agent limit is the agent's `max_concurrent` (1 to 16, default 1) and the
 timeout is the agent's `timeout_seconds` (60 to 86400, default 3600, always set,
 so there is no separate global default: a change of the stored default is a

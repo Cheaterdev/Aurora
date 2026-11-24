@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use aurora_store::agents;
 use aurora_store::auth::{self, Principal};
+use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
@@ -755,6 +756,114 @@ fn build_specs() -> Vec<Spec> {
                 &[],
             ),
         ),
+        read_spec(
+            "list_automations",
+            "List the automation rules of a project (when an event happens, if a condition holds, then do actions): name, on or off, trigger, condition, actions and the last firing. See docs/automations.md for the condition grammar.",
+            object(vec![project()], &["project"]),
+        ),
+        read_spec(
+            "get_automation",
+            "One automation rule of a project.",
+            object(
+                vec![project(), ("id", integer("Rule id"))],
+                &["project", "id"],
+            ),
+        ),
+        write_spec(
+            "create_automation",
+            "Create an automation rule. `trigger` is an event kind (issue.created, issue.updated, issue.moved, issue.archived, issue.unarchived, comment.created, link.added, link.removed, run.finished, run.limit_hit). `condition` is an object ({} or omitted: always); `actions` is a list of 1 to 5 of {kind: move|assign|add_label|remove_label|comment|start_agent, ...}. Allowed for people, and for an agent whose registry entry has manage_automations and which is registered for the project.",
+            object(
+                vec![
+                    project(),
+                    (
+                        "name",
+                        string("Rule name, unique in the project, at most 80 characters"),
+                    ),
+                    ("trigger", string("The event kind the rule reacts to")),
+                    (
+                        "condition",
+                        json!({"type": "object", "description": "all/any/not over {field, op, value} comparisons; {} always matches"}),
+                    ),
+                    (
+                        "actions",
+                        json!({"type": "array", "items": {"type": "object"}, "description": "1 to 5 actions, applied in order"}),
+                    ),
+                    ("enabled", boolean("Start turned on; default true")),
+                ],
+                &["project", "name", "trigger", "actions"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_automation",
+            "Change an automation rule; only the fields you pass change. `condition: {}` clears the condition.",
+            object(
+                vec![
+                    project(),
+                    ("id", integer("Rule id")),
+                    ("name", string("New name")),
+                    ("trigger", string("New trigger event kind")),
+                    (
+                        "condition",
+                        json!({"type": "object", "description": "New condition; {} clears it"}),
+                    ),
+                    (
+                        "actions",
+                        json!({"type": "array", "items": {"type": "object"}, "description": "New action list (replaces all)"}),
+                    ),
+                ],
+                &["project", "id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "enable_automation",
+            "Turn a rule on. It starts from now: events from while it was off are not replayed.",
+            object(
+                vec![project(), ("id", integer("Rule id"))],
+                &["project", "id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "disable_automation",
+            "Turn a rule off. It never fires while off.",
+            object(
+                vec![project(), ("id", integer("Rule id"))],
+                &["project", "id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "delete_automation",
+            "Delete a rule. Its firing log stays.",
+            object(
+                vec![project(), ("id", integer("Rule id"))],
+                &["project", "id"],
+            ),
+            true,
+            true,
+        ),
+        read_spec(
+            "list_automation_firings",
+            "The firing log of a project, newest first: which rule fired on which event, with the outcome (fired, refused, failed), the reason and the actions applied.",
+            object(
+                vec![
+                    project(),
+                    ("rule", integer("Only this rule")),
+                    (
+                        "before",
+                        integer("Firing id: only older firings, to page back"),
+                    ),
+                    ("limit", integer("1 to 200, default 50")),
+                ],
+                &["project"],
+            ),
+        ),
     ]
 }
 
@@ -1287,6 +1396,14 @@ async fn run(
         "list_projects" => list_projects(store, access, args).await,
         "list_agents" => list_agents(store, p, access, args).await,
         "get_usage" => get_usage(store, access, args).await,
+        "list_automations" => list_automations(store, args).await,
+        "get_automation" => get_automation(store, args).await,
+        "create_automation" => create_automation(store, p, args, key).await,
+        "update_automation" => update_automation(store, p, args, key).await,
+        "enable_automation" => set_automation_enabled(store, p, args, key, true).await,
+        "disable_automation" => set_automation_enabled(store, p, args, key, false).await,
+        "delete_automation" => delete_automation(store, p, args, key).await,
+        "list_automation_firings" => list_automation_firings(store, args).await,
         "get_context_rules" => get_context_rules(store, p, args).await,
         "set_context_rules" => set_context_rules(store, p, args, key).await,
         "list_contexts" => list_contexts(store, p, args).await,
@@ -2460,6 +2577,193 @@ async fn context_change(
         ))
     })
     .await
+}
+
+// ---- automations ----
+
+fn take_actions(args: &mut Args) -> Result<Option<Vec<Value>>, String> {
+    match args.take("actions") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) => Ok(Some(list)),
+        Some(_) => Err(expected("actions", "an array of action objects")),
+    }
+}
+
+fn take_condition(args: &mut Args) -> Result<Option<Value>, String> {
+    match args.take("condition") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value @ Value::Object(_)) => Ok(Some(value)),
+        Some(_) => Err(expected("condition", "an object")),
+    }
+}
+
+async fn list_automations(store: &Store, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    args.finish()?;
+    let rules = store
+        .read(move |c| automations::list_rules(c, &project))
+        .await
+        .map_err(describe)?;
+    let names: Vec<String> = rules
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {}{}",
+                r.id,
+                r.name,
+                if r.enabled { "" } else { " (off)" }
+            )
+        })
+        .collect();
+    done(
+        format!("{} rule(s): {}", rules.len(), names.join(", ")),
+        json!({ "automations": rules.iter().map(js).collect::<Vec<_>>() }),
+    )
+}
+
+async fn get_automation(store: &Store, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    let rule = store
+        .read(move |c| automations::get_rule(c, &project, id))
+        .await
+        .map_err(describe)?;
+    done(format!("Rule {} {:?}", rule.id, rule.name), js(&rule))
+}
+
+async fn create_automation(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    let trigger = args.req_str("trigger")?;
+    let condition = take_condition(&mut args)?;
+    let actions =
+        take_actions(&mut args)?.ok_or_else(|| "argument `actions` is required".to_string())?;
+    let enabled = args.opt_bool("enabled")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let rule = automations::create_rule(
+            tx,
+            now_millis(),
+            &p,
+            &project,
+            NewRule {
+                name,
+                trigger: automations::Trigger { event: trigger },
+                condition,
+                actions,
+                enabled,
+            },
+        )?;
+        Ok(made(
+            format!("Created rule {} {:?}", rule.id, rule.name),
+            js(&rule),
+        ))
+    })
+    .await
+}
+
+async fn update_automation(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    let name = args.opt_str("name")?;
+    let trigger = args
+        .opt_str("trigger")?
+        .map(|event| automations::Trigger { event });
+    let condition = take_condition(&mut args)?;
+    let actions = take_actions(&mut args)?;
+    args.finish()?;
+    if name.is_none() && trigger.is_none() && condition.is_none() && actions.is_none() {
+        return Err("nothing to change: pass name, trigger, condition or actions".into());
+    }
+    write_tool(store, request, move |tx| {
+        let rule = automations::update_rule(
+            tx,
+            now_millis(),
+            &p,
+            &project,
+            id,
+            RulePatch {
+                name,
+                trigger,
+                condition,
+                actions,
+            },
+        )?;
+        Ok(made(
+            format!("Rule {} {:?} updated", rule.id, rule.name),
+            js(&rule),
+        ))
+    })
+    .await
+}
+
+async fn set_automation_enabled(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+    enabled: bool,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let rule = automations::set_enabled(tx, now_millis(), &p, &project, id, enabled)?;
+        Ok(made(
+            format!(
+                "Rule {} {:?} is {}",
+                rule.id,
+                rule.name,
+                if rule.enabled { "on" } else { "off" }
+            ),
+            js(&rule),
+        ))
+    })
+    .await
+}
+
+async fn delete_automation(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        automations::delete_rule(tx, now_millis(), &p, &project, id)?;
+        Ok(made(format!("Deleted rule {id}"), json!({ "deleted": id })))
+    })
+    .await
+}
+
+async fn list_automation_firings(store: &Store, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let rule = args.opt_i64("rule")?;
+    let before = args.opt_i64("before")?;
+    let limit = args.opt_i64("limit")?;
+    args.finish()?;
+    let list = store
+        .read(move |c| automations::list_firings(c, &project, rule, before, limit))
+        .await
+        .map_err(describe)?;
+    let next = list.last().map(|f| f.id);
+    done(
+        format!("{} firing(s)", list.len()),
+        json!({ "firings": list.iter().map(js).collect::<Vec<_>>(), "next_before": next }),
+    )
 }
 
 #[cfg(test)]

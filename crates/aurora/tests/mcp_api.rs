@@ -1044,3 +1044,132 @@ async fn lists_are_bounded_and_paged() {
             .starts_with('{')
     );
 }
+
+#[tokio::test]
+async fn automation_tools_manage_rules_with_the_rights_of_the_api() {
+    let server = Server::start().await;
+    server.project().await;
+    let key_of = |made: Value| made["key"].as_str().unwrap().to_string();
+    let flagged = key_of(
+        server
+            .rest(
+                "POST",
+                "/agents",
+                Some(
+                    json!({"name": "flagged", "command": "x", "projects": ["TRK"],
+                            "manage_automations": true, "create_key": true}),
+                ),
+            )
+            .await,
+    );
+    let plain = key_of(
+        server
+            .rest(
+                "POST",
+                "/agents",
+                Some(json!({"name": "plain", "command": "x", "projects": ["TRK"],
+                            "create_key": true})),
+            )
+            .await,
+    );
+    let owner = server.owner.clone();
+    let rule = |name: &str| {
+        json!({"project": "TRK", "name": name, "trigger": "issue.created",
+               "actions": [{"kind": "comment", "text": "hi {issue}"}]})
+    };
+
+    // Creating is safe to repeat with a request id.
+    let mut with_id = rule("greet");
+    with_id["request_id"] = json!("automation-create-0001");
+    let made = server
+        .ok_as(&owner, "create_automation", with_id.clone())
+        .await;
+    let again = server.ok_as(&owner, "create_automation", with_id).await;
+    assert_eq!(made["id"], again["id"]);
+    let id = made["id"].as_i64().unwrap();
+    assert_eq!(made["enabled"], true);
+
+    // Everyone with access reads; only the permitted write.
+    let list = server
+        .ok_as(&plain, "list_automations", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(list["automations"].as_array().unwrap().len(), 1);
+    let one = server
+        .ok_as(
+            &plain,
+            "get_automation",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert_eq!(one["name"], "greet");
+    let why = server
+        .err_as(&plain, "create_automation", rule("mine"))
+        .await;
+    assert!(why.contains("manage_automations"), "{why}");
+    let why = server
+        .err_as(
+            &plain,
+            "disable_automation",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert!(why.contains("not allowed"), "{why}");
+
+    // The flagged agent changes, turns off and on, reads the log and deletes.
+    let renamed = server
+        .ok_as(
+            &flagged,
+            "update_automation",
+            json!({"project": "TRK", "id": id, "name": "welcome",
+                   "condition": {"field": "title", "op": "contains", "value": "bug"}}),
+        )
+        .await;
+    assert_eq!(renamed["name"], "welcome");
+    let off = server
+        .ok_as(
+            &flagged,
+            "disable_automation",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert_eq!(off["enabled"], false);
+    let on = server
+        .ok_as(
+            &flagged,
+            "enable_automation",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert_eq!(on["enabled"], true);
+    let log = server
+        .ok_as(
+            &flagged,
+            "list_automation_firings",
+            json!({"project": "TRK"}),
+        )
+        .await;
+    assert_eq!(log["firings"].as_array().unwrap().len(), 0);
+    let why = server
+        .err_as(
+            &flagged,
+            "update_automation",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert!(why.contains("nothing to change"), "{why}");
+    let mut bad = rule("bad");
+    bad["trigger"] = json!("nope");
+    let why = server.err_as(&flagged, "create_automation", bad).await;
+    assert!(why.starts_with("invalid:"), "{why}");
+    server
+        .ok_as(
+            &flagged,
+            "delete_automation",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    let list = server
+        .ok_as(&owner, "list_automations", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(list["automations"].as_array().unwrap().len(), 0);
+}

@@ -160,7 +160,7 @@ async fn creating_by_name_makes_the_user_the_row_and_the_events() {
             "name": "reviewer", "user_id": made.user_id, "on_assign": true,
             "on_mention": false, "enabled": true, "max_concurrent": 2,
             "timeout_seconds": 120, "projects": ["AA", "BB"],
-            "context_mode": "multi", "manage_contexts": false,
+            "context_mode": "multi", "manage_contexts": false, "manage_automations": false,
         })
     );
     assert_eq!(events_of(&store, "user.created").await.len(), 1);

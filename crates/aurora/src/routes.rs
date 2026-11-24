@@ -241,6 +241,11 @@ fn api_tables() -> (Table, Table) {
             get(automations::list_rules).post(automations::create_rule),
         )
         .route(
+            "/projects/{key}/automations/test",
+            &["POST"],
+            post(automations::test_rule),
+        )
+        .route(
             "/projects/{key}/automations/{id}",
             &["GET", "PATCH", "DELETE"],
             get(automations::get_rule)

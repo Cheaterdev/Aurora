@@ -142,6 +142,13 @@ pub struct Config {
     /// usage text: `--max-queued-per-agent <n>` / `AURORA_MAX_QUEUED_PER_AGENT`,
     /// 0 to 1000 (0: nothing waits, a trigger over the limit is dropped).
     pub max_queued_per_agent: Option<i64>,
+    /// How deep a chain of automations may go; `None` means 5. Not in the usage
+    /// text: `--automation-max-depth <n>` / `AURORA_AUTOMATION_MAX_DEPTH`, 1 to 20.
+    pub automation_max_depth: Option<i64>,
+    /// How many times one automation rule may fire in a minute; `None` means 30.
+    /// Not in the usage text: `--automation-per-minute <n>` /
+    /// `AURORA_AUTOMATION_PER_MINUTE`, 1 to 1000.
+    pub automation_per_minute: Option<i64>,
     /// A queued run that waited this long is canceled; `None` means never.
     /// Not in the usage text: `--max-queue-wait-secs <n>` /
     /// `AURORA_MAX_QUEUE_WAIT_SECS`, 0 (never) to 604800.
@@ -192,6 +199,8 @@ impl Default for Config {
             transcript_max_bytes: None,
             max_runs: None,
             max_queued_per_agent: None,
+            automation_max_depth: None,
+            automation_per_minute: None,
             max_queue_wait: None,
             context_folders: true,
             backup_every: None,
@@ -605,6 +614,14 @@ impl Config {
             config.max_queued_per_agent =
                 Some(parse_max_queued(&v).context("AURORA_MAX_QUEUED_PER_AGENT")?);
         }
+        if let Some(v) = env("AURORA_AUTOMATION_MAX_DEPTH") {
+            config.automation_max_depth =
+                Some(parse_in_range(&v, 1, 20).context("AURORA_AUTOMATION_MAX_DEPTH")?);
+        }
+        if let Some(v) = env("AURORA_AUTOMATION_PER_MINUTE") {
+            config.automation_per_minute =
+                Some(parse_in_range(&v, 1, 1000).context("AURORA_AUTOMATION_PER_MINUTE")?);
+        }
         if let Some(v) = env("AURORA_BACKUP_EVERY_HOURS") {
             config.backup_every =
                 Some(parse_backup_hours(&v).context("AURORA_BACKUP_EVERY_HOURS")?);
@@ -691,6 +708,8 @@ impl Config {
                     | "--transcript-max-bytes"
                     | "--max-runs"
                     | "--max-queued-per-agent"
+                    | "--automation-max-depth"
+                    | "--automation-per-minute"
                     | "--max-queue-wait-secs"
                     | "--backup-every-hours"
                     | "--backup-keep"
@@ -734,6 +753,14 @@ impl Config {
                 "--max-queued-per-agent" => {
                     config.max_queued_per_agent =
                         Some(parse_max_queued(&value).context("--max-queued-per-agent")?);
+                }
+                "--automation-max-depth" => {
+                    config.automation_max_depth =
+                        Some(parse_in_range(&value, 1, 20).context("--automation-max-depth")?);
+                }
+                "--automation-per-minute" => {
+                    config.automation_per_minute =
+                        Some(parse_in_range(&value, 1, 1000).context("--automation-per-minute")?);
                 }
                 "--backup-every-hours" => {
                     config.backup_every =
@@ -854,6 +881,14 @@ fn parse_max_runs(v: &str) -> Result<i64> {
         .ok()
         .filter(|n| (1..=64).contains(n))
         .with_context(|| format!("{v:?} is not a number from 1 to 64"))
+}
+
+fn parse_in_range(v: &str, low: i64, high: i64) -> Result<i64> {
+    v.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|n| (low..=high).contains(n))
+        .with_context(|| format!("{v:?} is not a number from {low} to {high}"))
 }
 
 fn parse_max_queued(v: &str) -> Result<i64> {
@@ -1158,6 +1193,52 @@ mod tests {
         assert_eq!(c.max_queue_wait, None, "0 means never");
         assert!(run(&["--max-queue-wait-secs", "604801"], &[]).is_err());
         assert!(run(&[], &[("AURORA_MAX_QUEUE_WAIT_SECS", "soon")]).is_err());
+    }
+
+    #[test]
+    fn the_automation_limits_default_to_unset_and_are_checked() {
+        let c = run(&[], &[]).unwrap();
+        assert_eq!(
+            (c.automation_max_depth, c.automation_per_minute),
+            (None, None)
+        );
+        let c = run(
+            &[],
+            &[
+                ("AURORA_AUTOMATION_MAX_DEPTH", "7"),
+                ("AURORA_AUTOMATION_PER_MINUTE", "100"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(c.automation_max_depth, Some(7));
+        assert_eq!(c.automation_per_minute, Some(100));
+        let c = run(
+            &["--automation-max-depth=2", "--automation-per-minute", "1"],
+            &[("AURORA_AUTOMATION_MAX_DEPTH", "7")],
+        )
+        .unwrap();
+        assert_eq!(c.automation_max_depth, Some(2), "a flag wins");
+        assert_eq!(c.automation_per_minute, Some(1));
+        for bad in ["0", "21", "-1", "deep", ""] {
+            assert!(
+                run(&["--automation-max-depth", bad], &[]).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                run(&[], &[("AURORA_AUTOMATION_MAX_DEPTH", bad)]).is_err(),
+                "{bad:?}"
+            );
+        }
+        for bad in ["0", "1001", "often"] {
+            assert!(
+                run(&["--automation-per-minute", bad], &[]).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                run(&[], &[("AURORA_AUTOMATION_PER_MINUTE", bad)]).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

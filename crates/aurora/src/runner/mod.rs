@@ -413,6 +413,35 @@ fn describe(duration: Duration) -> String {
     }
 }
 
+/// The `start_agent` action of an automation starts a run the way an
+/// assignment does: same limits, queue, context choice and first message.
+impl aurora_store::automations::RunStarter for Runner {
+    fn start(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        request: &aurora_store::automations::StartAgent<'_>,
+    ) -> Result<Created, StoreError> {
+        self.create_in_tx(
+            tx,
+            now,
+            &StartRequest {
+                agent_id: request.agent_id,
+                project: request.project.to_string(),
+                number: request.number,
+                reason: RunReason::Manual,
+                trigger_event_id: Some(request.trigger_event_id),
+                comment_id: None,
+                actor: Some(request.actor),
+                message: None,
+                base_branch: None,
+                context_id: None,
+                context_name: request.context_name.map(str::to_string),
+            },
+        )
+    }
+}
+
 impl Runner {
     /// Reconciles runs a crashed server left active, checks the runs
     /// invariant, registers the consumer and starts the dispatcher. Call it

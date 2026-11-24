@@ -65,7 +65,8 @@ Any other client needs the same two things: the URL and the header
 * A key of an extension (see `docs/extensions.md`) sees only the tools its
   permissions cover (`tools/list`), and calling another returns an error result
   naming the missing permission. `get_current_user` is always allowed. Search,
-  agents, contexts and initiatives are not available to extensions.
+  agents, contexts, initiatives and the automation tools are not available to
+  extensions (they use the automation endpoints with `automations.manage`).
 * Prompt templates (the first message of a run) and the preview are REST only;
   no MCP tool reads or changes them, so an agent cannot rewrite its own
   instructions. See "Prompt templates" in `docs/api.md`.
@@ -349,6 +350,51 @@ matches.
 `rules` (the whole ordered list, at most 50), optional `default_context` and
 `agent`. Replaces the agent's rules; a name that does not exist yet is created
 empty the first time a run needs it. Same rights as `create_context`.
+
+The automation tools manage rules that react to events (see
+`docs/automations.md` for the triggers, the condition grammar and the actions).
+Reading needs only access to the project; changing needs the right to manage
+rules: a person, or an agent whose registry entry has `manage_automations` and
+which is registered for the project (others get "not allowed"). All of them take
+`project`; the changing ones take a `request_id`.
+
+### `list_automations`
+
+`project`. The rules of the project, with trigger, condition, actions, on or off
+and the last firing.
+
+### `get_automation`
+
+`project`, `id`. One rule.
+
+### `create_automation`
+
+`project`, `name`, `trigger` (an event kind), `actions` (1 to 5), optional
+`condition` (an object) and `enabled` (default on). The rule is checked as a
+whole and refused with the reason when it is not valid.
+
+### `update_automation`
+
+`project`, `id` and any of `name`, `trigger`, `condition` (`{}` clears it) and
+`actions` (replaces the list).
+
+### `enable_automation`
+
+`project`, `id`. Turns a rule on. It reacts from then on, not to what happened
+while it was off.
+
+### `disable_automation`
+
+`project`, `id`. Turns a rule off.
+
+### `delete_automation`
+
+`project`, `id`. Deletes the rule; its firing log stays.
+
+### `list_automation_firings`
+
+`project`, optional `rule`, `before` (a firing id, to page back with
+`next_before`) and `limit`. The firing log, newest first.
 
 ### `get_current_user`
 

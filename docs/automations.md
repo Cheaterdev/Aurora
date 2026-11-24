@@ -3,7 +3,11 @@
 Simple rules that react to events without writing an extension: **when** an
 event happens, **if** a condition holds, **then** do up to five actions. Rules
 belong to a project and are managed through the REST API (see "Automations" in
-`docs/api.md`).
+`docs/api.md`), through MCP tools (`docs/mcp.md`) and on the page
+`/p/<key>/automations`, where a rule is created or edited as JSON in a text box
+and each rule has an on/off switch, its last firing and the firing log. The dry
+run `POST /projects/{key}/automations/test` shows what a rule would do without
+doing it.
 
 A rule:
 
@@ -24,9 +28,11 @@ A rule:
 ## Triggers
 
 `issue.created`, `issue.updated`, `issue.moved`, `issue.archived`,
-`issue.unarchived`, `comment.created`, `link.added`, `link.removed`. A rule
-looks at events of its own project only. Events about automations themselves
-never trigger a rule.
+`issue.unarchived`, `comment.created`, `link.added`, `link.removed`, and the run
+events `run.finished` and `run.limit_hit`. A rule looks at events of its own
+project only. Events about automations themselves never trigger a rule. For a
+run event the issue fields below describe the issue the run works on, so the
+actions apply to that issue.
 
 ## Conditions
 
@@ -51,6 +57,7 @@ substring test for text. Values are numbers, text up to 200 characters, `true`,
 | `assignee_id` | a user id, `null` when unassigned |
 | `type_id`, `priority` (`null` when none), `title`, `labels` (list of ids) | the issue now |
 | `actor_id` | the user who caused the event |
+| `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's status (`succeeded`, `failed`, `interrupted` or `canceled`; a run stopped by the provider's usage limit is `canceled`) |
 | `payload.<name>[.<name>...]` | a field of the event's payload, up to 5 names (see the event payloads in `docs/api.md`) |
 
 The issue fields are read when the rule is evaluated, not when the event
@@ -66,6 +73,19 @@ match it.
 | `assign` | `assignee_id` (a user id, or `null` to unassign) |
 | `add_label`, `remove_label` | `label_id` |
 | `comment` | `text`, 1-2000 characters; `{issue}`, `{title}`, `{actor}` and `{rule}` are replaced |
+| `start_agent` | `agent` (the agent's name), `context` (optional context name) |
+
+`start_agent` starts the agent on the issue of the event through the same path
+an assignment uses: the agent must be enabled and registered for the rule's
+project (checked when the rule is saved and again when it fires), it respects
+the agent's concurrency, the server's run limit and the queue (a run that has to
+wait is queued), the agent's budgets, and the context: the named one (made when
+it does not exist), else the agent's own context rules. The run is recorded as
+started by the user `automation`. If the issue already has an active run, or the
+queue is full, the firing is `refused` and nothing stays applied. The same
+event never starts the same agent twice. The process starts after the firing has
+committed. A rule on `run.finished` or `run.limit_hit` that starts an agent
+needs a condition (for example on `run_agent` or `run_outcome`).
 
 Actions run in order, as the user `automation` (role agent), on the issue of
 the event, inside the rule's own project. That is an agent's authority: moving a
@@ -103,8 +123,21 @@ the current end of the event log: events that happened before are not replayed.
   turned off.
 * A rule that has no condition and has an action that writes the event kind it
   triggers on is refused when saved.
+* A run a rule started carries the rule chain with it. A run ends long after the
+  firing, but its `run.finished` still belongs to the chain, so a rule that
+  restarts an agent when its run ends is stopped the second time round.
 
-The depth and rate limits are fixed at these defaults in this version.
+The depth and the per-minute limit are settings of the server:
+`--automation-max-depth <n>` / `AURORA_AUTOMATION_MAX_DEPTH` (1 to 20, default 5)
+and `--automation-per-minute <n>` / `AURORA_AUTOMATION_PER_MINUTE` (1 to 1000,
+default 30). They apply to every project.
+
+## Who may manage rules
+
+Owners and members. A registered agent may when its registry entry has
+`manage_automations` (default off; only the owner sets it) and the project is on
+its list of allowed projects; otherwise it gets `403`, and it is the same for an
+agent that is disabled. An extension needs the `automations.manage` permission.
 
 ## The firing log
 

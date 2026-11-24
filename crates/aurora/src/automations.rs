@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use aurora_store::auth::Principal;
-use aurora_store::automations::{self, Limits, NewRule, RulePatch};
+use aurora_store::automations::{self, Limits, NewRule, RulePatch, TestRequest};
+use aurora_store::runs::RunStatus;
 use aurora_store::{Store, StoreError, now_millis};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -14,6 +15,7 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 use tokio::task::JoinHandle;
 
+use crate::Runner;
 use crate::idem;
 use crate::routes::{ApiJson, ApiQuery, ApiResult};
 
@@ -22,22 +24,39 @@ const IDLE: Duration = Duration::from_millis(250);
 
 /// Starts the consumer. It writes events, so the caller aborts it before the
 /// store closes; an aborted pass loses nothing (one event, one transaction).
-pub async fn spawn(store: Store, limits: Limits) -> Result<JoinHandle<()>, StoreError> {
+///
+/// `start_agent` starts runs through `runner`; their processes are launched
+/// after the transaction that created them has committed.
+pub async fn spawn(
+    store: Store,
+    limits: Limits,
+    runner: Runner,
+) -> Result<JoinHandle<()>, StoreError> {
     store
         .write_background(|tx| automations::register_consumer(tx, now_millis()))
         .await?;
     Ok(tokio::spawn(async move {
         let mut failing = false;
         loop {
+            let starter = runner.clone();
             let more = store
-                .write_background(move |tx| automations::step(tx, now_millis(), limits))
+                .write_background(move |tx| {
+                    automations::step_with(tx, now_millis(), limits, &starter)
+                })
                 .await;
             match more {
-                Ok(true) => {
+                Ok((more, started)) => {
                     failing = false;
-                    continue;
+                    for created in started {
+                        if created.run.status == RunStatus::Queued {
+                            runner.wake();
+                        }
+                        runner.launch(created);
+                    }
+                    if more {
+                        continue;
+                    }
                 }
-                Ok(false) => failing = false,
                 Err(StoreError::Closed) => return,
                 Err(err) => {
                     if !failing {
@@ -126,6 +145,22 @@ pub(crate) async fn disable_rule(
         automations::set_enabled(tx, now_millis(), &principal, &key, id, false)
     })
     .await
+}
+
+/// The dry run: changes nothing, so it needs no request id.
+pub(crate) async fn test_rule(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(request): ApiJson<TestRequest>,
+) -> ApiResult<Response> {
+    let result = store
+        .read(move |c| {
+            automations::require_manager_of(c, &principal, &key)?;
+            automations::test_rule(c, &key, request)
+        })
+        .await?;
+    Ok(Json(result).into_response())
 }
 
 #[derive(Deserialize)]

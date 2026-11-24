@@ -1815,6 +1815,33 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             json!({"id": w.contexts[3]}),
         ),
         (
+            "create_automation",
+            json!({"project": "TRK", "name": "by-mcp", "trigger": "issue.archived",
+                   "actions": [{"kind": "comment", "text": "x"}]}),
+            json!({"project": "TRK", "name": "by-mcp-other", "trigger": "issue.archived",
+                   "actions": [{"kind": "comment", "text": "x"}]}),
+        ),
+        (
+            "update_automation",
+            json!({"project": "TRK", "id": w.rules[0], "name": "renamed by mcp"}),
+            json!({"project": "TRK", "id": w.rules[0], "name": "renamed by mcp, other"}),
+        ),
+        (
+            "enable_automation",
+            json!({"project": "TRK", "id": w.rules[1]}),
+            json!({"project": "TRK", "id": w.rules[2]}),
+        ),
+        (
+            "disable_automation",
+            json!({"project": "TRK", "id": w.rules[2]}),
+            json!({"project": "TRK", "id": w.rules[1]}),
+        ),
+        (
+            "delete_automation",
+            json!({"project": "TRK", "id": w.rules[3]}),
+            json!({"project": "TRK", "id": w.rules[0]}),
+        ),
+        (
             "update_document",
             json!({"project": "TRK", "id": w.docs[0], "title": "MCP retitled"}),
             json!({"project": "TRK", "id": w.docs[0], "title": "MCP retitled, other"}),

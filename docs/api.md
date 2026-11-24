@@ -671,7 +671,7 @@ The agent registry describes how an agent runs and what it may reach. It
 holds no secrets: an agent's credentials are its keys, which stay in the keys
 endpoints. An agent is `{id, user_id, name, description, on_assign,
 on_mention, enabled, max_concurrent, timeout_seconds, max_run_seconds,
-max_cost_micros, projects, context_mode, manage_contexts, created, updated}` plus, for the owner only, `{command, args, model, instructions,
+max_cost_micros, projects, context_mode, manage_contexts, manage_automations, created, updated}` plus, for the owner only, `{command, args, model, instructions,
 work_dir}`. Everyone else gets the first set (the command, arguments,
 instructions and working directory are redacted). `projects` is the sorted
 list of allowed project keys.
@@ -688,8 +688,9 @@ characters, `instructions` at most 20000, `work_dir` (absolute path) at most
 `on_mention` default to true, `enabled` to true. `context_mode` is `multi`
 (default: named contexts, for a builder) or `single` (one lasting context, for a
 coordinator); `manage_contexts` (default false) lets the agent's own keys create
-and edit its contexts (see Agent contexts). An agent with contexts cannot be
-deleted, only disabled.
+and edit its contexts (see Agent contexts); `manage_automations` (default false,
+set by the owner) lets it manage the automation rules of the projects on its
+list (see Automations). An agent with contexts cannot be deleted, only disabled.
 
 ### `GET /api/v1/agents`
 
@@ -702,7 +703,7 @@ Owner only (`403` otherwise). Body: `name` (creates the agent user in the same
 transaction) or `user_id` (registers an existing agent user, once), `command`,
 and optionally `description`, `args`, `model`, `instructions`, `work_dir`,
 `max_concurrent`, `timeout_seconds`, `max_run_seconds`, `max_cost_micros`,
-`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
+`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `manage_automations`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
 the response is `{"agent": {...}, "key": "aur_...", "key_info": {...}}`: a
 `write`-scope key named "agent key", shown once, created in the same
 transaction (`Cache-Control: no-store`). `409` for a taken name or an already
@@ -1179,9 +1180,14 @@ the newest event is `422`. Needs `events.read`.
 Rules that react to events inside the server: when an event happens, if the
 condition holds, do the actions. The grammar, the loop rules and the firing log
 are described in `docs/automations.md`; this section is the endpoint reference.
-Owners and members manage rules; registered agents get `403` on every write;
-an extension needs the `automations.manage` permission. Changes take a request
-id.
+Owners and members manage rules. A registered agent gets `403` on every write
+unless its registry entry has `manage_automations` (the owner sets it, default
+off) and the project is on its list; an agent that is disabled has no such
+right. An extension needs the `automations.manage` permission. Changes take a
+request id. The same operations are MCP tools (`list_automations`,
+`get_automation`, `create_automation`, `update_automation`, `enable_automation`,
+`disable_automation`, `delete_automation`, `list_automation_firings`) and a page,
+`/p/{key}/automations`, for people.
 
 A rule is `{id, project, name, enabled, trigger: {event}, condition, actions,
 created_by, created, updated, last_firing: {time, outcome} | null}`. A firing is
@@ -1194,11 +1200,30 @@ The rules of the project, oldest first.
 
 ### `POST /api/v1/projects/{key}/automations`
 
-Body `{name, trigger: {event}, condition?, actions, enabled?}`. `201` with the
+Body `{name, trigger: {event}, condition?, actions, enabled?}`; the actions
+include `start_agent` (`{"kind": "start_agent", "agent": "name", "context":
+"name"}`, `context` optional). `201` with the
 rule. `422` with the reason when the trigger, the condition or an action is not
 valid, when a rule has no actions or more than five, or when the rule would
 trigger itself; `409` for a name that is already used in the project (ignoring
 case). A new rule starts from the current end of the event log.
+
+### `POST /api/v1/projects/{key}/automations/test`
+
+The dry run: whether a rule would fire for an event, and which actions would
+run. Changes nothing: no firing is logged, no event written, no agent started.
+Body: exactly one of `rule` (a rule as in the create call, checked in full) and
+`rule_id` (a saved rule), and exactly one of `event_id` (an event of this
+project) and `issue` (a number: the issue as it is now, taken as if the rule's
+trigger had just happened; it has no move and no run, so conditions on those
+fields are false). `200` with `{trigger_matches, matches, actions, notes}`:
+`matches` is true when the event has the rule's trigger and the condition holds,
+`actions` then lists the actions in order (a comment also has `rendered`, the
+text as it would be written), and `notes` says in words why a rule did not
+match. `422` for a rule that would not be saved, or a body that names neither
+or both of a pair; `404` for an unknown event, issue or rule. The same people
+and agents that may manage rules may call it; an extension needs
+`automations.manage`.
 
 ### `GET /api/v1/projects/{key}/automations/{id}`
 
