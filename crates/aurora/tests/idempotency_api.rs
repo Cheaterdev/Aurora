@@ -777,6 +777,16 @@ fn samples(w: &World) -> Vec<Sample> {
         )
         .body(json!({"name": "fresh"}), json!({"name": "fresh two"})),
         sample(
+            "PUT",
+            "/agents/{id}/context-rules",
+            &format!("/agents/{}/context-rules", w.agent_runs),
+            200,
+        )
+        .body(
+            json!({"rules": [{"kind": "label", "value": "ui", "context": "UI"}]}),
+            json!({"rules": [{"kind": "issue_type", "value": "Task", "context": "Core"}]}),
+        ),
+        sample(
             "PATCH",
             "/contexts/{id}",
             &format!("/contexts/{}", w.contexts[0]),
@@ -1709,6 +1719,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "create_context",
             json!({"agent": w.agent_runs, "name": "mcp context"}),
             json!({"agent": w.agent_runs, "name": "mcp context, other"}),
+        ),
+        (
+            "set_context_rules",
+            json!({"agent": w.agent_runs, "rules": [{"kind": "label", "value": "mcp", "context": "Mcp"}]}),
+            json!({"agent": w.agent_runs, "rules": [{"kind": "label", "value": "mcp", "context": "Other"}]}),
         ),
         (
             "update_context",

@@ -595,6 +595,260 @@ async fn instructions_are_sent_fresh_and_after_an_edit_and_an_agents_wait_for_a_
     assert!(report.ok(), "{:#?}", report.failed());
 }
 
+// ---- choosing the context ----
+
+impl Server {
+    /// The id of the registered agent's user.
+    async fn user_of(&self, agent: i64) -> i64 {
+        self.owner("GET", &format!("/agents/{agent}"), None).await["user_id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    /// Waits for the one run of `AA-number` that is not in `seen` to succeed.
+    async fn next_run_of(&self, number: i64, seen: &[i64]) -> Value {
+        let started = Instant::now();
+        loop {
+            let runs = self
+                .owner("GET", &format!("/runs?issue=AA-{number}"), None)
+                .await;
+            let fresh = runs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|run| !seen.contains(&id_of(run)));
+            if let Some(run) = fresh {
+                return self.wait_status(id_of(run), "succeeded").await;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "no run yet");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    async fn assign(&self, number: i64, user: i64) {
+        self.owner(
+            "PATCH",
+            &format!("/projects/AA/issues/{number}"),
+            Some(json!({ "assignee_id": user })),
+        )
+        .await;
+    }
+
+    async fn label(&self, name: &str) -> i64 {
+        self.owner("POST", "/projects/AA/labels", Some(json!({ "name": name })))
+            .await["id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    async fn issue_with_labels(&self, title: &str, labels: &[i64]) -> i64 {
+        self.owner(
+            "POST",
+            "/projects/AA/issues",
+            Some(json!({ "title": title, "labels": labels })),
+        )
+        .await["number"]
+            .as_i64()
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn assigned_runs_pick_their_context_by_rule_and_keep_the_instructions_behaviour() {
+    let mut server = Server::boot().await;
+    let (agent, _) = server.agent("bot", &[], json!({"on_assign": true})).await;
+    let user = server.user_of(agent).await;
+    let ui = server.label("ui").await;
+    let styled = server.issue_with_labels("Styled", &[ui]).await;
+    let plain = server.issue_with_labels("Plain", &[]).await;
+    let general = server.context(agent, "General", Some("Be general.")).await;
+    let rules = server
+        .owner(
+            "PUT",
+            &format!("/agents/{agent}/context-rules"),
+            Some(json!({
+                "rules": [{"kind": "label", "value": "UI", "context": "Interface"}],
+                "default_context": "general",
+            })),
+        )
+        .await;
+    assert_eq!(rules["rules"][0]["context"], "Interface");
+    let read = server
+        .owner("GET", &format!("/agents/{agent}/context-rules"), None)
+        .await;
+    assert_eq!(read, rules);
+
+    // A label rule: the context did not exist, so the run made it, empty.
+    server.assign(styled, user).await;
+    let first = server.next_run_of(styled, &[]).await;
+    assert_eq!(first["reason"], "assigned");
+    assert_eq!(first["context_name"], "Interface");
+    assert_eq!(
+        text(&first, "context_reason"),
+        "rule 1 (label \"UI\"); context created by the rule"
+    );
+    let interface = first["context_id"].as_i64().unwrap();
+    let made = server.get_context(interface).await;
+    assert_eq!(
+        (
+            made["created_by_rule"].clone(),
+            made["instructions"].clone()
+        ),
+        (json!(true), json!(""))
+    );
+    assert!(
+        text(&first, "message").contains("Interface"),
+        "the message names the context"
+    );
+
+    // No rule matches: the default (matched without regard to case).
+    server.assign(plain, user).await;
+    let general_run = server.next_run_of(plain, &[]).await;
+    assert_eq!(general_run["context_id"], general);
+    assert_eq!(text(&general_run, "context_reason"), "default context");
+    assert!(text(&general_run, "message").contains("Be general."));
+
+    // The same rule path: not repeated for an unchanged resumed session, sent
+    // again after an edit.
+    let again = server.run_through(agent, plain, None).await;
+    assert_eq!(again["context_id"], general);
+    assert_eq!(again["context_resumed"], true);
+    assert!(!text(&again, "message").contains("Be general."));
+    server
+        .owner(
+            "PATCH",
+            &format!("/contexts/{general}"),
+            Some(json!({"instructions": "Be precise."})),
+        )
+        .await;
+    let edited = server.run_through(agent, plain, None).await;
+    assert!(text(&edited, "message").contains("Be precise."));
+
+    // The run's own page of data shows the choice, and the run list too.
+    let listed = server
+        .owner("GET", &format!("/runs?issue=AA-{plain}"), None)
+        .await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run["context_name"] == "General")
+    );
+
+    // A person's choice wins over the rules, by id or by name (made if new).
+    let by_name = server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": format!("AA-{styled}"), "context_name": "Scratch"})),
+        )
+        .await;
+    assert_eq!(by_name["context_name"], "Scratch");
+    assert_eq!(
+        text(&by_name, "context_reason"),
+        "chosen by hand; context created"
+    );
+    server.wait_status(id_of(&by_name), "succeeded").await;
+    let by_id = server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": format!("AA-{styled}"), "context_id": general})),
+        )
+        .await;
+    assert_eq!(by_id["context_id"], general);
+    assert_eq!(text(&by_id, "context_reason"), "chosen by hand");
+    server.wait_status(id_of(&by_id), "succeeded").await;
+    let both = server
+        .api(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            &server.owner,
+            Some(json!({"issue": "AA-1", "context_id": general, "context_name": "x"})),
+        )
+        .await;
+    assert_eq!(both.status, 422, "{}", both.body);
+
+    // A rule that names an archived context: a clear error, no process, one
+    // comment on the task.
+    server
+        .owner("POST", &format!("/contexts/{interface}/archive"), None)
+        .await;
+    let comments_before = server.sql::<i64>("SELECT COUNT(*) FROM comment");
+    let refused = server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": format!("AA-{styled}")})),
+        )
+        .await;
+    assert_eq!(refused["status"], "failed");
+    assert!(refused["context_id"].is_null());
+    assert!(text(&refused, "error").contains("archived"), "{refused}");
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM comment"),
+        comments_before + 1
+    );
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM run WHERE status = 'failed' AND pid IS NOT NULL"),
+        0
+    );
+    server.shutdown().await;
+
+    let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+    let report = aurora_store::invariants::check(&conn);
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn rules_are_written_by_people_or_by_an_agent_with_the_flag_for_itself_only() {
+    let mut server = Server::boot().await;
+    let (builder, builder_key) = server
+        .agent("builder", &[], json!({"manage_contexts": true}))
+        .await;
+    let (plain, plain_key) = server.agent("plain", &[], json!({})).await;
+    let rules = json!({"rules": [{"kind": "issue_type", "value": "Task", "context": "Core"}]});
+    let path = |agent: i64| format!("/agents/{agent}/context-rules");
+
+    let own = server
+        .api("PUT", &path(builder), &builder_key, Some(rules.clone()))
+        .await;
+    assert_eq!(own.status, 200, "{}", own.body);
+    let events =
+        server.sql::<i64>("SELECT COUNT(*) FROM event WHERE kind = 'agent.context_rules_changed'");
+    let repeat = server
+        .api("PUT", &path(builder), &builder_key, Some(rules.clone()))
+        .await;
+    assert_eq!(repeat.status, 200);
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM event WHERE kind = 'agent.context_rules_changed'"),
+        events,
+        "writing the same rules logs nothing"
+    );
+    for refused in [
+        server
+            .api("PUT", &path(plain), &plain_key, Some(rules.clone()))
+            .await,
+        server
+            .api("PUT", &path(plain), &builder_key, Some(rules.clone()))
+            .await,
+        server.api("GET", &path(builder), &plain_key, None).await,
+    ] {
+        assert_eq!(refused.status, 403, "{}", refused.body);
+    }
+    let bad = server
+        .api(
+            "PUT",
+            &path(builder),
+            &server.owner,
+            Some(json!({"rules": [{"kind": "area", "value": "x", "context": "y"}]})),
+        )
+        .await;
+    assert_eq!(bad.status, 422, "{}", bad.body);
+    server.shutdown().await;
+}
+
 // ---- a crash ----
 
 mod crash {

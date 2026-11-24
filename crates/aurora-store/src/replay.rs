@@ -287,6 +287,9 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                 }
             }
         }
+        "agent.context_rules_changed" => {
+            entry(&mut s.agents, e.entity_id, "agent")?;
+        }
         "agent.deleted" => {
             s.agents.remove(&e.entity_id);
             // The database deletes the agent's template overrides with it.

@@ -327,6 +327,20 @@ version now.
 
 `id`. Archives the context. Same rights as `create_context`.
 
+### `get_context_rules`
+
+Optional `agent` (default: your own entry). Read only. The agent's rules for
+choosing a context, `{rules: [{kind, value, context}], default_context}`: the
+first rule whose label (`kind` `label`) or issue type (`issue_type`) the issue
+has selects the context named `context`; `default_context` is used when none
+matches.
+
+### `set_context_rules`
+
+`rules` (the whole ordered list, at most 50), optional `default_context` and
+`agent`. Replaces the agent's rules; a name that does not exist yet is created
+empty the first time a run needs it. Same rights as `create_context`.
+
 ### `get_current_user`
 
 No arguments. The key's user, its role and the key's scope.

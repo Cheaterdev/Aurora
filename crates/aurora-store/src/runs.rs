@@ -440,6 +440,11 @@ pub struct Run {
     /// Something to know about the run's context: a resume that failed and
     /// started fresh, instructions held back until a person approves them.
     pub context_note: Option<String>,
+    /// Why this context: `chosen by hand`, `single-context agent`, a rule or
+    /// `default context`.
+    pub context_reason: Option<String>,
+    /// The name of that context now (it may have been renamed since).
+    pub context_name: Option<String>,
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -464,8 +469,10 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
                 AND (q.queued_at < r.queued_at OR (q.queued_at = r.queued_at AND q.id <= r.id)))
         END, r.reaped,
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
-        r.budget_stop, r.context_id, r.context_resumed, r.context_note
+        r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
+        cx.name
      FROM run r
+     LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
      JOIN issue i ON i.id = r.issue_id
@@ -519,6 +526,8 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             context_id: row.get(41)?,
             context_resumed: row.get(42)?,
             context_note: row.get(43)?,
+            context_reason: row.get(44)?,
+            context_name: row.get(45)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -687,7 +696,7 @@ pub fn create_run(
 /// [`create_run`] for a run that may use an agent context: `context` is the
 /// one the request names (the agent's own and active, else invalid or a
 /// conflict); without one a single-context agent uses its only context (see
-/// `contexts::context_for_run`). A run whose context has another run starting or
+/// `contexts::choose_context`). A run whose context has another run starting or
 /// running waits in the queue (see [`QueueEntry::waiting_on`]) whatever the
 /// limits say; one run at a time per context.
 pub fn create_run_with(
@@ -696,6 +705,27 @@ pub fn create_run_with(
     actor: Option<i64>,
     new: NewRun,
     context: Option<i64>,
+) -> Result<Created, StoreError> {
+    create_run_choosing(
+        tx,
+        now,
+        actor,
+        new,
+        &context.map_or(contexts::Pick::Auto, contexts::Pick::Id),
+    )
+}
+
+/// [`create_run_with`] where the context is chosen as `contexts::choose_context`
+/// says: by a person's pick, else by the agent's rules, and the reason is kept
+/// on the run. A rule that names an archived context makes the run `failed` at
+/// once (nothing starts) with the reason as its error, and the issue gets one
+/// comment from the agent saying so.
+pub fn create_run_choosing(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    mut new: NewRun,
+    pick: &contexts::Pick,
 ) -> Result<Created, StoreError> {
     if let Some(event) = new.trigger_event_id {
         let existing: Option<i64> = tx
@@ -763,11 +793,14 @@ pub fn create_run_with(
         )));
     }
 
-    let context_id = if new.failed.is_none() {
-        contexts::context_for_run(tx, now, agent.id, context)?
-    } else {
-        None
-    };
+    let mut choice = contexts::Choice::default();
+    if new.failed.is_none() {
+        choice = contexts::choose_context(tx, now, actor, agent.id, issue_id, pick)?;
+        if let Some(problem) = &choice.problem {
+            new.failed = Some(problem.clone());
+        }
+    }
+    let context_id = choice.context;
     let mut queued = false;
     if new.failed.is_none() {
         let context_busy = match context_id {
@@ -813,9 +846,9 @@ pub fn create_run_with(
         "INSERT INTO run (agent_id, issue_id, project_id, trigger_event_id, reason, status,
                           boot_id, message, template_source, template_id, edited, error,
                           finished, created, created_by, queued_at, trigger_comment_id,
-                          requested_base_branch, context_id)
+                          requested_base_branch, context_id, context_reason)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19)",
+                 ?19, ?20)",
         params![
             agent.id,
             issue_id,
@@ -824,7 +857,7 @@ pub fn create_run_with(
             new.reason,
             status,
             new.boot_id,
-            new.message.as_deref().unwrap_or(""),
+            redact_keys(new.message.as_deref().unwrap_or("")),
             new.template_source,
             new.template_id,
             new.edited,
@@ -835,7 +868,8 @@ pub fn create_run_with(
             queued_at,
             comment,
             requested_branch,
-            context_id
+            context_id,
+            choice.reason
         ],
     )
     .map_err(|err| {
@@ -895,11 +929,52 @@ pub fn create_run_with(
             &json!({ "status": "failed", "exit_code": null, "error": error }),
         )?;
     }
+    if let Some(problem) = &choice.problem {
+        comments::add_comment(
+            tx,
+            now,
+            &Principal {
+                user_id: agent.user_id,
+                role: Role::Agent,
+                scope: Scope::Write,
+            },
+            &new.project,
+            new.number,
+            NewComment {
+                body: format!("[Aurora] Run {id} did not start: {problem}"),
+                parent: None,
+            },
+        )?;
+    }
     Ok(Created {
         run: get_run(tx, id)?.run,
         key: secret,
         duplicate: false,
     })
+}
+
+/// Replaces anything shaped like an API key (`aur_` and 64 hex digits) with
+/// `aur_[redacted]`. The first message is stored as sent, so it must not keep
+/// a key a person pasted into it or an issue quoted.
+fn redact_keys(text: &str) -> String {
+    const MARK: &str = "aur_";
+    const KEY_HEX: usize = 64;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + MARK.len()..];
+        let hex = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if hex >= KEY_HEX {
+            out.push_str("aur_[redacted]");
+            rest = &after[hex..];
+        } else {
+            out.push_str(MARK);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether a run of `agent_id` may start now: both limits have room and no
@@ -1395,7 +1470,7 @@ pub fn set_message(
     let changed = tx.execute(
         "UPDATE run SET message = ?1, template_source = ?2, template_id = ?3
          WHERE id = ?4 AND status = 'starting'",
-        params![message, template_source, template_id, run_id],
+        params![redact_keys(message), template_source, template_id, run_id],
     )?;
     if changed == 0 {
         return Err(conflict("the run is not starting"));
@@ -1474,7 +1549,11 @@ pub fn record_fresh_start(
     tx.execute(
         "UPDATE run SET context_resumed = 0, context_note = ?1, message = COALESCE(?2, message)
          WHERE id = ?3",
-        params![clip(note, MAX_ERROR_CHARS), message, run_id],
+        params![
+            clip(note, MAX_ERROR_CHARS),
+            message.map(redact_keys),
+            run_id
+        ],
     )?;
     let actor = Principal {
         user_id,

@@ -2,7 +2,7 @@
 //! `aurora_store::contexts`; this module only maps them to HTTP.
 
 use aurora_store::auth::Principal;
-use aurora_store::contexts::{self, ContextPatch, NewContext};
+use aurora_store::contexts::{self, ContextPatch, NewContext, Rules};
 use aurora_store::{Store, now_millis};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -31,6 +31,30 @@ pub(crate) async fn list_contexts(
         .read(move |c| contexts::list_contexts(c, &principal, agent_id, archived))
         .await?;
     Ok(Json(list).into_response())
+}
+
+pub(crate) async fn get_rules(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(agent_id): Path<i64>,
+) -> ApiResult<Response> {
+    let rules = store
+        .read(move |c| contexts::get_rules(c, &principal, agent_id))
+        .await?;
+    Ok(Json(rules).into_response())
+}
+
+/// Replaces the agent's rules and default context name.
+pub(crate) async fn set_rules(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(agent_id): Path<i64>,
+    ApiJson(rules): ApiJson<Rules>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        contexts::set_rules(tx, now_millis(), &principal, agent_id, rules)
+    })
+    .await
 }
 
 pub(crate) async fn create_context(

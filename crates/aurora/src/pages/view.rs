@@ -2470,6 +2470,12 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
                             @if run.budget_stop.is_some() {
                                 " " span.meta { "stopped by budget limit" }
                             }
+                            @if let Some(name) = &run.context_name {
+                                " " span.meta.run-context {
+                                    "context " (name)
+                                    @if let Some(reason) = &run.context_reason { " (" (reason) ")" }
+                                }
+                            }
                             @if run.finished.is_some() {
                                 " " (run_usage(run))
                             }
@@ -2870,6 +2876,8 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                 @if run.context_id.is_some() {
                     dt { "Context" }
                     dd {
+                        @if let Some(name) = &run.context_name { strong { (name) } ", " }
+                        @if let Some(reason) = &run.context_reason { "chosen: " (reason) "; " }
                         @if run.context_resumed { "continued a saved session" }
                         @else { "started a fresh session" }
                         @if let Some(note) = &run.context_note { ": " (note) }

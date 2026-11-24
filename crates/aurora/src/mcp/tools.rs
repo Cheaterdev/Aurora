@@ -690,6 +690,52 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         read_spec(
+            "get_context_rules",
+            "An agent's context rules: an ordered list (first match wins) that maps an issue to a context name, and the default context name. Defaults to your own agent entry.",
+            object(
+                vec![(
+                    "agent",
+                    integer("Registry id of the agent; default your own"),
+                )],
+                &[],
+            ),
+        ),
+        write_spec(
+            "set_context_rules",
+            "Replace an agent's context rules and default context name. A rule has `kind` (label or issue_type), `value` (the label or type name, any case) and `context` (the context name; created empty the first time a run needs it). An agent may only do this for itself and only when its registry entry allows it.",
+            object(
+                vec![
+                    (
+                        "agent",
+                        integer("Registry id of the agent; default your own"),
+                    ),
+                    (
+                        "rules",
+                        json!({
+                            "type": "array",
+                            "description": "Ordered rules, first match wins; at most 50",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": { "type": "string", "enum": ["label", "issue_type"] },
+                                    "value": { "type": "string" },
+                                    "context": { "type": "string" },
+                                },
+                                "required": ["kind", "value", "context"],
+                            },
+                        }),
+                    ),
+                    (
+                        "default_context",
+                        string("Context name for an issue no rule matches; omit for none"),
+                    ),
+                ],
+                &["rules"],
+            ),
+            false,
+            true,
+        ),
+        read_spec(
             "list_agents",
             "List the registered agents with their name, description, triggers (on_assign, on_mention), enabled flag, limits and allowed projects. Never their command line. Assign an issue to an agent's user or mention it with @name to wake it.",
             object(vec![], &[]),
@@ -1225,6 +1271,8 @@ async fn run(
     match name {
         "list_projects" => list_projects(store, access, args).await,
         "list_agents" => list_agents(store, p, access, args).await,
+        "get_context_rules" => get_context_rules(store, p, args).await,
+        "set_context_rules" => set_context_rules(store, p, args, key).await,
         "list_contexts" => list_contexts(store, p, args).await,
         "create_context" => create_context(store, p, args, key).await,
         "update_context" => update_context(store, p, args, key).await,
@@ -2206,6 +2254,64 @@ async fn list_contexts(store: &Store, p: Principal, mut args: Args) -> Outcome {
         format!("{} context(s): {}", list.len(), names.join(", ")),
         json!({ "contexts": list.iter().map(js).collect::<Vec<_>>() }),
     )
+}
+
+async fn get_context_rules(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let agent = args.opt_i64("agent")?;
+    args.finish()?;
+    let rules = store
+        .read(move |c| {
+            let agent = context_agent(c, &p, agent)?;
+            contexts::get_rules(c, &p, agent)
+        })
+        .await
+        .map_err(describe)?;
+    done(
+        format!(
+            "{} rule(s), default context {}",
+            rules.rules.len(),
+            rules.default_context.as_deref().unwrap_or("none")
+        ),
+        js(&rules),
+    )
+}
+
+async fn set_context_rules(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let agent = args.opt_i64("agent")?;
+    let list = args
+        .take("rules")
+        .ok_or_else(|| "argument `rules` is required".to_string())?;
+    let rules: Vec<contexts::Rule> = serde_json::from_value(list)
+        .map_err(|err| expected("rules", &format!("an array of rules ({err})")))?;
+    let default_context = args.opt_str("default_context")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let agent = context_agent(tx, &p, agent)?;
+        let saved = contexts::set_rules(
+            tx,
+            now_millis(),
+            &p,
+            agent,
+            contexts::Rules {
+                rules,
+                default_context,
+            },
+        )?;
+        Ok(made(
+            format!(
+                "Agent {agent} has {} context rule(s), default context {}",
+                saved.rules.len(),
+                saved.default_context.as_deref().unwrap_or("none")
+            ),
+            js(&saved),
+        ))
+    })
+    .await
 }
 
 async fn create_context(

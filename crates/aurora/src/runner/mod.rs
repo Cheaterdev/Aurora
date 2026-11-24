@@ -309,9 +309,21 @@ pub struct StartRequest {
     /// (already checked by the caller).
     pub base_branch: Option<String>,
     /// The agent context the run continues; the caller names one of the
-    /// agent's own. `None`: a single-context agent uses its only context, any
-    /// other agent runs without one.
+    /// agent's own (a person's choice, which wins over everything else).
     pub context_id: Option<i64>,
+    /// The same by name; made when it does not exist. `context_id` wins.
+    /// With neither, the agent's single context or its rules choose.
+    pub context_name: Option<String>,
+}
+
+impl StartRequest {
+    fn pick(&self) -> contexts::Pick {
+        match (&self.context_id, &self.context_name) {
+            (Some(id), _) => contexts::Pick::Id(*id),
+            (None, Some(name)) => contexts::Pick::Name(name.clone()),
+            (None, None) => contexts::Pick::Auto,
+        }
+    }
 }
 
 fn kind_of(reason: RunReason) -> TriggerKind {
@@ -543,7 +555,7 @@ impl Runner {
         request: &StartRequest,
     ) -> Result<Created, StoreError> {
         let edited = request.message.is_some();
-        let mut created = runs::create_run_with(
+        let mut created = runs::create_run_choosing(
             tx,
             now,
             request.actor,
@@ -564,7 +576,7 @@ impl Runner {
                 comment_id: request.comment_id,
                 limits: Some(self.limits()),
             },
-            request.context_id,
+            &request.pick(),
         )?;
         // A queued run has no message to render yet: that happens when it
         // starts, so it sees the issue as it is then.
@@ -860,6 +872,7 @@ impl Runner {
             message: None,
             base_branch: None,
             context_id: None,
+            context_name: None,
         };
         let runner = self.clone();
         let outcome = self

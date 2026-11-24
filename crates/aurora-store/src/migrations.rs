@@ -137,6 +137,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "context_resume",
         sql: include_str!("../migrations/0025_context_resume.sql"),
     },
+    Migration {
+        version: 26,
+        name: "context_rules",
+        sql: include_str!("../migrations/0026_context_rules.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

@@ -6,7 +6,10 @@
 /// does not place the `context.*` variables itself: put in front of the
 /// message. The built-in default below has the same text in the place where
 /// the task starts.
-pub const CONTEXT_LAYER: &str = r#"{{#if context.resumed}}
+pub const CONTEXT_LAYER: &str = r#"{{#if context.name}}
+Your context for this task is "{{context.name}}".
+{{/if}}
+{{#if context.resumed}}
 Earlier work in this context exists: you are continuing a saved session. Paths from earlier runs may be stale, so check that a file or folder is still there before you rely on it.
 {{/if}}
 {{#if context.instructions}}
@@ -33,6 +36,9 @@ A person started you by hand{{#if trigger.actor}} ({{trigger.actor}}){{/if}}.
 {{/if}}
 {{#if workdir}}
 Your working copy is {{workdir}}{{#if run.branch}} (git branch {{run.branch}}){{/if}}
+{{/if}}
+{{#if context.name}}
+Your context for this task is "{{context.name}}".
 {{/if}}
 {{#if context.resumed}}
 Earlier work in this context exists: you are continuing a saved session. Paths from earlier runs may be stale, so check that a file or folder is still there before you rely on it.

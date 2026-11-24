@@ -29,7 +29,10 @@
 //! carries lengths and versions.
 //!
 //! * `agent_context.created` `{agent_id, name, instructions_chars,
-//!   instructions_version}`
+//!   instructions_version, by_rule?}` (`by_rule`: a run made it because a rule
+//!   or the default named it)
+//! * `agent.context_rules_changed` `{rules, default_context}` (entity kind
+//!   `agent`): the agent's rules were replaced
 //! * `agent_context.renamed` `{from, to}`
 //! * `agent_context.instructions_changed` `{version, chars}`
 //! * `agent_context.instructions_approved` `{version, by}`: a person approved
@@ -94,6 +97,9 @@ pub struct Context {
     /// The opaque saved session; `None` for an agent reader.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_ref: Option<String>,
+    /// A rule or the default named this context before it existed, and the
+    /// first run that needed it made it (empty instructions).
+    pub created_by_rule: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -138,7 +144,7 @@ const SELECT: &str = "SELECT c.id, c.agent_id, c.name, c.status, c.created, c.up
         c.last_used, c.last_run_id, c.instructions, c.instructions_version, c.session_ref,
         cu.id, cu.name, cu.kind, iu.id, iu.name, iu.kind,
         c.instructions_sent_version, c.instructions_approved_version, c.restarts, c.restarted_at,
-        au.id, au.name, au.kind
+        au.id, au.name, au.kind, c.created_by_rule
      FROM agent_context c
      JOIN user cu ON cu.id = c.created_by
      JOIN user iu ON iu.id = c.instructions_by
@@ -167,6 +173,7 @@ fn context_row(row: &Row<'_>) -> rusqlite::Result<Context> {
         instructions_approved_by: approver.filter(|_| approved_version == version),
         restarts: row.get(19)?,
         restarted_at: row.get(20)?,
+        created_by_rule: row.get(24)?,
         id: row.get(0)?,
         agent_id: row.get(1)?,
         name: row.get(2)?,
@@ -637,66 +644,279 @@ pub fn restart_context(
     context_config(tx, id)
 }
 
-/// The context a new run of `agent_id` uses. `requested` is the one the
-/// request names (it must be the agent's own and active); without one a
-/// single-context agent uses its only context, made on first need and called
-/// `main`; a multi-context agent runs without a context.
-pub fn context_for_run(
+// ---- rules: which context a run uses ----
+
+/// Rules an agent may have.
+pub const MAX_RULES: usize = 50;
+
+/// What a rule looks at on the issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    /// The issue has the label of that name.
+    Label,
+    /// The issue has the type of that name.
+    IssueType,
+}
+
+impl RuleKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            RuleKind::Label => "label",
+            RuleKind::IssueType => "issue_type",
+        }
+    }
+
+    fn parse(text: &str) -> Option<RuleKind> {
+        match text {
+            "label" => Some(RuleKind::Label),
+            "issue_type" => Some(RuleKind::IssueType),
+            _ => None,
+        }
+    }
+}
+
+/// One condition and the context NAME it selects. Names are compared without
+/// regard to case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub kind: RuleKind,
+    pub value: String,
+    pub context: String,
+}
+
+/// An agent's rules, first match wins, and the context name for an issue no
+/// rule matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub default_context: Option<String>,
+}
+
+fn clean_rules(new: Rules) -> Result<Rules, StoreError> {
+    if new.rules.len() > MAX_RULES {
+        return Err(invalid(format!("at most {MAX_RULES} rules")));
+    }
+    let mut rules = Vec::with_capacity(new.rules.len());
+    for rule in new.rules {
+        rules.push(Rule {
+            kind: rule.kind,
+            value: clean_name(&rule.value)?,
+            context: clean_name(&rule.context)?,
+        });
+    }
+    let default_context = new.default_context.as_deref().map(clean_name).transpose()?;
+    Ok(Rules {
+        rules,
+        default_context,
+    })
+}
+
+fn rules_of(conn: &Connection, agent_id: i64) -> Result<Rules, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT kind, value, context FROM agent_context_rule WHERE agent_id = ?1
+         ORDER BY position",
+    )?;
+    let rows = stmt.query_map([agent_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut rules = Vec::new();
+    for row in rows {
+        let (kind, value, context) = row?;
+        let kind = RuleKind::parse(&kind).ok_or_else(|| invalid("a stored rule has no kind"))?;
+        rules.push(Rule {
+            kind,
+            value,
+            context,
+        });
+    }
+    let default_context = conn.query_row(
+        "SELECT default_context FROM agent WHERE id = ?1",
+        [agent_id],
+        |row| row.get(0),
+    )?;
+    Ok(Rules {
+        rules,
+        default_context,
+    })
+}
+
+pub fn get_rules(
+    conn: &Connection,
+    reader: &Principal,
+    agent_id: i64,
+) -> Result<Rules, StoreError> {
+    require_agent_exists(conn, agent_id)?;
+    authorize_read(conn, reader, agent_id)?;
+    rules_of(conn, agent_id)
+}
+
+/// Replaces the agent's rules and default. The same permissions as writing a
+/// context (a person, or the agent itself when it may manage contexts). A
+/// change that changes nothing writes no event.
+pub fn set_rules(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    agent_id: i64,
+    new: Rules,
+) -> Result<Rules, StoreError> {
+    authorize_write(tx, actor, agent_id)?;
+    let new = clean_rules(new)?;
+    if rules_of(tx, agent_id)? == new {
+        return Ok(new);
+    }
+    tx.execute(
+        "DELETE FROM agent_context_rule WHERE agent_id = ?1",
+        [agent_id],
+    )?;
+    for (index, rule) in new.rules.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO agent_context_rule (agent_id, position, kind, value, context)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                agent_id,
+                i64::try_from(index + 1).unwrap_or(i64::MAX),
+                rule.kind.as_str(),
+                rule.value,
+                rule.context
+            ],
+        )?;
+    }
+    tx.execute(
+        "UPDATE agent SET default_context = ?1 WHERE id = ?2",
+        params![new.default_context, agent_id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        None,
+        "agent",
+        agent_id,
+        "agent.context_rules_changed",
+        &json!({ "rules": new.rules.len(), "default_context": new.default_context }),
+    )?;
+    Ok(new)
+}
+
+/// How a run's context is named in the request that starts it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Pick {
+    /// Nobody chose: the agent's own rules decide.
+    #[default]
+    Auto,
+    /// A person chose one of the agent's contexts.
+    Id(i64),
+    /// A person named a context; it is made when it does not exist.
+    Name(String),
+}
+
+/// The context of a new run and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub context: Option<i64>,
+    /// Short words for the run page: `chosen by hand`, `single-context
+    /// agent`, `rule 2 (label "ui")`, `default context`. `None` without a
+    /// context.
+    pub reason: Option<String>,
+    /// A rule or the default names a context that cannot be used (archived).
+    /// The run does not start; say why.
+    pub problem: Option<String>,
+}
+
+struct Facts {
+    labels: Vec<String>,
+    issue_type: String,
+}
+
+fn issue_facts(conn: &Connection, issue_id: i64) -> Result<Facts, StoreError> {
+    let issue_type: String = conn.query_row(
+        "SELECT t.name FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.id = ?1",
+        [issue_id],
+        |row| row.get(0),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT l.name FROM issue_label il JOIN label l ON l.id = il.label_id
+         WHERE il.issue_id = ?1",
+    )?;
+    let labels = stmt
+        .query_map([issue_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Facts { labels, issue_type })
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The first rule that matches, with its 1-based number, else the default.
+fn target_name(rules: &Rules, facts: &Facts) -> Option<(String, String)> {
+    for (index, rule) in rules.rules.iter().enumerate() {
+        let hit = match rule.kind {
+            RuleKind::Label => facts.labels.iter().any(|l| same_name(l, &rule.value)),
+            RuleKind::IssueType => same_name(&facts.issue_type, &rule.value),
+        };
+        if hit {
+            let what = match rule.kind {
+                RuleKind::Label => "label",
+                RuleKind::IssueType => "issue type",
+            };
+            return Some((
+                rule.context.clone(),
+                format!("rule {} ({what} {:?})", index + 1, rule.value),
+            ));
+        }
+    }
+    rules
+        .default_context
+        .clone()
+        .map(|name| (name, "default context".to_string()))
+}
+
+/// The agent's context of that name, active or archived: `(id, active)`.
+fn find_by_name(
+    conn: &Connection,
+    agent_id: i64,
+    name: &str,
+) -> Result<Option<(i64, bool)>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id, status = 'active' FROM agent_context
+             WHERE agent_id = ?1 AND lower(name) = lower(?2) ORDER BY name = ?2 DESC, id LIMIT 1",
+            params![agent_id, name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn make_context(
     tx: &Transaction<'_>,
     now: i64,
     agent_id: i64,
-    requested: Option<i64>,
-) -> Result<Option<i64>, StoreError> {
-    if let Some(id) = requested {
-        let context = context_config(tx, id)?;
-        if context.agent_id != agent_id {
-            return Err(invalid("the context belongs to another agent"));
-        }
-        if context.status == "archived" {
-            return Err(conflict("an archived context cannot be used"));
-        }
-        return Ok(Some(id));
-    }
-    let (mode, user_id): (String, i64) = tx.query_row(
-        "SELECT context_mode, user_id FROM agent WHERE id = ?1",
-        [agent_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if mode != "single" {
-        return Ok(None);
-    }
-    let existing: Option<i64> = tx
-        .query_row(
-            "SELECT id FROM agent_context WHERE agent_id = ?1 AND status = 'active'
-             ORDER BY id LIMIT 1",
-            [agent_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if existing.is_some() {
-        return Ok(existing);
-    }
-    // Archived contexts keep their names, so the first free one is taken.
-    let mut name = "main".to_string();
-    let mut n = 1;
-    while tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM agent_context WHERE agent_id = ?1 AND lower(name) = ?2)",
-        params![agent_id, name],
-        |row| row.get::<_, bool>(0),
-    )? {
-        n += 1;
-        name = format!("main-{n}");
-    }
+    name: &str,
+    creator: i64,
+    by_rule: bool,
+) -> Result<i64, StoreError> {
     tx.execute(
-        "INSERT INTO agent_context (agent_id, name, created_by, created, updated, instructions_by)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?3)",
-        params![agent_id, name, user_id, now],
+        "INSERT INTO agent_context (agent_id, name, created_by, created, updated, instructions_by,
+                                    created_by_rule)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?3, ?5)",
+        params![agent_id, name, creator, now, by_rule],
     )?;
     let id = tx.last_insert_rowid();
     emit_as(
         tx,
         now,
-        Some(user_id),
+        Some(creator),
         None,
         "agent_context",
         id,
@@ -706,9 +926,169 @@ pub fn context_for_run(
             "name": name,
             "instructions_chars": 0,
             "instructions_version": 1,
+            "by_rule": by_rule,
         }),
     )?;
-    Ok(Some(id))
+    Ok(id)
+}
+
+/// The context a new run of `agent_id` for `issue_id` uses, and why.
+///
+/// In this order: the one a person picked (by id, or by name, made when it
+/// does not exist); a single-context agent's only context (made on first need,
+/// named by the rule that matches, else `main`); the first rule that matches
+/// the issue; the agent's default; no context. A name a rule or the default
+/// gives that does not exist is made, empty and marked as made by a rule. One
+/// a rule gives that is archived is a [`Choice::problem`], never another
+/// context in its place; the same by a person is an error.
+pub fn choose_context(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    agent_id: i64,
+    issue_id: i64,
+    pick: &Pick,
+) -> Result<Choice, StoreError> {
+    let (mode, user_id): (String, i64) = tx.query_row(
+        "SELECT context_mode, user_id FROM agent WHERE id = ?1",
+        [agent_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let single = mode == "single";
+    let by = |reason: &str| Choice {
+        context: None,
+        reason: Some(reason.to_string()),
+        problem: None,
+    };
+    let own_active = |id: i64| -> Result<Choice, StoreError> {
+        let context = context_config(tx, id)?;
+        if context.agent_id != agent_id {
+            return Err(invalid("the context belongs to another agent"));
+        }
+        if context.status == "archived" {
+            return Err(conflict("an archived context cannot be used"));
+        }
+        Ok(Choice {
+            context: Some(id),
+            ..by("chosen by hand")
+        })
+    };
+    let only: Option<i64> = if single {
+        tx.query_row(
+            "SELECT id FROM agent_context WHERE agent_id = ?1 AND status = 'active'
+             ORDER BY id LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let wanted = match pick {
+        Pick::Id(id) => return own_active(*id),
+        Pick::Name(name) => Some((clean_name(name)?, "chosen by hand".to_string(), false)),
+        Pick::Auto => {
+            let facts = issue_facts(tx, issue_id)?;
+            target_name(&rules_of(tx, agent_id)?, &facts).map(|(name, why)| (name, why, true))
+        }
+    };
+    if single {
+        // One lasting context: whatever names another context is noted, not followed.
+        if let Some(id) = only {
+            let reason = match (&wanted, context_config(tx, id)?) {
+                (Some((name, why, _)), context) if !same_name(name, &context.name) => {
+                    format!("single-context agent ({why} named {name:?}, which is not its context)")
+                }
+                _ => "single-context agent".to_string(),
+            };
+            return Ok(Choice {
+                context: Some(id),
+                ..by(&reason)
+            });
+        }
+        let (name, why, by_rule) = match wanted {
+            Some(wanted) => wanted,
+            None => (
+                free_main_name(tx, agent_id)?,
+                "single-context agent".to_string(),
+                false,
+            ),
+        };
+        return named(
+            tx,
+            now,
+            actor.unwrap_or(user_id),
+            agent_id,
+            &name,
+            &why,
+            by_rule,
+        );
+    }
+    let Some((name, why, by_rule)) = wanted else {
+        return Ok(Choice::default());
+    };
+    named(
+        tx,
+        now,
+        actor.unwrap_or(user_id),
+        agent_id,
+        &name,
+        &why,
+        by_rule,
+    )
+}
+
+/// A name's context: used when active, made when missing, a problem (rule) or
+/// an error (person) when archived.
+fn named(
+    tx: &Transaction<'_>,
+    now: i64,
+    creator: i64,
+    agent_id: i64,
+    name: &str,
+    why: &str,
+    by_rule: bool,
+) -> Result<Choice, StoreError> {
+    match find_by_name(tx, agent_id, name)? {
+        Some((id, true)) => Ok(Choice {
+            context: Some(id),
+            reason: Some(why.to_string()),
+            problem: None,
+        }),
+        Some((_, false)) if by_rule => Ok(Choice {
+            context: None,
+            reason: None,
+            problem: Some(format!(
+                "{why} names the context {name:?}, which is archived; the run did not start. \
+                 Change the rule or make the context again under another name"
+            )),
+        }),
+        Some((_, false)) => Err(conflict(format!("the context {name:?} is archived"))),
+        None => {
+            let id = make_context(tx, now, agent_id, name, creator, by_rule)?;
+            Ok(Choice {
+                context: Some(id),
+                reason: Some(if by_rule {
+                    format!("{why}; context created by the rule")
+                } else {
+                    format!("{why}; context created")
+                }),
+                problem: None,
+            })
+        }
+    }
+}
+
+/// The first of `main`, `main-2`, ... no context of the agent has, archived
+/// ones included (they keep their names).
+fn free_main_name(conn: &Connection, agent_id: i64) -> Result<String, StoreError> {
+    let mut name = "main".to_string();
+    let mut n = 1;
+    while find_by_name(conn, agent_id, &name)?.is_some() {
+        n += 1;
+        name = format!("main-{n}");
+    }
+    Ok(name)
 }
 
 /// What a run does with its context, decided from the context as it is when

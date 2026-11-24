@@ -920,7 +920,7 @@ unique per agent. They live in the data file, so backups include them.
 A context is `{id, agent_id, name, status, created_by, created, updated,
 last_used, last_run_id, instructions, instructions_version, instructions_by,
 instructions_sent_version, instructions_approved, instructions_approved_by?,
-restarts, restarted_at, has_session, session_ref?}`. `status` is `active` or `archived`; `created_by`
+restarts, restarted_at, created_by_rule, has_session, session_ref?}`. `status` is `active` or `archived`; `created_by`
 and `instructions_by` are `{id, name, kind}` (`kind` is `human` or `agent`).
 The `instructions` are text for the runs that use the context, at most 20000
 characters; every edit that changes the text raises `instructions_version`
@@ -981,14 +981,58 @@ nothing and writes no event. Event `agent_context.instructions_approved`
 Archives the context and drops its saved session. `200` with the context;
 nothing is written when it was already archived.
 
+### `GET /api/v1/agents/{id}/context-rules`
+
+The agent's rules for choosing a context: `{rules: [{kind, value, context}],
+default_context}`. `kind` is `label` (the issue has the label named `value`) or
+`issue_type` (the issue has the type named `value`); names are compared without
+regard to case. `context` is the NAME of the context the rule selects. Rules
+are tried in order and the first match wins; `default_context` (a name, or
+`null`) is used when none matches. Same read rights as the agent's contexts.
+
+### `PUT /api/v1/agents/{id}/context-rules`
+
+Replaces the whole list and the default: body `{"rules": [...],
+"default_context"?: "..."}` (an absent or `null` default clears it), at most 50
+rules, names 1-100 characters. `200` with the saved rules. Same write rights as
+the agent's contexts (a person, or the agent itself with `manage_contexts`).
+Writing what is already saved changes nothing and writes no event; a change
+writes `agent.context_rules_changed {rules, default_context}` (entity kind
+`agent`). Takes a request id. A rule may name a context that does not exist
+yet (see below).
+
 ### Contexts in runs
 
-A run uses a context when the request that starts it names one
-(`context_id` of `POST /api/v1/agents/{id}/runs`: one of the agent's own,
-active contexts, else `404`, `422` or `409`); a `single` agent uses its only
-context without being told (made on first need, called `main`); any other run
-has none and starts cold. Runs started by an assignment or a mention take that
-last route for now.
+The context of a run is chosen when the run is created, in this order:
+
+1. **By hand.** The request that starts a run (`POST /api/v1/agents/{id}/runs`)
+   names `context_id` (one of the agent's own, active contexts, else `404`,
+   `422` or `409`) or `context_name` (not both; made when the agent has none of
+   that name, `409` when it is archived). A person's choice wins over
+   everything else.
+2. **A single-context agent** uses its only context without being told.
+   Without one yet it is made on first need, named by the rule or default that
+   would have matched, else `main`. A rule that names another context is noted
+   in the reason and not followed.
+3. **The first rule that matches** the issue (see `context-rules`).
+4. **The agent's default context name.**
+5. **No context**: the run starts cold.
+
+A name from a rule or the default that does not exist is created on first use,
+with empty instructions, marked `created_by_rule` and with an
+`agent_context.created` event that has `by_rule: true`. A name that is
+archived is not replaced by another context: the run is created `failed` with
+the reason as its error (nothing starts) and the issue gets one comment from
+the agent saying so. Assignments and mentions use the rules; only a person
+starting a run by hand can pick.
+
+The run records `context_id`, `context_name` and `context_reason` (`chosen by
+hand`, `single-context agent`, `rule 2 (label "ui")`, `default context`; with
+`; context created by the rule` when it was made). The run page and the issue's
+run list show them. The exact first message the agent was sent is stored with
+the run (`message` of `GET /runs/{id}`, owner and members only, never an
+agent's key); anything shaped like an API key in it is stored as
+`aur_[redacted]`.
 
 - **Resume.** When the context has a saved session the run starts the agent
   program continuing it, and the first message says that earlier work in this
@@ -1019,7 +1063,8 @@ last route for now.
   they are pending the run's `context_note` says they were skipped. A first
   message a person wrote is sent as written, without the instructions.
   The built-in template places the context text with the variables
-  `context.name`, `context.resumed` and `context.instructions`; a template that
+  `context.name` (the first message names the context), `context.resumed` and
+  `context.instructions`; a template that
   uses none of them gets the same text in front of the message.
 - **Where the agent starts.** In a stable folder of the context,
   `<data folder>/contexts/<context id>` (never shared between contexts),
@@ -1028,8 +1073,8 @@ last route for now.
   message, `AURORA_WORKDIR`). `AURORA_CONTEXT_FOLDERS=0` turns this off (see
   `docs/operations.md`).
 
-A run is `{..., context_id, context_resumed, context_note}`; `context_id` is
-`null` for a run without a context.
+A run is `{..., context_id, context_resumed, context_note, context_reason,
+context_name}`; they are `null` for a run without a context.
 
 ## Extensions
 

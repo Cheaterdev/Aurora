@@ -140,6 +140,11 @@ fn api_tables() -> (Table, Table) {
             get(contexts::list_contexts).post(contexts::create_context),
         )
         .route(
+            "/agents/{id}/context-rules",
+            &["GET", "PUT"],
+            get(contexts::get_rules).put(contexts::set_rules),
+        )
+        .route(
             "/contexts/{id}",
             &["GET", "PATCH"],
             get(contexts::get_context).patch(contexts::update_context),

@@ -40,6 +40,9 @@ pub(crate) struct StartBody {
     /// Without it a single-context agent uses its only context and any other
     /// agent runs without one.
     context_id: Option<i64>,
+    /// The same by name; the context is made when the agent has none of that
+    /// name. Not together with `context_id`.
+    context_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +148,9 @@ pub(crate) async fn start_run(
     if let Some(branch) = &base_branch {
         check_base_branch(&store, agent_id, &project, branch).await?;
     }
+    if body.context_id.is_some() && body.context_name.is_some() {
+        return Err(invalid("pass context_id or context_name, not both"));
+    }
     let request = StartRequest {
         agent_id,
         project,
@@ -156,6 +162,7 @@ pub(crate) async fn start_run(
         message: body.message,
         base_branch,
         context_id: body.context_id,
+        context_name: body.context_name,
     };
     let applied: Arc<Mutex<Option<Created>>> = Arc::new(Mutex::new(None));
     let slot = applied.clone();
