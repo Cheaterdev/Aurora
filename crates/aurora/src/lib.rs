@@ -10,6 +10,7 @@ pub mod config;
 pub mod gitwork;
 pub mod housekeeping;
 pub mod idem;
+pub mod launch;
 pub mod markdown;
 pub mod mcp;
 pub mod pages;
@@ -19,6 +20,7 @@ pub mod retention;
 pub mod routes;
 pub mod runner;
 pub mod runs;
+pub mod service;
 pub mod shield;
 pub mod shutdown;
 #[cfg_attr(windows, path = "signal/windows.rs")]

@@ -91,6 +91,18 @@ Flags override environment variables.
   server. Exit code 0: every check passed, 1: a check failed, 2: the database
   could not be opened.
 
+       aurora service install [--name <name>] [--now] [--user <account>] [server flags]
+       aurora service uninstall [--name <name>]
+
+  Installs the server as a Windows service or a systemd unit (run it as
+  administrator / root) that starts at boot and restarts after a failure, at
+  most 5 times in 10 minutes. The server flags given are what the service runs
+  with; relative paths are made absolute and environment variables are not
+  saved. --now also starts it, --user (systemd) picks the account. Why it
+  stopped: the file aurora-service.log beside the database on Windows,
+  `journalctl -u <name>` on Linux. uninstall stops and removes it (see
+  docs/operations.md).
+
        aurora compact [--db <path>]
 
   Rewrites the database file without its free pages, after events or
@@ -251,6 +263,7 @@ pub enum Command {
     Backup(BackupConfig),
     Restore(RestoreConfig),
     Recover(RecoverConfig),
+    Service(crate::service::ServiceCommand),
     Help,
 }
 
@@ -523,6 +536,10 @@ impl Config {
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Command> {
         let mut args = args.into_iter().peekable();
+        if args.peek().is_some_and(|first| first == "service") {
+            args.next();
+            return crate::service::parse(args, env);
+        }
         if args.peek().is_some_and(|first| first == "check") {
             args.next();
             return parse_check(args, env);
@@ -872,6 +889,7 @@ mod tests {
             Command::Backup(_) => bail!("backup"),
             Command::Restore(_) => bail!("restore"),
             Command::Recover(_) => bail!("recover"),
+            Command::Service(_) => bail!("service"),
             Command::Help => bail!("help"),
         }
     }

@@ -741,3 +741,29 @@ Only the soak's own child process is killed. Leave the machine alone while it
 runs (it uses a temporary folder and a random localhost port). The test is
 considered passed when the process exits successfully and the summary shows
 `violations: 0`.
+
+## Running as a service
+
+```text
+aurora service install [--name <name>] [--now] [--user <account>] [server flags]
+aurora service uninstall [--name <name>]
+```
+
+Run from an administrator prompt (Windows) or as root (Linux). The server flags
+given to `install` (`--db`, `--port`, `--tls-cert`, ...) are what the service
+starts with; relative paths are made absolute and `--db` is always saved.
+**Environment variables are not saved**: a service does not see them, so pass
+settings as flags. The default name is `aurora`.
+
+| | Windows | Linux |
+|---|---|---|
+| what is installed | service `<name>`, automatic start, runs as Local System | `/etc/systemd/system/<name>.service`, enabled (`WantedBy=multi-user.target`) |
+| restart | after a failure, 5 s pause, at most 5 restarts in 10 minutes, then it stays down; a non-zero exit counts as a failure | `Restart=on-failure`, `RestartSec=5`, `StartLimitBurst=5` in `StartLimitIntervalSec=600` |
+| stop | the stop control runs the normal graceful shutdown (up to 60 s) | SIGTERM, `TimeoutStopSec=60` |
+| why it stopped | `aurora-service.log` beside the database: the stop reason (service stop, computer shutdown), the error of a failed server, panics | `journalctl -u <name>` (systemd adds the exit status or signal) |
+
+A deliberate stop (`sc stop`, `systemctl stop`) is never restarted. `uninstall`
+stops the service, waits for it, then removes it. After the restart limit is
+used up, start it by hand once the cause is fixed (`sc start <name>`,
+`systemctl reset-failed <name>` then `systemctl start <name>`). The Windows log
+file is appended to and not rotated.
