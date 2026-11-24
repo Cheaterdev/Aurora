@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use aurora_store::agents::Agent;
 use aurora_store::auth::{Role, User};
 use aurora_store::comments::{Comment, mention_ranges};
+use aurora_store::dashboard::{Bucket, Dashboard};
 use aurora_store::documents::{DocumentDetail, DocumentLinks, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView, Progress};
@@ -25,9 +26,9 @@ use serde_json::Value;
 
 use super::assets;
 use super::data::{
-    ActivityData, AgentData, AgentsData, BoardData, CommentsData, DocumentData, DocumentsData,
-    HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData, RevisionData,
-    RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
+    ActivityData, AgentData, AgentsData, BoardData, CommentsData, DashboardData, DocumentData,
+    DocumentsData, HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData,
+    RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::time::{utc_iso, utc_text};
 use crate::markdown;
@@ -49,7 +50,7 @@ const STATUSES: [InitiativeStatus; 5] = [
 
 pub struct Frame<'a> {
     pub title: &'a str,
-    /// `board`, `issue`, `run`, `initiatives`, `initiative`, `documents`, `document`, `history`,
+    /// `board`, `issue`, `run`, `dashboard`, `initiatives`, `initiative`, `documents`, `document`, `history`,
     /// `revision`, `home`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
@@ -108,6 +109,7 @@ fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                     a.brand href="/" { "Aurora" }
                     @if frame.user.is_some() {
                         nav.main-nav aria-label="Main" {
+                            a href="/dashboard" { "Dashboard" }
                             a href="/agents" { "Agents" }
                         }
                     }
@@ -2495,6 +2497,303 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
 
 pub fn runs_fragment(data: &RunsData) -> Markup {
     runs_list(&data.project, &data.runs, &data.usage)
+}
+
+// ---- dashboard ----
+
+pub fn dashboard_page(data: &DashboardData) -> Markup {
+    let mut frame = Frame::new("Dashboard", "dashboard");
+    frame.user = Some(&data.user);
+    frame.last_event = Some(data.last_event);
+    layout(
+        &frame,
+        html! {
+            section.page.dashboard-page {
+                h1 { "Dashboard" }
+                p.hint {
+                    "What the agents are doing right now. This page updates by itself."
+                }
+                (dashboard_fragment(&data.dashboard))
+            }
+        },
+    )
+}
+
+/// Everything that changes: the page script replaces this element when a run
+/// changes. The `elapsed` spans carry their start time for the script's clock.
+pub fn dashboard_fragment(d: &Dashboard) -> Markup {
+    html! {
+        div #dashboard.dashboard data-now=(d.now) {
+            (dash_active(d))
+            (dash_queue(d))
+            (dash_recent(d))
+            (dash_cost(d))
+            (dash_throughput(d))
+        }
+    }
+}
+
+/// A time that has been going on since `since`; the script keeps it ticking.
+fn elapsed(now: i64, since: i64) -> Markup {
+    html! { span.elapsed data-since=(since) { (duration_text(now - since)) } }
+}
+
+fn issue_link(project: &str, number: i64, issue: &str, title: &str) -> Markup {
+    html! {
+        a.run-link href={ "/p/" (project) "/" (number) } { (issue) }
+        " "
+        span.dash-title { (title) }
+    }
+}
+
+fn dash_active(d: &Dashboard) -> Markup {
+    html! {
+        section.dash-section aria-labelledby="dash-active-h" {
+            h2 #dash-active-h { "Active runs " span.count { "(" (d.active.len()) ")" } }
+            @if d.active.is_empty() {
+                p.empty { "No agent is running right now." }
+            } @else {
+                ul.dash-list {
+                    @for run in &d.active {
+                        li {
+                            (issue_link(&run.project, run.issue_number, &run.issue, &run.title))
+                            " "
+                            a href={ "/agents/" (run.agent_id) } { (run.agent) }
+                            " "
+                            span.chip.chip-run data-status=(run.status.as_str()) {
+                                (run.status.as_str())
+                            }
+                            " "
+                            span.meta { "running for " (elapsed(d.now, run.since)) }
+                            " "
+                            a.meta href={ "/p/" (run.project) "/runs/" (run.run_id) } {
+                                "Run " (run.run_id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dash_queue(d: &Dashboard) -> Markup {
+    html! {
+        section.dash-section aria-labelledby="dash-queue-h" {
+            h2 #dash-queue-h { "Queue " span.count { "(" (d.queued_total) ")" } }
+            @if d.queued.is_empty() {
+                p.empty { "Nothing is waiting for a slot." }
+            } @else {
+                ol.dash-list {
+                    @for run in &d.queued {
+                        li {
+                            span.meta { "#" (run.position) }
+                            " "
+                            (issue_link(&run.project, run.issue_number, &run.issue, &run.title))
+                            " "
+                            a href={ "/agents/" (run.agent_id) } { (run.agent) }
+                            " "
+                            span.meta {
+                                "waiting " (elapsed(d.now, run.queued_at)) ", held back by "
+                                @if run.waiting_on == "agent" {
+                                    "the agent's own limit"
+                                } @else {
+                                    "the overall limit"
+                                }
+                            }
+                        }
+                    }
+                }
+                @if d.queued_total > i64::try_from(d.queued.len()).unwrap_or(i64::MAX) {
+                    p.hint { "Showing the oldest " (d.queued.len()) " of " (d.queued_total) "." }
+                }
+            }
+        }
+    }
+}
+
+fn dash_recent(d: &Dashboard) -> Markup {
+    html! {
+        section.dash-section aria-labelledby="dash-recent-h" {
+            h2 #dash-recent-h { "Recent finishes and failures" }
+            @if d.recent.is_empty() {
+                p.empty { "No run has ended yet." }
+            } @else {
+                ul.dash-list {
+                    @for run in &d.recent {
+                        li {
+                            span.chip.chip-run data-outcome=(run.outcome.as_str()) {
+                                (run.outcome.label())
+                            }
+                            " "
+                            (issue_link(&run.project, run.issue_number, &run.issue, &run.title))
+                            " "
+                            a href={ "/agents/" (run.agent_id) } { (run.agent) }
+                            " "
+                            span.meta {
+                                @if let Some(ms) = run.duration_ms {
+                                    "took " (duration_text(ms))
+                                } @else {
+                                    "never started"
+                                }
+                                ", "
+                                @if let Some(cost) = run.cost_micros {
+                                    "cost " (cost_text(cost))
+                                } @else {
+                                    "cost not reported"
+                                }
+                            }
+                            " "
+                            (run_time("ended", Some(run.finished)))
+                            " "
+                            a.meta href={ "/p/" (run.project) "/runs/" (run.run_id) } {
+                                "Run " (run.run_id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Cost of the runs that ended today, or "not reported" when none of them
+/// reported one: never 0 for unknown.
+fn cost_or_unreported(totals: &UsageTotals) -> Markup {
+    html! {
+        @if totals.runs_with_cost == 0 {
+            "not reported"
+        } @else {
+            (cost_text(totals.cost_micros))
+            @if totals.runs_with_cost < totals.runs {
+                " (" (totals.runs_with_cost) " of " (totals.runs) " runs reported a cost)"
+            }
+        }
+    }
+}
+
+fn dash_cost(d: &Dashboard) -> Markup {
+    let today = &d.cost_today;
+    html! {
+        section.dash-section aria-labelledby="dash-cost-h" {
+            h2 #dash-cost-h { "Cost today " span.count { "(UTC day " (today.day) ")" } }
+            @if today.total.runs == 0 {
+                p.empty { "No run has ended today, so there is nothing to add up." }
+            } @else {
+                p.dash-total {
+                    strong { (cost_or_unreported(&today.total)) }
+                    " from " (today.total.runs)
+                    @if today.total.runs == 1 { " run" } @else { " runs" }
+                    " that ended today"
+                }
+                ul.dash-list {
+                    @for agent in &today.by_agent {
+                        li {
+                            @if let Some(id) = agent.agent_id {
+                                a href={ "/agents/" (id) } { (agent.name) }
+                            } @else {
+                                (agent.name)
+                            }
+                            " "
+                            span.meta {
+                                (cost_or_unreported(&agent.totals)) ", "
+                                (agent.totals.runs)
+                                @if agent.totals.runs == 1 { " run" } @else { " runs" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const CHART_WIDTH: i64 = 480;
+const CHART_HEIGHT: i64 = 120;
+/// Room under the bars for the first and last label.
+const CHART_LABELS: i64 = 16;
+
+/// Bars of runs that ended per bucket, as inline SVG: the part that ended
+/// `succeeded` and the rest stacked, the size in a `title` on every bar and
+/// in the label of the whole picture.
+fn bar_chart(buckets: &[Bucket], what: &str, label: fn(i64) -> String) -> Markup {
+    let count = i64::try_from(buckets.len()).unwrap_or(1).max(1);
+    let most = buckets.iter().map(|b| b.finished).max().unwrap_or(0).max(1);
+    let total: i64 = buckets.iter().map(|b| b.finished).sum();
+    let slot = CHART_WIDTH / count;
+    let bar = (slot - 3).max(1);
+    let plot = CHART_HEIGHT - CHART_LABELS - 14;
+    let base = CHART_HEIGHT - CHART_LABELS;
+    let summary = format!("Runs that ended per {what}: {total} in all, at most {most} in one.");
+    html! {
+        svg.chart role="img" aria-label=(summary)
+            viewBox={ "0 0 " (CHART_WIDTH) " " (CHART_HEIGHT) } preserveAspectRatio="xMidYMid meet" {
+            text.chart-label x="0" y="10" { (most) }
+            line.chart-axis x1="0" y1=(base) x2=(CHART_WIDTH) y2=(base) {}
+            @for (index, bucket) in buckets.iter().enumerate() {
+                @let x = i64::try_from(index).unwrap_or(0) * slot + 1;
+                @let height = bucket.finished * plot / most;
+                @let ok_height = bucket.succeeded * plot / most;
+                g {
+                    title {
+                        (label(bucket.start)) ": " (bucket.finished)
+                        @if bucket.finished == 1 { " run" } @else { " runs" }
+                        " ended, " (bucket.succeeded) " succeeded"
+                    }
+                    // A bucket with runs always shows at least a sliver.
+                    @if bucket.finished > 0 {
+                        rect.bar-other x=(x) y=(base - height.max(1)) width=(bar)
+                            height=(height.max(1)) {}
+                        @if ok_height > 0 {
+                            rect.bar-ok x=(x) y=(base - ok_height) width=(bar) height=(ok_height) {}
+                        }
+                    } @else {
+                        rect.bar-none x=(x) y=(base - 1) width=(bar) height="1" {}
+                    }
+                }
+            }
+            text.chart-label x="0" y=(CHART_HEIGHT - 2) { (label(buckets.first().map_or(0, |b| b.start))) }
+            text.chart-label.chart-end x=(CHART_WIDTH) y=(CHART_HEIGHT - 2) text-anchor="end" {
+                (label(buckets.last().map_or(0, |b| b.start)))
+            }
+        }
+    }
+}
+
+fn hour_label(start: i64) -> String {
+    let iso = utc_iso(start);
+    format!("{} {} UTC", &iso[5..10], &iso[11..16])
+}
+
+fn day_label(start: i64) -> String {
+    utc_iso(start)[..10].to_string()
+}
+
+fn dash_throughput(d: &Dashboard) -> Markup {
+    let t = &d.throughput;
+    let hourly: i64 = t.hourly.iter().map(|b| b.finished).sum();
+    let daily: i64 = t.daily.iter().map(|b| b.finished).sum();
+    html! {
+        section.dash-section aria-labelledby="dash-through-h" {
+            h2 #dash-through-h { "Throughput" }
+            p.hint {
+                "Runs that ended, by UTC hour and day. Dark bars: ended successfully; "
+                "light: failed, interrupted or canceled."
+            }
+            h3 { "Last 24 hours, per hour" }
+            @if hourly == 0 {
+                p.empty { "No run ended in the last 24 hours." }
+            } @else {
+                (bar_chart(&t.hourly, "hour", hour_label))
+            }
+            h3 { "Last 14 days, per day" }
+            @if daily == 0 {
+                p.empty { "No run ended in the last 14 days." }
+            } @else {
+                (bar_chart(&t.daily, "day", day_label))
+            }
+        }
+    }
 }
 
 /// What changes while a run goes on: facts, the stop button, the first

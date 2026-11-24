@@ -137,6 +137,7 @@ fn api_tables() -> (Table, Table) {
         .route("/agents/{id}/runs", &["POST"], post(runs::start_run))
         .route("/queue", &["GET"], get(runs::get_queue))
         .route("/usage", &["GET"], get(runs::get_usage))
+        .route("/dashboard", &["GET"], get(runs::get_dashboard))
         .route(
             "/admin/housekeeping",
             &["GET"],

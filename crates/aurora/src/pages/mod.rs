@@ -7,7 +7,7 @@
 //! comments and initiative fragments (`/p/{key}/board`, `/p/{key}/{n}/activity`,
 //! `/p/{key}/{n}/comments`, `/p/{key}/initiatives/list`,
 //! `/p/{key}/initiatives/{id}/progress`, `/p/{key}/documents/list`,
-//! `/p/{key}/documents/{id}/content`) when
+//! `/p/{key}/documents/{id}/content`, `/dashboard/live`) when
 //! `/events/stream` reports a change. Pages need the session cookie; a request
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
 //! owner), except fragment requests from the script, which get a 401.
@@ -46,6 +46,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
     let pages = Router::new()
         .route("/", get(home))
         .route("/search", get(search_page))
+        .route("/dashboard", get(dashboard_page))
+        .route("/dashboard/live", get(dashboard_fragment))
         .route("/agents", get(agents_page))
         .route("/agents/{id}", get(agent_page))
         .route("/p/{key}", get(board_page))
@@ -620,6 +622,31 @@ async fn runs_fragment(
         .read(move |c| data::load_issue_runs(c, &key, number))
         .await?;
     Ok(ok(view::runs_fragment(&data)))
+}
+
+async fn load_dashboard(
+    store: &Store,
+    principal: Principal,
+) -> Result<data::DashboardData, PageError> {
+    Ok(store
+        .read(move |c| data::load_dashboard(c, principal.user_id))
+        .await?)
+}
+
+async fn dashboard_page(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+) -> PageResult {
+    let data = load_dashboard(&store, principal).await?;
+    Ok(no_store(ok(view::dashboard_page(&data))))
+}
+
+async fn dashboard_fragment(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+) -> PageResult {
+    let data = load_dashboard(&store, principal).await?;
+    Ok(no_store(ok(view::dashboard_fragment(&data.dashboard))))
 }
 
 async fn load_run(

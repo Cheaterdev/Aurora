@@ -1174,6 +1174,46 @@ duration and covers every run that started. A restricted agent key sees only
 its allowed projects. `422` for a malformed date or `from` after `to`; `401`
 without a key.
 
+### `GET /api/v1/dashboard`
+
+Read scope. What the `/dashboard` page shows, as of the moment of the request:
+`{"now", "active", "queued", "queued_total", "recent", "cost_today",
+"throughput"}`. `now` is milliseconds since the epoch.
+
+- `active`: runs `starting` or `running`, oldest first (at most 200), each
+  `{run_id, agent_id, agent, project, issue, issue_number, title, status,
+  since}`; `since` is when the process started (when the run was created while
+  it is still `starting`).
+- `queued`: runs waiting for a slot, oldest first (at most 200), each
+  `{run_id, agent_id, agent, project, issue, issue_number, title, queued_at,
+  position, waiting_on}` with `position` and `waiting_on` as in `GET /queue`;
+  `queued_total` is how many are queued in all.
+- `recent`: the last 20 runs that ended, newest first, each `{run_id, agent_id,
+  agent, project, issue, issue_number, title, outcome, finished, duration_ms,
+  cost_micros}`. `outcome` is `finished`, `failed`, `interrupted`,
+  `stopped_by_budget` (a run the runner canceled for reaching a budget limit)
+  or `canceled`. `duration_ms` is `null` for a run that never started and
+  `cost_micros` is `null` when the agent reported none; neither is ever 0 for
+  "unknown".
+- `cost_today`: `{day, total, by_agent}` over the runs that **ended** on the
+  current UTC day (`day` is `YYYY-MM-DD`). `total` and each `by_agent` entry
+  (`name`, `agent_id`) carry the same sums as `GET /usage`, with the same
+  rule: a run with no reported cost is counted in `runs` but not in
+  `cost_micros`, and `runs_with_cost` says how many reported. An agent with
+  `runs_with_cost` 0 has not reported a cost today.
+- `throughput`: `{hourly, daily}`, lists of `{start, finished, succeeded}`
+  (`start` in milliseconds, `finished` the number of runs that ended in the
+  bucket, `succeeded` the part of them that ended `succeeded`), oldest first and
+  ending with the current bucket. `hourly` has 24 UTC hour buckets, `daily` has
+  14 UTC day buckets; a bucket with no run is present with zeros.
+
+No messages, output, working copy paths or pids are part of the answer. A
+registered agent's key gets the same fields for its allowed projects only
+(`queued_total` and the sums count only those). `401` without a key. The
+dashboard page itself is for people and answers `403` to an agent's key; it
+refreshes when `/events/stream` reports a `run` event and re-reads this data
+through its own fragment `/dashboard/live`.
+
 ### `GET /api/v1/admin/housekeeping`
 
 Owner only (`403` for members and agents, `401` without a key). What start-up

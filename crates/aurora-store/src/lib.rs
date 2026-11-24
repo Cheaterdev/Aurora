@@ -16,6 +16,7 @@ mod backup;
 pub mod comments;
 pub mod completion;
 pub mod confirmation;
+pub mod dashboard;
 pub mod documents;
 pub mod events;
 pub mod failpoints;
@@ -990,6 +991,8 @@ mod tests_agents;
 mod tests_auth;
 #[cfg(test)]
 mod tests_comments;
+#[cfg(test)]
+mod tests_dashboard;
 #[cfg(test)]
 mod tests_documents;
 #[cfg(test)]

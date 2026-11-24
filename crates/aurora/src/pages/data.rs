@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use aurora_store::agents::{self, Agent};
 use aurora_store::auth::{self, ApiKey, Principal, User};
 use aurora_store::comments::{self, Comment};
+use aurora_store::dashboard::{self, Dashboard};
 use aurora_store::documents::{self, DocumentDetail, DocumentSummary, Revision, RevisionSummary};
 use aurora_store::events::{self, Event};
 use aurora_store::initiatives::{self, Initiative, InitiativeDetail, InitiativeView};
@@ -110,6 +111,24 @@ pub fn load_run(
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         detail,
+        last_event,
+    })
+}
+
+pub struct DashboardData {
+    pub user: User,
+    pub dashboard: Dashboard,
+    /// Read before the rest, so a stream started after it misses nothing.
+    pub last_event: i64,
+}
+
+/// The dashboard is for people, who see every project; an agent's key never
+/// reaches the pages.
+pub fn load_dashboard(conn: &Connection, user_id: i64) -> Result<DashboardData, StoreError> {
+    let last_event = events::latest_event_id(conn)?;
+    Ok(DashboardData {
+        user: auth::get_user(conn, user_id)?,
+        dashboard: dashboard::dashboard(conn, now_millis(), None)?,
         last_event,
     })
 }

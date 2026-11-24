@@ -1204,6 +1204,57 @@
     documentTimer = setTimeout(refreshDocument, 150);
   }
 
+  // ---- dashboard ----
+
+  var dashboardTimer = null;
+
+  function refreshDashboard() {
+    return fetchFragment('/dashboard/live').then(function (html) {
+      var current = $('#dashboard');
+      if (!current || html === null) { return; }
+      var fresh = parseFragment(html);
+      if (!fresh) { return; }
+      current.replaceWith(fresh);
+      tickElapsed();
+    });
+  }
+
+  function scheduleDashboardRefresh() {
+    clearTimeout(dashboardTimer);
+    dashboardTimer = setTimeout(refreshDashboard, 250);
+  }
+
+  // Same wording as the server: `45 s`, `3 min 05 s`, `2 h 03 min`.
+  function durationText(ms) {
+    var secs = Math.floor((Math.max(ms, 0) + 500) / 1000);
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    if (secs < 60) { return secs + ' s'; }
+    if (secs < 3600) { return Math.floor(secs / 60) + ' min ' + two(secs % 60) + ' s'; }
+    return Math.floor(secs / 3600) + ' h ' + two(Math.floor((secs % 3600) / 60)) + ' min';
+  }
+
+  // The clock starts from the server's time, so a wrong clock on this machine
+  // does not show: the offset between the two is measured once per refresh.
+  function tickElapsed() {
+    var holder = $('#dashboard');
+    if (!holder) { return; }
+    if (!holder.dataset.skew) { holder.dataset.skew = String(Number(holder.dataset.now) - Date.now()); }
+    var now = Date.now() + Number(holder.dataset.skew);
+    $$('.elapsed[data-since]', holder).forEach(function (el) {
+      el.textContent = durationText(now - Number(el.dataset.since));
+    });
+  }
+
+  function startDashboard() {
+    if (page !== 'dashboard') { return; }
+    tickElapsed();
+    setInterval(tickElapsed, 1000);
+    // The stream tells about runs; the hour and day buckets and today's cost
+    // also move with the clock, so the page re-reads now and then regardless.
+    setInterval(function () { if (!document.hidden) { refreshDashboard(); } }, 30000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { refreshDashboard(); } });
+  }
+
   // ---- live updates ----
 
   var lastEvent = Number(body.dataset.lastEvent || 0);
@@ -1213,7 +1264,9 @@
     var data;
     try { data = JSON.parse(event.data); } catch (err) { return; }
     if (typeof data.id === 'number') { lastEvent = Math.max(lastEvent, data.id); }
-    if (page === 'board') {
+    if (page === 'dashboard') {
+      if (data.entity_kind === 'run') { scheduleDashboardRefresh(); }
+    } else if (page === 'board') {
       scheduleBoardRefresh();
     } else if (page === 'run') {
       if (data.entity_kind === 'run' && String(data.entity_id) === body.dataset.runId) { refreshRun(); }
@@ -1242,9 +1295,10 @@
 
   function connect() {
     var live = page === 'board' || page === 'issue' || page === 'run' || page === 'initiatives' || page === 'initiative' ||
-      page === 'documents' || page === 'document';
-    if (!window.EventSource || !project || !live) { return; }
-    var url = '/events/stream?after=' + lastEvent + '&project=' + encodeURIComponent(project);
+      page === 'documents' || page === 'document' || page === 'dashboard';
+    if (!window.EventSource || !live || (!project && page !== 'dashboard')) { return; }
+    var url = '/events/stream?after=' + lastEvent;
+    if (project) { url += '&project=' + encodeURIComponent(project); }
     source = new EventSource(url);
     source.onmessage = onEvent;
     source.onerror = function () {
@@ -1266,5 +1320,6 @@
   $$('[data-field]').forEach(remember);
   initOutput();
   syncIssueOutput();
+  startDashboard();
   connect();
 }());

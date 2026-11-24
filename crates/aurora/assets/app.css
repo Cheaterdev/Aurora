@@ -1359,6 +1359,107 @@ mark {
   font-family: var(--font-mono);
 }
 
+/* ---- dashboard ---- */
+
+.dashboard {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1000px) {
+  .dashboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.dash-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 16px 12px;
+  min-width: 0;
+}
+
+.dash-section h2 .count {
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 400;
+}
+
+.dash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.dash-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: var(--target);
+  overflow-wrap: anywhere;
+}
+
+.dash-title {
+  color: var(--text);
+}
+
+.dash-total {
+  margin: 4px 0 8px;
+}
+
+/* An outcome is always its word first; colour only supports it. */
+.chip-run[data-outcome="finished"] {
+  color: var(--success);
+}
+
+.chip-run[data-outcome="failed"],
+.chip-run[data-outcome="interrupted"] {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.chip-run[data-outcome="canceled"],
+.chip-run[data-outcome="stopped_by_budget"] {
+  border: 1px dashed currentColor;
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  margin: 4px 0 12px;
+}
+
+.chart-label {
+  fill: var(--muted);
+  font: 10px var(--font);
+}
+
+.chart-axis {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.bar-ok {
+  fill: var(--accent);
+}
+
+.bar-other {
+  fill: var(--muted);
+  opacity: 0.5;
+}
+
+.bar-none {
+  fill: var(--border);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .card,
   .column {

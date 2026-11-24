@@ -253,6 +253,20 @@ pub(crate) async fn get_usage(
     Ok(Json(report).into_response())
 }
 
+/// What the dashboard page shows, as data: the runs going, the queue, the last
+/// runs that ended, today's cost and throughput. No messages, output, paths or
+/// pids, so a restricted key gets the same fields for its allowed projects.
+pub(crate) async fn get_dashboard(
+    State(store): State<Store>,
+    Extension(access): Extension<Access>,
+) -> ApiResult<Response> {
+    let allowed = access.allowed().map(<[String]>::to_vec);
+    let data = store
+        .read(move |c| aurora_store::dashboard::dashboard(c, now_millis(), allowed.as_deref()))
+        .await?;
+    Ok(Json(data).into_response())
+}
+
 /// Cancels a run: it becomes `canceled` and its key is revoked in this
 /// request's transaction (that transaction also records the request id, so a
 /// repeat is replayed, not applied twice); the process tree is stopped right
