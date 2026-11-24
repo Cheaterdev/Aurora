@@ -80,6 +80,9 @@ pub struct Snapshot {
     /// project id -> (has a repository path, has a base branch); only projects
     /// that have either. The values themselves are never in the log.
     pub repos: BTreeMap<i64, (bool, bool)>,
+    /// context id -> (agent id, name, status, instructions version); the
+    /// saved session and the instructions text are never in the log
+    pub contexts: BTreeMap<i64, (i64, String, String, i64)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -268,6 +271,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     "timeout_seconds" => agent.timeout_seconds = int(to)?,
                     // Budget limits are not modelled here.
                     "max_cost_micros" | "max_run_seconds" => {}
+                    // Context settings are not modelled here.
+                    "context_mode" | "manage_contexts" => {}
                     "projects" => agent.projects = strings(to)?,
                     // Text that may hold a secret: the log only says it changed.
                     "description" | "command" | "args" | "model" | "instructions" | "work_dir" => {
@@ -307,6 +312,30 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
             if s.templates.remove(&scope).is_none() || scope.0 != e.entity_id {
                 return Err("no such template override at this point of the log".into());
             }
+        }
+        "agent_context.created" => {
+            entry(&mut s.agents, int(&p["agent_id"])?, "agent")?;
+            s.contexts.insert(
+                e.entity_id,
+                (
+                    int(&p["agent_id"])?,
+                    text(&p["name"])?,
+                    "active".into(),
+                    int(&p["instructions_version"])?,
+                ),
+            );
+        }
+        "agent_context.renamed" => {
+            entry(&mut s.contexts, e.entity_id, "context")?.1 = text(&p["to"])?;
+        }
+        "agent_context.instructions_changed" => {
+            entry(&mut s.contexts, e.entity_id, "context")?.3 = int(&p["version"])?;
+        }
+        "agent_context.reset" => {
+            entry(&mut s.contexts, e.entity_id, "context")?;
+        }
+        "agent_context.archived" => {
+            entry(&mut s.contexts, e.entity_id, "context")?.2 = "archived".into();
         }
         _ => return Ok(false),
     }
@@ -883,6 +912,18 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, run) = row?;
         s.runs.insert(id, run);
     }
+    let mut stmt =
+        conn.prepare("SELECT id, agent_id, name, status, instructions_version FROM agent_context")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+        ))
+    })?;
+    for row in rows {
+        let (id, context) = row?;
+        s.contexts.insert(id, context);
+    }
     let mut stmt = conn.prepare(
         "SELECT id, repo_path IS NOT NULL, base_branch IS NOT NULL FROM project
          WHERE repo_path IS NOT NULL OR base_branch IS NOT NULL",
@@ -985,6 +1026,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         &mut out,
     );
     diff_map("run", &from_log.runs, &from_tables.runs, &mut out);
+    diff_map(
+        "context",
+        &from_log.contexts,
+        &from_tables.contexts,
+        &mut out,
+    );
     diff_map(
         "repository settings of project",
         &from_log.repos,

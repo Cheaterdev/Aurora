@@ -671,7 +671,7 @@ The agent registry describes how an agent runs and what it may reach. It
 holds no secrets: an agent's credentials are its keys, which stay in the keys
 endpoints. An agent is `{id, user_id, name, description, on_assign,
 on_mention, enabled, max_concurrent, timeout_seconds, max_run_seconds,
-max_cost_micros, projects, created, updated}` plus, for the owner only, `{command, args, model, instructions,
+max_cost_micros, projects, context_mode, manage_contexts, created, updated}` plus, for the owner only, `{command, args, model, instructions,
 work_dir}`. Everyone else gets the first set (the command, arguments,
 instructions and working directory are redacted). `projects` is the sorted
 list of allowed project keys.
@@ -685,7 +685,11 @@ characters, `instructions` at most 20000, `work_dir` (absolute path) at most
 1000, `description` at most 1000, `model` at most 200, `max_concurrent` 1-16
 (default 1), `timeout_seconds` 60-86400 (default 3600), `max_run_seconds` 1-86400 and
 `max_cost_micros` at least 1 (budget limits, default none; see Runs). `on_assign` and
-`on_mention` default to true, `enabled` to true.
+`on_mention` default to true, `enabled` to true. `context_mode` is `multi`
+(default: named contexts, for a builder) or `single` (one lasting context, for a
+coordinator); `manage_contexts` (default false) lets the agent's own keys create
+and edit its contexts (see Agent contexts). An agent with contexts cannot be
+deleted, only disabled.
 
 ### `GET /api/v1/agents`
 
@@ -698,7 +702,7 @@ Owner only (`403` otherwise). Body: `name` (creates the agent user in the same
 transaction) or `user_id` (registers an existing agent user, once), `command`,
 and optionally `description`, `args`, `model`, `instructions`, `work_dir`,
 `max_concurrent`, `timeout_seconds`, `max_run_seconds`, `max_cost_micros`,
-`on_assign`, `on_mention`, `enabled`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
+`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
 the response is `{"agent": {...}, "key": "aur_...", "key_info": {...}}`: a
 `write`-scope key named "agent key", shown once, created in the same
 transaction (`Cache-Control: no-store`). `409` for a taken name or an already
@@ -901,6 +905,66 @@ example}` with `type` one of `text`, `number`, `boolean`, `list`; a list also
 has `item` (`text` or `record`) and, for records, `fields: [{name, type,
 description}]`. `limits` has `max_template_chars`, `max_depth`,
 `max_output_chars`, `max_comments` and `max_comment_chars`.
+
+## Agent contexts
+
+A context is an agent program's own saved session, kept so the agent can carry
+its working memory from one task to the next. Aurora only stores, names and
+describes it: the saved-session reference is opaque and never interpreted, and
+resuming it is the runner's business. Contexts belong to an agent; a name is
+unique per agent. They live in the data file, so backups include them.
+
+A context is `{id, agent_id, name, status, created_by, created, updated,
+last_used, last_run_id, instructions, instructions_version, instructions_by,
+has_session, session_ref?}`. `status` is `active` or `archived`; `created_by`
+and `instructions_by` are `{id, name, kind}` (`kind` is `human` or `agent`).
+The `instructions` are text for the runs that use the context, at most 20000
+characters; every edit that changes the text raises `instructions_version`
+(the first version is 1) and records the author. `session_ref` may hold
+secrets, so an agent's key never gets it (`has_session` says whether one is
+held).
+
+A person (owner or member) may always read and write contexts. An agent's key
+may read only the contexts of its own registry entry and write them only when
+that entry has `manage_contexts` (`403` otherwise, also for another agent's
+contexts). A `single` agent holds at most one active context (`409`
+otherwise). Creating, renaming, editing the instructions, resetting and
+archiving each write an event (`agent_context.*`, entity kind `agent_context`)
+in the transaction of the change; events carry lengths and versions, never the
+instructions text or the session reference. A change that changes nothing
+writes no event. All writes take a request id.
+
+### `GET /api/v1/agents/{id}/contexts`
+
+The agent's contexts by id; query `archived=true` includes archived ones.
+`404` for an unknown agent, `403` for an agent's key reading another agent.
+
+### `POST /api/v1/agents/{id}/contexts`
+
+Body `{"name": "...", "instructions"?: "..."}`; `name` is 1-100 characters
+without control characters. `201` with the context. `409` for a name the agent
+already has (archived contexts keep theirs) or a second context of a `single`
+agent, `422` for an invalid field, `403` without the right to write.
+
+### `GET /api/v1/contexts/{id}`
+
+One context. `404`, `403` as above.
+
+### `PATCH /api/v1/contexts/{id}`
+
+Body `{"name"?: "...", "instructions"?: "..."}`. `200` with the context. An
+archived context can be renamed but not edited (`409`).
+
+### `POST /api/v1/contexts/{id}/reset`
+
+Drops the saved session so the next run starts fresh; the instructions and the
+history stay. `200` with the context; nothing is written when there was no
+session.
+
+### `POST /api/v1/contexts/{id}/archive`
+
+Archives the context and drops its saved session. `200` with the context;
+nothing is written when it was already archived.
 
 ## Runs
 

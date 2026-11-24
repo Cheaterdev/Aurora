@@ -286,6 +286,9 @@ struct World {
     agent_runs: i64,
     /// An active run with no process behind it, for the cancel sample.
     run_cancel: i64,
+    /// Contexts of `agent_runs`: edit, reset (holding a session) and archive,
+    /// for the REST samples, then the same three for the MCP cases.
+    contexts: Vec<i64>,
 }
 
 async fn build_world(s: &Server) -> World {
@@ -505,6 +508,30 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    let mut contexts = Vec::new();
+    for n in 0..6 {
+        let made = s
+            .ok(
+                "POST",
+                &format!("/api/v1/agents/{agent_runs}/contexts"),
+                Some(json!({"name": format!("context {n}")})),
+            )
+            .await;
+        contexts.push(id(&made));
+    }
+    let with_session = vec![contexts[1], contexts[4]];
+    s.store
+        .write(move |tx| {
+            for context in &with_session {
+                tx.execute(
+                    "UPDATE agent_context SET session_ref = 'saved-session' WHERE id = ?1",
+                    [context],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
     // Issues 6 and 10 wait for a person, for the confirm and send-back samples.
     s.store
         .write(|tx| {
@@ -519,6 +546,7 @@ async fn build_world(s: &Server) -> World {
     World {
         agent_runs,
         run_cancel,
+        contexts,
         cols,
         col_order,
         col_temp: id(&temp),
@@ -667,6 +695,35 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"issue": "TRK-6"}), json!({"issue": "TRK-7"})),
+        sample(
+            "POST",
+            "/agents/{id}/contexts",
+            &format!("/agents/{}/contexts", w.agent_runs),
+            201,
+        )
+        .body(json!({"name": "fresh"}), json!({"name": "fresh two"})),
+        sample(
+            "PATCH",
+            "/contexts/{id}",
+            &format!("/contexts/{}", w.contexts[0]),
+            200,
+        )
+        .body(
+            json!({"instructions": "new text"}),
+            json!({"instructions": "other text"}),
+        ),
+        sample(
+            "POST",
+            "/contexts/{id}/reset",
+            &format!("/contexts/{}/reset", w.contexts[1]),
+            200,
+        ),
+        sample(
+            "POST",
+            "/contexts/{id}/archive",
+            &format!("/contexts/{}/archive", w.contexts[2]),
+            200,
+        ),
         sample(
             "POST",
             "/runs/{id}/cancel",
@@ -1566,6 +1623,26 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "create_document",
             json!({"project": "TRK", "title": "MCP doc"}),
             json!({"project": "TRK", "title": "MCP doc, other"}),
+        ),
+        (
+            "create_context",
+            json!({"agent": w.agent_runs, "name": "mcp context"}),
+            json!({"agent": w.agent_runs, "name": "mcp context, other"}),
+        ),
+        (
+            "update_context",
+            json!({"id": w.contexts[3], "instructions": "mcp text"}),
+            json!({"id": w.contexts[3], "instructions": "mcp text, other"}),
+        ),
+        (
+            "reset_context",
+            json!({"id": w.contexts[4]}),
+            json!({"id": w.contexts[3]}),
+        ),
+        (
+            "archive_context",
+            json!({"id": w.contexts[5]}),
+            json!({"id": w.contexts[3]}),
         ),
         (
             "update_document",

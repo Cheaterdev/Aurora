@@ -7,6 +7,7 @@ pub mod check;
 pub mod compact;
 pub mod completion;
 pub mod config;
+pub mod contexts;
 pub mod gitwork;
 pub mod housekeeping;
 pub mod idem;

@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use aurora_store::agents;
 use aurora_store::auth::{self, Principal};
 use aurora_store::comments::{self, NewComment};
+use aurora_store::contexts::{self, ContextPatch, NewContext};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
 use aurora_store::initiatives::{self, InitiativeStatus};
@@ -608,6 +609,74 @@ fn build_specs() -> Vec<Spec> {
             object(vec![], &[]),
         ),
         read_spec(
+            "list_contexts",
+            "List an agent's contexts (named, stored sessions): status, instructions with version and author, last use, and whether a session is saved. The saved session itself is never shown. Defaults to your own agent entry.",
+            object(
+                vec![
+                    (
+                        "agent",
+                        integer("Registry id of the agent; default your own"),
+                    ),
+                    ("archived", boolean("Include archived contexts")),
+                ],
+                &[],
+            ),
+        ),
+        write_spec(
+            "create_context",
+            "Create a named context for an agent, optionally with instructions for the runs that use it. An agent may only do this for itself and only when its registry entry allows it.",
+            object(
+                vec![
+                    (
+                        "agent",
+                        integer("Registry id of the agent; default your own"),
+                    ),
+                    (
+                        "name",
+                        string("Name, unique per agent, at most 100 characters"),
+                    ),
+                    (
+                        "instructions",
+                        string("Instructions text, at most 20000 characters"),
+                    ),
+                ],
+                &["name"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_context",
+            "Rename a context or change its instructions; each change of the instructions raises their version.",
+            object(
+                vec![
+                    ("id", integer("Context id")),
+                    ("name", string("New name")),
+                    (
+                        "instructions",
+                        string("New instructions (replaces the text)"),
+                    ),
+                ],
+                &["id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "reset_context",
+            "Drop a context's saved session so the next run in it starts fresh. Instructions stay.",
+            object(vec![("id", integer("Context id"))], &["id"]),
+            true,
+            true,
+        ),
+        write_spec(
+            "archive_context",
+            "Archive a context and drop its saved session.",
+            object(vec![("id", integer("Context id"))], &["id"]),
+            true,
+            true,
+        ),
+        read_spec(
             "list_agents",
             "List the registered agents with their name, description, triggers (on_assign, on_mention), enabled flag, limits and allowed projects. Never their command line. Assign an issue to an agent's user or mention it with @name to wake it.",
             object(vec![], &[]),
@@ -1143,6 +1212,11 @@ async fn run(
     match name {
         "list_projects" => list_projects(store, access, args).await,
         "list_agents" => list_agents(store, p, access, args).await,
+        "list_contexts" => list_contexts(store, p, args).await,
+        "create_context" => create_context(store, p, args, key).await,
+        "update_context" => update_context(store, p, args, key).await,
+        "reset_context" => context_change(store, p, args, key, true).await,
+        "archive_context" => context_change(store, p, args, key, false).await,
         "get_project" => get_project(store, args).await,
         "list_issues" => list_issues(store, args).await,
         "get_issue" => get_issue(store, args).await,
@@ -2082,6 +2156,124 @@ async fn update_document(
                 detail.document.id, detail.document.title, detail.document.revision
             ),
             data,
+        ))
+    })
+    .await
+}
+
+// ---- contexts ----
+
+/// The agent a context tool addresses: the `agent` argument, else the caller's
+/// own registry entry.
+fn context_agent(conn: &Connection, p: &Principal, agent: Option<i64>) -> Result<i64, StoreError> {
+    match agent {
+        Some(id) => Ok(id),
+        None => contexts::agent_id_of(conn, p)?.ok_or_else(|| {
+            StoreError::from(Rejection::Invalid(
+                "pass `agent`: you are not a registered agent".into(),
+            ))
+        }),
+    }
+}
+
+async fn list_contexts(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let agent = args.opt_i64("agent")?;
+    let archived = args.opt_bool("archived")?.unwrap_or(false);
+    args.finish()?;
+    let list = store
+        .read(move |c| {
+            let agent = context_agent(c, &p, agent)?;
+            contexts::list_contexts(c, &p, agent, archived)
+        })
+        .await
+        .map_err(describe)?;
+    let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+    done(
+        format!("{} context(s): {}", list.len(), names.join(", ")),
+        json!({ "contexts": list.iter().map(js).collect::<Vec<_>>() }),
+    )
+}
+
+async fn create_context(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let agent = args.opt_i64("agent")?;
+    let name = args.req_str("name")?;
+    let instructions = args.opt_str("instructions")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let agent = context_agent(tx, &p, agent)?;
+        let context = contexts::create_context(
+            tx,
+            now_millis(),
+            &p,
+            agent,
+            NewContext { name, instructions },
+        )?;
+        Ok(made(
+            format!("Created context {} {:?}", context.id, context.name),
+            js(&context),
+        ))
+    })
+    .await
+}
+
+async fn update_context(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let id = args.req_i64("id")?;
+    let name = args.opt_str("name")?;
+    let instructions = args.opt_str("instructions")?;
+    args.finish()?;
+    if name.is_none() && instructions.is_none() {
+        return Err("nothing to change: pass name or instructions".into());
+    }
+    write_tool(store, request, move |tx| {
+        let context = contexts::update_context(
+            tx,
+            now_millis(),
+            &p,
+            id,
+            ContextPatch { name, instructions },
+        )?;
+        Ok(made(
+            format!(
+                "Context {} {:?}, instructions version {}",
+                context.id, context.name, context.instructions_version
+            ),
+            js(&context),
+        ))
+    })
+    .await
+}
+
+async fn context_change(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+    reset: bool,
+) -> Outcome {
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let (context, verb) = if reset {
+            (contexts::reset_context(tx, now_millis(), &p, id)?, "Reset")
+        } else {
+            (
+                contexts::archive_context(tx, now_millis(), &p, id)?,
+                "Archived",
+            )
+        };
+        Ok(made(
+            format!("{verb} context {} {:?}", context.id, context.name),
+            js(&context),
         ))
     })
     .await

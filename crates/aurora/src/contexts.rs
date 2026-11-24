@@ -1,0 +1,91 @@
+//! REST handlers for agent contexts. The rules live in
+//! `aurora_store::contexts`; this module only maps them to HTTP.
+
+use aurora_store::auth::Principal;
+use aurora_store::contexts::{self, ContextPatch, NewContext};
+use aurora_store::{Store, now_millis};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::Deserialize;
+
+use crate::idem;
+use crate::routes::{ApiJson, ApiQuery, ApiResult};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListQuery {
+    /// Include archived contexts.
+    archived: Option<bool>,
+}
+
+pub(crate) async fn list_contexts(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(agent_id): Path<i64>,
+    ApiQuery(query): ApiQuery<ListQuery>,
+) -> ApiResult<Response> {
+    let archived = query.archived.unwrap_or(false);
+    let list = store
+        .read(move |c| contexts::list_contexts(c, &principal, agent_id, archived))
+        .await?;
+    Ok(Json(list).into_response())
+}
+
+pub(crate) async fn create_context(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(agent_id): Path<i64>,
+    ApiJson(new): ApiJson<NewContext>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        contexts::create_context(tx, now_millis(), &principal, agent_id, new)
+    })
+    .await
+}
+
+pub(crate) async fn get_context(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    let context = store
+        .read(move |c| contexts::get_context(c, &principal, id))
+        .await?;
+    Ok(Json(context).into_response())
+}
+
+pub(crate) async fn update_context(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    ApiJson(patch): ApiJson<ContextPatch>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        contexts::update_context(tx, now_millis(), &principal, id, patch)
+    })
+    .await
+}
+
+pub(crate) async fn reset_context(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        contexts::reset_context(tx, now_millis(), &principal, id)
+    })
+    .await
+}
+
+pub(crate) async fn archive_context(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        contexts::archive_context(tx, now_millis(), &principal, id)
+    })
+    .await
+}

@@ -289,6 +289,33 @@ No arguments. Read only. The registered agents with their trigger switches,
 limits and allowed projects (a registered agent sees only the allowed ones
 among them); the command, arguments and instructions are never included.
 
+### `list_contexts`
+
+Optional `agent` (registry id; default: your own entry when you are a
+registered agent) and `archived`. Read only. The agent's contexts: name,
+status, instructions with their version and author, when and by which run it
+was last used, and whether a session is saved. The saved session itself is
+never shown to an agent.
+
+### `create_context`
+
+`name`, optional `instructions` and `agent` (default: your own entry). Creates
+a named context. An agent may only do this for itself and only when its
+registry entry allows it (`manage_contexts`); you are recorded as its author.
+
+### `update_context`
+
+`id`, and `name` and/or `instructions`. Every change of the instructions text
+raises their version. Same rights as `create_context`.
+
+### `reset_context`
+
+`id`. Drops the saved session so the next run in the context starts fresh.
+
+### `archive_context`
+
+`id`. Archives the context. Same rights as `create_context`.
+
 ### `get_current_user`
 
 No arguments. The key's user, its role and the key's scope.

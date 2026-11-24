@@ -31,7 +31,7 @@ use serde_json::json;
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
-use crate::{agents, auth, idem, markdown, prompts, runs};
+use crate::{agents, auth, contexts, idem, markdown, prompts, runs};
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
 
@@ -133,6 +133,26 @@ fn api_tables() -> (Table, Table) {
             "/agents/{id}/prompt-preview",
             &["POST"],
             post(prompts::preview),
+        )
+        .route(
+            "/agents/{id}/contexts",
+            &["GET", "POST"],
+            get(contexts::list_contexts).post(contexts::create_context),
+        )
+        .route(
+            "/contexts/{id}",
+            &["GET", "PATCH"],
+            get(contexts::get_context).patch(contexts::update_context),
+        )
+        .route(
+            "/contexts/{id}/reset",
+            &["POST"],
+            post(contexts::reset_context),
+        )
+        .route(
+            "/contexts/{id}/archive",
+            &["POST"],
+            post(contexts::archive_context),
         )
         .route("/agents/{id}/runs", &["POST"], post(runs::start_run))
         .route("/queue", &["GET"], get(runs::get_queue))

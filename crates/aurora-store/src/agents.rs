@@ -48,6 +48,7 @@
 //!   `max_cost_micros`, `max_run_seconds` (null is no limit) and
 //!   `projects`; `{"changed": true}` for `description`, `command`, `args`,
 //!   `model`, `instructions` and `work_dir`
+//!   (`context_mode`, `manage_contexts`: see [`crate::contexts`])
 //! * `agent.deleted` `{name, user_id}`; the user and its keys stay, the agent's
 //!   prompt template overrides go with it
 //!
@@ -114,6 +115,10 @@ pub struct Agent {
     pub max_run_seconds: Option<i64>,
     /// Keys of the allowed projects, sorted. Empty means none.
     pub projects: Vec<String>,
+    /// `single` (one lasting context) or `multi` (named contexts).
+    pub context_mode: String,
+    /// Whether the agent's own keys may create and edit its contexts.
+    pub manage_contexts: bool,
     pub created: i64,
     pub updated: i64,
     /// `None` unless the reader is the owner; then flattened into the object.
@@ -142,6 +147,8 @@ pub struct NewAgent {
     pub on_assign: Option<bool>,
     pub on_mention: Option<bool>,
     pub enabled: Option<bool>,
+    pub context_mode: Option<String>,
+    pub manage_contexts: Option<bool>,
     /// Project keys. Empty or absent: no project is allowed.
     #[serde(default)]
     pub projects: Vec<String>,
@@ -169,6 +176,8 @@ pub struct AgentPatch {
     pub on_assign: Option<bool>,
     pub on_mention: Option<bool>,
     pub enabled: Option<bool>,
+    pub context_mode: Option<String>,
+    pub manage_contexts: Option<bool>,
     pub projects: Option<Vec<String>>,
 }
 
@@ -274,6 +283,13 @@ fn clean_work_dir(dir: Option<&str>) -> Result<Option<String>, StoreError> {
     Ok(Some(dir.to_string()))
 }
 
+fn clean_context_mode(mode: &str) -> Result<String, StoreError> {
+    match mode {
+        "single" | "multi" => Ok(mode.to_string()),
+        _ => Err(invalid("context_mode must be single or multi")),
+    }
+}
+
 fn in_range(what: &str, value: i64, (min, max): (i64, i64)) -> Result<i64, StoreError> {
     if (min..=max).contains(&value) {
         Ok(value)
@@ -305,7 +321,7 @@ fn resolve_projects(conn: &Connection, keys: &[String]) -> Result<Vec<(i64, Stri
 const AGENT_SELECT: &str = "SELECT a.id, a.user_id, u.name, a.description, a.command, a.args,
         a.model, a.instructions, a.work_dir, a.max_concurrent, a.timeout_seconds,
         a.on_assign, a.on_mention, a.enabled, a.created, a.updated,
-        a.max_cost_micros, a.max_run_seconds
+        a.max_cost_micros, a.max_run_seconds, a.context_mode, a.manage_contexts
      FROM agent a JOIN user u ON u.id = a.user_id";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
@@ -325,6 +341,8 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         max_cost_micros: row.get(16)?,
         max_run_seconds: row.get(17)?,
         projects: Vec::new(),
+        context_mode: row.get(18)?,
+        manage_contexts: row.get(19)?,
         created: row.get(14)?,
         updated: row.get(15)?,
         private: Some(AgentPrivate {
@@ -463,6 +481,8 @@ pub fn create_agent(
     let on_assign = new.on_assign.unwrap_or(true);
     let on_mention = new.on_mention.unwrap_or(true);
     let enabled = new.enabled.unwrap_or(true);
+    let context_mode = clean_context_mode(new.context_mode.as_deref().unwrap_or("multi"))?;
+    let manage_contexts = new.manage_contexts.unwrap_or(false);
     let projects = resolve_projects(tx, &new.projects)?;
 
     let user = match (new.user_id, new.name.as_deref()) {
@@ -483,8 +503,9 @@ pub fn create_agent(
     tx.execute(
         "INSERT INTO agent (user_id, description, command, args, model, instructions, work_dir,
                             max_concurrent, timeout_seconds, on_assign, on_mention, enabled,
-                            created, updated, max_cost_micros, max_run_seconds)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
+                            created, updated, max_cost_micros, max_run_seconds,
+                            context_mode, manage_contexts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17)",
         params![
             user.id,
             description,
@@ -500,7 +521,9 @@ pub fn create_agent(
             enabled,
             now,
             max_cost_micros,
-            max_run_seconds
+            max_run_seconds,
+            context_mode,
+            manage_contexts
         ],
     )
     .map_err(|err| {
@@ -524,6 +547,8 @@ pub fn create_agent(
         "max_concurrent": max_concurrent,
         "timeout_seconds": timeout_seconds,
         "projects": projects.iter().map(|(_, key)| key.as_str()).collect::<Vec<_>>(),
+        "context_mode": context_mode,
+        "manage_contexts": manage_contexts,
     });
     if let Some(map) = created.as_object_mut() {
         if let Some(cost) = max_cost_micros {
@@ -675,6 +700,40 @@ pub fn update_agent(
             }
         }
     }
+    if let Some(mode) = &patch.context_mode {
+        next.context_mode = clean_context_mode(mode)?;
+        if next.context_mode != current.context_mode {
+            if next.context_mode == "single" {
+                let active: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM agent_context WHERE agent_id = ?1 AND status = 'active'",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if active > 1 {
+                    return Err(conflict(format!(
+                        "the agent has {active} active contexts; archive all but one first"
+                    )));
+                }
+            }
+            from_to(
+                &mut changes,
+                "context_mode",
+                json!(current.context_mode),
+                json!(next.context_mode),
+            );
+        }
+    }
+    if let Some(value) = patch.manage_contexts {
+        next.manage_contexts = value;
+        if value != current.manage_contexts {
+            from_to(
+                &mut changes,
+                "manage_contexts",
+                json!(current.manage_contexts),
+                json!(value),
+            );
+        }
+    }
     let new_projects = match &patch.projects {
         Some(keys) => Some(resolve_projects(tx, keys)?),
         None => None,
@@ -700,7 +759,7 @@ pub fn update_agent(
                           instructions = ?5, work_dir = ?6, max_concurrent = ?7,
                           timeout_seconds = ?8, on_assign = ?9, on_mention = ?10,
                           enabled = ?11, updated = ?12, max_cost_micros = ?14,
-                          max_run_seconds = ?15
+                          max_run_seconds = ?15, context_mode = ?16, manage_contexts = ?17
          WHERE id = ?13",
         params![
             next.description,
@@ -717,7 +776,9 @@ pub fn update_agent(
             now,
             id,
             next.max_cost_micros,
-            next.max_run_seconds
+            next.max_run_seconds,
+            next.context_mode,
+            next.manage_contexts
         ],
     )?;
     if let Some(list) = &new_projects {
@@ -774,6 +835,16 @@ pub fn delete_agent(
     if runs > 0 {
         return Err(conflict(format!(
             "the agent has {runs} run(s) on record; disable it instead of deleting it"
+        )));
+    }
+    let contexts: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM agent_context WHERE agent_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if contexts > 0 {
+        return Err(conflict(format!(
+            "the agent has {contexts} context(s) on record; disable it instead of deleting it"
         )));
     }
     tx.execute("DELETE FROM agent WHERE id = ?1", [id])?;
