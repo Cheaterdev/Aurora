@@ -281,6 +281,36 @@ required.
 writes no event. The `completion_policy.updated` event says which rules are on
 and that the command or folder *changed*, never what they are.
 
+## Human confirmation
+
+A task whose result is a visual or manual judgment can wait for a person.
+Independent of the project's completion policy, a person marks the card as
+needing confirmation (`PUT .../confirmation`). From then on:
+
+1. An agent's move of that card into a completed column is **not applied**. The
+   agent must send `note` with the move, saying exactly what to look at
+   (1-4000 characters); without it the request is `422` and nothing changes.
+2. With the note, the card becomes `ready`: the request answers `409` with
+   `{"error": ..., "refusal": {"refused": true, "rule": "confirmation",
+   "state": "ready_for_confirmation", "note": "..."}}`, and one comment
+   (starting with `[Aurora]`, written as the agent, quoting the note) and one
+   `issue.ready_for_confirmation` event are added in the same transaction. The
+   card stays in its column: Aurora has no separate review column kind, so
+   "ready for confirmation" is this state, read with
+   `GET .../confirmation`, not a place on the board. A repeated request id gets
+   the same answer and no second comment.
+3. Only a person can then confirm (`.../confirm`, which moves the card to a
+   completed column) or send it back (`.../send-back`, which comments the
+   reason and makes it `required` again). A person who moves the card to a
+   completed column by hand also confirms it (`issue.moved` carries
+   `"policy": {"confirmed": true}`).
+
+If the project's completion policy also requires a build check or blockers
+done, those are judged first, so a person is only asked to look at work that
+passes them; a refusal for those rules leaves the state as it was. Marking,
+removing, confirming and sending back write `issue.confirmation_required`,
+`issue.confirmed` and `issue.sent_back` events.
+
 ## Completion policy
 
 A project can require evidence before an **agent** moves a card into a column
@@ -426,11 +456,39 @@ parent cycle.
 
 ### `POST /api/v1/projects/{key}/issues/{number}/move`
 
-Body `{"column_id", "before"?, "after"?, "position"?}`; at most one of the
-last three; `before` / `after` are issue numbers in the target column; none
-puts the issue at the end. `200` with the issue detail. An agent's move into a
-completed column is subject to the project's completion policy and may answer
-`409` with a `refusal` (see "Completion policy").
+Body `{"column_id", "before"?, "after"?, "position"?, "note"?}`; at most one of
+the three placements; `before` / `after` are issue numbers in the target column;
+none puts the issue at the end. `note` is what a person should look at, used
+only when the card needs confirmation (see "Human confirmation"). `200` with
+the issue detail. An agent's move into a completed column is subject to the
+project's completion policy and may answer `409` with a `refusal` (see
+"Completion policy").
+
+### `GET /api/v1/projects/{key}/issues/{number}/confirmation`
+
+`{"state", "note", "changed"}`. `state` is `none` (not marked), `required`,
+`ready` or `confirmed`; `note` is what to look at (only while `ready` or
+`confirmed`); `changed` is the time of the last change, `null` for `none`.
+
+### `PUT /api/v1/projects/{key}/issues/{number}/confirmation`
+
+Body `{"required": true|false}`. A person marks the card as needing
+confirmation, or removes the mark. Marking a card that is `required` or `ready`
+changes nothing; marking a `confirmed` card makes it `required` again. `200`
+with the state. Agents get `403`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/confirmation/confirm`
+
+Body `{"column_id"?}` (a completed column; the first one by default). A person
+accepts what the agent finished: the card becomes `confirmed` and moves into
+the completed column. `409` unless the state is `ready`; agents get `403`.
+`200` with the issue detail.
+
+### `POST /api/v1/projects/{key}/issues/{number}/confirmation/send-back`
+
+Body `{"reason"}`. A person is not satisfied: the reason is added as a comment
+by that person, the state becomes `required` again and the card stays where it
+is. `409` unless the state is `ready`; agents get `403`. `200` with the state.
 
 ### `POST /api/v1/projects/{key}/issues/{number}/archive`
 

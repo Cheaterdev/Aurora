@@ -29,6 +29,7 @@ fn is_conflict(err: &StoreError) -> bool {
 
 #[tokio::test]
 async fn populated_version_nineteen_database_gets_no_policy_and_keeps_its_behaviour() {
+    // Migrates on to the latest version, so it also covers 0021.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");
     let v19 =
@@ -49,7 +50,7 @@ async fn populated_version_nineteen_database_gets_no_policy_and_keeps_its_behavi
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 20);
+    assert_eq!(store.schema_version(), 21);
     let policy = store.read(|c| get_policy(c, "AA")).await.unwrap();
     assert!(!policy.active());
     assert_eq!(policy.check_timeout_seconds, 600);
@@ -294,7 +295,7 @@ async fn the_blockers_rule_names_the_open_ones_and_ignores_archived_ones() {
 
     // Settling writes the refusal, not the move.
     let settled = store
-        .write(move |tx| settle_move(tx, 9, &agent_in(tx), "TRK", 3, target(done), None))
+        .write(move |tx| settle_move(tx, 9, &agent_in(tx), "TRK", 3, target(done), None, None))
         .await
         .unwrap();
     assert!(matches!(settled, Settled::Refused(Refusal::Blockers(_))));
@@ -323,7 +324,7 @@ async fn the_blockers_rule_names_the_open_ones_and_ignores_archived_ones() {
         .await
         .unwrap();
     let settled = store
-        .write(move |tx| settle_move(tx, 12, &agent_in(tx), "TRK", 3, target(done), None))
+        .write(move |tx| settle_move(tx, 12, &agent_in(tx), "TRK", 3, target(done), None, None))
         .await
         .unwrap();
     assert!(matches!(settled, Settled::Moved(_)));
@@ -339,7 +340,7 @@ async fn a_check_needs_evidence_and_the_evidence_must_fit_the_card() {
 
     // No evidence: a conflict, nothing written.
     let err = store
-        .write(move |tx| settle_move(tx, 9, &agent_in(tx), "TRK", 1, target(done), None))
+        .write(move |tx| settle_move(tx, 9, &agent_in(tx), "TRK", 1, target(done), None, None))
         .await
         .unwrap_err();
     assert!(is_conflict(&err), "{err}");
@@ -356,7 +357,18 @@ async fn a_check_needs_evidence_and_the_evidence_must_fit_the_card() {
         result: passed(),
     };
     let err = store
-        .write(move |tx| settle_move(tx, 9, &agent_in(tx), "TRK", 1, target(done), Some(stale)))
+        .write(move |tx| {
+            settle_move(
+                tx,
+                9,
+                &agent_in(tx),
+                "TRK",
+                1,
+                target(done),
+                Some(stale),
+                None,
+            )
+        })
         .await
         .unwrap_err();
     assert!(is_conflict(&err), "{err}");
@@ -376,7 +388,18 @@ async fn a_check_needs_evidence_and_the_evidence_must_fit_the_card() {
         result: failed("assertion failed: left == right"),
     };
     let settled = store
-        .write(move |tx| settle_move(tx, 10, &agent_in(tx), "TRK", 1, target(done), Some(bad)))
+        .write(move |tx| {
+            settle_move(
+                tx,
+                10,
+                &agent_in(tx),
+                "TRK",
+                1,
+                target(done),
+                Some(bad),
+                None,
+            )
+        })
         .await
         .unwrap();
     let Settled::Refused(Refusal::Check { outcome, .. }) = settled else {
@@ -410,7 +433,18 @@ async fn a_check_needs_evidence_and_the_evidence_must_fit_the_card() {
         result: passed(),
     };
     store
-        .write(move |tx| settle_move(tx, 11, &agent_in(tx), "TRK", 1, target(done), Some(good)))
+        .write(move |tx| {
+            settle_move(
+                tx,
+                11,
+                &agent_in(tx),
+                "TRK",
+                1,
+                target(done),
+                Some(good),
+                None,
+            )
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -460,6 +494,7 @@ async fn the_event_log_still_replays_to_the_tables_with_the_new_events() {
                     from_column: started,
                     result: failed("no"),
                 }),
+                None,
             )?;
             Ok(())
         })

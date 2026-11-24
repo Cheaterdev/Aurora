@@ -218,6 +218,21 @@ fn api_tables() -> (Table, Table) {
             post(move_issue),
         )
         .route(
+            "/projects/{key}/issues/{number}/confirmation",
+            &["GET", "PUT"],
+            get(get_confirmation).put(set_confirmation),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/confirmation/confirm",
+            &["POST"],
+            post(confirm_issue),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/confirmation/send-back",
+            &["POST"],
+            post(send_back_issue),
+        )
+        .route(
             "/projects/{key}/issues/{number}/archive",
             &["POST"],
             post(archive_issue),
@@ -958,17 +973,106 @@ async fn update_issue(
     .await
 }
 
+/// The body of a move: where to put the card, and, for a card that needs a
+/// person to confirm it, what that person should look at.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveBody {
+    column_id: i64,
+    before: Option<i64>,
+    after: Option<i64>,
+    position: Option<f64>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequiredBody {
+    required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmBody {
+    column_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendBackBody {
+    reason: String,
+}
+
+async fn get_confirmation(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let state = store
+        .read(move |c| aurora_store::confirmation::get_confirmation(c, &key, number))
+        .await?;
+    Ok(Json(state).into_response())
+}
+
+async fn set_confirmation(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<RequiredBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::confirmation::set_required(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            body.required,
+        )
+    })
+    .await
+}
+
+async fn confirm_issue(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ConfirmBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::confirmation::confirm(tx, now_millis(), &actor, &key, number, body.column_id)
+    })
+    .await
+}
+
+async fn send_back_issue(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<SendBackBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::confirmation::send_back(tx, now_millis(), &actor, &key, number, &body.reason)
+    })
+    .await
+}
+
 async fn move_issue(
     State(store): State<Store>,
     Extension(checks): Extension<Checks>,
     Extension(actor): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<MoveTarget>,
+    ApiJson(body): ApiJson<MoveBody>,
 ) -> ApiResult<Response> {
     let card = completion::Card {
         project: key,
         number,
-        target: body,
+        target: MoveTarget {
+            column_id: body.column_id,
+            before: body.before,
+            after: body.after,
+            position: body.position,
+        },
+        note: body.note,
     };
     let render = |detail: &issues::IssueDetail| Ok(serde_json::to_string(detail)?);
     let run =

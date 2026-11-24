@@ -614,3 +614,250 @@ async fn the_mcp_move_tool_obeys_the_same_rules() {
     assert_ne!(moved["isError"], true, "{moved}");
     assert_eq!(api.column_of(1).await, api.column("completed").await);
 }
+
+// ---- human confirmation ----
+
+impl Api {
+    async fn mark(&self, number: i64, required: bool) -> Reply {
+        self.owner(
+            "PUT",
+            &format!("/api/v1/projects/TRK/issues/{number}/confirmation"),
+            Some(json!({ "required": required })),
+        )
+        .await
+    }
+
+    async fn confirmation(&self, number: i64) -> Value {
+        self.owner(
+            "GET",
+            &format!("/api/v1/projects/TRK/issues/{number}/confirmation"),
+            None,
+        )
+        .await
+        .body
+    }
+
+    async fn finish_with_note(&self, number: i64, note: Option<&str>) -> Reply {
+        let done = self.column("completed").await;
+        let mut body = json!({ "column_id": done });
+        if let Some(note) = note {
+            body["note"] = json!(note);
+        }
+        self.agent(
+            "POST",
+            &format!("/api/v1/projects/TRK/issues/{number}/move"),
+            Some(body),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn an_unmarked_card_is_not_held_for_confirmation() {
+    let server = start().await;
+    let api = &server.api;
+    assert_eq!(api.confirmation(1).await["state"], "none");
+    let reply = api.finish_with_note(1, Some("ignored")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn an_agent_finishing_a_marked_card_makes_it_ready_with_a_note_and_the_card_stays() {
+    let server = start().await;
+    let api = &server.api;
+    let started = api.column_of(1).await;
+    assert_eq!(api.mark(1, true).await.status, 200);
+    assert_eq!(api.confirmation(1).await["state"], "required");
+    api.mark(1, true).await;
+    assert_eq!(api.events(1, "issue.confirmation_required").await.len(), 1);
+
+    let none = api.finish_with_note(1, None).await;
+    assert_eq!(none.status, 422, "{}", none.body);
+    let blank = api.finish_with_note(1, Some("   ")).await;
+    assert_eq!(blank.status, 422, "{}", blank.body);
+    assert_eq!(api.confirmation(1).await["state"], "required");
+
+    let note = "Open the board and check the new column header is not clipped";
+    let refused = api.finish_with_note(1, Some(note)).await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(refused.body["refusal"]["rule"], "confirmation");
+    assert_eq!(refused.body["refusal"]["note"], note);
+    assert_eq!(api.column_of(1).await, started);
+    let state = api.confirmation(1).await;
+    assert_eq!(state["state"], "ready");
+    assert_eq!(state["note"], note);
+    let comments = api.comments(1).await;
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0]["body"].as_str().unwrap().contains(note));
+    assert_eq!(api.events(1, "issue.ready_for_confirmation").await.len(), 1);
+    assert!(api.events(1, "issue.completion_refused").await.is_empty());
+    let again = api.finish_with_note(1, Some(note)).await;
+    assert_eq!(again.status, 409);
+    assert_eq!(api.column_of(1).await, started);
+}
+
+#[tokio::test]
+async fn only_a_person_marks_confirms_or_sends_back() {
+    let server = start().await;
+    let api = &server.api;
+    let base = "/api/v1/projects/TRK/issues/1/confirmation";
+    api.mark(1, true).await;
+    api.finish_with_note(1, Some("look")).await;
+    for (method, path, body) in [
+        ("PUT", base.to_string(), json!({"required": false})),
+        ("POST", format!("{base}/confirm"), json!({})),
+        ("POST", format!("{base}/send-back"), json!({"reason": "no"})),
+    ] {
+        let reply = api.agent(method, &path, Some(body)).await;
+        assert_eq!(reply.status, 403, "{method} {path}: {}", reply.body);
+    }
+    assert_eq!(api.confirmation(1).await["state"], "ready");
+}
+
+#[tokio::test]
+async fn a_person_confirms_and_the_card_is_done() {
+    let server = start().await;
+    let api = &server.api;
+    let base = "/api/v1/projects/TRK/issues/1/confirmation";
+    let early = api
+        .owner("POST", &format!("{base}/confirm"), Some(json!({})))
+        .await;
+    assert_eq!(early.status, 409, "{}", early.body);
+    api.mark(1, true).await;
+    api.finish_with_note(1, Some("look")).await;
+    let done = api.column("completed").await;
+    let confirmed = api
+        .owner("POST", &format!("{base}/confirm"), Some(json!({})))
+        .await;
+    assert_eq!(confirmed.status, 200, "{}", confirmed.body);
+    assert_eq!(api.column_of(1).await, done);
+    assert_eq!(api.confirmation(1).await["state"], "confirmed");
+    assert_eq!(api.events(1, "issue.confirmed").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_person_sends_a_card_back_with_a_reason_and_it_waits_again() {
+    let server = start().await;
+    let api = &server.api;
+    let base = "/api/v1/projects/TRK/issues/1/confirmation";
+    let started = api.column_of(1).await;
+    api.mark(1, true).await;
+    api.finish_with_note(1, Some("look")).await;
+    let back = api
+        .owner(
+            "POST",
+            &format!("{base}/send-back"),
+            Some(json!({"reason": "The header is still clipped on a narrow window"})),
+        )
+        .await;
+    assert_eq!(back.status, 200, "{}", back.body);
+    assert_eq!(back.body["state"], "required");
+    assert_eq!(api.column_of(1).await, started);
+    let comments = api.comments(1).await;
+    let last = comments.last().unwrap()["body"].as_str().unwrap();
+    assert!(last.contains("still clipped"), "{last}");
+    assert_eq!(api.events(1, "issue.sent_back").await.len(), 1);
+    let twice = api
+        .owner(
+            "POST",
+            &format!("{base}/send-back"),
+            Some(json!({"reason": "x"})),
+        )
+        .await;
+    assert_eq!(twice.status, 409);
+    let refused = api.finish_with_note(1, Some("fixed, look again")).await;
+    assert_eq!(refused.status, 409);
+    assert_eq!(api.confirmation(1).await["state"], "ready");
+}
+
+#[tokio::test]
+async fn a_person_moving_the_card_to_done_by_hand_confirms_it() {
+    let server = start().await;
+    let api = &server.api;
+    api.mark(1, true).await;
+    let done = api.column("completed").await;
+    let moved = api.move_to(&api.owner, 1, done, None).await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    assert_eq!(api.confirmation(1).await["state"], "confirmed");
+    let events = api.events(1, "issue.moved").await;
+    assert_eq!(events[0]["payload"]["policy"]["confirmed"], true);
+}
+
+#[tokio::test]
+async fn removing_the_mark_lets_the_agent_finish() {
+    let server = start().await;
+    let api = &server.api;
+    api.mark(1, true).await;
+    assert_eq!(api.mark(1, false).await.status, 200);
+    assert_eq!(api.confirmation(1).await["state"], "none");
+    let reply = api.finish_with_note(1, None).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn the_build_check_runs_before_a_person_is_asked() {
+    let server = start().await;
+    let api = &server.api;
+    api.mark(1, true).await;
+    api.check_policy(&["--exit", "3"]).await;
+    let failed = api.finish_with_note(1, Some("look")).await;
+    assert_eq!(failed.body["refusal"]["rule"], "check", "{}", failed.body);
+    assert_eq!(api.confirmation(1).await["state"], "required");
+
+    api.check_policy(&["--exit", "0"]).await;
+    let held = api.finish_with_note(1, Some("look")).await;
+    assert_eq!(held.status, 409);
+    assert_eq!(
+        held.body["refusal"]["rule"], "confirmation",
+        "{}",
+        held.body
+    );
+    assert_eq!(api.confirmation(1).await["state"], "ready");
+}
+
+#[tokio::test]
+async fn a_repeated_request_does_not_double_the_note_comment() {
+    let server = start().await;
+    let api = &server.api;
+    api.mark(1, true).await;
+    let done = api.column("completed").await;
+    let send = || {
+        api.call(
+            &api.agent,
+            "POST",
+            "/api/v1/projects/TRK/issues/1/move",
+            Some(json!({"column_id": done, "note": "look"})),
+            Some("confirm-once"),
+        )
+    };
+    let first = send().await;
+    let second = send().await;
+    assert_eq!(first.status, 409);
+    assert_eq!(second.status, 409);
+    assert!(second.replayed());
+    assert_eq!(api.comments(1).await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_mcp_move_tool_takes_the_note() {
+    let server = start().await;
+    let api = &server.api;
+    api.mark(1, true).await;
+    let missing = mcp(
+        api,
+        "move_issue",
+        json!({"issue": "TRK-1", "state_type": "completed"}),
+    )
+    .await;
+    assert_eq!(missing["isError"], true, "{missing}");
+    let held = mcp(
+        api,
+        "move_issue",
+        json!({"issue": "TRK-1", "state_type": "completed", "note": "Check the label colour"}),
+    )
+    .await;
+    assert_eq!(held["isError"], true, "{held}");
+    let text = held["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("ready for confirmation"), "{text}");
+    assert_eq!(api.confirmation(1).await["state"], "ready");
+}

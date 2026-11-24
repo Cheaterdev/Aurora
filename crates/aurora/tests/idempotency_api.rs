@@ -505,6 +505,17 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // Issues 6 and 10 wait for a person, for the confirm and send-back samples.
+    s.store
+        .write(|tx| {
+            Ok(tx.execute(
+                "INSERT INTO issue_confirmation (issue_id, state, note, changed)
+                 SELECT id, 'ready', 'look at the header', 1 FROM issue WHERE number IN (6, 10)",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
     World {
         agent_runs,
         run_cancel,
@@ -678,6 +689,27 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"require_blockers_done": true}),
             json!({"check_timeout_seconds": 90}),
         ),
+        sample(
+            "PUT",
+            "/projects/{key}/issues/{number}/confirmation",
+            "/projects/TRK/issues/1/confirmation",
+            200,
+        )
+        .body(json!({"required": true}), json!({"required": false})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/confirmation/confirm",
+            "/projects/TRK/issues/10/confirmation/confirm",
+            200,
+        )
+        .body(json!({}), json!({"column_id": 1})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/confirmation/send-back",
+            "/projects/TRK/issues/6/confirmation/send-back",
+            200,
+        )
+        .body(json!({"reason": "again"}), json!({"reason": "once more"})),
         // Before the column is added: the order must list every column.
         sample(
             "PUT",

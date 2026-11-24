@@ -15,6 +15,7 @@ pub mod auth;
 mod backup;
 pub mod comments;
 pub mod completion;
+pub mod confirmation;
 pub mod documents;
 pub mod events;
 pub mod failpoints;

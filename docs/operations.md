@@ -341,6 +341,11 @@ the agent repeats the move. Decisions are in the event log:
 `issue.completion_refused` for a refusal, a `policy` note (`bypassed` or `check`) in
 the `issue.moved` payload, `completion_policy.updated` for a setting.
 
+Human confirmation (`docs/api.md`) is a state per card in the database, changed
+only together with its event: `issue.confirmation_required`,
+`issue.ready_for_confirmation`, `issue.confirmed`, `issue.sent_back`. It runs
+nothing on the server and has no settings.
+
 ## Transcripts (live output)
 
 The output of a run is written, as it arrives, to `<data folder>/transcripts/<run

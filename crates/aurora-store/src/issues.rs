@@ -992,6 +992,7 @@ pub(crate) fn move_issue_with(
     check_column(tx, &project, target.column_id)?;
     let policy_note = crate::completion::guard_move(
         tx,
+        now,
         actor,
         &project,
         current.id,

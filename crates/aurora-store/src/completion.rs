@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::comments::{self, NewComment};
+use crate::confirmation;
 use crate::issues::{self, IssueDetail, MoveTarget, present};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid};
 
@@ -308,6 +309,11 @@ pub enum Refusal {
         tail: String,
         truncated: bool,
     },
+    /// The card needs a person; it is now ready for confirmation. `note` is
+    /// what the agent said to look at (empty until the move is settled).
+    Confirmation {
+        note: String,
+    },
 }
 
 impl Refusal {
@@ -315,6 +321,7 @@ impl Refusal {
         match self {
             Refusal::Blockers(_) => "blockers_done",
             Refusal::Check { .. } => "check",
+            Refusal::Confirmation { .. } => "confirmation",
         }
     }
 
@@ -325,6 +332,12 @@ impl Refusal {
                 "refused": true,
                 "rule": self.rule(),
                 "blockers": blockers,
+            }),
+            Refusal::Confirmation { note } => json!({
+                "refused": true,
+                "rule": self.rule(),
+                "state": "ready_for_confirmation",
+                "note": note,
             }),
             Refusal::Check {
                 outcome,
@@ -359,6 +372,9 @@ impl Refusal {
                     .collect();
                 format!("these blockers are not done yet: {}", list.join(", "))
             }
+            Refusal::Confirmation { .. } => {
+                "only a person can confirm this card; it is now ready for confirmation".to_string()
+            }
             Refusal::Check { outcome, .. } => match outcome {
                 CheckOutcome::Passed => "the build check passed".to_string(),
                 CheckOutcome::Failed {
@@ -381,6 +397,12 @@ impl Refusal {
     }
 
     fn comment(&self, identifier: &str, column: &str) -> String {
+        if let Refusal::Confirmation { note } = self {
+            return format!(
+                "[Aurora] {identifier} is ready for confirmation. Only a person can move it to \
+                 {column}; the card stays where it is.\n\nWhat to look at:\n{note}"
+            );
+        }
         let mut body = format!(
             "[Aurora] Moving {identifier} to {column} was refused: {}. The card stays where it is.",
             self.summary()
@@ -483,11 +505,12 @@ fn plan(
         return Ok(Plan::Free);
     }
     let policy = policy_of(conn, project.id)?;
-    if !policy.active() {
-        return Ok(Plan::Free);
-    }
     if actor.role != Role::Agent {
-        return Ok(Plan::Bypass);
+        return Ok(if policy.active() {
+            Plan::Bypass
+        } else {
+            Plan::Free
+        });
     }
     if policy.require_blockers_done {
         let open = open_blockers(conn, project, issue_id)?;
@@ -498,10 +521,16 @@ fn plan(
     if policy.require_check
         && let Some(command) = policy.check_command
     {
+        // The check comes first so a person is only asked to look at work that builds.
         return Ok(Plan::Check(CheckSpec {
             command,
             dir: policy.check_dir,
             timeout_seconds: policy.check_timeout_seconds,
+        }));
+    }
+    if confirmation::awaits_person(conn, issue_id)? {
+        return Ok(Plan::Refuse(Refusal::Confirmation {
+            note: String::new(),
         }));
     }
     Ok(Plan::Free)
@@ -535,8 +564,10 @@ fn issue_at(conn: &Connection, project: &Project, number: i64) -> Result<(i64, i
 
 /// Used by [`issues::move_issue_with`]: the note for the move event, or the
 /// refusal as an error when the move may not happen without more evidence.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn guard_move(
     conn: &Connection,
+    now: i64,
     actor: &Principal,
     project: &Project,
     issue_id: i64,
@@ -544,22 +575,46 @@ pub(crate) fn guard_move(
     to_column: i64,
     passed: Option<Passed>,
 ) -> Result<Option<Value>, StoreError> {
-    Ok(
-        match plan(conn, actor, project, issue_id, from_column, to_column)? {
-            Plan::Free => None,
-            Plan::Bypass => Some(json!({ "bypassed": true })),
-            Plan::Refuse(refusal) => return Err(conflict(refusal.message())),
-            Plan::Check(_) => match passed {
-                Some(Passed(())) => Some(json!({ "check": "passed" })),
-                None => {
+    let mut note = match plan(conn, actor, project, issue_id, from_column, to_column)? {
+        Plan::Free => None,
+        Plan::Bypass => Some(json!({ "bypassed": true })),
+        Plan::Refuse(refusal) => return Err(conflict(refusal.message())),
+        Plan::Check(_) => match passed {
+            Some(Passed(())) => {
+                if confirmation::awaits_person(conn, issue_id)? {
                     return Err(conflict(
-                        "completion refused: the project requires a passing build check \
-                         before an agent completes a card",
+                        Refusal::Confirmation {
+                            note: String::new(),
+                        }
+                        .message(),
                     ));
                 }
-            },
+                Some(json!({ "check": "passed" }))
+            }
+            None => {
+                return Err(conflict(
+                    "completion refused: the project requires a passing build check \
+                     before an agent completes a card",
+                ));
+            }
         },
-    )
+    };
+    if actor.role != Role::Agent
+        && entering_completed(conn, from_column, to_column)?
+        && confirmation::confirmed_by_move(conn, now, issue_id)?
+    {
+        let map = note.get_or_insert_with(|| json!({}));
+        if let Some(map) = map.as_object_mut() {
+            map.insert("confirmed".into(), json!(true));
+        }
+    }
+    Ok(note)
+}
+
+fn entering_completed(conn: &Connection, from: i64, to: i64) -> Result<bool, StoreError> {
+    let into = column_of(conn, to)?.is_some_and(|c| c.state == StateType::Completed);
+    let out_of = column_of(conn, from)?.is_some_and(|c| c.state == StateType::Completed);
+    Ok(into && !out_of)
 }
 
 /// A new card cannot have passed a check: an agent may not create one in a
@@ -602,6 +657,7 @@ pub enum Settled {
 /// blocker while a check ran is judged as it is now. `evidence` is what a
 /// check gave; without it a move that needs a check is a conflict, as is
 /// evidence for a card that has moved since.
+#[allow(clippy::too_many_arguments)]
 pub fn settle_move(
     tx: &Transaction<'_>,
     now: i64,
@@ -610,11 +666,29 @@ pub fn settle_move(
     number: i64,
     target: MoveTarget,
     evidence: Option<Evidence>,
+    note: Option<&str>,
 ) -> Result<Settled, StoreError> {
     let project = get_project(tx, project_key)?;
     let (issue_id, from_column) = issue_at(tx, &project, number)?;
     let mut passed = None;
+    let ask_person = |tx: &Transaction<'_>| -> Result<Settled, StoreError> {
+        let note = confirmation::clean_note(note)?;
+        confirmation::mark_ready(tx, now, issue_id, &note)?;
+        let refusal = Refusal::Confirmation { note };
+        record_refusal(
+            tx,
+            now,
+            actor,
+            &project,
+            issue_id,
+            number,
+            target.column_id,
+            &refusal,
+        )?;
+        Ok(Settled::Refused(refusal))
+    };
     match plan(tx, actor, &project, issue_id, from_column, target.column_id)? {
+        Plan::Refuse(Refusal::Confirmation { .. }) => return ask_person(tx),
         Plan::Refuse(refusal) => {
             record_refusal(
                 tx,
@@ -640,7 +714,12 @@ pub fn settle_move(
                 ));
             }
             match evidence.result.outcome {
-                CheckOutcome::Passed => passed = Some(Passed(())),
+                CheckOutcome::Passed => {
+                    if confirmation::awaits_person(tx, issue_id)? {
+                        return ask_person(tx);
+                    }
+                    passed = Some(Passed(()));
+                }
                 outcome => {
                     let refusal = Refusal::Check {
                         outcome,
@@ -704,7 +783,10 @@ fn record_refusal(
         project.id,
         "issue",
         issue_id,
-        "issue.completion_refused",
+        match refusal {
+            Refusal::Confirmation { .. } => "issue.ready_for_confirmation",
+            _ => "issue.completion_refused",
+        },
         &payload,
     )
 }

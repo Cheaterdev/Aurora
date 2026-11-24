@@ -186,6 +186,13 @@ rule and gives the details as JSON (the open blockers, or the exit code and the
 end of the check's output). The check can take minutes; the call waits for it.
 Fix what it names, then call again.
 
+If the card is marked as needing a person's confirmation ("Human confirmation"
+in `docs/api.md`), pass `note` (what exactly the person should look at, at most
+4000 characters). The call then fails with "ready for confirmation": the card
+stays, one comment records the note, and only a person can confirm it or send
+it back. Do not repeat the move; wait for the person. Without `note` the call
+fails and nothing changes.
+
 ```json
 {"name": "move_issue", "arguments": {"issue": "TRK-12", "state_type": "completed"}}
 ```

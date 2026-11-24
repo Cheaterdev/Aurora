@@ -366,11 +366,18 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "move_issue",
-            "Move an issue to a column, naming it by column_id, column (name) or state_type (the first column of that state type, e.g. completed). before or after (issue numbers in the target column) place it; without them it goes to the end.",
+            "Move an issue to a column, naming it by column_id, column (name) or state_type (the first column of that state type, e.g. completed). before or after (issue numbers in the target column) place it; without them it goes to the end. If the issue needs a person to confirm it, a move to completed is refused and the issue becomes ready for confirmation: pass note, saying exactly what the person should look at.",
             object(
                 with(
                     with(issue_props(), column_props()),
-                    vec![("before", link_to_schema()), ("after", link_to_schema())],
+                    vec![
+                        ("before", link_to_schema()),
+                        ("after", link_to_schema()),
+                        (
+                            "note",
+                            string("What a person should look at, up to 4000 characters"),
+                        ),
+                    ],
                 ),
                 &[],
             ),
@@ -1585,6 +1592,7 @@ async fn move_issue(
         take_column(&mut args)?.ok_or("name the target with column_id, column or state_type")?;
     let before = take_issue_number(&mut args, "before", &key)?;
     let after = take_issue_number(&mut args, "after", &key)?;
+    let note = args.opt_str("note")?;
     args.finish()?;
     if before.is_some() && after.is_some() {
         return Err("give only one of before and after".into());
@@ -1605,6 +1613,7 @@ async fn move_issue(
             after,
             position: None,
         },
+        note,
     };
     // The same body a `write_tool` records, so a replay reads it the same way.
     let render = |detail: &issues::IssueDetail| {

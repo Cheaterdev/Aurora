@@ -223,6 +223,8 @@ pub struct Card {
     pub project: String,
     pub number: i64,
     pub target: MoveTarget,
+    /// What a person should look at, when the card needs confirmation.
+    pub note: Option<String>,
 }
 
 /// Moves a card as `actor`, applying the project's completion policy. The
@@ -240,6 +242,7 @@ pub async fn move_issue(
         project,
         number,
         target,
+        note,
     } = card;
     let column = target.column_id;
     let planned = {
@@ -283,7 +286,14 @@ pub async fn move_issue(
                 now,
                 retention,
                 || match completion::settle_move(
-                    tx, now, &actor, &project, number, target, evidence,
+                    tx,
+                    now,
+                    &actor,
+                    &project,
+                    number,
+                    target,
+                    evidence,
+                    note.as_deref(),
                 )? {
                     Settled::Moved(detail) => Ok(Reply::new(200, render(&detail)?)),
                     Settled::Refused(refusal) => {
