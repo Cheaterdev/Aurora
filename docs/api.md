@@ -981,6 +981,15 @@ nothing and writes no event. Event `agent_context.instructions_approved`
 Archives the context and drops its saved session. `200` with the context;
 nothing is written when it was already archived.
 
+### `DELETE /api/v1/contexts/{id}`
+
+Deletes the context for good. Allowed only for an archived context or one no
+run ever used (`409` otherwise), and refused with `409` while a run of it is
+queued, starting or running. Same write rights as the other changes. `204`.
+The runs that used it keep their history: their `context_id` becomes `null`
+and `context_name` reads `deleted context <name>`. Event
+`agent_context.deleted {agent_id, name}`.
+
 ### `GET /api/v1/agents/{id}/context-rules`
 
 The agent's rules for choosing a context: `{rules: [{kind, value, context}],

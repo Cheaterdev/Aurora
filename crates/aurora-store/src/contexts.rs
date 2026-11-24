@@ -41,6 +41,8 @@
 //! * `agent_context.restarted` `{run_id}`: a resume failed and the run started
 //!   the context fresh (no actor)
 //! * `agent_context.archived` `{}`
+//! * `agent_context.deleted` `{agent_id, name}`: the context is gone; its runs
+//!   keep its name
 //!
 //! A change that changes nothing writes no event.
 
@@ -482,6 +484,158 @@ pub fn archive_context(
         &json!({}),
     )?;
     context_config(tx, id)
+}
+
+/// Deletes a context for good. Allowed for an archived context and for one no
+/// run ever used; refused while a run of it is queued, starting or running.
+/// The runs that used it keep their history: their `context_id` is cleared and
+/// the name stays on them (`context_deleted_name`), so a run page reads
+/// "deleted context <name>". Does nothing, and logs nothing, when the context
+/// is already gone (the caller gets `NotFound`).
+pub fn delete_context(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    id: i64,
+) -> Result<(), StoreError> {
+    let current = context_config(tx, id)?;
+    authorize_write(tx, actor, current.agent_id)?;
+    let busy: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE context_id = ?1
+                        AND status IN ('queued', 'starting', 'running'))",
+        [id],
+        |row| row.get(0),
+    )?;
+    if busy {
+        return Err(conflict(
+            "a run of this context is waiting or going; wait for it or cancel it first",
+        ));
+    }
+    let used: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE context_id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if current.status != "archived" && (used || current.last_used.is_some()) {
+        return Err(conflict(
+            "archive the context first: only an archived or never-used context can be deleted",
+        ));
+    }
+    tx.execute(
+        "UPDATE run SET context_deleted_name = ?1, context_id = NULL WHERE context_id = ?2",
+        params![current.name, id],
+    )?;
+    tx.execute("DELETE FROM agent_context WHERE id = ?1", [id])?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        None,
+        "agent_context",
+        id,
+        "agent_context.deleted",
+        &json!({ "agent_id": current.agent_id, "name": current.name }),
+    )?;
+    Ok(())
+}
+
+/// What a context has been used for, for the settings page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub context_id: i64,
+    pub runs: i64,
+    /// How many of those runs reported a cost.
+    pub runs_with_cost: i64,
+    /// The sum of the reported costs, in millionths of a dollar.
+    pub cost_micros: i64,
+    /// Up to [`USAGE_ISSUES`] issues the runs worked on, newest first, as
+    /// `(project key, number)`.
+    pub issues: Vec<(String, i64)>,
+    /// How many different issues in all.
+    pub issue_count: i64,
+}
+
+pub const USAGE_ISSUES: usize = 5;
+
+/// [`Usage`] of every context of an agent (including archived ones). Readable
+/// by whoever may read the agent's contexts.
+pub fn usage_of_agent(
+    conn: &Connection,
+    reader: &Principal,
+    agent_id: i64,
+) -> Result<Vec<Usage>, StoreError> {
+    require_agent_exists(conn, agent_id)?;
+    authorize_read(conn, reader, agent_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT c.id, COUNT(r.id), COUNT(r.cost_micros), COALESCE(SUM(r.cost_micros), 0)
+         FROM agent_context c LEFT JOIN run r ON r.context_id = c.id
+         WHERE c.agent_id = ?1 GROUP BY c.id ORDER BY c.id",
+    )?;
+    let mut usages = stmt
+        .query_map([agent_id], |row| {
+            Ok(Usage {
+                context_id: row.get(0)?,
+                runs: row.get(1)?,
+                runs_with_cost: row.get(2)?,
+                cost_micros: row.get(3)?,
+                issues: Vec::new(),
+                issue_count: 0,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut issues = conn.prepare(
+        "SELECT p.key, i.number FROM run r
+         JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = i.project_id
+         WHERE r.context_id = ?1 GROUP BY i.id ORDER BY MAX(r.id) DESC",
+    )?;
+    for usage in &mut usages {
+        let all = issues
+            .query_map([usage.context_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(String, i64)>, _>>()?;
+        usage.issue_count = i64::try_from(all.len()).unwrap_or(i64::MAX);
+        usage.issues = all.into_iter().take(USAGE_ISSUES).collect();
+    }
+    Ok(usages)
+}
+
+/// One change of a context's instructions, from the event log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Revision {
+    pub version: i64,
+    pub by: String,
+    pub time: i64,
+}
+
+/// The last `limit` versions of the instructions, newest first: who wrote each
+/// and when. The old texts are not kept (events never hold them), and events
+/// older than the retention window are gone, so the list can be short.
+pub fn instruction_history(
+    conn: &Connection,
+    reader: &Principal,
+    id: i64,
+    limit: usize,
+) -> Result<Vec<Revision>, StoreError> {
+    let context = context_config(conn, id)?;
+    authorize_read(conn, reader, context.agent_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(json_extract(e.payload_json, '$.version'),
+                        json_extract(e.payload_json, '$.instructions_version')), COALESCE(u.name, ''), e.time
+         FROM event e LEFT JOIN user u ON u.id = e.actor_id
+         WHERE e.entity_kind = 'agent_context' AND e.entity_id = ?1
+           AND e.kind IN ('agent_context.created', 'agent_context.instructions_changed')
+         ORDER BY e.id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(
+        params![id, i64::try_from(limit).unwrap_or(i64::MAX)],
+        |row| {
+            Ok(Revision {
+                version: row.get::<_, Option<i64>>(0)?.unwrap_or_default().max(1),
+                by: row.get(1)?,
+                time: row.get(2)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// Records that a run used the context and what session it left behind

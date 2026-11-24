@@ -13,6 +13,19 @@ pub fn utc_text(millis: i64) -> String {
     )
 }
 
+/// `3 hours ago`, `just now`, `in the future` for a time before or after `now`.
+pub fn ago(now: i64, then: i64) -> String {
+    let secs = (now - then).div_euclid(1000);
+    let plural = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match secs {
+        i64::MIN..=-61 => "in the future".to_string(),
+        -60..=59 => "just now".to_string(),
+        60..=3599 => plural(secs / 60, "minute"),
+        3600..=86_399 => plural(secs / 3600, "hour"),
+        _ => plural(secs / 86_400, "day"),
+    }
+}
+
 /// `2026-11-20T14:03:00Z`, for the `datetime` attribute.
 pub fn utc_iso(millis: i64) -> String {
     let secs = millis.div_euclid(1000);

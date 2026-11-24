@@ -1466,3 +1466,76 @@ mark {
     transition: opacity 0.12s;
   }
 }
+
+/* Agent contexts */
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 0 var(--gap);
+}
+
+.ctx-table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 640px;
+  font-size: 0.9rem;
+}
+
+.ctx-table th,
+.ctx-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ctx-table td input,
+.ctx-table td select {
+  min-width: 90px;
+}
+
+.ctx-table td input[type="checkbox"] {
+  min-width: 0;
+  width: auto;
+}
+
+.ctx-table td input[type="number"] {
+  min-width: 60px;
+  width: 70px;
+}
+
+.ctx-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  padding: 8px 10px;
+  margin: 0;
+  max-height: 24rem;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+}
+
+.label-like {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.chip-warn {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+a.button.danger {
+  color: var(--danger);
+}
+
+.approval {
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin: 0 0 var(--gap);
+}

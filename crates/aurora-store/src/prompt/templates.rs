@@ -220,6 +220,30 @@ pub struct ContextLayer {
     pub instructions: Option<String>,
 }
 
+fn layer_vars(layer: &ContextLayer) -> Vec<(String, serde_json::Value)> {
+    vec![
+        ("context.name".into(), layer.name.clone().into()),
+        ("context.resumed".into(), layer.resumed.into()),
+        (
+            "context.instructions".into(),
+            layer.instructions.clone().unwrap_or_default().into(),
+        ),
+    ]
+}
+
+fn render_layer_block(vars: &lang::Vars) -> Result<lang::Output, StoreError> {
+    let block = lang::parse(CONTEXT_LAYER)
+        .map_err(|err| invalid(format!("the built-in context layer: {err}")))?;
+    Ok(lang::render(&block, vars))
+}
+
+/// The context block the first message of a run carries, rendered by the same
+/// code the runner uses, for a preview that cannot drift from what is sent.
+pub fn render_context_layer(layer: &ContextLayer) -> Result<String, StoreError> {
+    let vars: lang::Vars = layer_vars(layer).into_iter().collect();
+    Ok(render_layer_block(&vars)?.text)
+}
+
 /// [`render_prompt`] for a run that uses a context. The template places the
 /// layer with the `context.*` variables (the built-in one does); a template
 /// that uses none of them gets the layer in front, so no run misses it.
@@ -231,16 +255,7 @@ pub fn render_prompt_with(
 ) -> Result<Rendered, StoreError> {
     let mut context = context_for(conn, now, request)?;
     if let Some(layer) = layer {
-        context
-            .vars
-            .insert("context.name".into(), layer.name.clone().into());
-        context
-            .vars
-            .insert("context.resumed".into(), layer.resumed.into());
-        context.vars.insert(
-            "context.instructions".into(),
-            layer.instructions.clone().unwrap_or_default().into(),
-        );
+        context.vars.extend(layer_vars(layer));
     }
     let (body, source, template_id) = match request.override_template {
         Some(text) => (text.to_string(), TemplateSource::Inline, None),
@@ -260,9 +275,7 @@ pub fn render_prompt_with(
     let used = template.variables_used();
     let places_layer = used.iter().any(|name| name.starts_with("context."));
     if layer.is_some() && !places_layer {
-        let block = lang::parse(CONTEXT_LAYER)
-            .map_err(|err| invalid(format!("the built-in context layer: {err}")))?;
-        let front = lang::render(&block, &context.vars);
+        let front = render_layer_block(&context.vars)?;
         if !front.text.trim().is_empty() {
             output.text = format!("{}\n{}", front.text.trim_end(), output.text);
             output.truncated |= front.truncated;

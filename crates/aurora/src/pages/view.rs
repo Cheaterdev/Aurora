@@ -83,7 +83,7 @@ impl<'a> Frame<'a> {
     }
 }
 
-fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
+pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -1665,6 +1665,10 @@ pub fn agent_page(data: &AgentData) -> Markup {
                     @if !agent.enabled { span.chip { "disabled" } }
                 }
                 p.field-msg #page-msg role="alert" {}
+                p {
+                    a href={ "/agents/" (agent.id) "/contexts" } { "Contexts" }
+                    " " span.hint { "what this agent remembers between runs" }
+                }
                 @if data.owner {
                     div.row {
                         @if agent.enabled {
@@ -2361,7 +2365,7 @@ fn duration_text(ms: i64) -> String {
 }
 
 /// US dollars from millionths, to four places.
-fn cost_text(micros: i64) -> String {
+pub(super) fn cost_text(micros: i64) -> String {
     let tenths_of_cent = (micros.max(0) + 50) / 100;
     format!(
         "${}.{:04}",
@@ -2873,7 +2877,7 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                     dt { "Stopped by" }
                     dd { "the agent's " (limit.as_str()) " budget limit" }
                 }
-                @if run.context_id.is_some() {
+                @if run.context_id.is_some() || run.context_name.is_some() {
                     dt { "Context" }
                     dd {
                         @if let Some(name) = &run.context_name { strong { (name) } ", " }

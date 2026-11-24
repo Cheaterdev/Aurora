@@ -346,6 +346,11 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                 return Err("the approval names another version than the log before it".into());
             }
         }
+        "agent_context.deleted" => {
+            if s.contexts.remove(&e.entity_id).is_none() {
+                return Err("no such context at this point of the log".into());
+            }
+        }
         "agent_context.archived" => {
             entry(&mut s.contexts, e.entity_id, "context")?.2 = "archived".into();
         }

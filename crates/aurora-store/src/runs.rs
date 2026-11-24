@@ -470,7 +470,7 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
         END, r.reaped,
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
-        cx.name
+        COALESCE(cx.name, 'deleted context ' || r.context_deleted_name)
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id

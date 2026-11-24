@@ -8,7 +8,7 @@ use crate::runs::{
     queue_view, schedule,
 };
 
-fn new_run(agent: i64, number: i64) -> NewRun {
+pub(super) fn new_run(agent: i64, number: i64) -> NewRun {
     NewRun {
         agent_id: agent,
         project: "TRK".into(),
@@ -29,7 +29,7 @@ fn new_run(agent: i64, number: i64) -> NewRun {
 }
 
 /// Issues TRK-2 and up (TRK-1 exists already).
-async fn more_issues(w: &World, count: usize) {
+pub(super) async fn more_issues(w: &World, count: usize) {
     w.store
         .write(move |tx| {
             for _ in 0..count {
@@ -49,14 +49,14 @@ async fn more_issues(w: &World, count: usize) {
         .unwrap();
 }
 
-async fn start_run(w: &World, agent: i64, number: i64, context: Option<i64>) -> Created {
+pub(super) async fn start_run(w: &World, agent: i64, number: i64, context: Option<i64>) -> Created {
     w.store
         .write(move |tx| create_run_with(tx, 100, None, new_run(agent, number), context))
         .await
         .unwrap()
 }
 
-async fn end_run(w: &World, run: i64) {
+pub(super) async fn end_run(w: &World, run: i64) {
     w.store
         .write(move |tx| finish_run(tx, 200, None, run, Outcome::new(RunStatus::Succeeded)))
         .await
@@ -491,7 +491,7 @@ async fn migration_adds_the_resume_columns_to_a_populated_version_twenty_four_da
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 26);
+    assert_eq!(store.schema_version(), 27);
     let run = store.read(|c| get_run(c, 8)).await.unwrap().run;
     assert_eq!(
         (run.context_id, run.context_resumed, run.context_note),

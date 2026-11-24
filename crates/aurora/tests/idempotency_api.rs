@@ -512,7 +512,7 @@ async fn build_world(s: &Server) -> World {
         .await
         .unwrap();
     let mut contexts = Vec::new();
-    for n in 0..7 {
+    for n in 0..8 {
         let made = s
             .ok(
                 "POST",
@@ -814,6 +814,12 @@ fn samples(w: &World) -> Vec<Sample> {
             "/contexts/{id}/archive",
             &format!("/contexts/{}/archive", w.contexts[2]),
             200,
+        ),
+        sample(
+            "DELETE",
+            "/contexts/{id}",
+            &format!("/contexts/{}", w.contexts[7]),
+            204,
         ),
         sample(
             "POST",

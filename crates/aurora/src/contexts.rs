@@ -123,6 +123,19 @@ pub(crate) async fn approve_instructions(
     .await
 }
 
+/// Deletes an archived or never-used context. `409` for a used, unarchived
+/// one and while a run of it is queued or going.
+pub(crate) async fn delete_context(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    idem::empty(&store, move |tx| {
+        contexts::delete_context(tx, now_millis(), &principal, id)
+    })
+    .await
+}
+
 pub(crate) async fn archive_context(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,

@@ -1313,8 +1313,42 @@
 
   window.addEventListener('pagehide', function () { if (source) { source.close(); source = null; } });
 
+  // ---- agent contexts: the instructions preview ----
+
+  function startContextPreview() {
+    var box = $('#ctx-instructions');
+    var preview = $('#ctx-preview');
+    if (page !== 'contexts' || !box || !preview) { return; }
+    var count = $('#ctx-counter [data-count]');
+    var name = $('#ctx-name');
+    var timer = null;
+    var latest = 0;
+    function refresh() {
+      var ticket = ++latest;
+      var form = new URLSearchParams();
+      form.set('name', name ? name.value : '');
+      form.set('instructions', box.value);
+      fetch(box.dataset.previewUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'aurora' },
+        body: form
+      }).then(function (res) { return res.ok ? res.text() : null; }).then(function (text) {
+        if (text !== null && ticket === latest) { preview.textContent = text; }
+      }, function () {});
+    }
+    function changed() {
+      if (count) { count.textContent = String(Array.from(box.value).length); }
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 250);
+    }
+    box.addEventListener('input', changed);
+    if (name) { name.addEventListener('input', changed); }
+  }
+
   // ---- start ----
 
+  startContextPreview();
   colorize(document);
   localizeTimes(document);
   $$('[data-field]').forEach(remember);

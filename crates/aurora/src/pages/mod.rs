@@ -13,6 +13,8 @@
 //! owner), except fragment requests from the script, which get a 401.
 
 mod assets;
+mod contexts;
+mod contexts_view;
 mod data;
 mod stream;
 pub(crate) mod time;
@@ -24,7 +26,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
 use maud::Markup;
 use serde::Deserialize;
@@ -51,6 +53,13 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/dashboard/live", get(dashboard_fragment))
         .route("/agents", get(agents_page))
         .route("/agents/{id}", get(agent_page))
+        .route("/agents/{id}/contexts", get(contexts::list_page))
+        .route("/agents/{id}/contexts/preview", post(contexts::preview))
+        .route("/agents/{id}/contexts/{context}", get(contexts::edit_page))
+        .route(
+            "/agents/{id}/contexts/{context}/confirm/{action}",
+            get(contexts::confirm_page),
+        )
         .route("/p/{key}", get(board_page))
         .route("/p/{key}/board", get(board_fragment))
         .route("/p/{key}/initiatives", get(initiatives_page))
@@ -79,10 +88,27 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             store.clone(),
             require_page_auth,
         ));
+    let forms = Router::new()
+        .route("/agents/{id}/contexts", post(contexts::create))
+        .route("/agents/{id}/context-rules", post(contexts::save_rules))
+        .route("/agents/{id}/contexts/{context}/save", post(contexts::save))
+        .route(
+            "/agents/{id}/contexts/{context}/approve",
+            post(contexts::approve),
+        )
+        .route(
+            "/agents/{id}/contexts/{context}/{action}",
+            post(contexts::confirmed),
+        )
+        .layer(middleware::from_fn_with_state(
+            store.clone(),
+            require_form_auth,
+        ));
     let events = Router::new()
         .route("/events/stream", get(stream::events_stream))
         .layer(middleware::from_fn_with_state(store, auth::require_auth));
     open.merge(pages)
+        .merge(forms)
         .merge(events)
         .layer(Extension(live))
         .layer(middleware::map_response(security_headers))
@@ -201,8 +227,33 @@ fn forbidden_origin() -> Response {
 
 // ---- authentication for pages ----
 
-async fn require_page_auth(State(store): State<Store>, mut req: Request, next: Next) -> Response {
-    let method = req.method().clone();
+async fn require_page_auth(State(store): State<Store>, req: Request, next: Next) -> Response {
+    page_auth(store, req, next, false).await
+}
+
+/// For plain HTML form posts, which cannot send the script's
+/// `X-Requested-With` header: the session cookie alone signs them in, so the
+/// request must come from this site (a browser always sends `Origin` on a
+/// post; one without it is refused) and the session must be allowed to write.
+async fn require_form_auth(State(store): State<Store>, req: Request, next: Next) -> Response {
+    if !strict_same_origin(req.headers()) {
+        return forbidden_origin();
+    }
+    page_auth(store, req, next, true).await
+}
+
+fn strict_same_origin(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::ORIGIN) && same_origin(headers)
+}
+
+async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Response {
+    // A form post is judged as a read: the header a script adds is replaced by
+    // the origin check above.
+    let method = if form {
+        Method::GET
+    } else {
+        req.method().clone()
+    };
     let headers = req.headers().clone();
     let uri = req.uri().clone();
     let guard = Guard::of(req.extensions(), &headers);
@@ -217,6 +268,18 @@ async fn require_page_auth(State(store): State<Store>, mut req: Request, next: N
                 None,
             ),
         ),
+        Ok((principal, via, _))
+            if form && (via != auth::Via::Session || !principal.scope.allows_writes()) =>
+        {
+            html_response(
+                StatusCode::FORBIDDEN,
+                view::message(
+                    "Not allowed",
+                    "This page needs a signed-in session that may change data.",
+                    None,
+                ),
+            )
+        }
         Ok((principal, via, _)) => {
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);

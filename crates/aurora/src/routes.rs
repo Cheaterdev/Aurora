@@ -146,8 +146,10 @@ fn api_tables() -> (Table, Table) {
         )
         .route(
             "/contexts/{id}",
-            &["GET", "PATCH"],
-            get(contexts::get_context).patch(contexts::update_context),
+            &["GET", "PATCH", "DELETE"],
+            get(contexts::get_context)
+                .patch(contexts::update_context)
+                .delete(contexts::delete_context),
         )
         .route(
             "/contexts/{id}/reset",
