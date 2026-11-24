@@ -1,11 +1,11 @@
-//! The transcript of a run (TRK-17): everything the agent's process printed,
+//! The transcript of a run: everything the agent's process printed,
 //! kept in an append-only file `<data folder>/transcripts/<run id>.log` while
 //! the process runs and readable afterwards.
 //!
 //! This module is the whole storage interface: [`TranscriptWriter`] (the runner
 //! appends output) and [`read_page`] / [`read_text`] (the API reads it). The
 //! runner and the HTTP handlers know nothing about the file format, so a later
-//! task (TRK-46, crash-safe transcript writing) can change how the file is
+//! change to crash-safe transcript writing can change how the file is
 //! written without touching either.
 //!
 //! # File format

@@ -1,4 +1,4 @@
--- Prompt templates (TRK-50): the first message of a run, editable.
+-- Prompt templates: the first message of a run, editable.
 --
 -- An agent's DEFAULT template is `agent.instructions` and is not copied here.
 -- This table only holds OVERRIDES: one per (agent, project) and one per

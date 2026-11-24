@@ -1,4 +1,4 @@
--- The run queue (TRK-18).
+-- The run queue.
 --
 -- A run can now be `queued`: it records the intent to run (who or what asked,
 -- for which issue, optionally the manual message and base branch) and holds no

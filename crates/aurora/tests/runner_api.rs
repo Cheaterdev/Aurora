@@ -1,4 +1,4 @@
-//! The runner (TRK-15): runs start from assignments and mentions, the process
+//! The runner: runs start from assignments and mentions, the process
 //! gets the prompt and its own key, and every way a run can end is recorded.
 //! The agent is the `fake_agent` example built next to the test binaries.
 

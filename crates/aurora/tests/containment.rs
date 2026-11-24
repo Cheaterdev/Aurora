@@ -1,4 +1,4 @@
-//! Process containment and start-up reconciliation of runs (TRK-45), with the
+//! Process containment and start-up reconciliation of runs, with the
 //! real binary and the fake agent. The process tests are Windows-only (job
 //! objects); everything they start is the server's own child or the agent that
 //! server started, and is only ever killed by pid after its recorded start time

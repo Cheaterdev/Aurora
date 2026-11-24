@@ -1,4 +1,4 @@
-//! The live transcript and cancel (TRK-17): output is stored in full in an
+//! The live transcript and cancel: output is stored in full in an
 //! append-only file and read through the API while the run goes on and
 //! afterwards; a cancel ends the process tree and keeps what was printed.
 //! The agent is the `fake_agent` example built next to the test binaries.

@@ -1,4 +1,4 @@
-//! Prompt templates (TRK-50): the template language, resolution, the context
+//! Prompt templates: the template language, resolution, the context
 //! builder, the default template, events and the invariants around them.
 
 use std::path::PathBuf;

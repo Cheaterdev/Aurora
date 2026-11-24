@@ -1,4 +1,4 @@
-//! Migration 0018 and start-up reconciliation (TRK-45): the `reaped` note, the
+//! Migration 0018 and start-up reconciliation: the `reaped` note, the
 //! comment and the card move written in the transaction that interrupts a run,
 //! and the `runs.reconciled` invariant.
 

@@ -10,10 +10,12 @@
 //! | `before_event_delivery`        | live stream / consumer poll: events read, none sent to the client yet     | events still in the log; a consumer that never acked sees them again |
 //! | `mid_migration`                | inside a migration's transaction, SQL run, version row not recorded       | old schema intact; the next start migrates once, backup exists  |
 //! | `mid_ack`                      | consumer ack transaction, cursor updated, `COMMIT` not yet issued         | the cursor where it was; the events are delivered again         |
+//! | `backup_mid_copy`              | full backup, database and files copied into the `.tmp` folder, no manifest | no accepted backup: the folder keeps its `.tmp` name and is swept by the next backup |
+//! | `restore_staged`               | restore, files copied into the staging folder, nothing placed yet         | no database file and no data folder; a second restore works     |
 //!
 //! | `run_after_create`             | runner, run row committed as `starting`, process not spawned              | the run is `interrupted`, key revoked, no second run for the event |
 //! | `run_after_worktree`           | runner, working copy made and recorded, process not spawned               | the run is `interrupted`, working copy `kept` and still on disk |
-//! | `run_after_spawn`              | runner, process spawned, run not yet marked `running`                     | same; the stray process is for TRK-45 to reap                   |
+//! | `run_after_spawn`              | runner, process spawned, run not yet marked `running`                     | same; the stray process is reaped at the next start             |
 //! | `run_before_finish`            | runner, process exited, the finish not yet committed                      | same                                                            |
 //! | `run_after_transcript_write`   | runner, a batch of output appended to the transcript, process still running | same; the transcript file is readable up to its last complete line |
 //! | `run_after_queue`              | runner, a run committed as `queued` (limits reached), nothing else done   | the run is still `queued`, no key, no process; it is promoted once, never twice |
@@ -49,6 +51,8 @@ pub enum Point {
     BeforeEventDelivery,
     MidMigration,
     MidAck,
+    BackupMidCopy,
+    RestoreStaged,
     RunAfterCreate,
     RunAfterWorktree,
     RunAfterSpawn,
@@ -60,13 +64,15 @@ pub enum Point {
 }
 
 impl Point {
-    pub const ALL: [Point; 14] = [
+    pub const ALL: [Point; 16] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
         Point::BeforeEventDelivery,
         Point::MidMigration,
         Point::MidAck,
+        Point::BackupMidCopy,
+        Point::RestoreStaged,
         Point::RunAfterCreate,
         Point::RunAfterWorktree,
         Point::RunAfterSpawn,
@@ -85,6 +91,8 @@ impl Point {
             Point::BeforeEventDelivery => "before_event_delivery",
             Point::MidMigration => "mid_migration",
             Point::MidAck => "mid_ack",
+            Point::BackupMidCopy => "backup_mid_copy",
+            Point::RestoreStaged => "restore_staged",
             Point::RunAfterCreate => "run_after_create",
             Point::RunAfterWorktree => "run_after_worktree",
             Point::RunAfterSpawn => "run_after_spawn",

@@ -27,6 +27,7 @@ async fn main() -> ExitCode {
         Command::ResetPassword(reset) => return aurora::passwd::run(&reset).await,
         Command::Backup(backup) => return aurora::backups::run_backup(&backup),
         Command::Restore(restore) => return aurora::backups::run_restore(&restore),
+        Command::Recover(recover) => return aurora::backups::run_recover(&recover),
         Command::Help => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -72,7 +73,6 @@ async fn run(config: Config) -> Result<()> {
 
     // Reconciles runs a crash left active, then starts the dispatcher; its
     // shutdown (kill children, mark runs interrupted) is a hook of `serve_with`.
-    // TRK-45 hardens this (stray processes, moving cards).
     let defaults = aurora::runner::RunnerOptions::default();
     let runner_options = aurora::runner::RunnerOptions {
         max_runs: config.max_runs.unwrap_or(defaults.max_runs),
@@ -94,17 +94,44 @@ async fn run(config: Config) -> Result<()> {
             return Err(err).context("starting the runner");
         }
     };
-    let hooks = aurora::ShutdownHooks::new();
+    let mut hooks = aurora::ShutdownHooks::new();
     let schedule = config.backup_every.map(|every| {
         aurora::backups::spawn_schedule(
+            store.clone(),
             config.db_path.clone(),
             store.backup_dir().to_path_buf(),
             every,
             config.backup_keep.unwrap_or(aurora::backups::DEFAULT_KEEP),
         )
     });
+    let drill = Some(
+        config
+            .drill_every
+            .unwrap_or(aurora::backups::DEFAULT_DRILL_EVERY),
+    )
+    .filter(|every| !every.is_zero())
+    .map(|every| {
+        aurora::backups::spawn_drill(
+            store.clone(),
+            config.db_path.clone(),
+            store.backup_dir().to_path_buf(),
+            every,
+        )
+    });
+    // They write events, so they stop before the store closes.
+    let timers: Vec<_> = [schedule, drill]
+        .into_iter()
+        .flatten()
+        .map(|task| task.abort_handle())
+        .collect();
+    hooks.register("backup-timers", move || async move {
+        for timer in timers {
+            timer.abort();
+        }
+        Ok(())
+    });
 
-    let served = aurora::serve_with(
+    aurora::serve_with(
         listener,
         store,
         async move {
@@ -114,9 +141,5 @@ async fn run(config: Config) -> Result<()> {
         hooks,
         Some(runner),
     )
-    .await;
-    if let Some(schedule) = schedule {
-        schedule.abort();
-    }
-    served
+    .await
 }

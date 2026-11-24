@@ -334,7 +334,7 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
 // ---- cookie ----
 
 /// `Secure` is only added when a proxy says the request came in over HTTPS;
-/// this server speaks plain HTTP itself (TLS and Secure-by-default are TRK-29).
+/// this server speaks plain HTTP itself (TLS and Secure-by-default are not built yet).
 fn session_cookie(
     headers: &HeaderMap,
     value: &str,

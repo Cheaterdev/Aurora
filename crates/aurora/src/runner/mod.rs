@@ -1,5 +1,5 @@
 //! The runner: starts an agent's command as a plain child process when an
-//! issue is assigned to the agent or the agent is mentioned (TRK-15).
+//! issue is assigned to the agent or the agent is mentioned.
 //!
 //! * The **dispatcher** is a supervised task: consumer `runner` (registered at
 //!   the newest event the first time, never replaying history) polls events,
@@ -8,7 +8,7 @@
 //!   redelivers events; `UNIQUE(trigger_event_id, agent_id)` makes that harmless.
 //!   An issue that already has an active run (queued, starting or running)
 //!   drops the trigger (logged, no comment).
-//! * **Limits and the queue** (TRK-18): a run is created `queued` instead of
+//! * **Limits and the queue**: a run is created `queued` instead of
 //!   started when the global limit (`AURORA_MAX_RUNS`, default 4) or the
 //!   agent's `max_concurrent` has no room, decided inside the creating
 //!   transaction (the single writer), so two triggers cannot both pass a limit.
@@ -28,7 +28,7 @@
 //!   their runs `interrupted`; [`Runner::start`] first reconciles runs left
 //!   active by a crashed server.
 //!
-//! * **A working copy per run** (TRK-16, see `aurora_store::runs` and
+//! * **A working copy per run** (see `aurora_store::runs` and
 //!   [`crate::gitwork`]): a run planned with one gets a git worktree made before
 //!   its process starts (the first message already names it), and when the run
 //!   ends, whatever the way, the worktree is inspected before the run is
@@ -36,13 +36,13 @@
 //!   changes (or when anything is unclear) it is kept for a person. The runner
 //!   never deletes a worktree that has changes.
 //!
-//! * **A transcript per run** (TRK-17, see [`crate::transcript`]): the output
+//! * **A transcript per run** (see [`crate::transcript`]): the output
 //!   of both pipes is appended to `<data folder>/transcripts/<run id>.log`
 //!   while the process runs, with an end marker for every way the run ends
 //!   that the runner is alive to see (a crash leaves no marker). The file's
 //!   size is recorded on the run when it ends.
 //!
-//! * **Containment** (TRK-45, see `platform`): on Windows every agent runs in a
+//! * **Containment** (see `platform`): on Windows every agent runs in a
 //!   job object of its own that the OS closes, killing the whole tree, when the
 //!   server process ends however it ends; elsewhere the agent leads a process
 //!   group that is killed whole on cancel, timeout and shutdown (and does not die

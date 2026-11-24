@@ -1,4 +1,4 @@
-//! A working copy per run (TRK-16), with real git in temporary repositories
+//! A working copy per run, with real git in temporary repositories
 //! (never inside this repository) and the `fake_agent` example as the agent.
 //! Needs `git` on PATH; without it every test here fails with a clear message.
 

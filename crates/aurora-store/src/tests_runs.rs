@@ -1,4 +1,4 @@
-//! Runs (TRK-15): lifecycle, the one-active-run rule, redelivery, the per-run
+//! Runs: lifecycle, the one-active-run rule, redelivery, the per-run
 //! key, events, replay, invariants and start-up reconciliation.
 
 use rusqlite::Connection;

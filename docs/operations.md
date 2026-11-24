@@ -73,7 +73,7 @@ the order of columns and of issues within a column, timestamps, the
 agent's command and instructions, users, API keys, sessions. The backups
 folder is not inspected.
 
-### Adding a check (for later tasks)
+### Adding a check
 
 Append an `Invariant` to `INVARIANTS` in `crates/aurora-store/src/invariants.rs`
 with a stable name and a test in `tests_invariants.rs` that corrupts a copy of a
@@ -108,11 +108,12 @@ It refuses, and changes nothing, when:
 
 Exit code 0 on success, 1 on any refusal.
 
-## `aurora backup` and `aurora restore`
+## `aurora backup`, `aurora restore` and `aurora recover`
 
 ```text
 aurora backup  [--db <path>] [--to <folder>] [--keep <n>]
-aurora restore <backup folder> [--db <path>]
+aurora restore <backup folder> [--db <path>] [--force]
+aurora recover [--db <path>] [--from <backup folder>] [--force]
 ```
 
 A backup is a folder `aurora-backup-<UTC stamp>` with `aurora.db` (an online
@@ -126,25 +127,80 @@ is still being written is copied as it is at that moment.
 
 `--to` defaults to the backup folder (`<db>.backups`, or `--backup-dir`). With
 `--keep n`, older backups beyond n in that folder are deleted afterwards; only
-folders named `aurora-backup-*` that hold a manifest are ever touched.
+folders named `aurora-backup-*` that hold a manifest are ever touched, and the
+newest verified backup is never deleted, however old (see below).
+
+**Verified.** Every backup (manual, scheduled) is checked from the disk before
+it gets its final name: every hash in the manifest is read again, the database
+copy is opened and integrity-checked, and its schema version and row counts are
+compared with the manifest. The outcome is `verified.json` in the backup folder
+(`verified`, `at`, `error`), written atomically. A backup that fails its own
+check keeps its final name with `verified: false`, the command exits with an
+error and a scheduled backup is reported as failed (below); it is never chosen
+by `recover`. The copy taken before a migration is the database only: it is
+opened, integrity-checked and compared to the version it came from before it is
+renamed, and `<name>.db.verified.json` records its SHA-256 read back from the
+disk. The newest ten of those are kept (older ones with a sidecar are deleted,
+files without one are never touched).
 
 **Scheduled:** start the server with `--backup-every-hours <n>`
 (`AURORA_BACKUP_EVERY_HOURS`, 1 to 8760) and `--backup-keep <n>`
 (`AURORA_BACKUP_KEEP`, default 14). A backup is taken at start-up when none
 exists or the newest is older than the interval, then every interval. A failure
-is logged and the next attempt is on schedule. For off-machine safety copy the
-backup folder elsewhere.
+is logged at error level (`scheduled backup failed`), recorded as a
+`backup.failed` event (the reason, with the backup and data folders replaced by
+`<backups>` and `<data>`) and the next attempt is on schedule. **A scheduled
+backup that fails is silent anywhere else: watch for that log line or event.**
+For off-machine safety copy the backup folder elsewhere.
+
+**Restore drill.** While the server runs it restores the newest backup into a
+scratch folder inside the backup folder (never the data folder), compares the
+schema version, every table's row count and every file's hash with the manifest,
+and removes the scratch folder: once about a minute after start-up (sooner if
+the interval is shorter), then every `--drill-every-hours <n>`
+(`AURORA_DRILL_EVERY_HOURS`, 1 to 8760, `0` turns it off, default 24). A pass is
+logged and recorded as `backup.drill_passed` (backup name, table, row and file
+counts); a failure is logged at error level (`RESTORE DRILL FAILED`) and recorded
+as `backup.drill_failed`. With no backup yet it does nothing. Scratch folders
+(`aurora-drill-*`) left by a crash are swept by the next drill.
 
 **Restore** works on a clean machine: install the same or a newer build, run
 `aurora restore <folder> --db <new path>`, start the server on that path. It
 first verifies the manifest, every file hash, the database integrity, the schema
 version and the row counts, and refuses on any difference. It refuses if the
 database file (or its `-wal`, `-shm`, `.running`) or the `transcripts` folder
-already exists: it never overwrites a data folder. Files are put in place
-first and the database last, so a database file only exists when the restore is
-complete. A backup of an older schema is migrated (with the usual backup first)
-when the server starts on it; a backup newer than the build is refused by the
-server at start.
+already exists: it never overwrites a data folder. Files are staged first, then
+renamed into place, and the database goes last, so a database file only exists
+when the restore is complete; a failure (or a kill) removes what the restore
+put in place and a second try works. A backup of an older schema is migrated
+(with the usual backup first) when the server starts on it; a backup newer than
+the build is refused by the server at start.
+
+With `--force`, files in the way (the database and its `-wal`, `-shm`,
+`.running`, and `transcripts/`) are first moved, not deleted, into
+`replaced-<UTC time>` beside the database, and the command says where; if the
+restore then fails they are moved back. The backup is verified before anything
+moves. **Stop the server first**: the command cannot tell whether a server is
+running, and moving the files from under one is not safe (not tested on any
+platform).
+
+**Recover.** After losing or damaging the data folder:
+
+```text
+aurora recover --db <path> [--from <backup folder>]
+```
+
+It restores the newest verified backup under `--from` (default: the backup
+folder of `--db`; `--from` may also name one backup folder). A backup is chosen
+only if it passes verification again at that moment, so a backup that rotted
+after it was written is skipped in favour of the next older one; backups marked
+failed are never chosen, and when none carries a marker the newest one that
+verifies is used. It then prints which backup it used, the time of the restored
+state (UTC) and how long before now that is, which is the most that can be
+missing. Like `restore`, it refuses to touch an existing database and takes
+`--force` to move it aside. Transcripts written after the backup are lost with
+the rest; the working copies of runs are not part of a backup (see
+"Working copies").
 
 ## Failpoints (development and tests only)
 
@@ -160,6 +216,8 @@ named place in the write path. They are listed in one place,
 | `before_event_delivery` | live stream or consumer poll: events read, none sent | events still in the log; a consumer that did not acknowledge gets them again (at least once) |
 | `mid_migration` | inside a migration's transaction, SQL run, version not recorded | old schema intact; the next start backs up and migrates once |
 | `mid_ack` | consumer ack transaction, cursor updated, not committed | the cursor where it was; the events are delivered again |
+| `backup_mid_copy` | `aurora backup` (or the scheduled one), database and files copied into the `.tmp` folder, manifest not written | no accepted backup: `restore` and `recover` refuse the `.tmp` folder, and the next backup sweeps it |
+| `restore_staged` | `aurora restore` / `recover`, files copied into the staging folder, nothing placed | no database file and no data folder; a second restore works |
 | `run_after_create` | runner, run row committed as `starting`, process not spawned | the run is `interrupted` ("server restarted"), its key revoked, no second run for the event |
 | `run_after_spawn` | runner, process spawned, run not yet marked `running` | same; on Windows the job died with the server, so no process is left (note `pid unknown`) |
 | `run_before_finish` | runner, process exited, the finish not yet committed | same |
@@ -422,8 +480,9 @@ or 8 KiB) and the reading rules are in `docs/api.md` (Runs) and at the top of
   the transcript keeps everything up to the kill and its `run canceled` note.
 - **Backups.** Transcripts live under the data folder, outside the database. A
   backup that is meant to bring runs back with their output must include the
-  `transcripts/` folder (the built-in database backups do not). Nothing deletes a
-  transcript; retention is a later task.
+  `transcripts/` folder (`aurora backup` does; the copy taken before a migration
+  is the database only). Nothing deletes a transcript, and there is no
+  retention for them yet.
 - **Not in MCP.** Agents cannot read transcripts through MCP or with their key: the
   output of one run can hold what another run's agent must not see.
 

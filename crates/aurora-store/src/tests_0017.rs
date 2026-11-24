@@ -1,4 +1,4 @@
-//! Migration 0017 and the run queue (TRK-18): queueing over the limits, oldest
+//! Migration 0017 and the run queue: queueing over the limits, oldest
 //! first promotion, checks before a queued run starts, the event log and the
 //! `runs.queue` invariant.
 

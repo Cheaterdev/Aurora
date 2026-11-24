@@ -2300,7 +2300,7 @@ async fn shutdown_ends_open_streams_without_waiting_for_the_drain() {
     assert!(eof.is_ok(), "the stream did not end");
 }
 
-/// The owner's Housekeeping panel (TRK-45): unknown folders are listed by
+/// The owner's Housekeeping panel: unknown folders are listed by
 /// name, escaped, with the manual commands as text; nothing is removed.
 #[tokio::test]
 async fn the_agents_page_shows_the_housekeeping_panel_to_the_owner_and_escapes_names() {

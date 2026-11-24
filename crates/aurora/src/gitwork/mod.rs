@@ -1,4 +1,4 @@
-//! Git for the runner (TRK-16): checking a project's repository, making a
+//! Git for the runner: checking a project's repository, making a
 //! worktree per run and inspecting and removing it when the run ends.
 //!
 //! Everything goes through the `git` command line, started with an argument

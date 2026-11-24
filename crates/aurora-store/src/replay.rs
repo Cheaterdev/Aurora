@@ -239,6 +239,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
     match e.kind.as_str() {
         // Users and keys are not modelled here.
         "user.created" | "user.password_reset" | "key.created" | "key.rotated" | "key.revoked" => {}
+        // Backup outcomes (see `snapshot::record_event`) change no modelled state.
+        "backup.failed" | "backup.drill_passed" | "backup.drill_failed" => {}
         "agent.created" => {
             s.agents.insert(
                 e.entity_id,

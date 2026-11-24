@@ -1,5 +1,5 @@
 //! Ordered async callbacks run during shutdown, after the HTTP server has
-//! drained and before the store closes (so they can still write). TRK-45
+//! drained and before the store closes (so they can still write). The runner
 //! registers the "mark active runs interrupted" hook here.
 
 use std::future::Future;

@@ -12,7 +12,7 @@
 //! rename one. Every check needs a test in `tests_invariants.rs` that corrupts
 //! a copy of a database and proves the check notices.
 //!
-//! `runs.no_orphans` is real since TRK-15 (TRK-18 and TRK-45 extend it).
+//! `runs.no_orphans` covers runs, the queue and start-up reconciliation.
 //!
 //! # What a clean report does not prove
 //!
@@ -88,7 +88,7 @@ pub struct Invariant {
     pub run: fn(&Connection) -> Result<Finding, StoreError>,
 }
 
-/// Every check, in the order they are reported. Later tasks add theirs here.
+/// Every check, in the order they are reported. New checks are added here.
 pub const INVARIANTS: &[Invariant] = &[
     Invariant {
         name: "sqlite.integrity_check",
@@ -661,7 +661,7 @@ fn runs_no_orphans(conn: &Connection) -> Result<Finding, StoreError> {
     )
 }
 
-/// A queued run is only an intent (TRK-18): it holds nothing that belongs to a
+/// A queued run is only an intent: it holds nothing that belongs to a
 /// started run. The number of running runs is deliberately not checked against
 /// any limit: limits can be lowered at run time, and runs already going finish.
 fn runs_queue(conn: &Connection) -> Result<Finding, StoreError> {
@@ -702,7 +702,7 @@ fn runs_queue(conn: &Connection) -> Result<Finding, StoreError> {
     Finding::of(format!("{queued} queued"), violations)
 }
 
-/// Start-up reconciliation (TRK-45). A row from before migration 0018 has no
+/// Start-up reconciliation. A row from before migration 0018 has no
 /// `pid_started_at` and no note, and is never flagged; a run reconciled by
 /// this build that had a recorded process identity always has its `reaped` note
 /// (the same transaction wrote both).
@@ -727,7 +727,7 @@ fn runs_reconciled(conn: &Connection) -> Result<Finding, StoreError> {
     )
 }
 
-/// Database rules about working copies (TRK-16), plus notes about the file
+/// Database rules about working copies, plus notes about the file
 /// system, which only mean something on the machine that made them: a `kept`
 /// or `created` working copy whose folder is missing, and a `removed` one whose
 /// folder is still there. Those are notes in the summary, never failures: a
@@ -798,7 +798,7 @@ fn runs_worktrees(conn: &Connection) -> Result<Finding, StoreError> {
     Finding::of(summary, violations)
 }
 
-/// The transcript of a run (TRK-17). Database rules fail the check. The file
+/// The transcript of a run. Database rules fail the check. The file
 /// is looked for next to the database (`<folder>/transcripts/<id>.log`): the
 /// runner records the file's size once, after its last write and sync, so a
 /// recorded size that differs from the file's means the file was edited,

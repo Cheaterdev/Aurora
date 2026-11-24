@@ -1,4 +1,4 @@
--- Process containment and start-up reconciliation of runs (TRK-45).
+-- Process containment and start-up reconciliation of runs.
 --
 --   `pid_started_at`  when the run's process was created, as the operating
 --                     system says (Windows: the 100 ns FILETIME of its creation;

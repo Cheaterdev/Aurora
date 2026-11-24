@@ -1009,8 +1009,8 @@ more than 250 ms, or across a 64 KiB line, is not found). Every end the server i
 alive to see (cancel, timeout, shutdown, a failing exit) ends the file with an
 `x` frame; a successful exit has none, and a crash leaves no marker (the run is
 `interrupted` at the next start, and the file is left as it is: readable up to
-its last complete line). Transcripts are not deleted by Aurora (retention is a
-later task) and belong in backups of the data folder. They are not exposed
+its last complete line). Transcripts are not deleted by Aurora (there is no
+retention for them yet) and belong in backups of the data folder. They are not exposed
 through MCP: an agent could read another run's output.
 
 A run is `{id, agent_id, agent, project, issue, issue_number, reason, status,

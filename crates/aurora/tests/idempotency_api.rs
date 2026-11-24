@@ -1,4 +1,4 @@
-//! Request ids (TRK-43) over HTTP and MCP: every write that can take an id is
+//! Request ids over HTTP and MCP: every write that can take an id is
 //! applied once however often it is sent.
 
 use std::collections::BTreeSet;

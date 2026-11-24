@@ -1,4 +1,4 @@
-//! `aurora reset-password` (TRK-52): the operation behind the command.
+//! `aurora reset-password`: the operation behind the command.
 
 use std::path::Path;
 

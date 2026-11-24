@@ -1,4 +1,4 @@
-//! Migration 0015 and the working copy per run (TRK-16): the project's
+//! Migration 0015 and the working copy per run: the project's
 //! repository settings, the plan made when a run is created, how the end of a
 //! run settles it, start-up reconciliation, replay and the invariant.
 

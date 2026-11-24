@@ -27,6 +27,11 @@ Usage: aurora [--db <path>] [--host <ip>] [--port <port>] [--backup-dir <path>]
                        (env AURORA_BACKUP_EVERY_HOURS, 1 to 8760, default off)
   --backup-keep <n>    scheduled backups to keep (env AURORA_BACKUP_KEEP,
                        1 to 1000, default 14)
+  --drill-every-hours <n>
+                       restore the newest backup into a scratch folder this
+                       often and compare it with its manifest (env
+                       AURORA_DRILL_EVERY_HOURS, 1 to 8760, 0 turns it off,
+                       default 24)
 
 Flags override environment variables.
 
@@ -34,12 +39,22 @@ Flags override environment variables.
 
   Takes a full backup (database and transcripts) into a new folder under
   --to (default: the backup folder), while a server may be running. With --keep
-  older backups beyond n are deleted afterwards.
+  older backups beyond n are deleted afterwards (the newest verified backup is
+  never deleted).
 
-       aurora restore <backup folder> [--db <path>]
+       aurora restore <backup folder> [--db <path>] [--force]
 
   Restores a backup into a clean location: it refuses if the database file
-  already exists. Verifies every file first (see docs/operations.md).
+  already exists. Verifies every file first. With --force, files in the way are
+  moved to a replaced-<time> folder beside the database, never deleted; stop the
+  server first (see docs/operations.md).
+
+       aurora recover [--db <path>] [--from <backup folder>] [--force]
+
+  Restores the newest verified backup (--from: the folder holding the backups,
+  default the backup folder of --db; it may also be one backup) and says what
+  time the restored state is from and how much may be missing. Refuses to touch
+  an existing database unless --force, which moves it aside as `restore` does.
 
        aurora check [--db <path>] [--json]
 
@@ -90,6 +105,9 @@ pub struct Config {
     /// How many scheduled backups to keep; `None` means 14.
     /// `--backup-keep <n>` / `AURORA_BACKUP_KEEP`, 1 to 1000.
     pub backup_keep: Option<usize>,
+    /// How often the restore drill runs; `None` means daily and zero means
+    /// never. `--drill-every-hours <n>` / `AURORA_DRILL_EVERY_HOURS`, 0 to 8760.
+    pub drill_every: Option<Duration>,
 }
 
 impl Default for Config {
@@ -108,6 +126,7 @@ impl Default for Config {
             max_queue_wait: None,
             backup_every: None,
             backup_keep: None,
+            drill_every: None,
         }
     }
 }
@@ -127,6 +146,18 @@ pub struct BackupConfig {
 pub struct RestoreConfig {
     pub backup: PathBuf,
     pub db_path: PathBuf,
+    /// Move files in the way aside instead of refusing.
+    pub force: bool,
+}
+
+/// What `aurora recover` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoverConfig {
+    pub db_path: PathBuf,
+    /// The folder holding the backups (or one backup); `None` means the
+    /// default backup folder of `db_path`.
+    pub from: Option<PathBuf>,
+    pub force: bool,
 }
 
 /// What `aurora check` was asked to check.
@@ -152,6 +183,7 @@ pub enum Command {
     ResetPassword(ResetConfig),
     Backup(BackupConfig),
     Restore(RestoreConfig),
+    Recover(RecoverConfig),
     Help,
 }
 
@@ -194,6 +226,7 @@ fn parse_restore(
 ) -> Result<Command> {
     let mut db_path = env("AURORA_DB").map_or_else(|| Config::default().db_path, PathBuf::from);
     let mut backup = None;
+    let mut force = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -204,6 +237,7 @@ fn parse_restore(
         };
         match (flag.as_str(), inline) {
             ("--help" | "-h", _) => return Ok(Command::Help),
+            ("--force", None) => force = true,
             ("--db", inline) => {
                 let Some(value) = inline.or_else(|| args.next()) else {
                     bail!("--db needs a value");
@@ -221,7 +255,45 @@ fn parse_restore(
     let Some(backup) = backup else {
         bail!("`aurora restore` needs the backup folder to restore\n\n{USAGE}");
     };
-    Ok(Command::Restore(RestoreConfig { backup, db_path }))
+    Ok(Command::Restore(RestoreConfig {
+        backup,
+        db_path,
+        force,
+    }))
+}
+
+fn parse_recover(
+    args: impl Iterator<Item = String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Command> {
+    let mut config = RecoverConfig {
+        db_path: env("AURORA_DB").map_or_else(|| Config::default().db_path, PathBuf::from),
+        from: env("AURORA_BACKUP_DIR").map(PathBuf::from),
+        force: false,
+    };
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag.to_owned(), Some(value.to_owned())),
+            None => (arg, None),
+        };
+        match (flag.as_str(), inline) {
+            ("--help" | "-h", _) => return Ok(Command::Help),
+            ("--force", None) => config.force = true,
+            ("--db" | "--from", inline) => {
+                let Some(value) = inline.or_else(|| args.next()) else {
+                    bail!("{flag} needs a value");
+                };
+                if flag == "--db" {
+                    config.db_path = PathBuf::from(value);
+                } else {
+                    config.from = Some(PathBuf::from(value));
+                }
+            }
+            _ => bail!("unknown argument {flag:?} for `aurora recover`\n\n{USAGE}"),
+        }
+    }
+    Ok(Command::Recover(config))
 }
 
 fn parse_backup_keep(v: &str) -> Result<usize> {
@@ -239,6 +311,26 @@ fn parse_backup_hours(v: &str) -> Result<Duration> {
         .filter(|n| (1..=8760).contains(n))
         .map(|h| Duration::from_secs(h * 3600))
         .with_context(|| format!("{v:?} is not a number of hours from 1 to 8760"))
+}
+
+/// `0` turns the drill off.
+fn parse_drill_hours(v: &str) -> Result<Duration> {
+    v.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n <= 8760)
+        .map(|h| Duration::from_secs(h * 3600))
+        .with_context(|| format!("{v:?} is not a number of hours from 0 to 8760"))
+}
+
+/// For tests and tight schedules; not in the usage text.
+fn parse_secs(v: &str) -> Result<Duration> {
+    v.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (1..=31_536_000).contains(n))
+        .map(Duration::from_secs)
+        .with_context(|| format!("{v:?} is not a number of seconds from 1 to 31536000"))
 }
 
 fn parse_reset(
@@ -337,6 +429,10 @@ impl Config {
             args.next();
             return parse_restore(args, env);
         }
+        if args.peek().is_some_and(|first| first == "recover") {
+            args.next();
+            return parse_recover(args, env);
+        }
         if args.peek().is_some_and(|first| first == "reset-password") {
             args.next();
             return parse_reset(args, env);
@@ -383,6 +479,15 @@ impl Config {
         if let Some(v) = env("AURORA_BACKUP_KEEP") {
             config.backup_keep = Some(parse_backup_keep(&v).context("AURORA_BACKUP_KEEP")?);
         }
+        if let Some(v) = env("AURORA_BACKUP_EVERY_SECS") {
+            config.backup_every = Some(parse_secs(&v).context("AURORA_BACKUP_EVERY_SECS")?);
+        }
+        if let Some(v) = env("AURORA_DRILL_EVERY_HOURS") {
+            config.drill_every = Some(parse_drill_hours(&v).context("AURORA_DRILL_EVERY_HOURS")?);
+        }
+        if let Some(v) = env("AURORA_DRILL_EVERY_SECS") {
+            config.drill_every = Some(parse_secs(&v).context("AURORA_DRILL_EVERY_SECS")?);
+        }
         if let Some(v) = env("AURORA_MAX_QUEUE_WAIT_SECS") {
             config.max_queue_wait = parse_queue_wait(&v).context("AURORA_MAX_QUEUE_WAIT_SECS")?;
         }
@@ -413,6 +518,9 @@ impl Config {
                     | "--max-queue-wait-secs"
                     | "--backup-every-hours"
                     | "--backup-keep"
+                    | "--backup-every-secs"
+                    | "--drill-every-hours"
+                    | "--drill-every-secs"
             ) {
                 bail!("unknown argument {flag:?}\n\n{USAGE}");
             }
@@ -447,6 +555,16 @@ impl Config {
                 }
                 "--backup-keep" => {
                     config.backup_keep = Some(parse_backup_keep(&value).context("--backup-keep")?);
+                }
+                "--backup-every-secs" => {
+                    config.backup_every = Some(parse_secs(&value).context("--backup-every-secs")?);
+                }
+                "--drill-every-hours" => {
+                    config.drill_every =
+                        Some(parse_drill_hours(&value).context("--drill-every-hours")?);
+                }
+                "--drill-every-secs" => {
+                    config.drill_every = Some(parse_secs(&value).context("--drill-every-secs")?);
                 }
                 "--max-queue-wait-secs" => {
                     config.max_queue_wait =
@@ -538,6 +656,7 @@ mod tests {
             Command::ResetPassword(_) => bail!("reset-password"),
             Command::Backup(_) => bail!("backup"),
             Command::Restore(_) => bail!("restore"),
+            Command::Recover(_) => bail!("recover"),
             Command::Help => bail!("help"),
         }
     }
@@ -575,6 +694,43 @@ mod tests {
         assert_eq!(c.backup_every, Some(Duration::from_secs(6 * 3600)));
         assert_eq!(c.backup_keep, Some(3));
         assert!(run(&["--backup-every-hours", "0"], &[]).is_err());
+    }
+
+    #[test]
+    fn recover_force_and_drill_options_parse() {
+        let parse = |args: &[&str]| Config::parse(args.iter().map(|s| s.to_string()), |_| None);
+        let Ok(Command::Recover(r)) = parse(&["recover", "--db", "x.db", "--from=b", "--force"])
+        else {
+            panic!("not a recover");
+        };
+        assert_eq!(
+            (r.db_path, r.from, r.force),
+            (PathBuf::from("x.db"), Some(PathBuf::from("b")), true)
+        );
+        let Ok(Command::Recover(r)) = parse(&["recover"]) else {
+            panic!("not a recover");
+        };
+        assert_eq!((r.from, r.force), (None, false));
+        assert!(parse(&["recover", "extra"]).is_err());
+        let Ok(Command::Restore(r)) = parse(&["restore", "b", "--force"]) else {
+            panic!("not a restore");
+        };
+        assert!(r.force);
+
+        let c = run(&["--drill-every-hours", "0"], &[]).unwrap();
+        assert_eq!(c.drill_every, Some(Duration::ZERO));
+        let c = run(&[], &[("AURORA_DRILL_EVERY_HOURS", "6")]).unwrap();
+        assert_eq!(c.drill_every, Some(Duration::from_secs(6 * 3600)));
+        assert_eq!(run(&[], &[]).unwrap().drill_every, None);
+        assert!(run(&["--drill-every-hours", "9000"], &[]).is_err());
+        let c = run(
+            &["--backup-every-secs", "2", "--drill-every-secs", "1"],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(c.backup_every, Some(Duration::from_secs(2)));
+        assert_eq!(c.drill_every, Some(Duration::from_secs(1)));
+        assert!(run(&["--backup-every-secs", "0"], &[]).is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The agent registry (TRK-14): CRUD, validation, permissions, events, the
+//! The agent registry: CRUD, validation, permissions, events, the
 //! dispatch helper and the project limits of search and the event log.
 
 use serde_json::json;

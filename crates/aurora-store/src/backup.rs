@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::{StoreError, integrity, platform};
+use crate::{StoreError, fsio, integrity, platform, snapshot};
 
 const PAGES_PER_STEP: std::ffi::c_int = 256;
 const STEP_PAUSE: Duration = Duration::ZERO;
@@ -50,7 +50,68 @@ pub(crate) fn take(
         return Err(fail(&final_path, reason));
     }
     platform::sync_dir(backup_dir).map_err(|e| fail(backup_dir, e.to_string()))?;
+    mark_verified(&final_path).map_err(|reason| fail(&final_path, reason))?;
+    prune(backup_dir, KEEP);
     Ok(final_path)
+}
+
+/// How many pre-migration backups are kept (see [`prune`]).
+pub const KEEP: usize = 10;
+
+/// The sidecar next to a pre-migration backup, written once the backup has been
+/// opened, integrity-checked and its bytes read back from the disk.
+fn sidecar(db: &Path) -> PathBuf {
+    let mut name = db.as_os_str().to_os_string();
+    name.push(".verified.json");
+    PathBuf::from(name)
+}
+
+fn mark_verified(db: &Path) -> Result<(), String> {
+    let (sha256, bytes) = snapshot::hash_file(db).map_err(|e| format!("cannot read back: {e}"))?;
+    let marker = serde_json::json!({
+        "verified": true,
+        "at": crate::now_millis(),
+        "sha256": sha256,
+        "bytes": bytes,
+    });
+    let text = serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?;
+    let path = sidecar(db);
+    fsio::write_atomic(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Deletes the oldest pre-migration backups beyond the newest `keep`. Only a
+/// `.db` file that has a verified sidecar is touched (with its sidecar), so
+/// the newest verified backup always stays and nothing unrecognised is deleted.
+pub fn prune(backup_dir: &Path, keep: usize) -> usize {
+    let Ok(entries) = std::fs::read_dir(backup_dir) else {
+        return 0;
+    };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| {
+            let path = e.path();
+            path.extension().is_some_and(|x| x == "db")
+                && path.is_file()
+                && sidecar(&path).is_file()
+        })
+        .map(|e| {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            (modified, e.path())
+        })
+        .collect();
+    found.sort();
+    let surplus = found.len().saturating_sub(keep.max(1));
+    found
+        .into_iter()
+        .take(surplus)
+        .filter(|(_, db)| {
+            let _ = std::fs::remove_file(sidecar(db));
+            std::fs::remove_file(db).is_ok()
+        })
+        .count()
 }
 
 fn copy_verify_rename(
@@ -147,6 +208,40 @@ pub(crate) fn utc_stamp(time: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn backup_file(dir: &Path, name: &str, age_secs: u64, with_sidecar: bool) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, name).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000 - age_secs))
+            .unwrap();
+        if with_sidecar {
+            mark_verified(&path).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_verified_and_leaves_unrecognised_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = backup_file(dir.path(), "a-v1-1.db", 40, true);
+        let mid = backup_file(dir.path(), "a-v1-2.db", 30, true);
+        let new = backup_file(dir.path(), "a-v1-3.db", 20, true);
+        let stranger = backup_file(dir.path(), "mine.db", 90, false);
+
+        let marker: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(sidecar(&new)).unwrap()).unwrap();
+        assert_eq!(marker["verified"], true);
+        assert_eq!(marker["bytes"], "a-v1-3.db".len());
+        assert_eq!(marker["sha256"].as_str().unwrap().len(), 64);
+
+        assert_eq!(prune(dir.path(), 2), 1);
+        assert!(!old.exists() && !sidecar(&old).exists());
+        assert!(mid.exists() && new.exists() && stranger.exists());
+        assert_eq!(prune(dir.path(), 0), 1, "at least one is always kept");
+        assert!(new.exists() && sidecar(&new).exists() && !mid.exists());
+        assert!(stranger.exists());
+    }
 
     #[test]
     fn stamp_formats_known_instants() {

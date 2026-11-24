@@ -1,4 +1,4 @@
--- Live transcript (TRK-17).
+-- Live transcript.
 --
 -- The agent's output is stored in full (up to a cap) in an append-only file per
 -- run, `<data folder>/transcripts/<run id>.log`, written by the runner while the

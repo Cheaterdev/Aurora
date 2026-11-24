@@ -1,4 +1,4 @@
-//! Finding and killing the processes a crashed server left behind (TRK-45).
+//! Finding and killing the processes a crashed server left behind.
 //!
 //! At start-up every run that was still `starting` or `running` has a pid and,
 //! when the system would say, the time that process was created

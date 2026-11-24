@@ -1,4 +1,4 @@
--- Request ids (TRK-43). One row per successful write that came with a request
+-- Request ids. One row per successful write that came with a request
 -- id, written in the same transaction as the change it records. A repeated id
 -- returns `status` and `response_body` instead of applying the change again.
 -- `response_body` is NULL when the original response was too large to keep.

@@ -1,4 +1,4 @@
-//! Migration 0016 and the transcript columns (TRK-17): what a finished run
+//! Migration 0016 and the transcript columns: what a finished run
 //! records, the cancel's late record, the event payload and the
 //! `runs.transcripts` invariant.
 

@@ -1,4 +1,4 @@
-//! Request ids (TRK-43): claim, replay, mismatch, expiry, purge, atomicity.
+//! Request ids: claim, replay, mismatch, expiry, purge, atomicity.
 
 use std::time::Duration;
 

@@ -1,4 +1,4 @@
-//! Kill-the-process tests for request ids (TRK-43). A child process (this test
+//! Kill-the-process tests for request ids. A child process (this test
 //! binary, running `helper_serves_until_killed`) serves the real router and
 //! aborts at a failpoint of `crate::idem`; the parent then reopens the same
 //! data file and retries with the same `Idempotency-Key`.

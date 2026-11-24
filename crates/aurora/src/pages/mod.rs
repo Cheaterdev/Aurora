@@ -15,7 +15,7 @@
 mod assets;
 mod data;
 mod stream;
-mod time;
+pub(crate) mod time;
 mod view;
 
 use aurora_store::auth::{self as store_auth, Principal};

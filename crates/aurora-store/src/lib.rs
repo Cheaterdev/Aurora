@@ -399,7 +399,7 @@ impl Store {
         &self.inner.report
     }
 
-    /// Where backups are expected (and where TRK-40's will be written).
+    /// Where backups are expected (and where the pre-migration backups are written).
     pub fn backup_dir(&self) -> &Path {
         &self.inner.report.backup_dir
     }
@@ -1404,7 +1404,7 @@ mod tests {
         assert!(matches!(result, Err(StoreError::Closed)));
     }
 
-    // ---- TRK-40: backup before migrating ----
+    // ---- backup before migrating ----
 
     const V2: Migration = Migration {
         version: 2,
@@ -1480,12 +1480,19 @@ mod tests {
             name.starts_with("test-v1-") && name.ends_with("Z.db"),
             "{name}"
         );
+        // The backup and the record of its verification, nothing else.
         assert_eq!(
             std::fs::read_dir(default_backup_dir(&path))
                 .unwrap()
                 .count(),
-            1
+            2
         );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(format!("{}.verified.json", taken.display())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["verified"], true);
+        assert_eq!(record["bytes"], std::fs::metadata(&taken).unwrap().len());
 
         let copy = Connection::open(&taken).unwrap();
         assert_eq!(version_of(&copy), 1);
@@ -1564,7 +1571,8 @@ mod tests {
         store.close().await;
         assert!(!tmp.exists());
         assert_eq!(db_files(&backups).len(), 1);
-        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+        // The backup and its verification record; the leftover is gone.
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2);
     }
 
     const KILL_DB: &str = "AURORA_KILL_HELPER_DB";

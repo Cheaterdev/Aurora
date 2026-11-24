@@ -1,4 +1,4 @@
-//! Limits, the run queue and the scheduler (TRK-18), over HTTP, with the
+//! Limits, the run queue and the scheduler, over HTTP, with the
 //! `fake_agent` example. Agents that must stay busy sleep for a long time and
 //! are canceled to release their slot; every test that leaves a process behind
 //! ends with a shutdown, which kills it.

@@ -1,10 +1,9 @@
-//! The runner's failpoints (TRK-15), with the real binary: the process is
+//! The runner's failpoints, with the real binary: the process is
 //! killed while a run is being created, started or finished, restarted on the
 //! same data folder, and the run must end up `interrupted` with its key
 //! revoked, exactly once, with a database that passes `aurora check`.
 //!
-//! A killed server leaves a child behind (nothing ties the agent's process to
-//! the server yet; TRK-45 does that). The agent used here ends by itself after
+//! A killed server can leave a child behind. The agent used here ends by itself after
 //! two seconds, so no test leaves a process running.
 
 use std::path::{Path, PathBuf};
@@ -227,7 +226,7 @@ fn a_crash_before_the_finish_is_recorded_interrupts_the_run_on_restart() {
     case("run_before_finish");
 }
 
-/// The queue's failpoints (TRK-18), with `AURORA_MAX_RUNS=1` so the second
+/// The queue's failpoints, with `AURORA_MAX_RUNS=1` so the second
 /// issue's run has to wait for the first one.
 ///
 /// `run_after_queue`: killed right after the second run was queued. The first

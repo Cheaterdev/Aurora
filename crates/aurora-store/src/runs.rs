@@ -1,4 +1,4 @@
-//! Runs: one start of an agent process on one issue (TRK-15).
+//! Runs: one start of an agent process on one issue.
 //!
 //! The store only keeps the record; the process itself is the runner's
 //! business (`crates/aurora/src/runner`). A run goes
@@ -9,7 +9,7 @@
 //! crash or a stop of the server leaves behind for a run that was active
 //! (`starting` or `running`); a `queued` run is never interrupted, it waits.
 //!
-//! # The queue (TRK-18)
+//! # The queue
 //!
 //! [`create_run`] given [`Limits`] decides inside its own transaction whether
 //! the run may start now: the number of `starting` and `running` runs must be
@@ -46,7 +46,7 @@
 //!   [`reconcile_startup`] marks every active run of another boot `interrupted`
 //!   before the runner consumes anything.
 //!
-//! # Start-up reconciliation (TRK-45)
+//! # Start-up reconciliation
 //!
 //! The runner first looks at the process of every leftover active run
 //! ([`leftover_runs`]: pid and `pid_started_at`, kills it only when its creation
@@ -89,7 +89,7 @@
 //! The per-run key's own `key.created` and `key.revoked` events (actor: the
 //! agent's user) are written in the same transactions.
 //!
-//! # The working copy (TRK-16)
+//! # The working copy
 //!
 //! A project with a repository gives each run of an agent without an explicit
 //! `work_dir` its own git worktree. [`create_run`] only *plans* it, in the
@@ -110,7 +110,7 @@
 //! settled a moment later by [`record_worktree`] (no event; the row is the
 //! authority).
 //!
-//! # The transcript (TRK-17)
+//! # The transcript
 //!
 //! The output of the process is kept in full, up to a cap, in an append-only
 //! file per run ([`transcript_path`]) that the runner writes while the process
@@ -414,7 +414,7 @@ pub struct Run {
     /// run is `queued`. Computed when read.
     pub queue_position: Option<i64>,
     /// What start-up reconciliation found of this run's process when it
-    /// marked the run `interrupted` (TRK-45): `killed leftover process <pid>`,
+    /// marked the run `interrupted`: `killed leftover process <pid>`,
     /// `process already gone`, `pid reused, left alone` or `pid unknown`.
     /// `None` for every other run. Hidden from agents (it names a pid).
     pub reaped: Option<String>,
@@ -2066,7 +2066,7 @@ pub fn reconcile_startup(
 /// At start-up, before anything consumes events: every active run that
 /// belongs to another boot was orphaned by a crash. Each becomes
 /// `interrupted` ("server restarted") and its key is revoked, in one
-/// transaction, which also (TRK-45)
+/// transaction, which also
 ///
 /// * records in `reaped` what the caller found of its process (`notes`, by run
 ///   id; [`NOT_CHECKED`] without one),

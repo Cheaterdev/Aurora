@@ -1405,7 +1405,7 @@ pub fn agents_page(data: &AgentsData) -> Markup {
     )
 }
 
-/// What start-up reconciliation leaves for the owner to decide (TRK-45). Text
+/// What start-up reconciliation leaves for the owner to decide. Text
 /// only: Aurora never removes a working copy, and the commands are for a
 /// person to run.
 fn housekeeping_panel(report: &crate::housekeeping::Report) -> Markup {

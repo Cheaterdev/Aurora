@@ -1,4 +1,4 @@
--- A working copy per run (TRK-16).
+-- A working copy per run.
 --
 -- The repository belongs to the project: `repo_path` is the absolute path of an
 -- existing local git repository (its top-level folder), `base_branch` the branch

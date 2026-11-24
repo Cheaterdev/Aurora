@@ -1,4 +1,4 @@
-//! Users, sessions and API keys (TRK-2).
+//! Users, sessions and API keys.
 
 use rusqlite::Connection;
 use serde_json::Value;

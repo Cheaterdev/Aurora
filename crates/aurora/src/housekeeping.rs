@@ -1,4 +1,4 @@
-//! What start-up reconciliation leaves for a person (TRK-45): working copies
+//! What start-up reconciliation leaves for a person: working copies
 //! the database does not account for, working copies it expects that are gone,
 //! and what was found of each leftover process. **This module only reports.**
 //! It never deletes a folder, never kills a process and never starts a run.

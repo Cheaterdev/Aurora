@@ -1,5 +1,5 @@
 //! The REST route table: the router really serves what the table says, the
-//! table is what `docs/api.md` documents, and the routes added by the TRK-12
+//! table is what `docs/api.md` documents, and the routes added by the
 //! audit work.
 
 use std::collections::BTreeSet;
