@@ -98,7 +98,19 @@ pub async fn run(
     });
     // They write events, so they stop before the store closes.
     let retention = crate::retention::spawn(store.clone(), config.retention);
-    let timers: Vec<_> = [schedule, drill, retention]
+    let automations = match crate::automations::spawn(
+        store.clone(),
+        aurora_store::automations::Limits::default(),
+    )
+    .await
+    {
+        Ok(task) => Some(task),
+        Err(err) => {
+            store.close().await;
+            return Err(err).context("starting automations");
+        }
+    };
+    let timers: Vec<_> = [schedule, drill, retention, automations]
         .into_iter()
         .flatten()
         .map(|task| task.abort_handle())

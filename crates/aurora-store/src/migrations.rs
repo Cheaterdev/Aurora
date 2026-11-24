@@ -152,6 +152,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "run_limit_hit",
         sql: include_str!("../migrations/0028_run_limit_hit.sql"),
     },
+    Migration {
+        version: 29,
+        name: "automations",
+        sql: include_str!("../migrations/0029_automations.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

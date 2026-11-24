@@ -1174,6 +1174,61 @@ Body `{"up_to": <id>}`: everything up to and including that event is done.
 `200` with the cursor. An id at or behind the cursor changes nothing; one beyond
 the newest event is `422`. Needs `events.read`.
 
+## Automations
+
+Rules that react to events inside the server: when an event happens, if the
+condition holds, do the actions. The grammar, the loop rules and the firing log
+are described in `docs/automations.md`; this section is the endpoint reference.
+Owners and members manage rules; registered agents get `403` on every write;
+an extension needs the `automations.manage` permission. Changes take a request
+id.
+
+A rule is `{id, project, name, enabled, trigger: {event}, condition, actions,
+created_by, created, updated, last_firing: {time, outcome} | null}`. A firing is
+`{id, rule_id, rule_name, project, event_id, time, outcome, reason, actions,
+depth}` with `outcome` one of `fired`, `refused` and `failed`.
+
+### `GET /api/v1/projects/{key}/automations`
+
+The rules of the project, oldest first.
+
+### `POST /api/v1/projects/{key}/automations`
+
+Body `{name, trigger: {event}, condition?, actions, enabled?}`. `201` with the
+rule. `422` with the reason when the trigger, the condition or an action is not
+valid, when a rule has no actions or more than five, or when the rule would
+trigger itself; `409` for a name that is already used in the project (ignoring
+case). A new rule starts from the current end of the event log.
+
+### `GET /api/v1/projects/{key}/automations/{id}`
+
+One rule; `404` when it is not a rule of this project.
+
+### `PATCH /api/v1/projects/{key}/automations/{id}`
+
+Only the fields present change (`name`, `trigger`, `condition`, `actions`);
+`condition: {}` clears the condition. The whole rule is checked again. `200`
+with the rule.
+
+### `DELETE /api/v1/projects/{key}/automations/{id}`
+
+`204`. The rule's firings stay in the log.
+
+### `POST /api/v1/projects/{key}/automations/{id}/enable`
+
+Turns the rule on, starting from the current end of the event log: events that
+happened while it was off are not replayed. `200` with the rule; nothing
+changes (and no event is written) when it was on.
+
+### `POST /api/v1/projects/{key}/automations/{id}/disable`
+
+Turns the rule off. `200` with the rule.
+
+### `GET /api/v1/projects/{key}/automation-firings`
+
+Newest first. Query: `rule` (a rule id), `before` (a firing id, to page back),
+`limit` (1-200, default 50).
+
 ## Runs
 
 A run is one launch of an agent's command for one issue. The server starts it

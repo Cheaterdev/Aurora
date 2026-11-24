@@ -81,6 +81,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
         "runs.read",
         "Read agent runs (not their transcripts). Delivers run events.",
     ),
+    (
+        "automations.manage",
+        "Read, create, change, turn on and off, and delete automation rules, and read their firing log.",
+    ),
 ];
 
 pub fn is_permission(name: &str) -> bool {

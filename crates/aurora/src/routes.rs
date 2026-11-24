@@ -31,7 +31,7 @@ use serde_json::json;
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
-use crate::{agents, auth, contexts, extensions, idem, markdown, prompts, runs};
+use crate::{agents, auth, automations, contexts, extensions, idem, markdown, prompts, runs};
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
 
@@ -234,6 +234,33 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/completion-policy",
             &["GET", "PATCH"],
             get(get_completion_policy).patch(update_completion_policy),
+        )
+        .route(
+            "/projects/{key}/automations",
+            &["GET", "POST"],
+            get(automations::list_rules).post(automations::create_rule),
+        )
+        .route(
+            "/projects/{key}/automations/{id}",
+            &["GET", "PATCH", "DELETE"],
+            get(automations::get_rule)
+                .patch(automations::update_rule)
+                .delete(automations::delete_rule),
+        )
+        .route(
+            "/projects/{key}/automations/{id}/enable",
+            &["POST"],
+            post(automations::enable_rule),
+        )
+        .route(
+            "/projects/{key}/automations/{id}/disable",
+            &["POST"],
+            post(automations::disable_rule),
+        )
+        .route(
+            "/projects/{key}/automation-firings",
+            &["GET"],
+            get(automations::list_firings),
         )
         .route(
             "/projects/{key}/columns",

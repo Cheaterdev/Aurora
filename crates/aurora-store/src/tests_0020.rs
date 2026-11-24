@@ -50,7 +50,7 @@ async fn populated_version_nineteen_database_gets_no_policy_and_keeps_its_behavi
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 28);
+    assert_eq!(store.schema_version(), 29);
     let policy = store.read(|c| get_policy(c, "AA")).await.unwrap();
     assert!(!policy.active());
     assert_eq!(policy.check_timeout_seconds, 600);

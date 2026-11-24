@@ -76,6 +76,17 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
         ["projects", _, "comments", _] if get => Verdict::Needs("comments.read"),
         ["projects", _, "comments", _] if patch || delete => Verdict::Needs("comments.write"),
 
+        ["projects", _, "automations" | "automation-firings"] if get => {
+            Verdict::Needs("automations.manage")
+        }
+        ["projects", _, "automations"] if post => Verdict::Needs("automations.manage"),
+        ["projects", _, "automations", _] if get || patch || delete => {
+            Verdict::Needs("automations.manage")
+        }
+        ["projects", _, "automations", _, "enable" | "disable"] if post => {
+            Verdict::Needs("automations.manage")
+        }
+
         ["projects", _, "documents"] if get => Verdict::Needs("documents.read"),
         ["projects", _, "documents"] if post => Verdict::Needs("documents.write"),
         ["projects", _, "documents", "preview"] if post => Verdict::Needs("documents.read"),

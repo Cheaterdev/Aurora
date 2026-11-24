@@ -412,6 +412,16 @@ pub(crate) fn create_extension_user(
     insert_user(tx, now, Some(actor.user_id), name, Role::Agent, None)
 }
 
+/// Creates the user automations act as: no password and no key, so nothing can
+/// sign in as it.
+pub(crate) fn create_automation_user(
+    tx: &Transaction<'_>,
+    now: i64,
+    name: &str,
+) -> Result<User, StoreError> {
+    insert_user(tx, now, None, name, Role::Agent, None)
+}
+
 /// Switches a user off or on without touching its keys or history.
 pub(crate) fn set_user_disabled(
     tx: &Transaction<'_>,

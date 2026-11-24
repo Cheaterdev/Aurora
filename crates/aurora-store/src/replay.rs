@@ -86,6 +86,9 @@ pub struct Snapshot {
     pub contexts: BTreeMap<i64, (i64, String, String, i64)>,
     /// extension id -> (name, version, enabled, permissions); the key is never in the log
     pub extensions: BTreeMap<i64, (String, String, bool, Vec<String>)>,
+    /// automation id -> (project id, name, enabled, trigger event); the
+    /// conditions and actions are not compared
+    pub automations: BTreeMap<i64, (i64, String, bool, String)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -690,6 +693,35 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         "run.finished" => {
             entry(&mut s.runs, e.entity_id, "run")?.3 = text(&p["status"])?;
         }
+        "automation.created" => {
+            s.automations.insert(
+                e.entity_id,
+                (
+                    pid,
+                    text(&p["name"])?,
+                    flag(&p["enabled"])?,
+                    text(&p["trigger"])?,
+                ),
+            );
+        }
+        "automation.updated" => {
+            let rule = entry(&mut s.automations, e.entity_id, "automation")?;
+            rule.1 = text(&p["name"])?;
+            rule.3 = text(&p["trigger"])?;
+        }
+        "automation.enabled" => {
+            entry(&mut s.automations, e.entity_id, "automation")?.2 = true;
+        }
+        "automation.disabled" => {
+            entry(&mut s.automations, e.entity_id, "automation")?.2 = false;
+        }
+        "automation.deleted" => {
+            if s.automations.remove(&e.entity_id).is_none() {
+                return Err("no such automation at this point of the log".into());
+            }
+        }
+        // Firings are history, not state; a rule may have been deleted since.
+        "automation.fired" | "automation.refused" | "automation.rate_limited" => {}
         // The policy and a refused move change no modelled state (the refusal's
         // comment is its own `comment.created` event).
         "completion_policy.updated"
@@ -969,6 +1001,18 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, context) = row?;
         s.contexts.insert(id, context);
     }
+    let mut stmt =
+        conn.prepare("SELECT id, project_id, name, enabled, trigger_kind FROM automation")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+        ))
+    })?;
+    for row in rows {
+        let (id, rule) = row?;
+        s.automations.insert(id, rule);
+    }
     let mut stmt = conn.prepare("SELECT id, name, version, enabled, permissions FROM extension")?;
     let rows = stmt.query_map([], |r| {
         let permissions: String = r.get(4)?;
@@ -1090,6 +1134,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "context",
         &from_log.contexts,
         &from_tables.contexts,
+        &mut out,
+    );
+    diff_map(
+        "automation",
+        &from_log.automations,
+        &from_tables.automations,
         &mut out,
     );
     diff_map(

@@ -292,6 +292,8 @@ struct World {
     /// Extensions for the update, enable (starts disabled), disable, rotate
     /// and delete samples.
     ext: Vec<i64>,
+    /// Automation rules of TRK: update, enable (starts off), disable, delete.
+    rules: Vec<i64>,
 }
 
 async fn build_world(s: &Server) -> World {
@@ -542,6 +544,29 @@ async fn build_world(s: &Server) -> World {
         None,
     )
     .await;
+    // Rules that never match, for the automation samples (rule 1 starts off).
+    let mut rules = Vec::new();
+    for n in 0..4 {
+        let made = s
+            .ok(
+                "POST",
+                "/api/v1/projects/TRK/automations",
+                Some(json!({
+                    "name": format!("rule-{n}"),
+                    "trigger": {"event": "issue.archived"},
+                    "condition": {"field": "title", "op": "eq", "value": "never"},
+                    "actions": [{"kind": "comment", "text": "x"}],
+                })),
+            )
+            .await;
+        rules.push(id(&made));
+    }
+    s.ok(
+        "POST",
+        &format!("/api/v1/projects/TRK/automations/{}/disable", rules[1]),
+        None,
+    )
+    .await;
     let with_session = vec![contexts[1], contexts[4]];
     let agent_written = contexts[6];
     s.store
@@ -579,6 +604,7 @@ async fn build_world(s: &Server) -> World {
         agent_runs,
         run_cancel,
         contexts,
+        rules,
         ext,
         cols,
         col_order,
@@ -707,6 +733,43 @@ fn samples(w: &World) -> Vec<Sample> {
             "DELETE",
             "/extensions/{id}",
             &format!("/extensions/{}", w.ext[4]),
+            204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/automations",
+            "/projects/TRK/automations",
+            201,
+        )
+        .body(
+            json!({"name": "rule-new", "trigger": {"event": "issue.created"},
+                   "actions": [{"kind": "comment", "text": "hi"}]}),
+            json!({"name": "rule-other", "trigger": {"event": "issue.created"},
+                   "actions": [{"kind": "comment", "text": "hello"}]}),
+        ),
+        sample(
+            "PATCH",
+            "/projects/{key}/automations/{id}",
+            &format!("/projects/TRK/automations/{}", w.rules[0]),
+            200,
+        )
+        .body(json!({"name": "renamed"}), json!({"name": "renamed again"})),
+        sample(
+            "POST",
+            "/projects/{key}/automations/{id}/enable",
+            &format!("/projects/TRK/automations/{}/enable", w.rules[1]),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/automations/{id}/disable",
+            &format!("/projects/TRK/automations/{}/disable", w.rules[2]),
+            200,
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/automations/{id}",
+            &format!("/projects/TRK/automations/{}", w.rules[3]),
             204,
         ),
         sample("POST", "/users", "/users", 201)
