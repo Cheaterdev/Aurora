@@ -460,6 +460,56 @@ rules are in `docs/api.md` (Runs); this is what runs where.
   If the server itself runs in a job that forbids nested jobs, every run uses the
   taskkill fallback.
 
+## Agent contexts in runs
+
+A run that uses an agent context (`docs/api.md`, "Contexts in runs") continues
+the context's saved session, saves the session the agent reports as soon as it
+reports it and again when the run ends, and runs one at a time per context (a
+second run waits as `queued`, `waiting_on: "context"`). Everything that is
+specific to the agent program is in `crates/aurora/src/runner/provider.rs`;
+the core stores the reference as opaque text.
+
+- **Where the agent starts.** In `<data folder>/contexts/<context id>`, a folder
+  the runner creates, named by the context's id and never used for another
+  context. Reason: the Claude program stores its sessions per working folder
+  (`~/.claude/projects/<folder name>/<session id>.jsonl`, found by reading file
+  names on a machine that has it; no model was called), so a resume from a
+  different folder, like the new working copy every run gets, may not find the
+  session. This was **not** proven by a real resume from another folder; the
+  safe choice is the default, and the working copy is still named in the first
+  message as the place to work. `AURORA_CONTEXT_FOLDERS=0` (or `false`) starts
+  the agent in the working copy instead; set it only after the manual check
+  below shows resume works from another folder.
+- **What the runner needs from the agent program.** `--output-format
+  stream-json` in the agent's arguments (with `-p` and `--verbose`, as the
+  program requires), so every message carries `session_id`. Without it nothing
+  is saved and the context never resumes. A program without a provider
+  (anything not called `claude`) runs without resuming.
+- **A crash.** The saved reference is written when the agent reports it, so a
+  crash during a run keeps it; start-up marks the run `interrupted` and nothing
+  restarts it. Read the saved session of a context with `GET
+  /api/v1/contexts/{id}` (people only); it is never in an event, a log line or
+  an agent's view.
+- **Manual check with a real model** (the owner runs this; it costs a few
+  tokens). In an empty folder `A`, then an empty folder `B`:
+
+  ```
+  cd A
+  claude -p "Remember the word PINEAPPLE. Say OK." --output-format stream-json --verbose
+  ```
+
+  Copy the `session_id` from the first line. Then:
+
+  ```
+  cd B
+  claude -p "What word did I ask you to remember?" --resume <session_id> --output-format stream-json --verbose
+  ```
+
+  If the answer names the word, resume works from another folder and
+  `AURORA_CONTEXT_FOLDERS=0` is safe. If the program says `No conversation
+  found with session ID`, keep the default (this is also what the runner treats
+  as a failed resume: it starts the context fresh once and says so).
+
 ## Housekeeping (reported, never deleted)
 
 `GET /api/v1/admin/housekeeping` (owner only) and the "Housekeeping" panel of

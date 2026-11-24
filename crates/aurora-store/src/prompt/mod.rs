@@ -38,7 +38,7 @@ pub use lang::{
     parse, render,
 };
 pub use templates::{
-    PromptTemplate, Rendered, ResolvedTemplate, SaveOutcome, TemplateSource, agent_default_source,
-    check_template, delete_template, list_templates, render_prompt, resolve_template,
-    save_template,
+    ContextLayer, PromptTemplate, Rendered, ResolvedTemplate, SaveOutcome, TemplateSource,
+    agent_default_source, check_template, delete_template, list_templates, render_prompt,
+    render_prompt_with, resolve_template, save_template,
 };

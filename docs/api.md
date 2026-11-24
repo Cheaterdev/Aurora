@@ -838,6 +838,9 @@ templates, and a test checks that every name is listed here.
 | `workdir` | text | The run's working copy (its git worktree folder, see Runs); empty when the run has none of its own. |
 | `run.id` | text | The run's id; empty in a preview. |
 | `run.branch` | text | The git branch of the run's working copy; empty when it has none. |
+| `context.name` | text | The name of the agent context the run uses; empty when it uses none. |
+| `context.resumed` | boolean | True when the run continues the saved session of its context, so earlier work exists. |
+| `context.instructions` | text | The context's instructions when this run is to be told them (a fresh session, or the first run after they changed, and a person approved them); empty otherwise. |
 | `server.url` | text | The MCP endpoint: absolute with a public URL, otherwise `/mcp`. |
 | `now` | text | The current time, ISO-8601 UTC. |
 
@@ -916,7 +919,8 @@ unique per agent. They live in the data file, so backups include them.
 
 A context is `{id, agent_id, name, status, created_by, created, updated,
 last_used, last_run_id, instructions, instructions_version, instructions_by,
-has_session, session_ref?}`. `status` is `active` or `archived`; `created_by`
+instructions_sent_version, instructions_approved, instructions_approved_by?,
+restarts, restarted_at, has_session, session_ref?}`. `status` is `active` or `archived`; `created_by`
 and `instructions_by` are `{id, name, kind}` (`kind` is `human` or `agent`).
 The `instructions` are text for the runs that use the context, at most 20000
 characters; every edit that changes the text raises `instructions_version`
@@ -961,10 +965,71 @@ Drops the saved session so the next run starts fresh; the instructions and the
 history stay. `200` with the context; nothing is written when there was no
 session.
 
+### `POST /api/v1/contexts/{id}/approve-instructions`
+
+Owner or member only (an agent's key gets `403`). Body `{"version": n}`: the
+version of the instructions the person read. Instructions an agent wrote are
+not sent to a run until a person approves that version; instructions a person
+wrote count as approved. `200` with the context (`instructions_approved`,
+`instructions_approved_by`); `409` when the instructions are at another version
+now or the context is archived. Approving what is already usable changes
+nothing and writes no event. Event `agent_context.instructions_approved`
+`{version, by}`.
+
 ### `POST /api/v1/contexts/{id}/archive`
 
 Archives the context and drops its saved session. `200` with the context;
 nothing is written when it was already archived.
+
+### Contexts in runs
+
+A run uses a context when the request that starts it names one
+(`context_id` of `POST /api/v1/agents/{id}/runs`: one of the agent's own,
+active contexts, else `404`, `422` or `409`); a `single` agent uses its only
+context without being told (made on first need, called `main`); any other run
+has none and starts cold. Runs started by an assignment or a mention take that
+last route for now.
+
+- **Resume.** When the context has a saved session the run starts the agent
+  program continuing it, and the first message says that earlier work in this
+  context exists and that paths from earlier runs may be stale. The session
+  reference is opaque to the server; the runner's provider for the agent
+  program (today: `claude`, which needs `--output-format stream-json` in the
+  agent's arguments so its session id is seen) passes it on and reads the
+  session the program reports. The reference is saved on the context when the
+  agent first reports it, not only at the end, and again when the run ends. A
+  program without a provider runs without resuming.
+- **One run at a time per context.** A second run for a context that has a run
+  starting or running is `queued`; `GET /queue` shows `waiting_on: "context"`
+  and `reason: "context busy"`, and it starts when the first one ends.
+- **A resume that fails.** When the agent program says the session is gone, or
+  fails at once without ever reporting a session, the same run starts again
+  without a session (once): the context's saved session is dropped,
+  `restarts` and `restarted_at` on the context record it (event
+  `agent_context.restarted {run_id}`), the run's `context_note` says so, its
+  `context_resumed` is `false`, and the issue gets one comment from the run's
+  agent.
+- **A crash keeps the context.** The saved session is kept whatever happens to
+  the run; a run interrupted by a crash is never started again by itself, and
+  the next run a person or rule starts resumes the context.
+- **Instructions.** The context's instructions are put in the first message
+  when a session starts fresh and again on the first run after they changed
+  (`instructions_sent_version` says which version went out), not for an
+  unchanged resumed session, and only when they are approved (see above); when
+  they are pending the run's `context_note` says they were skipped. A first
+  message a person wrote is sent as written, without the instructions.
+  The built-in template places the context text with the variables
+  `context.name`, `context.resumed` and `context.instructions`; a template that
+  uses none of them gets the same text in front of the message.
+- **Where the agent starts.** In a stable folder of the context,
+  `<data folder>/contexts/<context id>` (never shared between contexts),
+  because the agent program may keep its saved sessions per working folder; the
+  working copy of the run is still where the agent is told to work (first
+  message, `AURORA_WORKDIR`). `AURORA_CONTEXT_FOLDERS=0` turns this off (see
+  `docs/operations.md`).
+
+A run is `{..., context_id, context_resumed, context_note}`; `context_id` is
+`null` for a run without a context.
 
 ## Extensions
 
@@ -1228,7 +1293,9 @@ below), so the run it returns is normally the settled one.
 ### `POST /api/v1/agents/{id}/runs`
 
 Owner or member (an agent's key gets `403`). Body `{"issue": "KEY-12",
-"message"?: "...", "trigger_comment_id"?: n, "base_branch"?: "name"}`;
+"message"?: "...", "trigger_comment_id"?: n, "base_branch"?: "name",
+"context_id"?: n}`; `context_id` names the agent context the run continues (see
+Contexts in runs).
 `message` replaces the rendered first message and is sent verbatim.
 `base_branch` starts this run's worktree from another branch of the project's
 repository; `422` when it does not exist, or when the run gets no working copy
@@ -1307,11 +1374,13 @@ memory, so it is bounded by the transcript's size cap.
 
 Read scope. The run queue and the limits: `{"running": n, "limit": n, "queued":
 [{"run_id", "agent_id", "agent", "project", "issue", "queued_at", "position",
-"waiting_on"}], "queue_full_drops": n}`. `running` is the number of runs
+"waiting_on", "reason"}], "queue_full_drops": n}`. `running` is the number of runs
 `starting` or `running`, `limit` the overall limit (`AURORA_MAX_RUNS`). `queued`
 is oldest first; `position` is the 1-based place among all queued runs and
-`waiting_on` is `agent` when the run's agent is at its own `max_concurrent`,
-else `global` (the overall limit, or an older run that goes first).
+`waiting_on` is `context` when another run of the run's agent context is going
+(`reason` is then `context busy`), else `agent` when the run's agent is at its
+own `max_concurrent`, else `global` (the overall limit, or an older run that
+goes first).
 `queue_full_drops` counts triggers dropped since the server started because
 their agent's queue was full (it restarts at 0). Query `agent` (id) narrows
 `queued` and `running` to one agent (`404` for an unknown agent). A registered

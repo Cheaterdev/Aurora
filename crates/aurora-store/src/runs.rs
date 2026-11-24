@@ -131,6 +131,7 @@ use crate::StoreError;
 use crate::agents;
 use crate::auth::{self, Principal, Role, Scope};
 use crate::comments::{self, NewComment};
+use crate::contexts;
 use crate::issues::{self, MoveTarget};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
 
@@ -431,6 +432,14 @@ pub struct Run {
     pub duration_ms: Option<i64>,
     /// The budget limit that stopped the run (`cost` or `duration`).
     pub budget_stop: Option<BudgetLimit>,
+    /// The agent context the run used (see `contexts`); `None` for a run
+    /// without one.
+    pub context_id: Option<i64>,
+    /// The run started from the context's saved session.
+    pub context_resumed: bool,
+    /// Something to know about the run's context: a resume that failed and
+    /// started fresh, instructions held back until a person approves them.
+    pub context_note: Option<String>,
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -455,7 +464,7 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
                 AND (q.queued_at < r.queued_at OR (q.queued_at = r.queued_at AND q.id <= r.id)))
         END, r.reaped,
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
-        r.budget_stop
+        r.budget_stop, r.context_id, r.context_resumed, r.context_note
      FROM run r
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
@@ -507,6 +516,9 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             reported_duration_ms: row.get(38)?,
             duration_ms: row.get(39)?,
             budget_stop: row.get(40)?,
+            context_id: row.get(41)?,
+            context_resumed: row.get(42)?,
+            context_note: row.get(43)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -669,6 +681,22 @@ pub fn create_run(
     actor: Option<i64>,
     new: NewRun,
 ) -> Result<Created, StoreError> {
+    create_run_with(tx, now, actor, new, None)
+}
+
+/// [`create_run`] for a run that may use an agent context: `context` is the
+/// one the request names (the agent's own and active, else invalid or a
+/// conflict); without one a single-context agent uses its only context (see
+/// `contexts::context_for_run`). A run whose context has another run starting or
+/// running waits in the queue (see [`QueueEntry::waiting_on`]) whatever the
+/// limits say; one run at a time per context.
+pub fn create_run_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    new: NewRun,
+    context: Option<i64>,
+) -> Result<Created, StoreError> {
     if let Some(event) = new.trigger_event_id {
         let existing: Option<i64> = tx
             .query_row(
@@ -735,23 +763,37 @@ pub fn create_run(
         )));
     }
 
+    let context_id = if new.failed.is_none() {
+        contexts::context_for_run(tx, now, agent.id, context)?
+    } else {
+        None
+    };
     let mut queued = false;
-    if new.failed.is_none()
-        && let Some(limits) = &new.limits
-        && !has_capacity(tx, agent.id, agent.max_concurrent, limits)?
-    {
-        let waiting: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM run WHERE agent_id = ?1 AND status = 'queued'",
-            [agent.id],
-            |row| row.get(0),
-        )?;
-        if waiting >= limits.max_queued_per_agent {
-            return Err(conflict(format!(
-                "{QUEUE_FULL}: agent {} already has {waiting} queued run(s), at most {} are kept",
-                agent.name, limits.max_queued_per_agent
-            )));
+    if new.failed.is_none() {
+        let context_busy = match context_id {
+            Some(id) => context_is_busy(tx, id)?,
+            None => false,
+        };
+        let full = match &new.limits {
+            Some(limits) => !has_capacity(tx, agent.id, agent.max_concurrent, limits)?,
+            None => false,
+        };
+        if context_busy || full {
+            if let Some(limits) = &new.limits {
+                let waiting: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM run WHERE agent_id = ?1 AND status = 'queued'",
+                    [agent.id],
+                    |row| row.get(0),
+                )?;
+                if waiting >= limits.max_queued_per_agent {
+                    return Err(conflict(format!(
+                        "{QUEUE_FULL}: agent {} already has {waiting} queued run(s), at most {} are kept",
+                        agent.name, limits.max_queued_per_agent
+                    )));
+                }
+            }
+            queued = true;
         }
-        queued = true;
     }
     let (status, finished, error) = match &new.failed {
         Some(error) => (
@@ -771,8 +813,9 @@ pub fn create_run(
         "INSERT INTO run (agent_id, issue_id, project_id, trigger_event_id, reason, status,
                           boot_id, message, template_source, template_id, edited, error,
                           finished, created, created_by, queued_at, trigger_comment_id,
-                          requested_base_branch)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                          requested_base_branch, context_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                 ?19)",
         params![
             agent.id,
             issue_id,
@@ -791,7 +834,8 @@ pub fn create_run(
             actor,
             queued_at,
             comment,
-            requested_branch
+            requested_branch,
+            context_id
         ],
     )
     .map_err(|err| {
@@ -836,6 +880,7 @@ pub fn create_run(
             "branch": branch,
             "worktree_state": worktree_state,
             "queued": queued,
+            "context_id": context_id,
         }),
     )?;
     if let Some(error) = &error {
@@ -883,17 +928,38 @@ fn has_capacity(
         return Ok(false);
     }
     let older_waits: bool = conn.query_row(
-        "SELECT EXISTS (
-             SELECT 1 FROM run q JOIN agent a ON a.id = q.agent_id
-             WHERE q.status = 'queued'
-               AND (SELECT COUNT(*) FROM run x
-                    WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
-                   < a.max_concurrent)",
+        &format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM run q JOIN agent a ON a.id = q.agent_id
+                 WHERE q.status = 'queued' AND {CONTEXT_FREE}
+                   AND (SELECT COUNT(*) FROM run x
+                        WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
+                       < a.max_concurrent)"
+        ),
         [],
         |row| row.get(0),
     )?;
     Ok(!older_waits)
 }
+
+/// A condition on a queued run `q`: its context (if any) has no run starting or
+/// running. A run waiting only for its context does not hold the others back.
+const CONTEXT_FREE: &str = "(q.context_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM run cx WHERE cx.context_id = q.context_id
+          AND cx.status IN ('starting', 'running')))";
+
+/// Whether a run of this context is starting or running.
+fn context_is_busy(conn: &Connection, context_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE context_id = ?1
+                          AND status IN ('starting', 'running'))",
+        [context_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// What a queued run waits for, as shown to people.
+pub const CONTEXT_BUSY: &str = "context busy";
 
 /// What starting a run needs beyond its row: the per-run key and, for a
 /// project with a repository, the planned working copy.
@@ -1020,6 +1086,15 @@ fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<String>, Store
     if archived {
         return Ok(Some("issue archived".to_string()));
     }
+    let context_archived: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r JOIN agent_context c ON c.id = r.context_id
+                        WHERE r.id = ?1 AND c.status = 'archived')",
+        [id],
+        |row| row.get(0),
+    )?;
+    if context_archived {
+        return Ok(Some("context archived".to_string()));
+    }
     Ok(None)
 }
 
@@ -1079,12 +1154,14 @@ pub fn schedule(
         }
         let next: Option<i64> = tx
             .query_row(
-                "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
-                 WHERE q.status = 'queued'
-                   AND (SELECT COUNT(*) FROM run x
-                        WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
-                       < a.max_concurrent
-                 ORDER BY q.queued_at, q.id LIMIT 1",
+                &format!(
+                    "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
+                     WHERE q.status = 'queued' AND {CONTEXT_FREE}
+                       AND (SELECT COUNT(*) FROM run x
+                            WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
+                           < a.max_concurrent
+                     ORDER BY q.queued_at, q.id LIMIT 1"
+                ),
                 [],
                 |row| row.get(0),
             )
@@ -1192,9 +1269,14 @@ pub struct QueueEntry {
     pub queued_at: i64,
     /// 1-based among all queued runs, oldest first, whoever may see them.
     pub position: i64,
-    /// `agent`: its agent is at its own limit; `global`: the overall limit (or
-    /// an older run that goes first) holds it back.
+    /// `context`: another run of the same agent context is going (the one run
+    /// at a time per context rule); `agent`: its agent is at its own limit;
+    /// `global`: the overall limit (or an older run that goes first) holds it
+    /// back.
     pub waiting_on: &'static str,
+    /// The same in words: `context busy`, `agent at its limit` or `waiting
+    /// for a free slot`.
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1219,7 +1301,10 @@ pub fn queue_view(
         "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.queued_at,
                 (SELECT COUNT(*) FROM run x
                  WHERE x.agent_id = r.agent_id AND x.status IN ('starting', 'running'))
-                    >= a.max_concurrent
+                    >= a.max_concurrent,
+                r.context_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM run cx WHERE cx.context_id = r.context_id
+                      AND cx.status IN ('starting', 'running'))
          FROM run r
          JOIN agent a ON a.id = r.agent_id
          JOIN user u ON u.id = a.user_id
@@ -1236,11 +1321,12 @@ pub fn queue_view(
             row.get::<_, i64>(4)?,
             row.get::<_, i64>(5)?,
             row.get::<_, bool>(6)?,
+            row.get::<_, bool>(7)?,
         ))
     })?;
     let mut queued = Vec::new();
     for (index, row) in rows.enumerate() {
-        let (run_id, agent, name, project, number, queued_at, agent_full) = row?;
+        let (run_id, agent, name, project, number, queued_at, agent_full, context_busy) = row?;
         if visible(&project, agent) {
             queued.push(QueueEntry {
                 run_id,
@@ -1250,7 +1336,20 @@ pub fn queue_view(
                 project,
                 queued_at,
                 position: i64::try_from(index).unwrap_or(i64::MAX - 1) + 1,
-                waiting_on: if agent_full { "agent" } else { "global" },
+                waiting_on: if context_busy {
+                    "context"
+                } else if agent_full {
+                    "agent"
+                } else {
+                    "global"
+                },
+                reason: if context_busy {
+                    CONTEXT_BUSY
+                } else if agent_full {
+                    "agent at its limit"
+                } else {
+                    "waiting for a free slot"
+                },
             });
         }
     }
@@ -1300,6 +1399,116 @@ pub fn set_message(
     )?;
     if changed == 0 {
         return Err(conflict("the run is not starting"));
+    }
+    Ok(())
+}
+
+/// What a run does with its context, stored when the run starts (its first
+/// message is rendered in the same transaction): whether it continues the
+/// saved session, and a note when something about the context needs saying.
+/// Also records the context as used by this run, so a late report of an older
+/// run cannot take it over. A run without a context does nothing.
+pub fn set_context_state(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    resumed: bool,
+    note: Option<&str>,
+) -> Result<(), StoreError> {
+    let context: Option<i64> = tx
+        .query_row(
+            "SELECT context_id FROM run WHERE id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(context) = context else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE run SET context_resumed = ?1, context_note = ?2 WHERE id = ?3",
+        params![resumed, note.map(|n| clip(n, MAX_ERROR_CHARS)), run_id],
+    )?;
+    contexts::record_use(tx, now, context, run_id, None)?;
+    Ok(())
+}
+
+/// A resume failed inside a running run and the run starts the context fresh
+/// (the caller has just restarted the context, see `contexts::restart_context`,
+/// in the same transaction): the run records `note` and, unless a person wrote
+/// its first message, a new first message that matches a fresh session, and
+/// the issue gets one comment from the run's agent saying so. One transaction,
+/// so a crash never leaves the session dropped without the explanation.
+/// `Conflict` when the run is no longer running (a cancel got there first).
+pub fn record_fresh_start(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    note: &str,
+    message: Option<&str>,
+) -> Result<(), StoreError> {
+    if let Some(message) = message {
+        check_message(message)?;
+    }
+    let found: Option<(Option<i64>, RunStatus, String, i64, i64)> = tx
+        .query_row(
+            "SELECT r.context_id, r.status, p.key, i.number, a.user_id
+             FROM run r JOIN project p ON p.id = r.project_id JOIN issue i ON i.id = r.issue_id
+             JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
+            [run_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((Some(_), RunStatus::Running, project, number, user_id)) = found else {
+        return Err(conflict("the run is not running with a context"));
+    };
+    tx.execute(
+        "UPDATE run SET context_resumed = 0, context_note = ?1, message = COALESCE(?2, message)
+         WHERE id = ?3",
+        params![clip(note, MAX_ERROR_CHARS), message, run_id],
+    )?;
+    let actor = Principal {
+        user_id,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    comments::add_comment(
+        tx,
+        now,
+        &actor,
+        &project,
+        number,
+        NewComment {
+            body: format!("[Aurora] Run {run_id}: {note}"),
+            parent: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// Records the process of a second start inside a running run (see
+/// [`record_fresh_start`]). `Conflict` when the run is no longer running.
+pub fn set_process(
+    tx: &Transaction<'_>,
+    run_id: i64,
+    pid: i64,
+    pid_started_at: Option<i64>,
+) -> Result<(), StoreError> {
+    let changed = tx.execute(
+        "UPDATE run SET pid = ?1, pid_started_at = ?2 WHERE id = ?3 AND status = 'running'",
+        params![pid, pid_started_at, run_id],
+    )?;
+    if changed == 0 {
+        return Err(conflict("the run is not running"));
     }
     Ok(())
 }

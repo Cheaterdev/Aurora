@@ -63,6 +63,7 @@ mod capture;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;
+pub mod provider;
 pub mod reap;
 mod spawn;
 mod usage;
@@ -79,6 +80,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aurora_store::agents::{self, Trigger, TriggerReason};
+use aurora_store::contexts;
 use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::failpoints::{self, Point};
 use aurora_store::projects::Rejection;
@@ -157,6 +159,13 @@ pub struct RunnerOptions {
     /// The scheduler's safety tick: how late a promotion can be when nothing
     /// woke it (a limit changed by hand).
     pub schedule_every: Duration,
+    /// A run that uses an agent context starts its agent in a stable folder
+    /// of that context (`<data folder>/contexts/<context id>`), not in the
+    /// run's own working copy, because the agent program may keep saved
+    /// sessions per working folder and a resume from another folder may not
+    /// find them. The working copy is still the place to work: the first
+    /// message names it. `AURORA_CONTEXT_FOLDERS=0` turns this off.
+    pub context_folders: bool,
 }
 
 impl Default for RunnerOptions {
@@ -168,6 +177,7 @@ impl Default for RunnerOptions {
             max_queued_per_agent: Limits::DEFAULT_MAX_QUEUED_PER_AGENT,
             max_queue_wait: None,
             schedule_every: Duration::from_secs(5),
+            context_folders: true,
         }
     }
 }
@@ -225,6 +235,34 @@ struct Control {
     pid: AtomicU32,
 }
 
+/// What starting (or starting again) the agent's process of one run needs.
+#[derive(Clone)]
+struct Launch {
+    run_id: i64,
+    issue: String,
+    project: String,
+    reason: &'static str,
+    command: String,
+    args: Vec<String>,
+    work_dir: Option<String>,
+    /// The run's working copy and its branch.
+    tree: Option<(PathBuf, String)>,
+    /// The stable folder of the run's context.
+    context_dir: Option<PathBuf>,
+    data_dir: PathBuf,
+    base_url: String,
+    secret: String,
+}
+
+/// A started agent process.
+struct Spawned {
+    child: tokio::process::Child,
+    contained: platform::Contained,
+    pid: u32,
+    started_at: Option<i64>,
+    stdin: Option<String>,
+}
+
 struct Inner {
     store: Store,
     git: Git,
@@ -270,6 +308,10 @@ pub struct StartRequest {
     /// Start the working copy from this branch instead of the project's
     /// (already checked by the caller).
     pub base_branch: Option<String>,
+    /// The agent context the run continues; the caller names one of the
+    /// agent's own. `None`: a single-context agent uses its only context, any
+    /// other agent runs without one.
+    pub context_id: Option<i64>,
 }
 
 fn kind_of(reason: RunReason) -> TriggerKind {
@@ -501,7 +543,7 @@ impl Runner {
         request: &StartRequest,
     ) -> Result<Created, StoreError> {
         let edited = request.message.is_some();
-        let mut created = runs::create_run(
+        let mut created = runs::create_run_with(
             tx,
             now,
             request.actor,
@@ -522,14 +564,39 @@ impl Runner {
                 comment_id: request.comment_id,
                 limits: Some(self.limits()),
             },
+            request.context_id,
         )?;
         // A queued run has no message to render yet: that happens when it
         // starts, so it sees the issue as it is then.
-        if created.duplicate || edited || created.run.status != RunStatus::Starting {
+        if created.duplicate || created.run.status != RunStatus::Starting {
+            return Ok(created);
+        }
+        if edited {
+            self.settle_context(tx, now, created.run.id)?;
+            created.run = runs::get_run(tx, created.run.id)?.run;
             return Ok(created);
         }
         self.render_first_message(tx, now, &mut created, request.comment_id, request.actor)?;
         Ok(created)
+    }
+
+    /// For a run whose first message a person wrote: its context is still
+    /// continued, but the message is sent as written, so the context's
+    /// instructions are not added (the run says so when they were due).
+    fn settle_context(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        run_id: i64,
+    ) -> Result<(), StoreError> {
+        let Some(context) = runs::get_run(tx, run_id)?.run.context_id else {
+            return Ok(());
+        };
+        let plan = contexts::plan_start(&contexts::context_config(tx, context)?);
+        let note = plan.instructions.is_some().then_some(
+            "the first message was written by a person, so the context's instructions were not added",
+        );
+        runs::set_context_state(tx, now, run_id, plan.resume, note.or(plan.note.as_deref()))
     }
 
     /// Renders the first message of a run that is `starting` and stores it in
@@ -548,7 +615,22 @@ impl Runner {
         // made anything, so the message can name them.
         let tree = created.run.worktree_path.clone();
         let branch = created.run.branch.clone();
-        let rendered = prompt::render_prompt(
+        let context = match created.run.context_id {
+            Some(context_id) => {
+                let context = contexts::context_config(tx, context_id)?;
+                let plan = contexts::plan_start(&context);
+                Some((context, plan))
+            }
+            None => None,
+        };
+        let layer = context
+            .as_ref()
+            .map(|(context, plan)| prompt::ContextLayer {
+                name: context.name.clone(),
+                resumed: plan.resume,
+                instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
+            });
+        let rendered = prompt::render_prompt_with(
             tx,
             now,
             &PromptRequest {
@@ -566,15 +648,25 @@ impl Runner {
                 public_url: self.inner.store.public_url(),
                 override_template: None,
             },
+            layer.as_ref(),
         );
         match rendered {
-            Ok(rendered) => runs::set_message(
-                tx,
-                id,
-                &rendered.text,
-                rendered.template_source.as_str(),
-                rendered.template_id,
-            )?,
+            Ok(rendered) => {
+                runs::set_message(
+                    tx,
+                    id,
+                    &rendered.text,
+                    rendered.template_source.as_str(),
+                    rendered.template_id,
+                )?;
+                if let Some((context, plan)) = &context {
+                    runs::set_context_state(tx, now, id, plan.resume, plan.note.as_deref())?;
+                    if let Some((_, version)) = &plan.instructions {
+                        contexts::mark_instructions_sent(tx, context.id, id, *version)?;
+                    }
+                }
+                created.run = runs::get_run(tx, id)?.run;
+            }
             Err(StoreError::Rejected(Rejection::Invalid(why))) => {
                 let mut outcome = Outcome::new(RunStatus::Failed)
                     .error(format!("prompt template invalid: {why}"));
@@ -602,6 +694,8 @@ impl Runner {
         )?;
         for promotion in &mut done.promoted {
             if promotion.created.run.edited {
+                self.settle_context(tx, now, promotion.created.run.id)?;
+                promotion.created.run = runs::get_run(tx, promotion.created.run.id)?.run;
                 continue;
             }
             self.render_first_message(
@@ -765,6 +859,7 @@ impl Runner {
             actor: trigger.actor,
             message: None,
             base_branch: None,
+            context_id: None,
         };
         let runner = self.clone();
         let outcome = self
@@ -1078,13 +1173,17 @@ impl Runner {
         control: &Control,
     ) -> Option<(Outcome, Option<i64>)> {
         let fail = |text: String| Some((Outcome::new(RunStatus::Failed).error(text), None));
-        let (detail, agent) = match self
+        let (detail, agent, context) = match self
             .inner
             .store
             .read(move |c| {
                 let detail = runs::get_run(c, run_id)?;
                 let agent = agents::agent_config(c, detail.run.agent_id)?;
-                Ok((detail, agent))
+                let context = match detail.run.context_id {
+                    Some(id) => Some(contexts::context_config(c, id)?),
+                    None => None,
+                };
+                Ok((detail, agent, context))
             })
             .await
         {
@@ -1097,6 +1196,23 @@ impl Runner {
         let Some(private) = agent.private.clone() else {
             return fail("the agent's command is not available".into());
         };
+        // What a context needs from this agent program; none for a program
+        // that has no provider (it runs without resuming).
+        let provider = provider::for_command(&private.command);
+        let mut resume: Option<String> = match (&context, provider) {
+            (Some(context), Some(_)) if detail.run.context_resumed => context.session_ref.clone(),
+            _ => None,
+        };
+        let context_dir = (self.inner.config.options.context_folders
+            && context.is_some()
+            && private.work_dir.is_none())
+        .then(|| {
+            self.inner
+                .config
+                .data_dir
+                .join("contexts")
+                .join(detail.run.context_id.unwrap_or_default().to_string())
+        });
         let timeout = self
             .inner
             .config
@@ -1127,48 +1243,36 @@ impl Runner {
             repo_path = Some(target.repo);
         }
 
-        let data_dir = self.inner.config.data_dir.clone();
-        let base_url = self.inner.config.base_url.clone();
-        let secret = key.to_string();
-        let prepared = tokio::task::spawn_blocking(move || {
-            let RunDetail { run, message, .. } = detail;
-            spawn::prepare(&spawn::Spec {
-                run_id,
-                issue: &run.issue,
-                project: &run.project,
-                reason: run.reason.as_str(),
-                message: &message,
-                command: &private.command,
-                args: &private.args,
-                work_dir: private.work_dir.as_deref(),
-                worktree: tree
-                    .as_ref()
-                    .map(|(path, branch)| (path.as_path(), branch.as_str())),
-                data_dir: &data_dir,
-                base_url: &base_url,
-                key: &secret,
-            })
-        })
-        .await;
-        let prepared = match prepared {
-            Ok(Ok(prepared)) => prepared,
-            Ok(Err(why)) => return fail(why),
-            Err(_) => return fail("preparing the process failed unexpectedly".into()),
+        let RunDetail {
+            run: started_run,
+            message: first_message,
+            ..
+        } = detail;
+        let launch = Launch {
+            run_id,
+            issue: started_run.issue.clone(),
+            project: started_run.project.clone(),
+            reason: started_run.reason.as_str(),
+            command: private.command.clone(),
+            args: private.args.clone(),
+            work_dir: private.work_dir.clone(),
+            tree,
+            context_dir,
+            data_dir: self.inner.config.data_dir.clone(),
+            base_url: self.inner.config.base_url.clone(),
+            secret: key.to_string(),
         };
-        let spawn::Prepared { mut command, stdin } = prepared;
-        let (mut child, contained) = match platform::spawn(&mut command) {
-            Ok(started) => started,
-            Err(err) => return fail(format!("could not start the agent's command: {err}")),
+        let resume_args = |session: &Option<String>| match (session, provider) {
+            (Some(session), Some(provider)) => provider.resume_args(session),
+            _ => Vec::new(),
         };
-        let pid = child.id().unwrap_or(0);
-        control.pid.store(pid, Ordering::SeqCst);
-        tracing::debug!(
-            run = run_id,
-            pid,
-            held_by = contained.kind(),
-            "agent process started"
-        );
-        let started_at = process_identity(pid);
+        let mut spawned = match self
+            .spawn_agent(&launch, &first_message, resume_args(&resume), control)
+            .await
+        {
+            Ok(spawned) => spawned,
+            Err(why) => return fail(why),
+        };
         failpoints::hit(Point::RunAfterSpawn);
 
         let tail: SharedTail = Arc::new(Mutex::new(Tail::new(OUTPUT_TAIL_BYTES)));
@@ -1198,42 +1302,25 @@ impl Runner {
             })
         });
         let sink = |stream| transcript.clone().map(|writer| Sink { writer, stream });
-        let feed = Arc::new(usage::Feed::new());
-        let mut readers = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            readers.push(tokio::spawn(pump(
-                out,
-                tail.clone(),
-                sink(Stream::Out),
-                Some(feed.clone()),
-            )));
-        }
-        if let Some(err) = child.stderr.take() {
-            readers.push(tokio::spawn(pump(
-                err,
-                tail.clone(),
-                sink(Stream::Err),
-                None,
-            )));
-        }
-        if let Some(mut input) = child.stdin.take() {
-            tokio::spawn(async move {
-                use tokio::io::AsyncWriteExt;
-                if let Some(text) = stdin {
-                    // A process that does not read its input closes the pipe.
-                    let _ = input.write_all(text.as_bytes()).await;
-                }
-                let _ = input.shutdown().await;
-            });
-        }
-
-        let started = self
-            .inner
-            .store
-            .write_background(move |tx| {
-                runs::mark_running_process(tx, now_millis(), run_id, i64::from(pid), started_at)
+        let feed = Arc::new(usage::Feed::new(provider));
+        // The session the agent reports is saved on the context as soon as it
+        // is reported, so a crash later in the run loses nothing.
+        let start_saver = || {
+            context.as_ref().map(|context| {
+                let me = self.clone();
+                let context_id = context.id;
+                let mut sessions = feed.sessions();
+                tokio::spawn(async move {
+                    while sessions.changed().await.is_ok() {
+                        let session = sessions.borrow_and_update().clone();
+                        if session.is_some() {
+                            me.save_session(run_id, context_id, session).await;
+                        }
+                    }
+                })
             })
-            .await;
+        };
+        let mut saver = start_saver();
         let mut stop = control.stop.subscribe();
         enum End {
             Exited(std::io::Result<std::process::ExitStatus>),
@@ -1248,75 +1335,186 @@ impl Runner {
             .and_then(|s| u64::try_from(s).ok())
             .map(Duration::from_secs);
         let began = std::time::Instant::now();
-        let end = match started {
-            Err(StoreError::Rejected(_)) => {
-                // Canceled while starting: whoever canceled already finished it.
-                contained.kill(pid).await;
-                let _ = child.kill().await;
-                if let Some(ticker) = &ticker {
-                    ticker.abort();
-                }
-                if let Some(end) = finish_transcript(transcript.clone(), Some("run canceled")).await
-                {
-                    self.record_transcript(run_id, end).await;
-                }
-                return None;
+        let mut fresh_after_failed_resume = false;
+        let (end, code, output_tail, truncated) = loop {
+            let attempt_began = std::time::Instant::now();
+            let Spawned {
+                mut child,
+                contained,
+                pid,
+                started_at,
+                stdin,
+            } = spawned;
+            let mut readers = Vec::new();
+            if let Some(out) = child.stdout.take() {
+                readers.push(tokio::spawn(pump(
+                    out,
+                    tail.clone(),
+                    sink(Stream::Out),
+                    Some(feed.clone()),
+                )));
             }
-            Err(err) => End::Lost(format!("could not record the start: {err}")),
-            Ok(()) => tokio::select! {
-                status = child.wait() => End::Exited(status),
-                () = tokio::time::sleep(timeout) => End::TimedOut,
-                observed = async {
-                    match max_cost {
-                        Some(max) => feed.cost_above(max).await,
-                        None => std::future::pending().await,
+            if let Some(err) = child.stderr.take() {
+                readers.push(tokio::spawn(pump(
+                    err,
+                    tail.clone(),
+                    sink(Stream::Err),
+                    None,
+                )));
+            }
+            if let Some(mut input) = child.stdin.take() {
+                tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    if let Some(text) = stdin {
+                        // A process that does not read its input closes the pipe.
+                        let _ = input.write_all(text.as_bytes()).await;
                     }
-                } => End::Budget(BudgetStop {
-                    limit: BudgetLimit::Cost,
-                    max: max_cost.unwrap_or_default(),
-                    observed,
-                }),
-                () = async {
-                    match max_duration {
-                        Some(max) => tokio::time::sleep(max).await,
-                        None => std::future::pending().await,
+                    let _ = input.shutdown().await;
+                });
+            }
+
+            let started = self
+                .inner
+                .store
+                .write_background(move |tx| {
+                    if fresh_after_failed_resume {
+                        runs::set_process(tx, run_id, i64::from(pid), started_at)
+                    } else {
+                        runs::mark_running_process(
+                            tx,
+                            now_millis(),
+                            run_id,
+                            i64::from(pid),
+                            started_at,
+                        )
                     }
-                } => End::Budget(BudgetStop {
-                    limit: BudgetLimit::Duration,
-                    max: max_duration.map_or(0, millis),
-                    observed: millis(began.elapsed()),
-                }),
-                changed = stop.wait_for(|s| s.is_some()) => match changed {
-                    Ok(reason) => End::Stopped((*reason).unwrap_or(Stop::Shutdown)),
-                    Err(_) => End::Stopped(Stop::Shutdown),
+                })
+                .await;
+            let end = match started {
+                Err(StoreError::Rejected(_)) => {
+                    // Canceled while starting: whoever canceled already finished it.
+                    contained.kill(pid).await;
+                    let _ = child.kill().await;
+                    if let Some(ticker) = &ticker {
+                        ticker.abort();
+                    }
+                    if let Some(saver) = &saver {
+                        saver.abort();
+                    }
+                    if let Some(end) =
+                        finish_transcript(transcript.clone(), Some("run canceled")).await
+                    {
+                        self.record_transcript(run_id, end).await;
+                    }
+                    return None;
+                }
+                Err(err) => End::Lost(format!("could not record the start: {err}")),
+                Ok(()) => tokio::select! {
+                    status = child.wait() => End::Exited(status),
+                    () = tokio::time::sleep(timeout) => End::TimedOut,
+                    observed = async {
+                        match max_cost {
+                            Some(max) => feed.cost_above(max).await,
+                            None => std::future::pending().await,
+                        }
+                    } => End::Budget(BudgetStop {
+                        limit: BudgetLimit::Cost,
+                        max: max_cost.unwrap_or_default(),
+                        observed,
+                    }),
+                    () = async {
+                        match max_duration {
+                            Some(max) => tokio::time::sleep(max.saturating_sub(began.elapsed())).await,
+                            None => std::future::pending().await,
+                        }
+                    } => End::Budget(BudgetStop {
+                        limit: BudgetLimit::Duration,
+                        max: max_duration.map_or(0, millis),
+                        observed: millis(began.elapsed()),
+                    }),
+                    changed = stop.wait_for(|s| s.is_some()) => match changed {
+                        Ok(reason) => End::Stopped((*reason).unwrap_or(Stop::Shutdown)),
+                        Err(_) => End::Stopped(Stop::Shutdown),
+                    },
                 },
-            },
-        };
-        let mut code = None;
-        match &end {
-            End::Exited(Ok(status)) => {
-                code = status.code();
-                contained.release();
-            }
-            End::Exited(Err(_)) => contained.release(),
-            End::TimedOut | End::Stopped(_) | End::Budget(_) | End::Lost(_) => {
-                contained.kill(pid).await;
-                let _ = child.kill().await;
-                if let Ok(status) = child.wait().await {
+            };
+            let mut code = None;
+            match &end {
+                End::Exited(Ok(status)) => {
                     code = status.code();
+                    contained.release();
+                }
+                End::Exited(Err(_)) => contained.release(),
+                End::TimedOut | End::Stopped(_) | End::Budget(_) | End::Lost(_) => {
+                    contained.kill(pid).await;
+                    let _ = child.kill().await;
+                    if let Ok(status) = child.wait().await {
+                        code = status.code();
+                    }
                 }
             }
-        }
-        for reader in readers {
-            let abort = reader.abort_handle();
-            if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
-                abort.abort();
+            for reader in readers {
+                let abort = reader.abort_handle();
+                if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
+                    abort.abort();
+                }
             }
-        }
+            let (output_tail, truncated) = lock(&tail).finish();
+            // A resume the agent program could not do starts the context fresh,
+            // once: the saved session is dropped, the run and the issue say so, and
+            // the agent is started again with a first message that matches.
+            if let (Some(_), Some(provider), End::Exited(Ok(status)), Some(context)) =
+                (&resume, provider, &end, &context)
+                && !fresh_after_failed_resume
+                && provider.resume_failed(
+                    &output_tail,
+                    status.success(),
+                    feed.session().is_some(),
+                    attempt_began.elapsed(),
+                )
+            {
+                if let Some(saver) = saver.take() {
+                    saver.abort();
+                }
+                feed.forget_session();
+                match self
+                    .restart_fresh(run_id, context.id, started_run.edited)
+                    .await
+                {
+                    Ok(message) => {
+                        fresh_after_failed_resume = true;
+                        resume = None;
+                        saver = start_saver();
+                        match self
+                            .spawn_agent(&launch, &message, resume_args(&resume), control)
+                            .await
+                        {
+                            Ok(next) => {
+                                spawned = next;
+                                continue;
+                            }
+                            Err(why) => break (End::Lost(why), code, output_tail, truncated),
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(run = run_id, error = %err, "could not start the context fresh");
+                    }
+                }
+            }
+            break (end, code, output_tail, truncated);
+        };
         if let Some(ticker) = &ticker {
             ticker.abort();
         }
-        let (output_tail, truncated) = lock(&tail).finish();
+        if let Some(saver) = saver.take() {
+            saver.abort();
+        }
+        // The session the run ends with, saved again: the last report may have
+        // come after the saver last looked. Only the latest run of a context
+        // may write it.
+        if let Some(context) = &context {
+            self.save_session(run_id, context.id, feed.session()).await;
+        }
         let marker: Option<String> = match &end {
             End::Exited(Ok(status)) if status.success() => None,
             End::Exited(Ok(status)) => Some(match status.code() {
@@ -1363,6 +1561,167 @@ impl Runner {
             _ => None,
         };
         Some((outcome, actor))
+    }
+
+    // ---- contexts ----
+
+    /// Starts the agent's process for a run and notes its pid.
+    async fn spawn_agent(
+        &self,
+        launch: &Launch,
+        message: &str,
+        extra_args: Vec<String>,
+        control: &Control,
+    ) -> Result<Spawned, String> {
+        let launch = launch.clone();
+        let message = message.to_string();
+        let prepared = tokio::task::spawn_blocking(move || {
+            spawn::prepare(&spawn::Spec {
+                run_id: launch.run_id,
+                issue: &launch.issue,
+                project: &launch.project,
+                reason: launch.reason,
+                message: &message,
+                command: &launch.command,
+                args: &launch.args,
+                work_dir: launch.work_dir.as_deref(),
+                worktree: launch
+                    .tree
+                    .as_ref()
+                    .map(|(path, branch)| (path.as_path(), branch.as_str())),
+                context_dir: launch.context_dir.as_deref(),
+                extra_args: &extra_args,
+                data_dir: &launch.data_dir,
+                base_url: &launch.base_url,
+                key: &launch.secret,
+            })
+            .map(|prepared| (prepared, launch.run_id))
+        })
+        .await;
+        let (prepared, run_id) = match prepared {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(why)) => return Err(why),
+            Err(_) => return Err("preparing the process failed unexpectedly".into()),
+        };
+        let spawn::Prepared { mut command, stdin } = prepared;
+        let (child, contained) = platform::spawn(&mut command)
+            .map_err(|err| format!("could not start the agent's command: {err}"))?;
+        let pid = child.id().unwrap_or(0);
+        control.pid.store(pid, Ordering::SeqCst);
+        tracing::debug!(
+            run = run_id,
+            pid,
+            held_by = contained.kind(),
+            "agent process started"
+        );
+        Ok(Spawned {
+            child,
+            contained,
+            pid,
+            started_at: process_identity(pid),
+            stdin,
+        })
+    }
+
+    /// Saves the session a run reported (or, `None`, only that the run used
+    /// the context) on its context. A failure is logged without the session
+    /// and never fails the run.
+    async fn save_session(&self, run_id: i64, context_id: i64, session: Option<String>) {
+        let result = self
+            .inner
+            .store
+            .write_background(move |tx| {
+                contexts::record_use(tx, now_millis(), context_id, run_id, session.as_deref())
+                    .map(|_| ())
+            })
+            .await;
+        if let Err(err) = result {
+            tracing::warn!(run = run_id, context = context_id, error = %err, "could not save the context's session");
+        }
+    }
+
+    /// A resume failed: the context starts fresh. One transaction drops the
+    /// saved session (event), writes the run's note and a first message that
+    /// matches a fresh session (a person's own message stays as written), and
+    /// comments on the issue. Returns the message the agent is started with.
+    async fn restart_fresh(
+        &self,
+        run_id: i64,
+        context_id: i64,
+        edited: bool,
+    ) -> Result<String, StoreError> {
+        let me = self.clone();
+        self.inner
+            .store
+            .write_background(move |tx| {
+                let now = now_millis();
+                contexts::restart_context(tx, now, context_id, run_id)?;
+                let (message, note) = me.render_fresh(tx, now, run_id, context_id, edited)?;
+                runs::record_fresh_start(tx, now, run_id, &note, message.as_deref())?;
+                Ok(runs::get_run(tx, run_id)?.message)
+            })
+            .await
+    }
+
+    /// The first message of a run started over without a saved session, and
+    /// the note for the run. `None` for a message a person wrote.
+    fn render_fresh(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        run_id: i64,
+        context_id: i64,
+        edited: bool,
+    ) -> Result<(Option<String>, String), StoreError> {
+        let mut note = "resuming the saved session failed, so this run started a fresh session \
+                        in the same context"
+            .to_string();
+        if edited {
+            return Ok((None, note));
+        }
+        let run = runs::get_run(tx, run_id)?.run;
+        let comment_id: Option<i64> = tx
+            .query_row(
+                "SELECT trigger_comment_id FROM run WHERE id = ?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        let context = contexts::context_config(tx, context_id)?;
+        let plan = contexts::plan_start(&context);
+        if let Some(held) = &plan.note {
+            note.push_str("; ");
+            note.push_str(held);
+        }
+        let layer = prompt::ContextLayer {
+            name: context.name.clone(),
+            resumed: false,
+            instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
+        };
+        let rendered = prompt::render_prompt_with(
+            tx,
+            now,
+            &PromptRequest {
+                agent_id: run.agent_id,
+                project: &run.project,
+                number: run.issue_number,
+                trigger: TriggerCtx {
+                    kind: kind_of(run.reason),
+                    comment_id,
+                    actor_id: run.created_by,
+                },
+                workdir: run.worktree_path.as_deref(),
+                branch: run.branch.as_deref(),
+                run_id: Some(run_id),
+                public_url: self.inner.store.public_url(),
+                override_template: None,
+            },
+            Some(&layer),
+        )?;
+        if let Some((_, version)) = &plan.instructions {
+            contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
+        }
+        Ok((Some(rendered.text), note))
     }
 
     // ---- cancel and shutdown ----

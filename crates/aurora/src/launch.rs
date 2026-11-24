@@ -57,6 +57,7 @@ pub async fn run(
             .max_queued_per_agent
             .unwrap_or(defaults.max_queued_per_agent),
         max_queue_wait: config.max_queue_wait,
+        context_folders: config.context_folders,
         ..defaults
     };
     let mut runner_config =

@@ -21,6 +21,8 @@ use aurora_store::runs::Usage;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::provider::Provider;
+
 /// A longer line is not a report; it is skipped to its end.
 const MAX_LINE: usize = 1 << 20;
 /// A cost beyond this many dollars is not believed.
@@ -32,11 +34,20 @@ pub struct Scanner {
     line: Vec<u8>,
     skipping: bool,
     latest: Usage,
+    /// Also reads the session the agent reports, when its program has a
+    /// provider (see [`super::provider`]).
+    provider: Option<&'static Provider>,
+    session: Option<String>,
 }
 
 impl Scanner {
     pub fn latest(&self) -> Usage {
         self.latest
+    }
+
+    /// The latest session the agent reported.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     /// Feeds output bytes; returns whether the latest report changed.
@@ -75,6 +86,11 @@ impl Scanner {
     fn read_line(&mut self, line: &[u8]) {
         let text = String::from_utf8_lossy(line);
         let text = text.trim();
+        if let Some(provider) = self.provider
+            && let Some(session) = provider.session_in_line(text)
+        {
+            self.session = Some(session);
+        }
         // Cheap test first: most lines are not reports.
         if !text.starts_with('{') || !(text.contains("usage") || text.contains("cost")) {
             return;
@@ -137,27 +153,72 @@ fn cost_micros(dollars: f64) -> Option<i64> {
 pub struct Feed {
     scanner: Mutex<Scanner>,
     cost: watch::Sender<Option<i64>>,
+    session: watch::Sender<Option<String>>,
 }
 
 impl Feed {
-    pub fn new() -> Feed {
+    /// `provider`: the agent program's provider, to read its session too.
+    pub fn new(provider: Option<&'static Provider>) -> Feed {
         Feed {
-            scanner: Mutex::new(Scanner::default()),
+            scanner: Mutex::new(Scanner {
+                provider,
+                ..Scanner::default()
+            }),
             cost: watch::channel(None).0,
+            session: watch::channel(None).0,
         }
     }
 
     pub fn push(&self, bytes: &[u8]) {
-        let (changed, cost) = {
+        let (changed, cost, session) = {
             let mut scanner = self
                 .scanner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (scanner.feed(bytes), scanner.latest().cost_micros)
+            (
+                scanner.feed(bytes),
+                scanner.latest().cost_micros,
+                scanner.session().map(str::to_string),
+            )
         };
         if changed {
             self.cost.send_replace(cost);
         }
+        if session.is_some() {
+            self.session.send_if_modified(|seen| {
+                let differs = *seen != session;
+                if differs {
+                    *seen = session;
+                }
+                differs
+            });
+        }
+    }
+
+    /// The session reported so far, the last line included.
+    pub fn session(&self) -> Option<String> {
+        let mut scanner = self
+            .scanner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        scanner.finish();
+        scanner.session().map(str::to_string)
+    }
+
+    /// Drops what was read as the session: a start over has none until the
+    /// agent reports one.
+    pub fn forget_session(&self) {
+        self.scanner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .session = None;
+        self.session.send_replace(None);
+    }
+
+    /// Resolves with each session the agent reports, as it reports it; ends
+    /// only with the feed.
+    pub fn sessions(&self) -> watch::Receiver<Option<String>> {
+        self.session.subscribe()
     }
 
     /// The final report: what is known once the output has ended.

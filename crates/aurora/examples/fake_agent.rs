@@ -28,6 +28,14 @@
 //! * `--cost <usd>`       print one line reporting a running total cost, flushed
 //! * `--report <in>,<out>,<usd>`  print the final result line with usage
 //!
+//! * `--session-store <dir>`  behave like an agent that keeps sessions in that
+//!   folder: it reports a session as `{"type":"system","subtype":"init",
+//!   "session_id":"fake-session-<run id>"}` and remembers it as a file; when the
+//!   runner adds `--resume <session>` it reports that session if the file exists
+//!   and otherwise prints `No conversation found with session ID: <session>` on
+//!   standard error and exits with code 1, like the real program does
+//! * `--session-id <id>`  report this session id instead of the run's
+//!
 //! It never prints the key unless asked to with `--echo-key`.
 
 use std::io::{Read, Write};
@@ -118,12 +126,44 @@ fn main() {
     );
     let _ = std::io::stdout().flush();
 
+    let option = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|at| args.get(at + 1))
+            .cloned()
+    };
+    if let Some(store) = option("--session-store") {
+        let session = match option("--resume") {
+            Some(session) => {
+                if !std::path::Path::new(&store).join(&session).exists() {
+                    eprintln!("No conversation found with session ID: {session}");
+                    std::process::exit(1);
+                }
+                session
+            }
+            None => {
+                let session = option("--session-id").unwrap_or_else(|| {
+                    format!(
+                        "fake-session-{}",
+                        std::env::var("AURORA_RUN_ID").unwrap_or_default()
+                    )
+                });
+                let _ = std::fs::create_dir_all(&store);
+                let _ = std::fs::write(std::path::Path::new(&store).join(&session), "kept\n");
+                session
+            }
+        };
+        println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{session}\"}}");
+        let _ = std::io::stdout().flush();
+    }
+
     let mut at = 0;
     let mut code = 0;
     let mut line_ms: u64 = 0;
     while at < args.len() {
         let value = args.get(at + 1).cloned().unwrap_or_default();
         match args[at].as_str() {
+            "--session-store" | "--session-id" | "--resume" => {}
             "--line-ms" => line_ms = value.parse().unwrap_or(0),
             "--sleep-ms" => {
                 std::thread::sleep(Duration::from_millis(value.parse().unwrap_or(0)));

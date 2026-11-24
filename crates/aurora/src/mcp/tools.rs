@@ -670,6 +670,19 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         write_spec(
+            "approve_context_instructions",
+            "A person approves the instructions an agent wrote for a context, so runs may be told them. Agents are refused. Pass the version you read: it is refused when the instructions changed since.",
+            object(
+                vec![
+                    ("id", integer("Context id")),
+                    ("version", integer("The instructions version approved")),
+                ],
+                &["id", "version"],
+            ),
+            true,
+            true,
+        ),
+        write_spec(
             "archive_context",
             "Archive a context and drop its saved session.",
             object(vec![("id", integer("Context id"))], &["id"]),
@@ -1217,6 +1230,7 @@ async fn run(
         "update_context" => update_context(store, p, args, key).await,
         "reset_context" => context_change(store, p, args, key, true).await,
         "archive_context" => context_change(store, p, args, key, false).await,
+        "approve_context_instructions" => approve_context_instructions(store, p, args, key).await,
         "get_project" => get_project(store, args).await,
         "list_issues" => list_issues(store, args).await,
         "get_issue" => get_issue(store, args).await,
@@ -2245,6 +2259,28 @@ async fn update_context(
         Ok(made(
             format!(
                 "Context {} {:?}, instructions version {}",
+                context.id, context.name, context.instructions_version
+            ),
+            js(&context),
+        ))
+    })
+    .await
+}
+
+async fn approve_context_instructions(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let id = args.req_i64("id")?;
+    let version = args.req_i64("version")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let context = contexts::approve_instructions(tx, now_millis(), &p, id, version)?;
+        Ok(made(
+            format!(
+                "Instructions of context {} {:?} approved at version {}",
                 context.id, context.name, context.instructions_version
             ),
             js(&context),

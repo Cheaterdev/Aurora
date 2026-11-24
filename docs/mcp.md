@@ -316,6 +316,13 @@ raises their version. Same rights as `create_context`.
 
 `id`. Drops the saved session so the next run in the context starts fresh.
 
+### `approve_context_instructions`
+
+`id` and `version`. A person approves the instructions an agent wrote for a
+context, so runs may be told them (instructions a person wrote count as
+approved). Agents are refused. Refused when the instructions are at another
+version now.
+
 ### `archive_context`
 
 `id`. Archives the context. Same rights as `create_context`.

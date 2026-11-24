@@ -1,0 +1,756 @@
+//! Runs that continue an agent context, over HTTP, with the `fake_agent`
+//! example (which keeps "sessions" as files in a folder): resume on the second
+//! run, the stable folder, one run at a time per context, a failed resume that
+//! starts fresh, what the first message says, approval of instructions, and a
+//! kill of the real server during a run.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use aurora::runner::{RunnerConfig, RunnerOptions};
+use aurora_store::Store;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+mod common;
+
+fn fake_agent() -> PathBuf {
+    let bin = PathBuf::from(common::harness::BIN);
+    let name = format!("fake_agent{}", std::env::consts::EXE_SUFFIX);
+    let path = bin.parent().expect("a folder").join("examples").join(name);
+    assert!(
+        path.exists(),
+        "build the examples first: {}",
+        path.display()
+    );
+    path
+}
+
+struct Reply {
+    status: u16,
+    body: String,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_str(self.body.trim())
+            .unwrap_or_else(|_| panic!("not JSON: {} {}", self.status, self.body))
+    }
+}
+
+struct Server {
+    addr: std::net::SocketAddr,
+    owner: String,
+    db: PathBuf,
+    data: PathBuf,
+    sessions: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    stop: Option<oneshot::Sender<()>>,
+    done: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+fn options() -> RunnerOptions {
+    RunnerOptions {
+        poll_every: Duration::from_millis(50),
+        schedule_every: Duration::from_millis(100),
+        ..RunnerOptions::default()
+    }
+}
+
+impl Server {
+    async fn boot() -> Server {
+        Server::boot_with(options()).await
+    }
+
+    async fn boot_with(options: RunnerOptions) -> Server {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.db");
+        let store = Store::open(&db).unwrap();
+        let owner = common::owner_key(&store).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = RunnerConfig::for_server(&store, addr, options);
+        let data = config.data_dir.clone();
+        let runner = aurora::Runner::start(store.clone(), config).await.unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let done = tokio::spawn(aurora::serve_with(
+            listener,
+            store,
+            async {
+                let _ = stopped.await;
+            },
+            aurora::ShutdownHooks::new(),
+            Some(runner),
+        ));
+        let server = Server {
+            addr,
+            owner,
+            db,
+            data,
+            sessions: tempfile::tempdir().unwrap(),
+            _dir: dir,
+            stop: Some(stop),
+            done: Some(done),
+        };
+        server
+            .owner(
+                "POST",
+                "/projects",
+                Some(json!({"key": "AA", "name": "Project AA"})),
+            )
+            .await;
+        server
+            .owner(
+                "POST",
+                "/projects/AA/issue-types",
+                Some(json!({"name": "Task"})),
+            )
+            .await;
+        for n in 1..=4 {
+            server
+                .owner(
+                    "POST",
+                    "/projects/AA/issues",
+                    Some(json!({"title": format!("Issue {n}")})),
+                )
+                .await;
+        }
+        server
+    }
+
+    async fn shutdown(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(done) = self.done.take() {
+            tokio::time::timeout(Duration::from_secs(30), done)
+                .await
+                .expect("shutdown must not hang")
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    async fn api(&self, method: &str, path: &str, key: &str, body: Option<Value>) -> Reply {
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        let request = format!(
+            "{method} /api/v1{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Authorization: Bearer {key}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).await.unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        Reply {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            body: body.to_string(),
+        }
+    }
+
+    async fn owner(&self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let reply = self.api(method, path, &self.owner, body).await;
+        assert!(
+            (200..300).contains(&reply.status),
+            "{method} {path}: {} {}",
+            reply.status,
+            reply.body
+        );
+        serde_json::from_str(reply.body.trim()).unwrap_or(Value::Null)
+    }
+
+    fn sessions(&self) -> String {
+        self.sessions.path().display().to_string()
+    }
+
+    /// Registers the fake agent; `extra` follow the session store flags.
+    /// Returns (agent id, its key).
+    async fn agent(&self, name: &str, extra: &[&str], more: Value) -> (i64, String) {
+        let mut args = vec![
+            "--session-store".to_string(),
+            self.sessions(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+        ];
+        args.extend(extra.iter().map(|a| a.to_string()));
+        let mut body = json!({
+            "name": name,
+            "command": fake_agent().display().to_string(),
+            "args": args,
+            "projects": ["AA"],
+            "max_concurrent": 3,
+            "create_key": true,
+        });
+        for (key, value) in more.as_object().cloned().unwrap_or_default() {
+            body[key] = value;
+        }
+        let made = self.owner("POST", "/agents", Some(body)).await;
+        (
+            made["agent"]["id"].as_i64().unwrap(),
+            made["key"].as_str().unwrap().to_string(),
+        )
+    }
+
+    async fn context(&self, agent: i64, name: &str, instructions: Option<&str>) -> i64 {
+        let mut body = json!({ "name": name });
+        if let Some(text) = instructions {
+            body["instructions"] = json!(text);
+        }
+        self.owner("POST", &format!("/agents/{agent}/contexts"), Some(body))
+            .await["id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    async fn get_context(&self, id: i64) -> Value {
+        self.owner("GET", &format!("/contexts/{id}"), None).await
+    }
+
+    /// Starts a run on AA-`number`; `context` is optional. Returns the run.
+    async fn start(&self, agent: i64, number: i64, context: Option<i64>) -> Value {
+        let mut body = json!({ "issue": format!("AA-{number}") });
+        if let Some(context) = context {
+            body["context_id"] = json!(context);
+        }
+        self.owner("POST", &format!("/agents/{agent}/runs"), Some(body))
+            .await
+    }
+
+    /// Starts a run and waits for it to succeed; returns the finished run.
+    async fn run_through(&self, agent: i64, number: i64, context: Option<i64>) -> Value {
+        let run = self.start(agent, number, context).await;
+        self.wait_status(run["id"].as_i64().unwrap(), "succeeded")
+            .await
+    }
+
+    async fn run(&self, id: i64) -> Value {
+        self.owner("GET", &format!("/runs/{id}"), None).await
+    }
+
+    async fn wait_status(&self, id: i64, want: &str) -> Value {
+        let started = Instant::now();
+        loop {
+            let run = self.run(id).await;
+            if run["status"] == want {
+                return run;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "run {id} never became {want}: {run}"
+            );
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    fn sql<T: aurora_store::rusqlite::types::FromSql>(&self, sql: &str) -> T {
+        let conn = aurora_store::rusqlite::Connection::open(&self.db).unwrap();
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+
+fn session_of(run: i64) -> String {
+    format!("fake-session-{run}")
+}
+
+fn id_of(value: &Value) -> i64 {
+    value["id"].as_i64().unwrap()
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value[field].as_str().unwrap_or_default()
+}
+
+// ---- resume, the folder, the record ----
+
+#[tokio::test]
+async fn the_second_run_resumes_the_saved_session_in_the_stable_folder_of_its_context() {
+    let mut server = Server::boot().await;
+    let (agent, _) = server.agent("bot", &[], json!({})).await;
+    let backend = server.context(agent, "backend", None).await;
+    let frontend = server.context(agent, "frontend", None).await;
+
+    let first = server.run_through(agent, 1, Some(backend)).await;
+    let r1 = id_of(&first);
+    assert_eq!(first["context_id"], backend, "the run records its context");
+    assert_eq!(first["context_resumed"], false);
+    assert!(
+        !text(&first, "message").contains("Earlier work"),
+        "{}",
+        first["message"]
+    );
+    let saved = server.get_context(backend).await;
+    assert_eq!(saved["session_ref"], session_of(r1).as_str());
+    assert_eq!(saved["last_run_id"], r1);
+    assert!(
+        !text(&first, "output_tail").contains("--resume"),
+        "a fresh start has no resume argument"
+    );
+
+    let second = server.run_through(agent, 1, Some(backend)).await;
+    let r2 = id_of(&second);
+    assert_eq!(second["context_resumed"], true);
+    let tail = text(&second, "output_tail");
+    assert!(
+        tail.contains(&format!("--resume|{}", session_of(r1))),
+        "{tail}"
+    );
+    let message = text(&second, "message");
+    assert!(
+        message.contains("Earlier work in this context exists") && message.contains("stale"),
+        "{message}"
+    );
+    let saved = server.get_context(backend).await;
+    assert_eq!(saved["last_run_id"], r2);
+    assert_eq!(saved["has_session"], true);
+
+    // Each context has a folder of its own, under the data folder.
+    let sep = std::path::MAIN_SEPARATOR;
+    let other = server.run_through(agent, 1, Some(frontend)).await;
+    let folder = |run: &Value, context: i64| {
+        let tail = text(run, "output_tail");
+        let wanted = format!("contexts{sep}{context}");
+        tail.lines()
+            .find(|line| line.starts_with("CWD: "))
+            .map(|line| line.contains(&wanted))
+            .unwrap_or(false)
+    };
+    assert!(folder(&first, backend), "{}", first["output_tail"]);
+    assert!(folder(&second, backend));
+    assert!(folder(&other, frontend));
+    assert!(!folder(&other, backend), "never shared between contexts");
+    assert!(
+        server
+            .data
+            .join("contexts")
+            .join(backend.to_string())
+            .is_dir()
+    );
+
+    // A run without a context starts cold, as before.
+    let cold = server.run_through(agent, 1, None).await;
+    assert_eq!(cold["context_id"], Value::Null);
+    assert!(!text(&cold, "output_tail").contains("contexts"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_folder_is_a_setting_with_a_safe_default() {
+    let mut server = Server::boot_with(RunnerOptions {
+        context_folders: false,
+        ..options()
+    })
+    .await;
+    let (agent, _) = server.agent("bot", &[], json!({})).await;
+    let context = server.context(agent, "backend", None).await;
+    let run = server.run_through(agent, 1, Some(context)).await;
+    let tail = text(&run, "output_tail");
+    assert!(!tail.contains("contexts"), "{tail}");
+    assert_eq!(
+        server.get_context(context).await["session_ref"],
+        session_of(id_of(&run)).as_str(),
+        "the session is saved all the same"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_run_names_only_its_own_active_contexts() {
+    let mut server = Server::boot().await;
+    let (agent, _) = server.agent("bot", &[], json!({})).await;
+    let (other, _) = server.agent("other", &[], json!({})).await;
+    let theirs = server.context(other, "theirs", None).await;
+    let mine = server.context(agent, "mine", None).await;
+    let refused = server
+        .api(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            &server.owner,
+            Some(json!({"issue": "AA-1", "context_id": theirs})),
+        )
+        .await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    server
+        .owner("POST", &format!("/contexts/{mine}/archive"), None)
+        .await;
+    let archived = server
+        .api(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            &server.owner,
+            Some(json!({"issue": "AA-1", "context_id": mine})),
+        )
+        .await;
+    assert_eq!(archived.status, 409, "{}", archived.body);
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM run"), 0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_single_context_agent_uses_its_one_context_without_being_told() {
+    let mut server = Server::boot().await;
+    let (agent, _) = server
+        .agent("coordinator", &[], json!({"context_mode": "single"}))
+        .await;
+    let first = server.run_through(agent, 1, None).await;
+    let context = first["context_id"].as_i64().expect("a context was used");
+    let second = server.run_through(agent, 1, None).await;
+    assert_eq!(second["context_id"], context);
+    assert_eq!(second["context_resumed"], true);
+    let list = server
+        .owner("GET", &format!("/agents/{agent}/contexts"), None)
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], "main");
+    server.shutdown().await;
+}
+
+// ---- one run at a time per context ----
+
+#[tokio::test]
+async fn a_second_run_for_a_busy_context_waits_and_starts_when_the_first_ends() {
+    let mut server = Server::boot().await;
+    let (agent, _) = server.agent("bot", &["--sleep", "30"], json!({})).await;
+    let context = server.context(agent, "backend", None).await;
+    let first = server.start(agent, 1, Some(context)).await;
+    let r1 = id_of(&first);
+    server.wait_status(r1, "running").await;
+    let second = server.start(agent, 2, Some(context)).await;
+    let r2 = id_of(&second);
+    assert_eq!(second["status"], "queued");
+    assert_eq!(second["context_id"], context);
+    // Another run of the same agent without that context goes at once.
+    let free = server.start(agent, 3, None).await;
+    server.wait_status(id_of(&free), "running").await;
+
+    let queue = server.owner("GET", "/queue", None).await;
+    let entries = queue["queued"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{queue}");
+    assert_eq!(entries[0]["run_id"], r2);
+    assert_eq!(entries[0]["waiting_on"], "context");
+    assert_eq!(entries[0]["reason"], "context busy");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.run(r2).await["status"], "queued", "still waiting");
+
+    server
+        .owner("POST", &format!("/runs/{r1}/cancel"), None)
+        .await;
+    server.wait_status(r2, "running").await;
+    assert_eq!(server.run(r2).await["context_id"], context);
+    server.shutdown().await;
+}
+
+// ---- a resume that fails ----
+
+#[tokio::test]
+async fn a_failed_resume_starts_fresh_says_so_and_marks_the_context_restarted() {
+    let mut server = Server::boot().await;
+    let (agent, _) = server.agent("bot", &[], json!({})).await;
+    let context = server.context(agent, "backend", None).await;
+    let first = server.run_through(agent, 1, Some(context)).await;
+    let r1 = id_of(&first);
+    // The agent program lost the session.
+    std::fs::remove_file(Path::new(&server.sessions()).join(session_of(r1))).unwrap();
+
+    let second = server.run_through(agent, 1, Some(context)).await;
+    let r2 = id_of(&second);
+    assert_eq!(second["context_resumed"], false, "{second}");
+    assert!(
+        text(&second, "context_note").contains("fresh session"),
+        "{second}"
+    );
+    assert!(
+        !text(&second, "message").contains("Earlier work"),
+        "the message matches a fresh session"
+    );
+    let tail = text(&second, "output_tail");
+    assert!(tail.contains("No conversation found"), "{tail}");
+    assert!(
+        tail.contains(&session_of(r2)),
+        "the fresh start reported its session"
+    );
+    let saved = server.get_context(context).await;
+    assert_eq!(saved["restarts"], 1);
+    assert_eq!(saved["session_ref"], session_of(r2).as_str());
+    assert_eq!(saved["last_run_id"], r2);
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM event WHERE kind = 'agent_context.restarted'"),
+        1
+    );
+    assert_eq!(
+        server.sql::<i64>(
+            "SELECT COUNT(*) FROM comment WHERE body LIKE '[Aurora] Run %' AND body LIKE '%fresh session%'"
+        ),
+        1,
+        "one comment on the task"
+    );
+    // Once only: the next run resumes the new session.
+    let third = server.run_through(agent, 1, Some(context)).await;
+    assert_eq!(third["context_resumed"], true);
+    assert_eq!(server.get_context(context).await["restarts"], 1);
+    server.shutdown().await;
+
+    let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+    let report = aurora_store::invariants::check(&conn);
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+// ---- what the first message says ----
+
+#[tokio::test]
+async fn instructions_are_sent_fresh_and_after_an_edit_and_an_agents_wait_for_a_person() {
+    let mut server = Server::boot().await;
+    let (agent, agent_key) = server
+        .agent("bot", &[], json!({"manage_contexts": true}))
+        .await;
+    let context = server.context(agent, "backend", Some("Use tabs.")).await;
+    let message = |run: &Value| text(run, "message").to_string();
+
+    let first = server.run_through(agent, 1, Some(context)).await;
+    assert!(message(&first).contains("Use tabs."), "{}", message(&first));
+    let second = server.run_through(agent, 1, Some(context)).await;
+    assert!(
+        !message(&second).contains("Use tabs."),
+        "not repeated for an unchanged resumed session"
+    );
+    assert!(message(&second).contains("Earlier work"));
+
+    server
+        .owner(
+            "PATCH",
+            &format!("/contexts/{context}"),
+            Some(json!({"instructions": "Use spaces."})),
+        )
+        .await;
+    let third = server.run_through(agent, 1, Some(context)).await;
+    assert!(message(&third).contains("Use spaces."));
+    assert!(message(&third).contains("Earlier work"), "still a resume");
+    let fourth = server.run_through(agent, 1, Some(context)).await;
+    assert!(!message(&fourth).contains("Use spaces."));
+
+    // The agent rewrites its own instructions: they wait for a person.
+    let edited = server
+        .api(
+            "PATCH",
+            &format!("/contexts/{context}"),
+            &agent_key,
+            Some(json!({"instructions": "Agent wrote this."})),
+        )
+        .await;
+    assert_eq!(edited.status, 200, "{}", edited.body);
+    let version = edited.json()["instructions_version"].as_i64().unwrap();
+    assert_eq!(edited.json()["instructions_approved"], false);
+    let fifth = server.run_through(agent, 1, Some(context)).await;
+    assert!(!message(&fifth).contains("Agent wrote this."));
+    assert!(
+        text(&fifth, "context_note").contains("approval"),
+        "the run says they were skipped: {fifth}"
+    );
+
+    // An agent cannot approve, a person must name the version they read.
+    let path = format!("/contexts/{context}/approve-instructions");
+    let by_agent = server
+        .api("POST", &path, &agent_key, Some(json!({"version": version})))
+        .await;
+    assert_eq!(by_agent.status, 403, "{}", by_agent.body);
+    let stale = server
+        .api(
+            "POST",
+            &path,
+            &server.owner,
+            Some(json!({"version": version - 1})),
+        )
+        .await;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let approved = server
+        .owner("POST", &path, Some(json!({"version": version})))
+        .await;
+    assert_eq!(approved["instructions_approved"], true);
+    assert_eq!(
+        server.sql::<i64>(
+            "SELECT COUNT(*) FROM event WHERE kind = 'agent_context.instructions_approved'"
+        ),
+        1
+    );
+    let sixth = server.run_through(agent, 1, Some(context)).await;
+    assert!(message(&sixth).contains("Agent wrote this."));
+    assert!(sixth["context_note"].is_null(), "{sixth}");
+    let seventh = server.run_through(agent, 1, Some(context)).await;
+    assert!(!message(&seventh).contains("Agent wrote this."));
+    server.shutdown().await;
+
+    let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+    let report = aurora_store::invariants::check(&conn);
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+// ---- a crash ----
+
+mod crash {
+    use super::*;
+    use common::harness::{Server, assert_checks_green, bootstrap, count, request};
+
+    fn ok(addr: &str, key: &str, method: &str, path: &str, body: Option<Value>) -> Value {
+        let reply = request(addr, key, method, path, body.as_ref(), None).expect("answered");
+        assert!(
+            reply.is_success(),
+            "{method} {path}: {} {}",
+            reply.status,
+            reply.body
+        );
+        serde_json::from_str(reply.body.trim()).unwrap_or(Value::Null)
+    }
+
+    fn wait_for(what: &str, db: &Path, sql: &str, want: i64) {
+        let started = Instant::now();
+        loop {
+            if count(db, sql) == want {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "{what}: `{sql}` never became {want} (is {})",
+                count(db, sql)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn text_of(db: &Path, sql: &str) -> String {
+        let conn = aurora_store::rusqlite::Connection::open(db).unwrap();
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn killing_the_server_during_a_run_keeps_the_saved_session_and_never_restarts_the_run() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let sessions = tempfile::tempdir().expect("temp dir");
+        let db = dir.path().join("aurora.db");
+        let key = bootstrap(&db);
+        let ready = Duration::from_secs(60);
+
+        let mut first = Server::spawn(&db, None);
+        first.wait_ready(ready).expect("the server starts");
+        let a = first.addr.clone();
+        ok(
+            &a,
+            &key,
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"key": "AA", "name": "A"})),
+        );
+        ok(
+            &a,
+            &key,
+            "POST",
+            "/api/v1/projects/AA/issue-types",
+            Some(json!({"name": "Task"})),
+        );
+        ok(
+            &a,
+            &key,
+            "POST",
+            "/api/v1/projects/AA/issues",
+            Some(json!({"title": "Crash me"})),
+        );
+        let made = ok(
+            &a,
+            &key,
+            "POST",
+            "/api/v1/agents",
+            Some(json!({
+                "name": "bot",
+                "command": super::fake_agent().display().to_string(),
+                "args": ["--session-store", sessions.path().display().to_string(),
+                         "--sleep", "6"],
+                "projects": ["AA"],
+            })),
+        );
+        let agent = made["id"].as_i64().expect("an agent");
+        let context = ok(
+            &a,
+            &key,
+            "POST",
+            &format!("/api/v1/agents/{agent}/contexts"),
+            Some(json!({"name": "backend"})),
+        )["id"]
+            .as_i64()
+            .expect("a context");
+        ok(
+            &a,
+            &key,
+            "POST",
+            &format!("/api/v1/agents/{agent}/runs"),
+            Some(json!({"issue": "AA-1", "context_id": context})),
+        );
+
+        // The session is on the context while the run is still going.
+        wait_for(
+            "saved while running",
+            &db,
+            "SELECT COUNT(*) FROM agent_context WHERE session_ref IS NOT NULL",
+            1,
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM run WHERE status = 'running'"),
+            1
+        );
+        let saved = text_of(&db, "SELECT session_ref FROM agent_context");
+        first.kill();
+        drop(first);
+
+        let mut second = Server::spawn(&db, None);
+        second.wait_ready(ready).expect("the restart works");
+        wait_for(
+            "interrupted",
+            &db,
+            "SELECT COUNT(*) FROM run WHERE status = 'interrupted'",
+            1,
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM run"),
+            1,
+            "nothing restarted it"
+        );
+        assert_eq!(
+            text_of(&db, "SELECT session_ref FROM agent_context"),
+            saved,
+            "the context kept its session"
+        );
+        assert_checks_green(&db, "after the restart");
+
+        // The next run a person starts resumes it.
+        let b = second.addr.clone();
+        ok(
+            &b,
+            &key,
+            "POST",
+            &format!("/api/v1/agents/{agent}/runs"),
+            Some(json!({"issue": "AA-1", "context_id": context})),
+        );
+        wait_for(
+            "the next run resumed",
+            &db,
+            "SELECT COUNT(*) FROM run WHERE id = 2 AND context_resumed = 1",
+            1,
+        );
+        wait_for(
+            "the next run ended",
+            &db,
+            "SELECT COUNT(*) FROM run WHERE id = 2 AND status = 'succeeded'",
+            1,
+        );
+    }
+}

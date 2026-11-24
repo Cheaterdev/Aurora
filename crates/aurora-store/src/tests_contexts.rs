@@ -17,6 +17,8 @@ use crate::tests_support::issues::{self, NewIssue};
 use crate::tests_support::projects;
 use crate::{OpenOptions, Store, StoreError};
 
+mod resume;
+
 const SECRET: &str = "SENTINEL-session-secret";
 
 fn owner() -> Principal {
@@ -156,7 +158,7 @@ async fn migration_adds_contexts_to_a_populated_version_twenty_two_database() {
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 24);
+    assert_eq!(store.schema_version(), 25);
     let agent = store.read(|c| agents::agent_config(c, 1)).await.unwrap();
     assert_eq!(agent.context_mode, "multi");
     assert!(!agent.manage_contexts);

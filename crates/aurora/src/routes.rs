@@ -150,6 +150,11 @@ fn api_tables() -> (Table, Table) {
             post(contexts::reset_context),
         )
         .route(
+            "/contexts/{id}/approve-instructions",
+            &["POST"],
+            post(contexts::approve_instructions),
+        )
+        .route(
             "/contexts/{id}/archive",
             &["POST"],
             post(contexts::archive_context),

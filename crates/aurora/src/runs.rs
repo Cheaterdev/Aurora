@@ -36,6 +36,10 @@ pub(crate) struct StartBody {
     /// Start the run's working copy from this branch instead of the project's
     /// base branch.
     base_branch: Option<String>,
+    /// The agent context the run continues (one of the agent's own, active).
+    /// Without it a single-context agent uses its only context and any other
+    /// agent runs without one.
+    context_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +155,7 @@ pub(crate) async fn start_run(
         actor: Some(principal.user_id),
         message: body.message,
         base_branch,
+        context_id: body.context_id,
     };
     let applied: Arc<Mutex<Option<Created>>> = Arc::new(Mutex::new(None));
     let slot = applied.clone();

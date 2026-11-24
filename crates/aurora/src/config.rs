@@ -146,6 +146,11 @@ pub struct Config {
     /// Not in the usage text: `--max-queue-wait-secs <n>` /
     /// `AURORA_MAX_QUEUE_WAIT_SECS`, 0 (never) to 604800.
     pub max_queue_wait: Option<Duration>,
+    /// Start a run that uses an agent context in a stable folder of its own
+    /// under the data folder, because the agent program may keep its saved
+    /// sessions per working folder. On unless `AURORA_CONTEXT_FOLDERS` is `0`
+    /// or `false`.
+    pub context_folders: bool,
     /// Take a full backup this often while the server runs; `None` means
     /// never. `--backup-every-hours <n>` / `AURORA_BACKUP_EVERY_HOURS`, 1 to 8760.
     pub backup_every: Option<Duration>,
@@ -188,6 +193,7 @@ impl Default for Config {
             max_runs: None,
             max_queued_per_agent: None,
             max_queue_wait: None,
+            context_folders: true,
             backup_every: None,
             backup_keep: None,
             drill_every: None,
@@ -629,6 +635,9 @@ impl Config {
         }
         if let Some(v) = env("AURORA_MAX_QUEUE_WAIT_SECS") {
             config.max_queue_wait = parse_queue_wait(&v).context("AURORA_MAX_QUEUE_WAIT_SECS")?;
+        }
+        if let Some(v) = env("AURORA_CONTEXT_FOLDERS") {
+            config.context_folders = !matches!(v.trim(), "0" | "false");
         }
         if let Some(v) = env("AURORA_TLS_CERT") {
             config.tls_cert = Some(PathBuf::from(v));

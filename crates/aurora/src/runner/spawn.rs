@@ -28,6 +28,12 @@ pub struct Spec<'a> {
     /// The run's own git worktree and its branch; they replace the working
     /// folder (an explicit `work_dir` never has one).
     pub worktree: Option<(&'a Path, &'a str)>,
+    /// The stable folder of the run's agent context: the process starts in it
+    /// instead of the working copy (created here), and `AURORA_WORKDIR` still
+    /// names the working copy.
+    pub context_dir: Option<&'a Path>,
+    /// Added after the agent's own arguments (a resume reference).
+    pub extra_args: &'a [String],
     pub data_dir: &'a Path,
     pub base_url: &'a str,
     /// The per-run key's secret.
@@ -74,24 +80,30 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
     let dir = run_dir(spec.data_dir, spec.run_id);
     std::fs::create_dir_all(&dir)
         .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
-    let cwd = match (spec.worktree, spec.work_dir) {
-        (Some((tree, _)), _) => {
-            if !tree.is_dir() {
-                return Err(format!(
-                    "the working copy {} does not exist",
-                    tree.display()
-                ));
-            }
-            tree.to_path_buf()
+    if let Some((tree, _)) = spec.worktree
+        && !tree.is_dir()
+    {
+        return Err(format!(
+            "the working copy {} does not exist",
+            tree.display()
+        ));
+    }
+    let workdir = spec.worktree.map(|(tree, _)| tree.to_path_buf());
+    let cwd = match (spec.context_dir, spec.worktree, spec.work_dir) {
+        (Some(folder), _, _) => {
+            std::fs::create_dir_all(folder)
+                .map_err(|err| format!("could not create {}: {err}", folder.display()))?;
+            folder.to_path_buf()
         }
-        (None, Some(work)) => {
+        (None, Some((tree, _)), _) => tree.to_path_buf(),
+        (None, None, Some(work)) => {
             let path = PathBuf::from(work);
             if !path.is_dir() {
                 return Err(format!("the agent's work_dir {work} does not exist"));
             }
             path
         }
-        (None, None) => {
+        (None, None, None) => {
             // Not the run folder itself: the MCP config with the key is there.
             let path = dir.join("work");
             std::fs::create_dir_all(&path)
@@ -140,6 +152,7 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
         args.push("--mcp-config".to_string());
         args.push(path.display().to_string());
     }
+    args.extend(spec.extra_args.iter().cloned());
 
     let mut command = Command::new(&resolved.path);
     command.args(&args).current_dir(&cwd);
@@ -157,7 +170,7 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
         .env("AURORA_PROJECT", spec.project)
         .env("AURORA_RUN_ID", spec.run_id.to_string())
         .env("AURORA_TRIGGER", spec.reason)
-        .env("AURORA_WORKDIR", &cwd)
+        .env("AURORA_WORKDIR", workdir.as_deref().unwrap_or(&cwd))
         .env("AURORA_MCP_URL", format!("{}/mcp", spec.base_url))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

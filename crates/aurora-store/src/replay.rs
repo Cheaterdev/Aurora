@@ -334,8 +334,14 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         "agent_context.instructions_changed" => {
             entry(&mut s.contexts, e.entity_id, "context")?.3 = int(&p["version"])?;
         }
-        "agent_context.reset" => {
+        "agent_context.reset" | "agent_context.restarted" => {
             entry(&mut s.contexts, e.entity_id, "context")?;
+        }
+        "agent_context.instructions_approved" => {
+            let context = entry(&mut s.contexts, e.entity_id, "context")?;
+            if context.3 != int(&p["version"])? {
+                return Err("the approval names another version than the log before it".into());
+            }
         }
         "agent_context.archived" => {
             entry(&mut s.contexts, e.entity_id, "context")?.2 = "archived".into();

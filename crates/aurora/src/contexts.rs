@@ -79,6 +79,26 @@ pub(crate) async fn reset_context(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApproveBody {
+    /// The version of the instructions the person read.
+    version: i64,
+}
+
+/// A person approves the instructions an agent wrote. Agents are refused.
+pub(crate) async fn approve_instructions(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<ApproveBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        contexts::approve_instructions(tx, now_millis(), &principal, id, body.version)
+    })
+    .await
+}
+
 pub(crate) async fn archive_context(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,

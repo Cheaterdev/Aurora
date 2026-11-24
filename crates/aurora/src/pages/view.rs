@@ -1783,7 +1783,9 @@ fn queue_panel(data: &AgentData) -> Markup {
                             }
                             " "
                             span.meta {
-                                @if entry.waiting_on == "agent" {
+                                @if entry.waiting_on == "context" {
+                                    (aurora_store::runs::CONTEXT_BUSY)
+                                } @else if entry.waiting_on == "agent" {
                                     "waiting for this agent's limit"
                                 } @else {
                                     "waiting for a free slot overall"
@@ -2595,7 +2597,9 @@ fn dash_queue(d: &Dashboard) -> Markup {
                             " "
                             span.meta {
                                 "waiting " (elapsed(d.now, run.queued_at)) ", held back by "
-                                @if run.waiting_on == "agent" {
+                                @if run.waiting_on == "context" {
+                                    "its context (" (aurora_store::runs::CONTEXT_BUSY) ")"
+                                } @else if run.waiting_on == "agent" {
                                     "the agent's own limit"
                                 } @else {
                                     "the overall limit"
@@ -2862,6 +2866,14 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                 @if let Some(limit) = run.budget_stop {
                     dt { "Stopped by" }
                     dd { "the agent's " (limit.as_str()) " budget limit" }
+                }
+                @if run.context_id.is_some() {
+                    dt { "Context" }
+                    dd {
+                        @if run.context_resumed { "continued a saved session" }
+                        @else { "started a fresh session" }
+                        @if let Some(note) = &run.context_note { ": " (note) }
+                    }
                 }
                 @if let Some(ms) = run.duration_ms {
                     dt { "Duration" }

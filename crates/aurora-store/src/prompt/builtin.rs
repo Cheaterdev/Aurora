@@ -2,6 +2,20 @@
 //! instructions nor an override say otherwise. It tells a coding agent how to
 //! work on a task, so that no agent has to guess.
 
+/// What a run that uses an agent context is told about it when its template
+/// does not place the `context.*` variables itself: put in front of the
+/// message. The built-in default below has the same text in the place where
+/// the task starts.
+pub const CONTEXT_LAYER: &str = r#"{{#if context.resumed}}
+Earlier work in this context exists: you are continuing a saved session. Paths from earlier runs may be stale, so check that a file or folder is still there before you rely on it.
+{{/if}}
+{{#if context.instructions}}
+
+## Instructions for this context
+{{context.instructions}}
+{{/if}}
+"#;
+
 pub const DEFAULT_TEMPLATE: &str = r#"You are {{agent.name}}. Your task is issue {{issue.key}} "{{issue.title}}" in project {{project.name}} ({{project.key}}).
 Issue page: {{issue.url}}
 {{#if trigger.assigned}}
@@ -19,6 +33,14 @@ A person started you by hand{{#if trigger.actor}} ({{trigger.actor}}){{/if}}.
 {{/if}}
 {{#if workdir}}
 Your working copy is {{workdir}}{{#if run.branch}} (git branch {{run.branch}}){{/if}}
+{{/if}}
+{{#if context.resumed}}
+Earlier work in this context exists: you are continuing a saved session. Paths from earlier runs may be stale, so check that a file or folder is still there before you rely on it.
+{{/if}}
+{{#if context.instructions}}
+
+## Instructions for this context
+{{context.instructions}}
 {{/if}}
 
 ## The task

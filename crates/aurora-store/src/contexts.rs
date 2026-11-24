@@ -32,7 +32,11 @@
 //!   instructions_version}`
 //! * `agent_context.renamed` `{from, to}`
 //! * `agent_context.instructions_changed` `{version, chars}`
+//! * `agent_context.instructions_approved` `{version, by}`: a person approved
+//!   what an agent wrote
 //! * `agent_context.reset` `{}`: the saved session was dropped
+//! * `agent_context.restarted` `{run_id}`: a resume failed and the run started
+//!   the context fresh (no actor)
 //! * `agent_context.archived` `{}`
 //!
 //! A change that changes nothing writes no event.
@@ -73,6 +77,18 @@ pub struct Context {
     pub instructions: String,
     pub instructions_version: i64,
     pub instructions_by: Author,
+    /// The version last sent to an agent in a first message; 0 when none was.
+    pub instructions_sent_version: i64,
+    /// Whether a run may be sent the current instructions: a person wrote
+    /// them, or a person approved this version.
+    pub instructions_approved: bool,
+    /// The person who approved the current version, if one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions_approved_by: Option<Author>,
+    /// How many times a failed resume made the runner start this context
+    /// fresh, and when it last did.
+    pub restarts: i64,
+    pub restarted_at: Option<i64>,
     /// Whether a saved session is held. Always shown.
     pub has_session: bool,
     /// The opaque saved session; `None` for an agent reader.
@@ -120,14 +136,37 @@ fn clean_instructions(text: &str) -> Result<String, StoreError> {
 
 const SELECT: &str = "SELECT c.id, c.agent_id, c.name, c.status, c.created, c.updated,
         c.last_used, c.last_run_id, c.instructions, c.instructions_version, c.session_ref,
-        cu.id, cu.name, cu.kind, iu.id, iu.name, iu.kind
+        cu.id, cu.name, cu.kind, iu.id, iu.name, iu.kind,
+        c.instructions_sent_version, c.instructions_approved_version, c.restarts, c.restarted_at,
+        au.id, au.name, au.kind
      FROM agent_context c
      JOIN user cu ON cu.id = c.created_by
-     JOIN user iu ON iu.id = c.instructions_by";
+     JOIN user iu ON iu.id = c.instructions_by
+     LEFT JOIN user au ON au.id = c.instructions_approved_by";
 
 fn context_row(row: &Row<'_>) -> rusqlite::Result<Context> {
     let session_ref: Option<String> = row.get(10)?;
+    let by = Author {
+        id: row.get(14)?,
+        name: row.get(15)?,
+        kind: row.get(16)?,
+    };
+    let version: i64 = row.get(9)?;
+    let approved_version: i64 = row.get(18)?;
+    let approver = match row.get::<_, Option<i64>>(21)? {
+        Some(id) => Some(Author {
+            id,
+            name: row.get(22)?,
+            kind: row.get(23)?,
+        }),
+        None => None,
+    };
     Ok(Context {
+        instructions_sent_version: row.get(17)?,
+        instructions_approved: by.kind != "agent" || approved_version == version,
+        instructions_approved_by: approver.filter(|_| approved_version == version),
+        restarts: row.get(19)?,
+        restarted_at: row.get(20)?,
         id: row.get(0)?,
         agent_id: row.get(1)?,
         name: row.get(2)?,
@@ -137,7 +176,7 @@ fn context_row(row: &Row<'_>) -> rusqlite::Result<Context> {
         last_used: row.get(6)?,
         last_run_id: row.get(7)?,
         instructions: row.get(8)?,
-        instructions_version: row.get(9)?,
+        instructions_version: version,
         has_session: session_ref.is_some(),
         session_ref,
         created_by: Author {
@@ -145,11 +184,7 @@ fn context_row(row: &Row<'_>) -> rusqlite::Result<Context> {
             name: row.get(12)?,
             kind: row.get(13)?,
         },
-        instructions_by: Author {
-            id: row.get(14)?,
-            name: row.get(15)?,
-            kind: row.get(16)?,
-        },
+        instructions_by: by,
     })
 }
 
@@ -465,13 +500,11 @@ pub fn record_use(
             "the session reference must be 1-{MAX_SESSION_REF_CHARS} characters without NUL"
         )));
     }
-    let run_agent: Option<i64> = tx
-        .query_row("SELECT agent_id FROM run WHERE id = ?1", [run_id], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    if run_agent != Some(current.agent_id) {
-        return Err(invalid("the run does not belong to the context's agent"));
+    check_run_of(tx, &current, run_id)?;
+    // Runs of a context go one at a time, so a run with a lower id than the one
+    // that last used it is a late or repeated report of an older run.
+    if newer_run_owns(&current, run_id) {
+        return Ok(current);
     }
     tx.execute(
         "UPDATE agent_context
@@ -480,4 +513,236 @@ pub fn record_use(
         params![now, run_id, session_ref, id],
     )?;
     context_config(tx, id)
+}
+
+fn check_run_of(conn: &Connection, context: &Context, run_id: i64) -> Result<(), StoreError> {
+    let run_agent: Option<i64> = conn
+        .query_row("SELECT agent_id FROM run WHERE id = ?1", [run_id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if run_agent == Some(context.agent_id) {
+        Ok(())
+    } else {
+        Err(invalid("the run does not belong to the context's agent"))
+    }
+}
+
+fn newer_run_owns(context: &Context, run_id: i64) -> bool {
+    context.last_run_id.is_some_and(|last| last > run_id)
+}
+
+/// Records that `version` of the instructions went out in the first message of
+/// `run_id`, so a resumed session is not told them again. Like [`record_use`]
+/// it is operational state (no event) and ignores an older run.
+pub fn mark_instructions_sent(
+    tx: &Transaction<'_>,
+    id: i64,
+    run_id: i64,
+    version: i64,
+) -> Result<(), StoreError> {
+    let current = context_config(tx, id)?;
+    check_run_of(tx, &current, run_id)?;
+    if newer_run_owns(&current, run_id) {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE agent_context SET instructions_sent_version = ?1 WHERE id = ?2",
+        params![version, id],
+    )?;
+    Ok(())
+}
+
+/// A person says that `version` of the instructions may be used in runs.
+/// People only (an agent is refused). `Conflict` when the instructions changed
+/// since the person looked, so what was read is what is approved. Approving
+/// what is already usable (a person's own text, an approved version) changes
+/// nothing and writes no event.
+pub fn approve_instructions(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    id: i64,
+    version: i64,
+) -> Result<Context, StoreError> {
+    if actor.role == Role::Agent {
+        return Err(Rejection::Forbidden(
+            "only a person can approve a context's instructions".into(),
+        )
+        .into());
+    }
+    let current = context_config(tx, id)?;
+    if current.instructions_version != version {
+        return Err(conflict(format!(
+            "the instructions are at version {}, not {version}; read them again before approving",
+            current.instructions_version
+        )));
+    }
+    if current.status == "archived" {
+        return Err(conflict("an archived context cannot be changed"));
+    }
+    if current.instructions_approved {
+        return Ok(current);
+    }
+    tx.execute(
+        "UPDATE agent_context
+         SET instructions_approved_version = ?1, instructions_approved_by = ?2, updated = ?3
+         WHERE id = ?4",
+        params![version, actor.user_id, now, id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        None,
+        "agent_context",
+        id,
+        "agent_context.instructions_approved",
+        &json!({ "version": version, "by": actor.user_id }),
+    )?;
+    context_config(tx, id)
+}
+
+/// A run's resume failed and it starts the context fresh: the saved session is
+/// dropped, the instructions count as not sent (a new session needs them) and
+/// the restart is counted and logged. Ignores an older run.
+pub fn restart_context(
+    tx: &Transaction<'_>,
+    now: i64,
+    id: i64,
+    run_id: i64,
+) -> Result<Context, StoreError> {
+    let current = context_config(tx, id)?;
+    check_run_of(tx, &current, run_id)?;
+    if newer_run_owns(&current, run_id) {
+        return Ok(current);
+    }
+    tx.execute(
+        "UPDATE agent_context
+         SET session_ref = NULL, instructions_sent_version = 0, restarts = restarts + 1,
+             restarted_at = ?1, last_used = ?1, last_run_id = ?2
+         WHERE id = ?3",
+        params![now, run_id, id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        None,
+        None,
+        "agent_context",
+        id,
+        "agent_context.restarted",
+        &json!({ "run_id": run_id }),
+    )?;
+    context_config(tx, id)
+}
+
+/// The context a new run of `agent_id` uses. `requested` is the one the
+/// request names (it must be the agent's own and active); without one a
+/// single-context agent uses its only context, made on first need and called
+/// `main`; a multi-context agent runs without a context.
+pub fn context_for_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    agent_id: i64,
+    requested: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    if let Some(id) = requested {
+        let context = context_config(tx, id)?;
+        if context.agent_id != agent_id {
+            return Err(invalid("the context belongs to another agent"));
+        }
+        if context.status == "archived" {
+            return Err(conflict("an archived context cannot be used"));
+        }
+        return Ok(Some(id));
+    }
+    let (mode, user_id): (String, i64) = tx.query_row(
+        "SELECT context_mode, user_id FROM agent WHERE id = ?1",
+        [agent_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if mode != "single" {
+        return Ok(None);
+    }
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM agent_context WHERE agent_id = ?1 AND status = 'active'
+             ORDER BY id LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if existing.is_some() {
+        return Ok(existing);
+    }
+    // Archived contexts keep their names, so the first free one is taken.
+    let mut name = "main".to_string();
+    let mut n = 1;
+    while tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent_context WHERE agent_id = ?1 AND lower(name) = ?2)",
+        params![agent_id, name],
+        |row| row.get::<_, bool>(0),
+    )? {
+        n += 1;
+        name = format!("main-{n}");
+    }
+    tx.execute(
+        "INSERT INTO agent_context (agent_id, name, created_by, created, updated, instructions_by)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?3)",
+        params![agent_id, name, user_id, now],
+    )?;
+    let id = tx.last_insert_rowid();
+    emit_as(
+        tx,
+        now,
+        Some(user_id),
+        None,
+        "agent_context",
+        id,
+        "agent_context.created",
+        &json!({
+            "agent_id": agent_id,
+            "name": name,
+            "instructions_chars": 0,
+            "instructions_version": 1,
+        }),
+    )?;
+    Ok(Some(id))
+}
+
+/// What a run does with its context, decided from the context as it is when
+/// the run starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartPlan {
+    /// The run continues the saved session.
+    pub resume: bool,
+    /// Instructions to put in the first message, and their version.
+    pub instructions: Option<(String, i64)>,
+    /// Something to say on the run (instructions held back).
+    pub note: Option<String>,
+}
+
+/// Sent with a fresh session, and again on the next run after an edit; held
+/// back until a person approves what an agent wrote.
+pub fn plan_start(context: &Context) -> StartPlan {
+    let resume = context.has_session;
+    let mut plan = StartPlan {
+        resume,
+        instructions: None,
+        note: None,
+    };
+    let due = !resume || context.instructions_version != context.instructions_sent_version;
+    if due && !context.instructions.trim().is_empty() {
+        if context.instructions_approved {
+            plan.instructions = Some((context.instructions.clone(), context.instructions_version));
+        } else {
+            plan.note = Some(
+                "the context's instructions were written by an agent and wait for a person's \
+                 approval; they were not sent"
+                    .to_string(),
+            );
+        }
+    }
+    plan
 }

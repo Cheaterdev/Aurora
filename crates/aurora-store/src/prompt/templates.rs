@@ -24,7 +24,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use serde_json::json;
 
-use super::builtin::DEFAULT_TEMPLATE;
+use super::builtin::{CONTEXT_LAYER, DEFAULT_TEMPLATE};
 use super::context::{PromptRequest, context_for};
 use super::lang::{self, MAX_TEMPLATE_CHARS, Template};
 use crate::StoreError;
@@ -207,7 +207,41 @@ pub fn render_prompt(
     now: i64,
     request: &PromptRequest<'_>,
 ) -> Result<Rendered, StoreError> {
-    let context = context_for(conn, now, request)?;
+    render_prompt_with(conn, now, request, None)
+}
+
+/// What the first message of a run says about its agent context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextLayer {
+    pub name: String,
+    /// The run continues a saved session: earlier work exists.
+    pub resumed: bool,
+    /// Instructions to tell the agent now, if any.
+    pub instructions: Option<String>,
+}
+
+/// [`render_prompt`] for a run that uses a context. The template places the
+/// layer with the `context.*` variables (the built-in one does); a template
+/// that uses none of them gets the layer in front, so no run misses it.
+pub fn render_prompt_with(
+    conn: &Connection,
+    now: i64,
+    request: &PromptRequest<'_>,
+    layer: Option<&ContextLayer>,
+) -> Result<Rendered, StoreError> {
+    let mut context = context_for(conn, now, request)?;
+    if let Some(layer) = layer {
+        context
+            .vars
+            .insert("context.name".into(), layer.name.clone().into());
+        context
+            .vars
+            .insert("context.resumed".into(), layer.resumed.into());
+        context.vars.insert(
+            "context.instructions".into(),
+            layer.instructions.clone().unwrap_or_default().into(),
+        );
+    }
     let (body, source, template_id) = match request.override_template {
         Some(text) => (text.to_string(), TemplateSource::Inline, None),
         None => {
@@ -222,14 +256,25 @@ pub fn render_prompt(
     };
     let template = lang::parse(&body)
         .map_err(|err| invalid(format!("the {} template: {err}", source.as_str())))?;
-    let output = lang::render(&template, &context.vars);
+    let mut output = lang::render(&template, &context.vars);
+    let used = template.variables_used();
+    let places_layer = used.iter().any(|name| name.starts_with("context."));
+    if layer.is_some() && !places_layer {
+        let block = lang::parse(CONTEXT_LAYER)
+            .map_err(|err| invalid(format!("the built-in context layer: {err}")))?;
+        let front = lang::render(&block, &context.vars);
+        if !front.text.trim().is_empty() {
+            output.text = format!("{}\n{}", front.text.trim_end(), output.text);
+            output.truncated |= front.truncated;
+        }
+    }
     Ok(Rendered {
         chars: output.text.chars().count(),
         text: output.text,
         template_source: source,
         template_id,
         truncated: context.truncated || output.truncated,
-        variables_used: template.variables_used(),
+        variables_used: used,
     })
 }
 

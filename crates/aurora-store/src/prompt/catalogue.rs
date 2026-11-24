@@ -293,6 +293,21 @@ pub const VARIABLES: &[Variable] = &[
         "aurora/TRK-12-run57",
     ),
     text(
+        "context.name",
+        "The name of the agent context this run uses; empty when it uses none.",
+        "backend",
+    ),
+    flag(
+        "context.resumed",
+        "True when the run continues the saved session of its context, so earlier work exists.",
+        "true",
+    ),
+    text(
+        "context.instructions",
+        "The context's instructions when this run is to be told them (a fresh session, or the first run after they changed, and a person approved them); empty otherwise.",
+        "Prefer small commits.",
+    ),
+    text(
         "server.url",
         "The MCP endpoint of this server: absolute when the server knows its public URL, otherwise /mcp.",
         "http://localhost:8787/mcp",

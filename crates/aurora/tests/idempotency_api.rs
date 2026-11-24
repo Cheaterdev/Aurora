@@ -512,7 +512,7 @@ async fn build_world(s: &Server) -> World {
         .await
         .unwrap();
     let mut contexts = Vec::new();
-    for n in 0..6 {
+    for n in 0..7 {
         let made = s
             .ok(
                 "POST",
@@ -543,6 +543,7 @@ async fn build_world(s: &Server) -> World {
     )
     .await;
     let with_session = vec![contexts[1], contexts[4]];
+    let agent_written = contexts[6];
     s.store
         .write(move |tx| {
             for context in &with_session {
@@ -551,6 +552,14 @@ async fn build_world(s: &Server) -> World {
                     [context],
                 )?;
             }
+            // Instructions an agent wrote and nobody approved yet.
+            tx.execute(
+                "UPDATE agent_context
+                 SET instructions = 'written by the agent', instructions_version = 2,
+                     instructions_by = (SELECT user_id FROM agent WHERE id = ?1)
+                 WHERE id = ?2",
+                [agent_runs, agent_written],
+            )?;
             Ok(())
         })
         .await
@@ -783,6 +792,13 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("/contexts/{}/reset", w.contexts[1]),
             200,
         ),
+        sample(
+            "POST",
+            "/contexts/{id}/approve-instructions",
+            &format!("/contexts/{}/approve-instructions", w.contexts[6]),
+            200,
+        )
+        .body(json!({"version": 2}), json!({"version": 3})),
         sample(
             "POST",
             "/contexts/{id}/archive",
@@ -1703,6 +1719,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "reset_context",
             json!({"id": w.contexts[4]}),
             json!({"id": w.contexts[3]}),
+        ),
+        (
+            "approve_context_instructions",
+            json!({"id": w.contexts[6], "version": 2}),
+            json!({"id": w.contexts[6], "version": 3}),
         ),
         (
             "archive_context",
