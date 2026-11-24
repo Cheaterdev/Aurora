@@ -85,6 +85,11 @@
 //!   cost_micros}` (only what the agent reported) and `budget_stop: {limit,
 //!   max, observed}` (a run the runner stopped over a budget limit, status
 //!   `canceled`) are added when they exist.
+//! * `run.limit_hit` `{agent_id, issue_id, reset_at, at}`: the model provider's
+//!   usage limit ended the run (status `canceled`, `limit_hit: {reset_at}` also
+//!   in `run.finished`). `reset_at` is milliseconds, or null when the provider
+//!   did not say. Written in the transaction that ends the run, after
+//!   `run.finished`; a consumer may see it twice and must tolerate that.
 //!
 //! The per-run key's own `key.created` and `key.revoked` events (actor: the
 //! agent's user) are written in the same transactions.
@@ -432,6 +437,11 @@ pub struct Run {
     pub duration_ms: Option<i64>,
     /// The budget limit that stopped the run (`cost` or `duration`).
     pub budget_stop: Option<BudgetLimit>,
+    /// The run ended because the model provider's usage limit was reached.
+    pub limit_hit: bool,
+    /// When the provider said that limit resets, milliseconds; `None` when it
+    /// did not say.
+    pub limit_reset_at: Option<i64>,
     /// The agent context the run used (see `contexts`); `None` for a run
     /// without one.
     pub context_id: Option<i64>,
@@ -470,7 +480,8 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
         END, r.reaped,
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
-        COALESCE(cx.name, 'deleted context ' || r.context_deleted_name)
+        COALESCE(cx.name, 'deleted context ' || r.context_deleted_name),
+        r.limit_hit, r.limit_reset_at
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -528,6 +539,8 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             context_note: row.get(43)?,
             context_reason: row.get(44)?,
             context_name: row.get(45)?,
+            limit_hit: row.get(46)?,
+            limit_reset_at: row.get(47)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -1682,6 +1695,13 @@ pub struct BudgetStop {
     pub observed: i64,
 }
 
+/// The model provider's usage limit ended a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitHit {
+    /// When the provider said the limit resets, milliseconds since the epoch.
+    pub reset_at: Option<i64>,
+}
+
 /// What an agent reported about a run. Every field is optional: an agent that
 /// says nothing leaves the run without usage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1718,6 +1738,9 @@ pub struct Outcome {
     /// Set when the runner stopped the run because a budget limit was
     /// exceeded; the status is then `canceled` and no person is the actor.
     pub budget_stop: Option<BudgetStop>,
+    /// Set when the provider's usage limit ended the run; the status is then
+    /// `canceled`, so it is never counted as a failure.
+    pub limit_hit: Option<LimitHit>,
     /// `succeeded`, `failed`, `interrupted` or `canceled`.
     pub status: RunStatus,
     pub exit_code: Option<i64>,
@@ -1753,6 +1776,7 @@ impl Outcome {
         Outcome {
             usage: None,
             budget_stop: None,
+            limit_hit: None,
             status,
             exit_code: None,
             error: None,
@@ -1781,6 +1805,9 @@ pub fn finish_run(
 ) -> Result<bool, StoreError> {
     if outcome.status.is_active() {
         return Err(invalid("a run can only finish with a final status"));
+    }
+    if outcome.limit_hit.is_some() && outcome.status != RunStatus::Canceled {
+        return Err(invalid("a run stopped by a usage limit ends canceled"));
     }
     // Status, key id, the agent's user, project and start time.
     type Row = (RunStatus, Option<i64>, i64, i64, Option<i64>);
@@ -1814,7 +1841,7 @@ pub fn finish_run(
                         output_truncated = ?5, finished = ?6, transcript_bytes = ?7,
                         transcript_truncated = ?8, duration_ms = ?10, input_tokens = ?11,
                         output_tokens = ?12, cost_micros = ?13, reported_duration_ms = ?14,
-                        budget_stop = ?15
+                        budget_stop = ?15, limit_hit = ?16, limit_reset_at = ?17
          WHERE id = ?9",
         params![
             outcome.status,
@@ -1833,7 +1860,9 @@ pub fn finish_run(
             usage.output_tokens,
             usage.cost_micros,
             usage.duration_ms,
-            outcome.budget_stop.map(|stop| stop.limit)
+            outcome.budget_stop.map(|stop| stop.limit),
+            outcome.limit_hit.is_some(),
+            outcome.limit_hit.and_then(|hit| hit.reset_at)
         ],
     )?;
     if let Some(key_id) = key_id {
@@ -1887,6 +1916,9 @@ pub fn finish_run(
             );
         }
     }
+    if let (Some(hit), Some(map)) = (outcome.limit_hit, payload.as_object_mut()) {
+        map.insert("limit_hit".into(), json!({ "reset_at": hit.reset_at }));
+    }
     emit_as(
         tx,
         now,
@@ -1897,6 +1929,30 @@ pub fn finish_run(
         "run.finished",
         &payload,
     )?;
+    if let Some(hit) = outcome.limit_hit {
+        // Its own event, so a consumer that only wants to pause delegation
+        // until `reset_at` does not have to read every run's end.
+        let (agent_id, issue_id): (i64, i64) = tx.query_row(
+            "SELECT agent_id, issue_id FROM run WHERE id = ?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        emit_as(
+            tx,
+            now,
+            actor,
+            Some(project_id),
+            "run",
+            run_id,
+            "run.limit_hit",
+            &json!({
+                "agent_id": agent_id,
+                "issue_id": issue_id,
+                "reset_at": hit.reset_at,
+                "at": now,
+            }),
+        )?;
+    }
     Ok(true)
 }
 
@@ -2085,6 +2141,8 @@ pub struct UsageTotals {
     pub cost_micros: i64,
     /// The runner-measured durations, over the runs that started.
     pub duration_ms: i64,
+    /// Runs the model provider's usage limit ended.
+    pub limit_hits: i64,
 }
 
 /// One line of a usage report: a project key, an agent name (with its id) or a
@@ -2107,13 +2165,14 @@ pub struct UsageReport {
     pub by_day: Vec<UsageGroup>,
 }
 
-const TOTALS_SELECT: &str = "COUNT(*),
+pub(crate) const TOTALS_SELECT: &str = "COUNT(*),
         COUNT(r.cost_micros),
         COUNT(CASE WHEN r.input_tokens IS NOT NULL OR r.output_tokens IS NOT NULL THEN 1 END),
         COALESCE(SUM(r.input_tokens), 0), COALESCE(SUM(r.output_tokens), 0),
-        COALESCE(SUM(r.cost_micros), 0), COALESCE(SUM(r.duration_ms), 0)";
+        COALESCE(SUM(r.cost_micros), 0), COALESCE(SUM(r.duration_ms), 0),
+        COALESCE(SUM(r.limit_hit), 0)";
 
-fn totals_at(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageTotals> {
+pub(crate) fn totals_at(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageTotals> {
     Ok(UsageTotals {
         runs: row.get(at)?,
         runs_with_cost: row.get(at + 1)?,
@@ -2122,7 +2181,18 @@ fn totals_at(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageTotals> {
         output_tokens: row.get(at + 4)?,
         cost_micros: row.get(at + 5)?,
         duration_ms: row.get(at + 6)?,
+        limit_hits: row.get(at + 7)?,
     })
+}
+
+/// How many runs of an issue ended `failed`. A run stopped by a usage limit
+/// ends `canceled`, so it is not one of them.
+pub fn failed_runs(conn: &Connection, issue_id: i64) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM run WHERE issue_id = ?1 AND status = 'failed'",
+        [issue_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// What every run of an issue reported and took, finished or not.

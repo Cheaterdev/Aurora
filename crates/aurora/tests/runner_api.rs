@@ -1182,6 +1182,84 @@ async fn a_duration_budget_stops_the_run_without_calling_it_failed() {
 }
 
 #[tokio::test]
+async fn a_failure_that_names_the_usage_limit_is_a_limit_hit_and_not_a_failure() {
+    let mut server = Server::start().await;
+    server.project("AA").await;
+    let (_, user, _) = server
+        .agent(
+            &fake_agent(),
+            &[
+                "--say",
+                r#"{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1900000000"}"#,
+                "--exit",
+                "1",
+            ],
+        )
+        .await;
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    assert_eq!(run["status"], "canceled", "{run}");
+    assert_eq!(run["limit_hit"], true, "{run}");
+    assert_eq!(run["limit_reset_at"], 1_900_000_000_000_i64, "{run}");
+    assert!(run["budget_stop"].is_null());
+    assert!(
+        run["error"].as_str().unwrap().contains("usage limit"),
+        "{run}"
+    );
+
+    let usage = server.owner("GET", "/usage", None).await;
+    assert_eq!(usage["total"]["limit_hits"], 1, "{usage}");
+    let dash = server.owner("GET", "/dashboard", None).await;
+    assert_eq!(dash["recent"][0]["outcome"], "limit_hit", "{dash}");
+    assert_eq!(dash["agents"][0]["week"]["limit_hits"], 1, "{dash}");
+    assert_eq!(dash["agents"][0]["expected_reset"], 1_900_000_000_000_i64);
+    let page = server.page("/dashboard").await;
+    assert!(page.body.contains("Usage-limit hits"), "{}", page.body);
+
+    server.shutdown().await;
+    let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+    let payload: String = conn
+        .query_row(
+            "SELECT payload_json FROM event WHERE kind = 'run.limit_hit'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["reset_at"], 1_900_000_000_000_i64);
+    let report = aurora_store::invariants::check_file(&server.db).unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn a_failure_without_a_limit_message_stays_failed() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let (_, user, _) = server
+        .agent(&fake_agent(), &["--stderr", "compile error", "--exit", "1"])
+        .await;
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    assert_eq!(run["status"], "failed", "{run}");
+    assert_eq!(run["limit_hit"], false);
+    let usage = server.owner("GET", "/usage", None).await;
+    assert_eq!(usage["total"]["limit_hits"], 0);
+}
+
+#[tokio::test]
+async fn talk_of_a_limit_in_a_run_that_succeeds_is_not_a_limit_hit() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let (_, user, _) = server
+        .agent(&fake_agent(), &["--say", "I added a rate limit to the API"])
+        .await;
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["limit_hit"], false);
+}
+
+#[tokio::test]
 async fn a_cost_budget_stops_a_run_whose_agent_reports_its_running_cost() {
     let server = Server::start().await;
     server.project("AA").await;

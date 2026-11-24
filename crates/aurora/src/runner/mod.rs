@@ -60,6 +60,7 @@
 //!   is ever restarted: an interrupted run stays interrupted.
 
 mod capture;
+mod limit;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;
@@ -375,6 +376,17 @@ where
 
 fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// What a usage-limit end says on the run (and in the transcript's end marker).
+fn limit_text(seen: Option<&limit::Seen>) -> String {
+    match seen.and_then(|seen| seen.reset_at) {
+        Some(at) => format!(
+            "usage limit reached; the provider says it resets at {}",
+            crate::pages::time::utc_text(at)
+        ),
+        None => "usage limit reached; the provider did not say when it resets".to_string(),
+    }
 }
 
 /// What a budget stop says on the run (and in the transcript's end marker).
@@ -1528,7 +1540,15 @@ impl Runner {
         if let Some(context) = &context {
             self.save_session(run_id, context.id, feed.session()).await;
         }
+        // A process that failed after the provider said its usage limit was
+        // reached ended because of the limit, not because of a fault of its own.
+        let limit_hit = match &end {
+            End::Exited(Ok(status)) if !status.success() => feed.limit_hit(),
+            End::Exited(Err(_)) => feed.limit_hit(),
+            _ => None,
+        };
         let marker: Option<String> = match &end {
+            End::Exited(_) if limit_hit.is_some() => Some(limit_text(limit_hit.as_ref())),
             End::Exited(Ok(status)) if status.success() => None,
             End::Exited(Ok(status)) => Some(match status.code() {
                 Some(code) => format!("process exited with code {code}"),
@@ -1544,6 +1564,14 @@ impl Runner {
         let transcript_end = finish_transcript(transcript, marker.as_deref()).await;
 
         let mut outcome = match &end {
+            End::Exited(_) if limit_hit.is_some() => {
+                let mut outcome =
+                    Outcome::new(RunStatus::Canceled).error(limit_text(limit_hit.as_ref()));
+                outcome.limit_hit = Some(runs::LimitHit {
+                    reset_at: limit_hit.and_then(|seen| seen.reset_at),
+                });
+                outcome
+            }
             End::Exited(Ok(status)) if status.success() => Outcome::new(RunStatus::Succeeded),
             End::Exited(Ok(status)) => Outcome::new(RunStatus::Failed).error(match status.code() {
                 Some(code) => format!("exited with code {code}"),

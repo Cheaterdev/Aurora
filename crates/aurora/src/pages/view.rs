@@ -2474,6 +2474,9 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
                             @if run.budget_stop.is_some() {
                                 " " span.meta { "stopped by budget limit" }
                             }
+                            @if run.limit_hit {
+                                " " span.meta { "usage limit reached" }
+                            }
                             @if let Some(name) = &run.context_name {
                                 " " span.meta.run-context {
                                     "context " (name)
@@ -2540,6 +2543,7 @@ pub fn dashboard_fragment(d: &Dashboard) -> Markup {
             (dash_queue(d))
             (dash_recent(d))
             (dash_cost(d))
+            (dash_agents(d))
             (dash_throughput(d))
         }
     }
@@ -2722,6 +2726,57 @@ fn dash_cost(d: &Dashboard) -> Markup {
     }
 }
 
+/// Tokens, working time and runs of one window, for the agents table. Tokens
+/// the agents did not report are "not reported", never 0.
+fn window_usage(totals: &UsageTotals) -> Markup {
+    html! {
+        @if totals.runs == 0 {
+            "no runs"
+        } @else {
+            (duration_text(totals.duration_ms)) " working, "
+            @if totals.runs_with_tokens == 0 {
+                "tokens not reported"
+            } @else {
+                (count_text(totals.input_tokens)) " in / " (count_text(totals.output_tokens))
+                " out tokens"
+            }
+            ", " (totals.runs) @if totals.runs == 1 { " run" } @else { " runs" }
+        }
+    }
+}
+
+fn dash_agents(d: &Dashboard) -> Markup {
+    html! {
+        section.dash-section aria-labelledby="dash-agents-h" {
+            h2 #dash-agents-h { "Agent usage " span.count { "(UTC days; by when runs ended)" } }
+            @if d.agents.is_empty() {
+                p.empty { "No agent has finished a run in the last 7 days." }
+            } @else {
+                ul.dash-list {
+                    @for agent in &d.agents {
+                        li {
+                            a href={ "/agents/" (agent.agent_id) } { (agent.agent) }
+                            div.meta { "Today: " (window_usage(&agent.today)) }
+                            div.meta { "Last 7 days: " (window_usage(&agent.week)) }
+                            div.meta {
+                                "Usage-limit hits in the last 7 days: " (agent.week.limit_hits)
+                                @if let Some(at) = agent.last_limit_hit {
+                                    ". Last hit " (run_time("", Some(at)))
+                                    @if let Some(reset) = agent.expected_reset {
+                                        ", expected reset " (run_time("", Some(reset)))
+                                    } @else {
+                                        ", reset time not known or already passed"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 const CHART_WIDTH: i64 = 480;
 const CHART_HEIGHT: i64 = 120;
 /// Room under the bars for the first and last label.
@@ -2876,6 +2931,15 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                 @if let Some(limit) = run.budget_stop {
                     dt { "Stopped by" }
                     dd { "the agent's " (limit.as_str()) " budget limit" }
+                }
+                @if run.limit_hit {
+                    dt { "Usage limit" }
+                    dd {
+                        "the model provider's usage limit was reached"
+                        @if let Some(reset) = run.limit_reset_at {
+                            "; it resets " (run_time("", Some(reset)))
+                        }
+                    }
                 }
                 @if run.context_id.is_some() || run.context_name.is_some() {
                     dt { "Context" }

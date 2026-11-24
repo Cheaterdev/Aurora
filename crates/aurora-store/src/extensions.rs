@@ -367,6 +367,7 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "run.promoted",
     "run.started",
     "run.finished",
+    "run.limit_hit",
 ];
 
 // ---- reading ----

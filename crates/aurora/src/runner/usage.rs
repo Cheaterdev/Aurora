@@ -21,6 +21,7 @@ use aurora_store::runs::Usage;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::limit;
 use super::provider::Provider;
 
 /// A longer line is not a report; it is skipped to its end.
@@ -38,7 +39,14 @@ pub struct Scanner {
     /// provider (see [`super::provider`]).
     provider: Option<&'static Provider>,
     session: Option<String>,
+    /// Lines read so far, and the latest one that reported a usage limit.
+    lines: u64,
+    limit: Option<(u64, limit::Seen)>,
 }
+
+/// A usage-limit line only explains a run's end when it is among the last
+/// lines the agent printed.
+const LIMIT_TAIL_LINES: u64 = 30;
 
 impl Scanner {
     pub fn latest(&self) -> Usage {
@@ -83,9 +91,20 @@ impl Scanner {
         }
     }
 
+    /// The usage limit the agent reported near the end of its output, if any.
+    fn limit_hit(&self) -> Option<limit::Seen> {
+        self.limit
+            .filter(|(at, _)| self.lines - at < LIMIT_TAIL_LINES)
+            .map(|(_, seen)| seen)
+    }
+
     fn read_line(&mut self, line: &[u8]) {
         let text = String::from_utf8_lossy(line);
         let text = text.trim();
+        self.lines += 1;
+        if let Some(seen) = limit::in_line(text) {
+            self.limit = Some((self.lines, seen));
+        }
         if let Some(provider) = self.provider
             && let Some(session) = provider.session_in_line(text)
         {
@@ -230,6 +249,17 @@ impl Feed {
         scanner.finish();
         let usage = scanner.latest();
         (!usage.is_empty()).then_some(usage)
+    }
+
+    /// The usage limit the agent reported near the end of its output, once the
+    /// output has ended.
+    pub fn limit_hit(&self) -> Option<limit::Seen> {
+        let mut scanner = self
+            .scanner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        scanner.finish();
+        scanner.limit_hit()
     }
 
     /// Resolves with the reported cost once it is above `max`; never

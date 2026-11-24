@@ -68,6 +68,8 @@ pub enum Outcome {
     Interrupted,
     /// Canceled by the runner because the agent's budget limit was reached.
     StoppedByBudget,
+    /// Ended by the model provider's usage limit; not a failure.
+    LimitHit,
     Canceled,
 }
 
@@ -78,6 +80,7 @@ impl Outcome {
             Outcome::Failed => "failed",
             Outcome::Interrupted => "interrupted",
             Outcome::StoppedByBudget => "stopped_by_budget",
+            Outcome::LimitHit => "limit_hit",
             Outcome::Canceled => "canceled",
         }
     }
@@ -88,12 +91,14 @@ impl Outcome {
             Outcome::Failed => "failed",
             Outcome::Interrupted => "interrupted",
             Outcome::StoppedByBudget => "stopped by a budget",
+            Outcome::LimitHit => "usage limit reached",
             Outcome::Canceled => "canceled",
         }
     }
 
-    fn of(status: RunStatus, budget_stop: Option<BudgetLimit>) -> Outcome {
+    fn of(status: RunStatus, budget_stop: Option<BudgetLimit>, limit_hit: bool) -> Outcome {
         match (status, budget_stop) {
+            _ if limit_hit => Outcome::LimitHit,
             (RunStatus::Succeeded, _) => Outcome::Finished,
             (RunStatus::Failed, _) => Outcome::Failed,
             (RunStatus::Interrupted, _) => Outcome::Interrupted,
@@ -159,6 +164,7 @@ pub struct Dashboard {
     pub queued_total: i64,
     pub recent: Vec<RecentRun>,
     pub cost_today: CostToday,
+    pub agents: Vec<AgentUsage>,
     pub throughput: Throughput,
 }
 
@@ -248,7 +254,7 @@ fn recent(conn: &Connection, allowed: Option<&[String]>) -> Result<Vec<RecentRun
     values.push(RECENT_RUNS.into());
     let mut stmt = conn.prepare(&format!(
         "SELECT r.id, r.agent_id, u.name, p.key, i.number, i.title, r.status, r.budget_stop,
-                r.finished, r.duration_ms, r.cost_micros
+                r.finished, r.duration_ms, r.cost_micros, r.limit_hit
          FROM run r
          JOIN agent a ON a.id = r.agent_id
          JOIN user u ON u.id = a.user_id
@@ -270,7 +276,7 @@ fn recent(conn: &Connection, allowed: Option<&[String]>) -> Result<Vec<RecentRun
             project,
             issue_number: number,
             title: row.get(5)?,
-            outcome: Outcome::of(status, budget),
+            outcome: Outcome::of(status, budget, row.get(11)?),
             finished: row.get(8)?,
             duration_ms: row.get(9)?,
             cost_micros: row.get(10)?,
@@ -296,21 +302,8 @@ fn cost_today(
          JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
          WHERE r.finished >= ? AND r.finished < ?{filter}"
     );
-    let totals = "COUNT(*), COUNT(r.cost_micros),
-        COUNT(CASE WHEN r.input_tokens IS NOT NULL OR r.output_tokens IS NOT NULL THEN 1 END),
-        COALESCE(SUM(r.input_tokens), 0), COALESCE(SUM(r.output_tokens), 0),
-        COALESCE(SUM(r.cost_micros), 0), COALESCE(SUM(r.duration_ms), 0)";
-    let totals_at = |row: &Row<'_>, at: usize| -> rusqlite::Result<UsageTotals> {
-        Ok(UsageTotals {
-            runs: row.get(at)?,
-            runs_with_cost: row.get(at + 1)?,
-            runs_with_tokens: row.get(at + 2)?,
-            input_tokens: row.get(at + 3)?,
-            output_tokens: row.get(at + 4)?,
-            cost_micros: row.get(at + 5)?,
-            duration_ms: row.get(at + 6)?,
-        })
-    };
+    let totals = runs::TOTALS_SELECT;
+    let totals_at = runs::totals_at;
     let total = conn.query_row(
         &format!("SELECT {totals} {from_where}"),
         params_from_iter(all.iter()),
@@ -331,6 +324,112 @@ fn cost_today(
         total,
         by_agent: rows.collect::<Result<_, _>>()?,
     })
+}
+
+/// What one agent used today and over the last [`WEEK_DAYS`] UTC days
+/// (today included), and its usage-limit hits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentUsage {
+    pub agent_id: i64,
+    pub agent: String,
+    /// Runs that ended today (UTC).
+    pub today: UsageTotals,
+    /// Runs that ended in the last [`WEEK_DAYS`] UTC days; its `limit_hits` is
+    /// the number of limit hits in that time.
+    pub week: UsageTotals,
+    /// When the agent's latest limit hit ended its run, ever.
+    pub last_limit_hit: Option<i64>,
+    /// When that hit's limit resets, as the provider said, while that time is
+    /// still ahead; `None` when it passed or was not said.
+    pub expected_reset: Option<i64>,
+}
+
+/// Days in the dashboard's "last 7 days".
+pub const WEEK_DAYS: i64 = 7;
+
+/// Per agent, for every agent with a run that ended in the last
+/// [`WEEK_DAYS`] days or any limit hit, by name.
+fn agent_usage(
+    conn: &Connection,
+    now: i64,
+    allowed: Option<&[String]>,
+) -> Result<Vec<AgentUsage>, StoreError> {
+    let today_start = now - now.rem_euclid(DAY_MS);
+    let (filter, filter_values) = project_filter(allowed, "p.key");
+    let window = |from: i64| -> Result<Vec<UsageGroup>, StoreError> {
+        let mut values: Vec<rusqlite::types::Value> =
+            vec![from.into(), (today_start + DAY_MS).into()];
+        values.extend(filter_values.iter().cloned());
+        let mut stmt = conn.prepare(&format!(
+            "SELECT u.name, a.id, {} FROM run r JOIN project p ON p.id = r.project_id
+             JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+             WHERE r.finished >= ? AND r.finished < ?{filter}
+             GROUP BY a.id ORDER BY u.name, a.id",
+            runs::TOTALS_SELECT
+        ))?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
+            Ok(UsageGroup {
+                name: row.get(0)?,
+                agent_id: row.get(1)?,
+                totals: runs::totals_at(row, 2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let week = window(today_start - (WEEK_DAYS - 1) * DAY_MS)?;
+    let today = window(today_start)?;
+    // The latest limit-hit run of each agent.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.agent_id, u.name, r.finished, r.limit_reset_at
+         FROM run r JOIN project p ON p.id = r.project_id
+         JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+         WHERE r.limit_hit = 1{filter}
+           AND r.id = (SELECT q.id FROM run q WHERE q.agent_id = r.agent_id AND q.limit_hit = 1
+                       ORDER BY q.finished DESC, q.id DESC LIMIT 1)"
+    ))?;
+    type Hit = (String, Option<i64>, Option<i64>);
+    let hits: Vec<(i64, Hit)> = stmt
+        .query_map(params_from_iter(filter_values.iter()), |row| {
+            Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut list: std::collections::BTreeMap<i64, AgentUsage> = std::collections::BTreeMap::new();
+    for group in week {
+        let Some(agent_id) = group.agent_id else {
+            continue;
+        };
+        list.insert(
+            agent_id,
+            AgentUsage {
+                agent_id,
+                agent: group.name,
+                today: UsageTotals::default(),
+                week: group.totals,
+                last_limit_hit: None,
+                expected_reset: None,
+            },
+        );
+    }
+    for group in today {
+        if let Some(entry) = group.agent_id.and_then(|id| list.get_mut(&id)) {
+            entry.today = group.totals;
+        }
+    }
+    for (agent_id, (name, finished, reset)) in hits {
+        let entry = list.entry(agent_id).or_insert_with(|| AgentUsage {
+            agent_id,
+            agent: name,
+            today: UsageTotals::default(),
+            week: UsageTotals::default(),
+            last_limit_hit: None,
+            expected_reset: None,
+        });
+        entry.last_limit_hit = finished;
+        entry.expected_reset = reset.filter(|at| *at > now);
+    }
+    let mut list: Vec<AgentUsage> = list.into_values().collect();
+    list.sort_by(|a, b| a.agent.cmp(&b.agent).then(a.agent_id.cmp(&b.agent_id)));
+    Ok(list)
 }
 
 /// `count` buckets of `size` ms ending with the one that holds `now`, filled
@@ -404,6 +503,7 @@ pub fn dashboard(
         queued_total,
         recent: recent(conn, allowed)?,
         cost_today: cost_today(conn, now, allowed)?,
+        agents: agent_usage(conn, now, allowed)?,
         throughput: throughput(conn, now, allowed)?,
     })
 }

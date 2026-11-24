@@ -43,7 +43,7 @@ async fn populated_version_eighteen_database_gets_the_usage_columns_as_not_repor
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 27);
+    assert_eq!(store.schema_version(), 28);
     let run = store.read(|c| get_run(c, 8)).await.unwrap().run;
     assert_eq!(
         (
@@ -61,7 +61,7 @@ async fn populated_version_eighteen_database_gets_the_usage_columns_as_not_repor
     store.close().await;
 }
 
-async fn world() -> (tempfile::TempDir, Store, i64, i64) {
+pub(crate) async fn world() -> (tempfile::TempDir, Store, i64, i64) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("test.db")).unwrap();
     let (a, b) = store
@@ -108,7 +108,7 @@ async fn world() -> (tempfile::TempDir, Store, i64, i64) {
 }
 
 /// A run on `project`'s issue `number` that started at 11 ms.
-async fn started(store: &Store, agent: i64, project: &str, number: i64) -> i64 {
+pub(crate) async fn started(store: &Store, agent: i64, project: &str, number: i64) -> i64 {
     let project = project.to_string();
     store
         .write(move |tx| {
@@ -141,7 +141,7 @@ async fn started(store: &Store, agent: i64, project: &str, number: i64) -> i64 {
         .unwrap()
 }
 
-async fn finish(store: &Store, run: i64, at: i64, outcome: Outcome) -> bool {
+pub(crate) async fn finish(store: &Store, run: i64, at: i64, outcome: Outcome) -> bool {
     store
         .write(move |tx| finish_run(tx, at, None, run, outcome))
         .await

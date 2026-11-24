@@ -1221,6 +1221,22 @@ act on a cost the agent reports while it runs** (a line with `total_cost_usd`,
 see above): an agent that reports its cost only in its last line, or not at
 all, is not stopped by it; the cost is just recorded afterwards.
 
+**Usage limit of the model provider.** A run whose process failed after the
+provider said its usage limit (a rate limit, or a window limit such as the
+5-hour one) was reached is its own end: the run ends `canceled` (never
+`failed`, so it does not count as a failure of the card), `limit_hit` is
+`true`, `error` says so and `limit_reset_at` holds the reset time in
+milliseconds when the provider gave one (`null` otherwise). It is recognised
+from the agent's output: a JSON line that is an error (`is_error: true` or an
+`error` field) and names a limit, with the reset time after a `|` (Claude
+Code's `...usage limit reached|1760000000`) or in `resetsAt`/`reset_at`, or a
+plain line naming a limit; it must be among the last 30 lines printed and the
+process must have failed. A successful run is never a limit hit. The
+`run.finished` event then also has `limit_hit: {reset_at}`, and in the same
+transaction a `run.limit_hit` event `{agent_id, issue_id, reset_at, at}` is
+written, which automations can use to hold off delegating to that agent until
+`reset_at`. A consumer may see an event twice and must tolerate that.
+
 **Limits and the queue.** At most `AURORA_MAX_RUNS` (`--max-runs`, 1 to 64,
 default 4) runs are `starting` or `running` at the same time, all agents
 together, and at most the agent's `max_concurrent` (1 to 16, default 1) per
@@ -1449,14 +1465,17 @@ Read scope. What runs cost and how long they took, summed over the runs that
 default: today and the 29 days before it). The answer is
 `{"from", "to", "total", "by_project", "by_agent", "by_day"}`; `total` and every
 entry of the three lists carry `{runs, runs_with_cost, runs_with_tokens,
-input_tokens, output_tokens, cost_micros, duration_ms}`, and the entries also
+input_tokens, output_tokens, cost_micros, duration_ms, limit_hits}`, and the entries also
 `name`: the project key, the agent's name (with `agent_id`) or the UTC day
 (`by_day` is oldest first). `cost_micros` is millionths of a US dollar.
 
 A run whose agent reported no cost is **counted in `runs` but not in the cost
 sum**; `runs_with_cost` (and `runs_with_tokens`) say how many runs the sums are
 of, so "0" never hides "not reported". `duration_ms` is the runner-measured
-duration and covers every run that started. A restricted agent key sees only
+duration (working time from start to end, never the time queued) and covers
+every run that started. `limit_hits` is the number of runs the provider's usage
+limit ended. The same report is the MCP tool `get_usage`. A restricted agent
+key sees only
 its allowed projects. `422` for a malformed date or `from` after `to`; `401`
 without a key.
 
@@ -1464,7 +1483,7 @@ without a key.
 
 Read scope. What the `/dashboard` page shows, as of the moment of the request:
 `{"now", "active", "queued", "queued_total", "recent", "cost_today",
-"throughput"}`. `now` is milliseconds since the epoch.
+"agents", "throughput"}`. `now` is milliseconds since the epoch.
 
 - `active`: runs `starting` or `running`, oldest first (at most 200), each
   `{run_id, agent_id, agent, project, issue, issue_number, title, status,
@@ -1477,8 +1496,8 @@ Read scope. What the `/dashboard` page shows, as of the moment of the request:
 - `recent`: the last 20 runs that ended, newest first, each `{run_id, agent_id,
   agent, project, issue, issue_number, title, outcome, finished, duration_ms,
   cost_micros}`. `outcome` is `finished`, `failed`, `interrupted`,
-  `stopped_by_budget` (a run the runner canceled for reaching a budget limit)
-  or `canceled`. `duration_ms` is `null` for a run that never started and
+  `stopped_by_budget` (a run the runner canceled for reaching a budget limit),
+  `limit_hit` (ended by the provider's usage limit) or `canceled`. `duration_ms` is `null` for a run that never started and
   `cost_micros` is `null` when the agent reported none; neither is ever 0 for
   "unknown".
 - `cost_today`: `{day, total, by_agent}` over the runs that **ended** on the
@@ -1487,6 +1506,13 @@ Read scope. What the `/dashboard` page shows, as of the moment of the request:
   rule: a run with no reported cost is counted in `runs` but not in
   `cost_micros`, and `runs_with_cost` says how many reported. An agent with
   `runs_with_cost` 0 has not reported a cost today.
+- `agents`: per agent with a run that ended in the last 7 UTC days or any
+  limit hit, by name: `{agent_id, agent, today, week, last_limit_hit,
+  expected_reset}`. `today` and `week` (today and the 6 days before) carry the
+  same sums as `GET /usage` including `limit_hits`; `last_limit_hit` is when the
+  agent's latest limit hit ended its run (milliseconds, `null` if none ever) and
+  `expected_reset` the reset time the provider gave for it while that time is
+  still ahead (`null` when passed or not given).
 - `throughput`: `{hourly, daily}`, lists of `{start, finished, succeeded}`
   (`start` in milliseconds, `finished` the number of runs that ended in the
   bucket, `succeeded` the part of them that ended `succeeded`), oldest first and

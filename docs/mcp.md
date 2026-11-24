@@ -293,6 +293,15 @@ No arguments. Read only. The registered agents with their trigger switches,
 limits and allowed projects (a registered agent sees only the allowed ones
 among them); the command, arguments and instructions are never included.
 
+### `get_usage`
+
+Optional `from` and `to` (UTC days, `YYYY-MM-DD`; default the last 30 days).
+Read only. The same report as `GET /api/v1/usage`: totals and a breakdown per
+project, per agent and per day, each with `runs`, tokens, `duration_ms`
+(working time from start to end, queued time excluded), the reported cost and
+`limit_hits`, the runs the model provider's usage limit ended. A restricted key
+sees only its allowed projects.
+
 ### `list_contexts`
 
 Optional `agent` (registry id; default: your own entry when you are a

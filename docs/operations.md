@@ -586,6 +586,13 @@ What a run cost and took is recorded when it ends (fields and the JSON are in
   reports only at the end, or never, is not stopped by it (its cost is recorded
   afterwards). Lowering a limit does not affect a run that is already going: the
   limits are read when the process starts.
+- **Usage limit of the provider**: a run that fails after its agent printed
+  that the provider's usage limit was reached ends `canceled` with "usage limit
+  reached", not `failed`, with the reset time when the provider gave one, and a
+  `run.limit_hit` event is written in the transaction that ends the run. The
+  dashboard shows each agent's tokens and working time for today and the last 7
+  days, its limit hits, the last hit and the expected reset. Nothing pauses
+  delegation yet; the event is for a later workflow rule.
 - **Crash behaviour**: usage is written in the same transaction as the end of the
   run, so a crash leaves either the finished run with its usage or an active run
   that start-up marks `interrupted` without usage.

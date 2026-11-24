@@ -697,7 +697,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "issue.confirmation_required"
         | "issue.ready_for_confirmation"
         | "issue.confirmed"
-        | "issue.sent_back" => {}
+        | "issue.sent_back"
+        | "run.limit_hit" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())

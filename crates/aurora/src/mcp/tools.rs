@@ -23,6 +23,7 @@ use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, 
 use aurora_store::links::{self, LinkKind};
 use aurora_store::projects::{self, StateType};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
+use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
@@ -740,6 +741,20 @@ fn build_specs() -> Vec<Spec> {
             "List the registered agents with their name, description, triggers (on_assign, on_mention), enabled flag, limits and allowed projects. Never their command line. Assign an issue to an agent's user or mention it with @name to wake it.",
             object(vec![], &[]),
         ),
+        read_spec(
+            "get_usage",
+            "What agent runs used over a period of UTC days: totals and a breakdown per project, per agent and per day, each with the run count, input and output tokens, working time (start to end, not the time queued), reported cost and how many runs were stopped by the model provider's usage limit (limit_hits). Tokens and cost cover only runs whose agent reported them (runs_with_tokens, runs_with_cost say how many). Counted by the day a run ended; default is the last 30 days.",
+            object(
+                vec![
+                    (
+                        "from",
+                        string("First UTC day, YYYY-MM-DD; default 29 days before `to`"),
+                    ),
+                    ("to", string("Last UTC day, inclusive; default today")),
+                ],
+                &[],
+            ),
+        ),
     ]
 }
 
@@ -1271,6 +1286,7 @@ async fn run(
     match name {
         "list_projects" => list_projects(store, access, args).await,
         "list_agents" => list_agents(store, p, access, args).await,
+        "get_usage" => get_usage(store, access, args).await,
         "get_context_rules" => get_context_rules(store, p, args).await,
         "set_context_rules" => set_context_rules(store, p, args, key).await,
         "list_contexts" => list_contexts(store, p, args).await,
@@ -1327,6 +1343,31 @@ async fn list_agents(store: &Store, p: Principal, access: &Access, args: Args) -
     done(
         format!("{} agent(s): {}", list.len(), names.join(", ")),
         json!({ "agents": list.iter().map(js).collect::<Vec<_>>() }),
+    )
+}
+
+async fn get_usage(store: &Store, access: &Access, mut args: Args) -> Outcome {
+    let from = args.opt_str("from")?;
+    let to = args.opt_str("to")?;
+    args.finish()?;
+    let allowed = access.allowed().map(<[String]>::to_vec);
+    let report = store
+        .read(move |c| {
+            runs::usage_report(
+                c,
+                from.as_deref().filter(|s| !s.is_empty()),
+                to.as_deref().filter(|s| !s.is_empty()),
+                allowed.as_deref(),
+            )
+        })
+        .await
+        .map_err(describe)?;
+    done(
+        format!(
+            "{} run(s) from {} to {}: {} limit hit(s)",
+            report.total.runs, report.from, report.to, report.total.limit_hits
+        ),
+        js(&report),
     )
 }
 
