@@ -284,10 +284,23 @@ async fn dispatch(session: &Session<'_>, method: &str, params: Value, id: Value)
     match method {
         "initialize" => initialize(params, id),
         "ping" => rpc_result(id, json!({})),
-        "tools/list" => rpc_result(id, json!({ "tools": tools::definitions() })),
+        "tools/list" => rpc_result(id, json!({ "tools": listed_tools(&session.access) })),
         "tools/call" => call_tool(session, params, id).await,
         other => rpc_error(id, METHOD_NOT_FOUND, format!("Method not found: {other}")),
     }
+}
+
+/// An extension is only shown the tools its permissions cover.
+fn listed_tools(access: &Access) -> Vec<Value> {
+    let mut tools = tools::definitions();
+    if let Access::Extension(grant) = access {
+        tools.retain(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| crate::extensions::tool_verdict(name).check(grant).is_ok())
+        });
+    }
+    tools
 }
 
 fn initialize(params: Value, id: Value) -> Value {
@@ -324,6 +337,11 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
             return rpc_error(id, INVALID_PARAMS, "params.arguments must be an object");
         }
     };
+    if let Access::Extension(grant) = &session.access
+        && let Err(err) = crate::extensions::tool_verdict(name).check(grant)
+    {
+        return rpc_result(id, tools::error_result(err.message()));
+    }
     match tools::call(
         session.store,
         session.checks,

@@ -139,7 +139,7 @@ applying it twice.
   id.
 * **Not covered.** `POST /setup` and `POST /auth/sign-in` (public, no id),
   `POST /auth/sign-out`, `POST /projects/{key}/documents/preview` and
-  `POST /agents/{id}/prompt-preview` (nothing to repeat): the header is ignored
+  `POST /agents/{id}/prompt-preview` and `POST /extensions/self/ack` (nothing to repeat): the header is ignored
   there, even a malformed one. The web pages'
   forms use session cookies and do not take ids.
 
@@ -966,6 +966,95 @@ session.
 Archives the context and drops its saved session. `200` with the context;
 nothing is written when it was already archived.
 
+## Extensions
+
+Out-of-process programs registered from a manifest, with their own key and
+event cursor. The contract, the permission catalogue and the rules for authors
+are in `docs/extensions.md`; this section is the endpoint reference.
+
+An extension is `{id, name, user_id, version, api_version, description,
+permissions, subscribes, enabled, created_by, created, updated,
+key_last_used}`: never the key (its prefix is listed with the user's keys,
+`GET /keys?user_id=<user_id>`). Registering, updating, switching on and off,
+rotating and deleting are owner only (`403` otherwise); listing and reading are
+open to people, not to agents or extensions. Changes take a request id.
+
+A request made with an extension's key is limited to what its permissions
+cover; anything else is `403` naming the missing permission. A disabled
+extension's key is `401`. The user an extension acts as has kind `extension`.
+
+### `POST /api/v1/extensions`
+
+Registers an extension. Body: the manifest `{name, version, api_version,
+description?, permissions, subscribes?}`. Query `start=latest` (default: the
+feed begins at registration) or `start=beginning` (every event ever written).
+`201` with the extension plus `key` (the only time it is shown; the response is
+not cached and a repeated request id is answered without it) and `cursor`.
+`422` for an invalid manifest (bad name or version, unsupported `api_version`,
+unknown permission, a subscription the permissions do not cover), `409` for a
+name that is taken. Writes `extension.registered`.
+
+### `GET /api/v1/extensions`
+
+All extensions by name.
+
+### `GET /api/v1/extensions/permissions`
+
+The permission catalogue `{api_version, supported_api_versions, permissions:
+[{name, description}]}`.
+
+### `GET /api/v1/extensions/{id}`
+
+One extension. `404` if there is none.
+
+### `PUT /api/v1/extensions/{id}`
+
+Replaces the manifest. The `name` must stay; the `version` must change (`409`
+otherwise). Key and cursor are kept; narrower permissions apply to the next
+request. Writes `extension.updated` with the previous version.
+
+### `POST /api/v1/extensions/{id}/disable`
+
+The key stops working and the extension is sent nothing; the record and the
+cursor stay. `200` with the extension. Writes `extension.disabled`; nothing if
+it was already off.
+
+### `POST /api/v1/extensions/{id}/enable`
+
+Reverses disable. Writes `extension.enabled`; nothing if it was already on.
+
+### `POST /api/v1/extensions/{id}/rotate-key`
+
+A new key (`200`, shown once, same shape as a rotated user key); the old one
+stops working with the commit. Writes `key.rotated`.
+
+### `DELETE /api/v1/extensions/{id}`
+
+Revokes the key, removes the cursor (so it no longer holds back event pruning),
+frees the name. `204`. The user stays, switched off, because past events point
+at it. Writes `extension.deleted`.
+
+### `GET /api/v1/extensions/self`
+
+For an extension's own key only (`403` for anybody else): `{extension, cursor,
+api_version, supported_api_versions}`.
+
+### `GET /api/v1/extensions/self/events`
+
+The extension's feed: `{api_version, events, through, more, cursor}`. Query
+`limit` (1-500, default 100) and `after` (read from that event id instead of
+the stored cursor; does not move it). Needs `events.read`. Only the kinds the
+extension may read and subscribed to are listed, each in the envelope `{id,
+kind, time, actor: {id, name, kind} | null, subject: {kind, id}, project,
+payload, api_version}`. Acknowledge `through` (see below). Delivery is at
+least once.
+
+### `POST /api/v1/extensions/self/ack`
+
+Body `{"up_to": <id>}`: everything up to and including that event is done.
+`200` with the cursor. An id at or behind the cursor changes nothing; one beyond
+the newest event is `422`. Needs `events.read`.
+
 ## Runs
 
 A run is one launch of an agent's command for one issue. The server starts it
@@ -1328,7 +1417,11 @@ session that made the change. Kinds: `project.*`, `column.*`, `issue_type.*`,
 `user.password_reset` (made by the command line, so no actor; the payload has
 the name and the number of sessions ended, never the password),
 `agent.created|updated|deleted` (no project; the payload never carries the
-command, arguments, instructions or working directory). Delivery to consumers
+command, arguments, instructions or working directory),
+`extension.registered|updated|disabled|enabled|deleted` (no project; never a
+key). An extension's cursor is a consumer named `extension.<name>`: it is
+listed with the others, but deleting it through `/consumers` is `409`; delete
+the extension instead. Delivery to consumers
 is at least once: tolerate repeats.
 
 ### `GET /api/v1/events`

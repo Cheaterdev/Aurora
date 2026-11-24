@@ -153,7 +153,7 @@ impl FromSql for Scope {
 pub struct User {
     pub id: i64,
     pub name: String,
-    /// `human` or `agent`.
+    /// `human`, `agent` or `extension`.
     pub kind: String,
     pub role: Role,
     pub disabled: bool,
@@ -305,7 +305,12 @@ fn user_row(row: &Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
-const USER_SELECT: &str = "SELECT id, name, kind, role, disabled FROM user";
+/// An extension's user is stored as an `agent` (the `kind` check cannot be
+/// widened in place) and shown as `extension`.
+const USER_SELECT: &str = "SELECT id, name,
+    CASE WHEN EXISTS (SELECT 1 FROM extension WHERE extension.user_id = user.id)
+         THEN 'extension' ELSE kind END,
+    role, disabled FROM user";
 
 fn clean_name(what: &str, name: &str) -> Result<String, StoreError> {
     let name = name.trim();
@@ -393,6 +398,45 @@ pub fn create_agent_user(
     }
     let name = clean_name("agent", name)?;
     insert_user(tx, now, Some(actor.user_id), &name, Role::Agent, None)
+}
+
+/// Creates the user an extension acts as: no password, so it can only act
+/// through its key. The caller (`extensions`) has already checked that the
+/// actor is the owner.
+pub(crate) fn create_extension_user(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    name: &str,
+) -> Result<User, StoreError> {
+    insert_user(tx, now, Some(actor.user_id), name, Role::Agent, None)
+}
+
+/// Switches a user off or on without touching its keys or history.
+pub(crate) fn set_user_disabled(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    disabled: bool,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE user SET disabled = ?1 WHERE id = ?2",
+        params![disabled, user_id],
+    )?;
+    Ok(())
+}
+
+/// Frees a name for reuse once its owner is gone: the row stays because events
+/// point at it.
+pub(crate) fn retire_user(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    name: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE user SET disabled = 1, name = ?1 WHERE id = ?2",
+        params![name, user_id],
+    )?;
+    Ok(())
 }
 
 /// What [`reset_password`] changed.

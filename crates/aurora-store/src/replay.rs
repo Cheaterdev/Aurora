@@ -10,7 +10,8 @@
 //! archived), initiatives (name, status, target date), links, comments (issue,
 //! parent, author, mentions, edited, deleted; only the ones a reader sees),
 //! documents (parent, title, archived, revision, body length), document links
-//! and registered agents (name, user, triggers, limits, allowed projects),
+//! registered agents (name, user, triggers, limits, allowed projects),
+//! registered extensions (name, version, enabled, permissions),
 //! the length of each project's rules text, the prompt template overrides
 //! of each agent (project, issue type, text length), whether a project has a
 //! repository path and a base branch (never their values), and each run's
@@ -83,6 +84,8 @@ pub struct Snapshot {
     /// context id -> (agent id, name, status, instructions version); the
     /// saved session and the instructions text are never in the log
     pub contexts: BTreeMap<i64, (i64, String, String, i64)>,
+    /// extension id -> (name, version, enabled, permissions); the key is never in the log
+    pub extensions: BTreeMap<i64, (String, String, bool, Vec<String>)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -336,6 +339,33 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         }
         "agent_context.archived" => {
             entry(&mut s.contexts, e.entity_id, "context")?.2 = "archived".into();
+        }
+        "extension.registered" => {
+            s.extensions.insert(
+                e.entity_id,
+                (
+                    text(&p["name"])?,
+                    text(&p["version"])?,
+                    flag(&p["enabled"])?,
+                    strings(&p["permissions"])?,
+                ),
+            );
+        }
+        "extension.updated" => {
+            let ext = entry(&mut s.extensions, e.entity_id, "extension")?;
+            ext.1 = text(&p["version"])?;
+            ext.3 = strings(&p["permissions"])?;
+        }
+        "extension.disabled" => {
+            entry(&mut s.extensions, e.entity_id, "extension")?.2 = false;
+        }
+        "extension.enabled" => {
+            entry(&mut s.extensions, e.entity_id, "extension")?.2 = true;
+        }
+        "extension.deleted" => {
+            if s.extensions.remove(&e.entity_id).is_none() {
+                return Err("no such extension at this point of the log".into());
+            }
         }
         _ => return Ok(false),
     }
@@ -924,6 +954,21 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, context) = row?;
         s.contexts.insert(id, context);
     }
+    let mut stmt = conn.prepare("SELECT id, name, version, enabled, permissions FROM extension")?;
+    let rows = stmt.query_map([], |r| {
+        let permissions: String = r.get(4)?;
+        let permissions: Vec<String> = serde_json::from_str(&permissions).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+        Ok((
+            r.get::<_, i64>(0)?,
+            (r.get(1)?, r.get(2)?, r.get(3)?, permissions),
+        ))
+    })?;
+    for row in rows {
+        let (id, extension) = row?;
+        s.extensions.insert(id, extension);
+    }
     let mut stmt = conn.prepare(
         "SELECT id, repo_path IS NOT NULL, base_branch IS NOT NULL FROM project
          WHERE repo_path IS NOT NULL OR base_branch IS NOT NULL",
@@ -1030,6 +1075,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "context",
         &from_log.contexts,
         &from_tables.contexts,
+        &mut out,
+    );
+    diff_map(
+        "extension",
+        &from_log.extensions,
+        &from_tables.extensions,
         &mut out,
     );
     diff_map(

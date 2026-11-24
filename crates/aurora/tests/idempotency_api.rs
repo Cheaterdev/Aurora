@@ -289,6 +289,9 @@ struct World {
     /// Contexts of `agent_runs`: edit, reset (holding a session) and archive,
     /// for the REST samples, then the same three for the MCP cases.
     contexts: Vec<i64>,
+    /// Extensions for the update, enable (starts disabled), disable, rotate
+    /// and delete samples.
+    ext: Vec<i64>,
 }
 
 async fn build_world(s: &Server) -> World {
@@ -519,6 +522,26 @@ async fn build_world(s: &Server) -> World {
             .await;
         contexts.push(id(&made));
     }
+    let mut ext = Vec::new();
+    for n in 0..5 {
+        let made = s
+            .ok(
+                "POST",
+                "/api/v1/extensions",
+                Some(json!({
+                    "name": format!("ext-{n}"), "version": "1.0.0", "api_version": 1,
+                    "permissions": ["events.read"],
+                })),
+            )
+            .await;
+        ext.push(id(&made));
+    }
+    s.ok(
+        "POST",
+        &format!("/api/v1/extensions/{}/disable", ext[1]),
+        None,
+    )
+    .await;
     let with_session = vec![contexts[1], contexts[4]];
     s.store
         .write(move |tx| {
@@ -547,6 +570,7 @@ async fn build_world(s: &Server) -> World {
         agent_runs,
         run_cancel,
         contexts,
+        ext,
         cols,
         col_order,
         col_temp: id(&temp),
@@ -635,6 +659,47 @@ fn samples(w: &World) -> Vec<Sample> {
             200,
         )
         .secret(),
+        sample("POST", "/extensions", "/extensions", 201)
+            .body(
+                json!({"name": "ext-new", "version": "1.0.0", "api_version": 1, "permissions": []}),
+                json!({"name": "ext-other", "version": "1.0.0", "api_version": 1, "permissions": []}),
+            )
+            .secret(),
+        sample(
+            "PUT",
+            "/extensions/{id}",
+            &format!("/extensions/{}", w.ext[0]),
+            200,
+        )
+        .body(
+            json!({"name": "ext-0", "version": "2.0.0", "api_version": 1, "permissions": ["events.read"]}),
+            json!({"name": "ext-0", "version": "3.0.0", "api_version": 1, "permissions": ["events.read"]}),
+        ),
+        sample(
+            "POST",
+            "/extensions/{id}/enable",
+            &format!("/extensions/{}/enable", w.ext[1]),
+            200,
+        ),
+        sample(
+            "POST",
+            "/extensions/{id}/disable",
+            &format!("/extensions/{}/disable", w.ext[2]),
+            200,
+        ),
+        sample(
+            "POST",
+            "/extensions/{id}/rotate-key",
+            &format!("/extensions/{}/rotate-key", w.ext[3]),
+            200,
+        )
+        .secret(),
+        sample(
+            "DELETE",
+            "/extensions/{id}",
+            &format!("/extensions/{}", w.ext[4]),
+            204,
+        ),
         sample("POST", "/users", "/users", 201)
             .body(json!({"name": "user-new"}), json!({"name": "user-other"})),
         sample("POST", "/agents", "/agents", 201).body(
@@ -1029,7 +1094,7 @@ fn concrete(template: &str) -> String {
 fn strip_secret(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for field in ["key", "key_replayed", "message", "prefix"] {
+            for field in ["key", "key_replayed", "key_prefix", "message", "prefix"] {
                 map.remove(field);
             }
             map.values_mut().for_each(strip_secret);

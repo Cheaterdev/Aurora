@@ -20,6 +20,7 @@ pub mod contexts;
 pub mod dashboard;
 pub mod documents;
 pub mod events;
+pub mod extensions;
 pub mod failpoints;
 pub mod fsio;
 pub mod initiatives;
@@ -1037,6 +1038,8 @@ mod tests_dashboard;
 mod tests_documents;
 #[cfg(test)]
 mod tests_events;
+#[cfg(test)]
+mod tests_extensions;
 #[cfg(test)]
 mod tests_initiatives;
 #[cfg(test)]

@@ -21,6 +21,7 @@
 //! | `run_after_queue`              | runner, a run committed as `queued` (limits reached), nothing else done   | the run is still `queued`, no key, no process; it is promoted once, never twice |
 //! | `run_after_promote`            | scheduler, a queued run committed as `starting` (key, plan), not spawned  | the run is `interrupted` (it was active), key revoked; nothing starts twice |
 //! | `reconcile_after_kill`         | start-up, a leftover process was killed, the database not yet updated    | the next start finds it gone ("process already gone"); the run ends `interrupted` once, one comment, one card move |
+//! | `extension_mid_register`       | registering an extension: user, key, record, cursor and event written, `COMMIT` not yet issued | no extension, no user, no key, no cursor, no event; registering again with the same request id applies once |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -61,10 +62,11 @@ pub enum Point {
     RunAfterQueue,
     RunAfterPromote,
     ReconcileAfterKill,
+    ExtensionMidRegister,
 }
 
 impl Point {
-    pub const ALL: [Point; 16] = [
+    pub const ALL: [Point; 17] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -81,6 +83,7 @@ impl Point {
         Point::RunAfterQueue,
         Point::RunAfterPromote,
         Point::ReconcileAfterKill,
+        Point::ExtensionMidRegister,
     ];
 
     pub fn name(self) -> &'static str {
@@ -101,6 +104,7 @@ impl Point {
             Point::RunAfterQueue => "run_after_queue",
             Point::RunAfterPromote => "run_after_promote",
             Point::ReconcileAfterKill => "reconcile_after_kill",
+            Point::ExtensionMidRegister => "extension_mid_register",
         }
     }
 

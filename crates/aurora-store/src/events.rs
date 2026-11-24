@@ -252,6 +252,11 @@ pub fn register_consumer(
 }
 
 pub fn delete_consumer(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
+    if name.starts_with(crate::extensions::CURSOR_PREFIX) {
+        return Err(crate::projects::conflict(
+            "this consumer belongs to an extension; delete the extension instead",
+        ));
+    }
     let removed = tx.execute("DELETE FROM consumer_cursor WHERE name = ?1", [name])?;
     if removed == 0 {
         return Err(not_found("consumer"));

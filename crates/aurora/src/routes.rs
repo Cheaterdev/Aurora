@@ -31,7 +31,7 @@ use serde_json::json;
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
-use crate::{agents, auth, contexts, idem, markdown, prompts, runs};
+use crate::{agents, auth, contexts, extensions, idem, markdown, prompts, runs};
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
 
@@ -153,6 +153,41 @@ fn api_tables() -> (Table, Table) {
             "/contexts/{id}/archive",
             &["POST"],
             post(contexts::archive_context),
+        )
+        .route(
+            "/extensions",
+            &["GET", "POST"],
+            get(extensions::list).post(extensions::register),
+        )
+        .route(
+            "/extensions/permissions",
+            &["GET"],
+            get(extensions::permissions),
+        )
+        .route("/extensions/self", &["GET"], get(extensions::describe))
+        .route("/extensions/self/events", &["GET"], get(extensions::events))
+        .route("/extensions/self/ack", &["POST"], post(extensions::ack))
+        .route(
+            "/extensions/{id}",
+            &["GET", "PUT", "DELETE"],
+            get(extensions::get)
+                .put(extensions::update)
+                .delete(extensions::delete),
+        )
+        .route(
+            "/extensions/{id}/enable",
+            &["POST"],
+            post(extensions::enable),
+        )
+        .route(
+            "/extensions/{id}/disable",
+            &["POST"],
+            post(extensions::disable),
+        )
+        .route(
+            "/extensions/{id}/rotate-key",
+            &["POST"],
+            post(extensions::rotate_key),
         )
         .route("/agents/{id}/runs", &["POST"], post(runs::start_run))
         .route("/queue", &["GET"], get(runs::get_queue))

@@ -55,8 +55,9 @@ tokio::task_local! {
     static CONTEXT: Context;
 }
 
-/// Writes that never take an id: `POST /auth/sign-out`, the Markdown preview
-/// and the prompt preview have no effect to repeat. `path` is the request path, with or without `/api/v1`.
+/// Writes that never take an id: `POST /auth/sign-out`, the Markdown preview,
+/// the prompt preview and an extension's acknowledgement (which only ever
+/// moves a cursor forward) have no effect to repeat. `path` is the request path, with or without `/api/v1`.
 pub fn excluded(method: &Method, path: &str) -> bool {
     if method != Method::POST {
         return false;
@@ -68,6 +69,7 @@ pub fn excluded(method: &Method, path: &str) -> bool {
         ["auth", "sign-out"]
             | ["projects", _, "documents", "preview"]
             | ["agents", _, "prompt-preview"]
+            | ["extensions", "self", "ack"]
     )
 }
 

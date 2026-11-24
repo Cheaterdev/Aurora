@@ -41,10 +41,18 @@ async fn populated_version_four_database_gains_auth_and_keeps_its_data() {
     assert!(backup.starts_with(default_backup_dir(&path)));
 
     // Existing users keep their rows; agents get the agent role, humans the member role.
-    let users = store.read(auth::list_users).await.unwrap();
+    // Raw SQL: `list_users` also reads the extension table, which a later migration adds.
+    let users: Vec<(i64, String, Role)> = store
+        .read(|c| {
+            let mut stmt = c.prepare("SELECT id, name, role FROM user ORDER BY id")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap();
     let seen: Vec<_> = users
         .iter()
-        .map(|u| (u.id, u.name.as_str(), u.role))
+        .map(|(id, name, role)| (*id, name.as_str(), *role))
         .collect();
     assert_eq!(
         seen,
@@ -53,6 +61,11 @@ async fn populated_version_four_database_gains_auth_and_keeps_its_data() {
             (2, "Old Agent", Role::Agent)
         ]
     );
+    // The auth functions read tables that later migrations add, so the rest
+    // of the test runs on the current schema.
+    store.close().await;
+    let store = Store::open(&path).unwrap();
+
     // Nobody from before can sign in (no password), and a first owner can still be set up.
     let err = store
         .write(|tx| auth::sign_in(tx, 1, "Old Human", "whatever password").map(|_| ()))

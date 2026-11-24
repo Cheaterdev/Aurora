@@ -1116,7 +1116,7 @@ where
     })
 }
 
-fn error_result(message: &str) -> Value {
+pub(super) fn error_result(message: &str) -> Value {
     json!({ "content": [text_block(message)], "isError": true })
 }
 

@@ -38,10 +38,20 @@
 //!
 //! Humans (owner, member) and agent users without a registry entry are not
 //! restricted: version 1 has no per-project permissions for them.
+//!
+//! # Extensions
+//!
+//! A key whose user is a registered extension ([`Access::Extension`]) is
+//! limited by the permissions granted in its manifest instead: the layer asks
+//! `crate::extensions::rest_verdict` which permission covers the route and
+//! answers `403` naming it when the extension lacks it. Routes no permission
+//! covers are refused. A disabled extension's user is disabled, so its key
+//! finds nothing (401).
 
 use std::sync::Arc;
 
 use aurora_store::auth::{self, ApiKey, Principal, Role, Scope, User};
+use aurora_store::extensions::{self, Grant};
 use aurora_store::{Rejection, Store, StoreError, agents, now_millis};
 use axum::Json;
 use axum::extract::{Extension, OriginalUri, Path, Request, State};
@@ -129,12 +139,15 @@ pub enum Access {
     Agent(Arc<[String]>),
     /// A registered agent that is switched off.
     Disabled,
+    /// An extension's key: every project, but only what its permissions cover
+    /// (see `crate::extensions`).
+    Extension(Arc<Grant>),
 }
 
 impl Access {
     pub fn allows(&self, key: &str) -> bool {
         match self {
-            Access::Open => true,
+            Access::Open | Access::Extension(_) => true,
             Access::Agent(keys) => keys.iter().any(|allowed| allowed == key),
             Access::Disabled => false,
         }
@@ -156,7 +169,7 @@ impl Access {
     pub fn allowed(&self) -> Option<&[String]> {
         match self {
             Access::Agent(keys) => Some(keys),
-            Access::Open | Access::Disabled => None,
+            Access::Open | Access::Disabled | Access::Extension(_) => None,
         }
     }
 
@@ -171,12 +184,19 @@ async fn access_of(store: &Store, principal: &Principal) -> Result<Access, Store
     }
     let user_id = principal.user_id;
     let found = store
-        .read(move |c| agents::agent_access(c, user_id))
+        .read(move |c| {
+            Ok((
+                extensions::grant_of(c, user_id)?,
+                agents::agent_access(c, user_id)?,
+            ))
+        })
         .await?;
     Ok(match found {
-        None => Access::Open,
-        Some(agent) if !agent.enabled => Access::Disabled,
-        Some(agent) => Access::Agent(agent.projects.into()),
+        (Some(grant), _) if !grant.enabled => Access::Disabled,
+        (Some(grant), _) => Access::Extension(Arc::new(grant)),
+        (None, None) => Access::Open,
+        (None, Some(agent)) if !agent.enabled => Access::Disabled,
+        (None, Some(agent)) => Access::Agent(agent.projects.into()),
     })
 }
 
@@ -243,6 +263,7 @@ fn check_access(access: &Access, method: &Method, path: &str) -> Result<(), ApiE
         Access::Open => Ok(()),
         Access::Disabled if *method == Method::GET && is_me(path) => Ok(()),
         Access::Disabled => Err(forbidden("agent is disabled")),
+        Access::Extension(grant) => crate::extensions::check_rest(grant, method, path),
         Access::Agent(_) => match target_of(path) {
             Target::Project(key) => access.check_project(&key),
             Target::Withheld(what) => Err(forbidden(&format!(

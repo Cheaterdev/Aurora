@@ -278,7 +278,9 @@ exists for tests). It is logged (`retention pass`) when it removed something.
   `run.promoted` and `run.finished`. An event a consumer has not acknowledged is
   never removed (a consumer that stopped for good, or was registered at the
   beginning and never polled, holds pruning back: delete it with
-  `DELETE /api/v1/consumers/<name>` if it is dead), and the newest event always
+  `DELETE /api/v1/consumers/<name>` if it is dead; an extension's cursor,
+  `extension.<name>`, is released by deleting the extension, also when it is
+  only switched off), and the newest event always
   stays. The delete trigger of the log is lifted only inside the pruning
   transaction, by a row in `retention_gate` that cannot outlive it; each pass is
   recorded in `event_pruned`, so `aurora check` still notices a lost event
@@ -328,6 +330,7 @@ named place in the write path. They are listed in one place,
 | `after_commit_before_response` | HTTP layer, committed, response not written | as above; a retry is replayed, not applied twice |
 | `before_event_delivery` | live stream or consumer poll: events read, none sent | events still in the log; a consumer that did not acknowledge gets them again (at least once) |
 | `mid_migration` | inside a migration's transaction, SQL run, version not recorded | old schema intact; the next start backs up and migrates once |
+| `extension_mid_register` | registering an extension: user, key, record, cursor and event written, `COMMIT` not issued | no extension, user, key, cursor or event; registering again applies once |
 | `mid_ack` | consumer ack transaction, cursor updated, not committed | the cursor where it was; the events are delivered again |
 | `backup_mid_copy` | `aurora backup` (or the scheduled one), database and files copied into the `.tmp` folder, manifest not written | no accepted backup: `restore` and `recover` refuse the `.tmp` folder, and the next backup sweeps it |
 | `restore_staged` | `aurora restore` / `recover`, files copied into the staging folder, nothing placed | no database file and no data folder; a second restore works |
