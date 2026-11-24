@@ -391,6 +391,8 @@ async fn api_index() -> Json<serde_json::Value> {
 pub struct ApiError {
     status: StatusCode,
     message: String,
+    /// Seconds for a `Retry-After` header (429).
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -398,7 +400,20 @@ impl ApiError {
         ApiError {
             status,
             message: message.into(),
+            retry_after: None,
         }
+    }
+
+    pub(crate) fn throttled(message: &str, wait: crate::shield::Throttled) -> Self {
+        ApiError {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: message.to_string(),
+            retry_after: Some(wait.retry_after_secs),
+        }
+    }
+
+    pub(crate) fn retry_after(&self) -> Option<u64> {
+        self.retry_after
     }
 
     pub(crate) fn status(&self) -> StatusCode {
@@ -440,13 +455,18 @@ impl From<StoreError> for ApiError {
                 )
             }
         };
-        ApiError { status, message }
+        ApiError::new(status, message)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut response = (self.status, Json(json!({ "error": self.message }))).into_response();
+        if let Some(secs) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from(secs));
+        }
         if self.status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -468,20 +488,20 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
     async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
         match Json::<T>::from_request(req, state).await {
             Ok(Json(value)) => Ok(ApiJson(value)),
-            Err(rejection @ JsonRejection::MissingJsonContentType(_)) => Err(ApiError {
-                status: rejection.status(),
-                message: "expected a JSON body (Content-Type: application/json)".into(),
-            }),
+            Err(rejection @ JsonRejection::MissingJsonContentType(_)) => Err(ApiError::new(
+                rejection.status(),
+                "expected a JSON body (Content-Type: application/json)",
+            )),
             Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                Err(ApiError {
-                    status: StatusCode::PAYLOAD_TOO_LARGE,
-                    message: format!("the request body is larger than {MAX_REQUEST_BYTES} bytes"),
-                })
+                Err(ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("the request body is larger than {MAX_REQUEST_BYTES} bytes"),
+                ))
             }
-            Err(rejection) => Err(ApiError {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
-                message: format!("invalid JSON body: {}", rejection.body_text()),
-            }),
+            Err(rejection) => Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("invalid JSON body: {}", rejection.body_text()),
+            )),
         }
     }
 }
@@ -495,10 +515,10 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         match Query::<T>::from_request_parts(parts, state).await {
             Ok(Query(value)) => Ok(ApiQuery(value)),
-            Err(rejection) => Err(ApiError {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
-                message: format!("invalid query: {}", rejection.body_text()),
-            }),
+            Err(rejection) => Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("invalid query: {}", rejection.body_text()),
+            )),
         }
     }
 }

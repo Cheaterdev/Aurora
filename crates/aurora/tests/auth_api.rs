@@ -543,11 +543,11 @@ async fn session_cookie_attributes_csrf_and_sign_out() {
             Some(json!({"name": "Ada", "password": PASSWORD})),
         )
         .await;
+    // A request header does not decide it; the server's settings do (see tests/secure_defaults.rs).
+    let set = behind_proxy.header("set-cookie").unwrap();
     assert!(
-        behind_proxy
-            .header("set-cookie")
-            .unwrap()
-            .contains("; Secure")
+        set.starts_with("aurora_session=") && !set.contains("Secure"),
+        "{set}"
     );
 
     let cookie = reply.session_cookie();

@@ -19,12 +19,20 @@ present only it is considered.
   * `write` (the default) may use every method the user may use.
   * `read` may only use `GET` and `HEAD`; anything else is `403`.
 * **Session cookie**: `aurora_session`, set by `POST /api/v1/auth/sign-in`
-  (`HttpOnly`, `SameSite=Lax`). A request that is not `GET`/`HEAD` and
+  (`HttpOnly`, `SameSite=Lax`). When the server runs with TLS, or its public
+  URL is `https://`, the cookie is `Secure` and is named
+  `__Host-aurora_session` instead (see "Secure defaults" in
+  `docs/operations.md`). A request that is not `GET`/`HEAD` and
   authenticates with the cookie must also carry `X-Requested-With: aurora`
   (CSRF protection), otherwise `403`. Bearer requests do not need it.
 
 Missing, malformed, unknown, revoked or expired credentials: `401` with
 `WWW-Authenticate: Bearer`.
+
+**Rate limits.** Too many failed sign-ins for a user name or from an address,
+and too many calls with one key (or from one address without valid
+credentials), are answered `429` with a `Retry-After` header (seconds). Repeat
+the request after that time. A limit never says whether a user name exists.
 
 Permissions are those of the key's user. Humans have no per-project
 permissions: any user who may write may change any project, comment, link or
@@ -153,7 +161,9 @@ disabled}`. `409` once an owner exists.
 ### `POST /api/v1/auth/sign-in`
 
 No credentials. Body `{"name", "password"}`. `200` with the user and a
-`Set-Cookie: aurora_session=...`. `401` `"invalid name or password"`.
+`Set-Cookie: aurora_session=...`. `401` `"invalid name or password"`; `429`
+with `Retry-After` while the name or the address is locked after repeated
+failures (the password is not even checked then).
 
 ### `POST /api/v1/auth/sign-out`
 

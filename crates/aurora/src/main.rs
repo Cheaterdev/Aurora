@@ -50,6 +50,8 @@ async fn run(config: Config) -> Result<()> {
         request_retention: config.request_retention,
         public_url: config.public_url.clone(),
     };
+    // Before the database is opened: a bad certificate must stop start-up first.
+    let security = aurora::Security::from_config(&config).context("TLS certificate")?;
     let store = Store::open_with(&config.db_path, &options)?;
     let report = store.open_report();
     tracing::info!(
@@ -70,7 +72,12 @@ async fn run(config: Config) -> Result<()> {
             return Err(err).with_context(|| format!("binding {}:{}", config.host, config.port));
         }
     };
-    tracing::info!(addr = %listener.local_addr()?, "listening");
+    tracing::info!(
+        addr = %listener.local_addr()?,
+        tls = security.tls.is_some(),
+        secure_cookies = security.settings.secure_cookies,
+        "listening"
+    );
 
     // Reconciles runs a crash left active, then starts the dispatcher; its
     // shutdown (kill children, mark runs interrupted) is a hook of `serve_with`.
@@ -133,7 +140,7 @@ async fn run(config: Config) -> Result<()> {
         Ok(())
     });
 
-    aurora::serve_with(
+    aurora::serve_secure(
         listener,
         store,
         async move {
@@ -142,6 +149,7 @@ async fn run(config: Config) -> Result<()> {
         },
         hooks,
         Some(runner),
+        security,
     )
     .await
 }

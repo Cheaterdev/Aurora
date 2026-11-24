@@ -30,6 +30,7 @@ use maud::Markup;
 use serde::Deserialize;
 
 use crate::auth::{self, CSRF_HEADER};
+use crate::shield::Guard;
 
 pub use stream::{Live, LiveControl};
 
@@ -204,7 +205,8 @@ async fn require_page_auth(State(store): State<Store>, mut req: Request, next: N
     let method = req.method().clone();
     let headers = req.headers().clone();
     let uri = req.uri().clone();
-    match auth::authenticate(&store, &method, &headers).await {
+    let guard = Guard::of(req.extensions(), &headers);
+    match auth::authenticate(&store, &guard, &method, &headers).await {
         // The pages are the people's UI; a registered agent's key is limited
         // to its projects and cannot be checked page by page.
         Ok((_, _, access)) if !access.is_open() => html_response(
@@ -275,6 +277,7 @@ fn signed_in(location: &str, cookie: HeaderValue) -> Response {
 
 async fn sign_in_page(
     State(store): State<Store>,
+    guard: Guard,
     headers: HeaderMap,
     Query(query): Query<NextQuery>,
 ) -> PageResult {
@@ -282,7 +285,7 @@ async fn sign_in_page(
         return Ok(Redirect::to("/setup").into_response());
     }
     let next = local_path(query.next.as_deref());
-    if auth::authenticate(&store, &Method::GET, &headers)
+    if auth::authenticate(&store, &guard, &Method::GET, &headers)
         .await
         .is_ok()
     {
@@ -293,6 +296,7 @@ async fn sign_in_page(
 
 async fn sign_in_submit(
     State(store): State<Store>,
+    guard: Guard,
     headers: HeaderMap,
     Form(form): Form<SignInForm>,
 ) -> PageResult {
@@ -300,12 +304,18 @@ async fn sign_in_submit(
         return Ok(forbidden_origin());
     }
     let next = local_path(form.next.as_deref());
-    match auth::open_session_for(&store, &headers, form.name, form.password).await {
+    match auth::open_session_for(&store, &guard, form.name, form.password).await {
         Ok((_, cookie)) => Ok(signed_in(next.unwrap_or("/"), cookie)),
-        Err(err) => Ok(html_response(
-            err.status(),
-            view::sign_in(next, Some(err.message())),
-        )),
+        Err(err) => {
+            let mut response =
+                html_response(err.status(), view::sign_in(next, Some(err.message())));
+            if let Some(secs) = err.retry_after() {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+            }
+            Ok(response)
+        }
     }
 }
 
@@ -318,6 +328,7 @@ async fn setup_page(State(store): State<Store>) -> PageResult {
 
 async fn setup_submit(
     State(store): State<Store>,
+    guard: Guard,
     headers: HeaderMap,
     Form(form): Form<SetupForm>,
 ) -> PageResult {
@@ -331,7 +342,7 @@ async fn setup_submit(
             view::setup(Some(err.message())),
         ));
     }
-    match auth::open_session_for(&store, &headers, name, password).await {
+    match auth::open_session_for(&store, &guard, name, password).await {
         Ok((_, cookie)) => Ok(signed_in("/", cookie)),
         Err(_) => Ok(Redirect::to("/sign-in").into_response()),
     }

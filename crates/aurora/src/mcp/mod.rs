@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use crate::auth::{Access, authenticate};
 use crate::completion::Checks;
 use crate::routes::ApiError;
+use crate::shield::Guard;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_BATCH: usize = 50;
@@ -109,7 +110,11 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
     same_host || matches!(hostname(authority), "localhost" | "127.0.0.1" | "[::1]")
 }
 
-async fn principal_of(store: &Store, headers: &HeaderMap) -> Result<(Principal, Access), ApiError> {
+async fn principal_of(
+    store: &Store,
+    guard: &Guard,
+    headers: &HeaderMap,
+) -> Result<(Principal, Access), ApiError> {
     if !headers.contains_key(header::AUTHORIZATION) {
         let err = StoreError::from(Rejection::Unauthorized(
             "send Authorization: Bearer <api key>; /mcp does not accept session cookies".into(),
@@ -118,7 +123,7 @@ async fn principal_of(store: &Store, headers: &HeaderMap) -> Result<(Principal, 
     }
     // Every MCP call is a POST, including reads, so the method rule that keeps
     // read keys to GET must not apply here; the tools check the scope instead.
-    let (principal, _, access) = authenticate(store, &Method::GET, headers).await?;
+    let (principal, _, access) = authenticate(store, guard, &Method::GET, headers).await?;
     if matches!(access, Access::Disabled) {
         let err = StoreError::from(Rejection::Forbidden("agent is disabled".into()));
         return Err(ApiError::from(err));
@@ -145,6 +150,7 @@ enum Handled {
 async fn post_mcp(
     State(store): State<Store>,
     Extension(checks): Extension<Checks>,
+    guard: Guard,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -154,7 +160,7 @@ async fn post_mcp(
             "the Origin of this request is not this server",
         );
     }
-    let (principal, access) = match principal_of(&store, &headers).await {
+    let (principal, access) = match principal_of(&store, &guard, &headers).await {
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };

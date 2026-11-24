@@ -19,21 +19,25 @@ pub mod retention;
 pub mod routes;
 pub mod runner;
 pub mod runs;
+pub mod shield;
 pub mod shutdown;
 #[cfg_attr(windows, path = "signal/windows.rs")]
 #[cfg_attr(not(windows), path = "signal/other.rs")]
 mod signal;
 pub mod supervise;
+pub mod tls;
 pub mod transcript;
 
 use std::any::Any;
 use std::future::{Future, IntoFuture};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use aurora_store::Store;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -45,6 +49,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 use completion::Checks;
 use pages::Live;
 pub use runner::Runner;
+pub use shield::{Security, Shield};
 pub use shutdown::ShutdownHooks;
 pub use signal::shutdown_signal;
 pub use supervise::spawn_supervised;
@@ -71,7 +76,16 @@ async fn health(State(store): State<Store>) -> Json<Health> {
 fn app_routes(store: Store) -> Router<Store> {
     // Nothing stops these streams; only `serve` can end them at shutdown.
     let (live, _control) = Live::start(store.clone());
-    app_routes_with(store, live, None, Checks::default())
+    app_routes_with(store, live, None, Checks::default(), Arc::default())
+}
+
+async fn strict_transport_security(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    response.headers_mut().insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
+    );
+    response
 }
 
 /// `runner` is `None` for a server without one (most tests): the routes that
@@ -81,14 +95,22 @@ fn app_routes_with(
     live: Live,
     runner: Option<Runner>,
     checks: Checks,
+    shield: Arc<Shield>,
 ) -> Router<Store> {
-    Router::new()
+    let hsts = shield.settings().hsts;
+    let router = Router::new()
         .route("/health", get(health))
         .nest("/api/v1", routes::api_router(store.clone()))
         .merge(mcp::router())
         .merge(pages::router(store, live))
         .layer(axum::Extension(runner))
-        .layer(axum::Extension(checks))
+        .layer(axum::Extension(checks));
+    let router = if hsts {
+        router.layer(middleware::from_fn(strict_transport_security))
+    } else {
+        router
+    };
+    router.layer(axum::Extension(shield))
 }
 
 fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
@@ -129,9 +151,30 @@ pub async fn serve_with(
     listener: TcpListener,
     store: Store,
     shutdown: impl Future<Output = ()> + Send + 'static,
-    mut hooks: ShutdownHooks,
+    hooks: ShutdownHooks,
     runner: Option<Runner>,
 ) -> Result<()> {
+    serve_secure(
+        listener,
+        store,
+        shutdown,
+        hooks,
+        runner,
+        Security::default(),
+    )
+    .await
+}
+
+/// [`serve_with`] with TLS, secure cookies and rate limits as in `security`.
+pub async fn serve_secure(
+    listener: TcpListener,
+    store: Store,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    mut hooks: ShutdownHooks,
+    runner: Option<Runner>,
+    security: Security,
+) -> Result<()> {
+    let Security { settings, tls } = security;
     idem::register_purge_stop(
         &mut hooks,
         idem::spawn_purge(store.clone(), idem::PURGE_INTERVAL),
@@ -149,32 +192,53 @@ pub async fn serve_with(
     // shutdown starts, and its request is answered "repeat it".
     let checks = Checks::default();
     let app = with_layers(
-        app_routes_with(store.clone(), live, runner, checks.clone()).with_state(store.clone()),
+        app_routes_with(
+            store.clone(),
+            live,
+            runner,
+            checks.clone(),
+            Arc::new(Shield::new(settings)),
+        )
+        .with_state(store.clone()),
     );
     let shutdown = async move {
         shutdown.await;
         checks.stop_all();
         control.stop();
     };
-    serve_router(listener, app, store, shutdown, hooks, HTTP_DRAIN_TIMEOUT).await
+    serve_router(
+        listener,
+        tls,
+        app,
+        store,
+        shutdown,
+        hooks,
+        HTTP_DRAIN_TIMEOUT,
+    )
+    .await
 }
 
 async fn serve_router(
     listener: TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     app: Router,
     store: Store,
     shutdown: impl Future<Output = ()> + Send + 'static,
     hooks: ShutdownHooks,
     drain_timeout: Duration,
 ) -> Result<()> {
+    let listener = tls::SecureListener::new(listener, tls).context("preparing the listener")?;
     let (draining, drain_started) = oneshot::channel::<()>();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            tracing::info!("draining in-flight requests");
-            let _ = draining.send(());
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<shield::Peer>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        tracing::info!("draining in-flight requests");
+        let _ = draining.send(());
+    })
+    .into_future();
     tokio::pin!(server);
     let deadline = async {
         if drain_started.await.is_ok() {
@@ -294,6 +358,7 @@ mod tests {
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve_router(
             listener,
+            None,
             test_app(store.clone()),
             store,
             async {
@@ -416,6 +481,7 @@ mod tests {
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve_router(
             listener,
+            None,
             test_app(store.clone()),
             store,
             async {

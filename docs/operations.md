@@ -84,6 +84,56 @@ database and proves the check notices. `runs.no_orphans` is a real check (see
 the table), and the run queue and process containment extend it for the
 supervisor and for processes that outlive the server.
 
+## Secure defaults: TLS, cookies, rate limits
+
+Out of the box the server listens on `127.0.0.1` over plain HTTP. Before
+exposing it beyond localhost:
+
+**TLS.** `--tls-cert <file> --tls-key <file>` (env `AURORA_TLS_CERT`,
+`AURORA_TLS_KEY`) serve HTTPS from a PEM certificate chain and private key;
+both or neither. The server reads them once at start-up: **restart it to pick
+up a renewed certificate.** A missing or invalid file, or a key that does not
+match the certificate, stops start-up with a message that names the file and
+never quotes its contents. Plain HTTP sent to the TLS port is not answered.
+With TLS the server also sends `Strict-Transport-Security: max-age=31536000`.
+Set `--public-url` to the `https://` address too, because agent runs get that
+address in their environment (without it they are told `http://` and the
+listen address). Bound to a non-loopback address without TLS the server logs
+one warning at start-up and otherwise behaves as before. TLS uses rustls with
+the `ring` provider (no C toolchain needed on Windows).
+
+**Cookies.** The session cookie is always `HttpOnly; SameSite=Lax; Path=/`.
+It also gets `Secure` and the name `__Host-aurora_session` when the server runs
+TLS or `--public-url` is `https://`; behind a reverse proxy that terminates
+TLS, give the https `--public-url` and nothing else is needed. A request header
+such as `X-Forwarded-Proto` is not believed. Sessions made before switching
+this on are not recognised under the new cookie name: people sign in again.
+
+**Rate limits** (in memory, per process: a restart resets them; no event is
+written; at most one summary line per minute is logged). 0 turns a limit off.
+
+| Setting | Default |
+|---|---|
+| failed sign-ins per user name in 15 minutes (`--signin-failures-per-user`) | 5 |
+| failed sign-ins per client address in 15 minutes (`--signin-failures-per-address`) | 20 |
+| API calls per minute per key, a session counts as its user (`--api-rate-per-key`) | 600 |
+| API calls per minute per address, for requests without valid credentials (`--api-rate-per-address`) | 120 |
+
+A locked sign-in is refused with `429` and `Retry-After` before the password is
+checked, so the answer does not depend on whether the account exists; a
+successful sign-in clears the user name's count but not the address's. Each
+table is capped (10,000 entries, oldest dropped first). The client address is
+the socket peer; with `--trust-proxy` (env `AURORA_TRUST_PROXY=1`) it is the
+last entry of `X-Forwarded-For`, the one your proxy appended. Only turn that on
+when every request really comes through your proxy, or a client can pick its
+own address.
+
+**Secrets.** Passwords, session tokens and API keys are never logged and never
+written to an event or to a replayed response (a key is shown once, in the
+response that creates or rotates it). `crates/aurora/tests/secure_defaults.rs`
+checks the log and the event log after sign-ins, key creation and rotation,
+failed sign-ins and a rate limit.
+
 ## `aurora reset-password`: regaining access
 
 ```text

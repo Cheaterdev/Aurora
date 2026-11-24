@@ -45,6 +45,21 @@ Usage: aurora [--db <path>] [--host <ip>] [--port <port>] [--backup-dir <path>]
                        delete the oldest finished transcripts until the rest
                        fit in this many megabytes (env
                        AURORA_RETAIN_TRANSCRIPTS_MB, default off)
+  --tls-cert <file>    serve HTTPS with this PEM certificate chain (env
+  --tls-key <file>     AURORA_TLS_CERT) and this PEM private key (env
+                       AURORA_TLS_KEY); give both or neither. A renewed
+                       certificate is picked up by restarting the server
+  --trust-proxy        read the client address from X-Forwarded-For, for a
+                       reverse proxy you run (env AURORA_TRUST_PROXY=1)
+  --signin-failures-per-user <n>, --signin-failures-per-address <n>
+                       failed sign-ins allowed in 15 minutes before 429 (env
+                       AURORA_SIGNIN_FAILURES_PER_USER, default 5, and
+                       AURORA_SIGNIN_FAILURES_PER_ADDRESS, default 20; 0 is off)
+  --api-rate-per-key <n>, --api-rate-per-address <n>
+                       API calls per minute for one key (env
+                       AURORA_API_RATE_PER_KEY, default 600) and for one
+                       address without valid credentials (env
+                       AURORA_API_RATE_PER_ADDRESS, default 120); 0 is off
 
 Flags override environment variables.
 
@@ -134,6 +149,17 @@ pub struct Config {
     /// `--retain-transcripts-mb <n>` / `AURORA_RETAIN_TRANSCRIPTS_MB`; the time
     /// between passes is `--retention-every-secs` (tests).
     pub retention: crate::retention::Policy,
+    /// PEM certificate chain and private key; both or neither.
+    /// `--tls-cert <file>` / `AURORA_TLS_CERT`, `--tls-key <file>` / `AURORA_TLS_KEY`.
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    /// Believe `X-Forwarded-For`. `--trust-proxy` / `AURORA_TRUST_PROXY=1`.
+    pub trust_proxy: bool,
+    /// The rate limits, see [`crate::shield`]; 0 turns one off.
+    /// `--signin-failures-per-user`, `--signin-failures-per-address`,
+    /// `--api-rate-per-key`, `--api-rate-per-address` and the matching
+    /// `AURORA_SIGNIN_FAILURES_PER_USER` etc.
+    pub limits: crate::shield::Limits,
 }
 
 impl Default for Config {
@@ -154,6 +180,10 @@ impl Default for Config {
             backup_keep: None,
             drill_every: None,
             retention: crate::retention::Policy::default(),
+            tls_cert: None,
+            tls_key: None,
+            trust_proxy: false,
+            limits: crate::shield::Limits::default(),
         }
     }
 }
@@ -583,6 +613,30 @@ impl Config {
         if let Some(v) = env("AURORA_MAX_QUEUE_WAIT_SECS") {
             config.max_queue_wait = parse_queue_wait(&v).context("AURORA_MAX_QUEUE_WAIT_SECS")?;
         }
+        if let Some(v) = env("AURORA_TLS_CERT") {
+            config.tls_cert = Some(PathBuf::from(v));
+        }
+        if let Some(v) = env("AURORA_TLS_KEY") {
+            config.tls_key = Some(PathBuf::from(v));
+        }
+        if let Some(v) = env("AURORA_TRUST_PROXY") {
+            config.trust_proxy = matches!(v.as_str(), "1" | "true");
+        }
+        if let Some(v) = env("AURORA_SIGNIN_FAILURES_PER_USER") {
+            config.limits.signin_per_user =
+                parse_limit(&v).context("AURORA_SIGNIN_FAILURES_PER_USER")?;
+        }
+        if let Some(v) = env("AURORA_SIGNIN_FAILURES_PER_ADDRESS") {
+            config.limits.signin_per_address =
+                parse_limit(&v).context("AURORA_SIGNIN_FAILURES_PER_ADDRESS")?;
+        }
+        if let Some(v) = env("AURORA_API_RATE_PER_KEY") {
+            config.limits.api_per_key = parse_limit(&v).context("AURORA_API_RATE_PER_KEY")?;
+        }
+        if let Some(v) = env("AURORA_API_RATE_PER_ADDRESS") {
+            config.limits.api_per_address =
+                parse_limit(&v).context("AURORA_API_RATE_PER_ADDRESS")?;
+        }
 
         while let Some(arg) = args.next() {
             let (flag, inline) = match arg.split_once('=') {
@@ -594,6 +648,10 @@ impl Config {
             }
             if flag == "--allow-unsafe-location" && inline.is_none() {
                 config.allow_unsafe_location = true;
+                continue;
+            }
+            if flag == "--trust-proxy" && inline.is_none() {
+                config.trust_proxy = true;
                 continue;
             }
             if !matches!(
@@ -617,6 +675,12 @@ impl Config {
                     | "--retain-transcripts-days"
                     | "--retain-transcripts-mb"
                     | "--retention-every-secs"
+                    | "--tls-cert"
+                    | "--tls-key"
+                    | "--signin-failures-per-user"
+                    | "--signin-failures-per-address"
+                    | "--api-rate-per-key"
+                    | "--api-rate-per-address"
             ) {
                 bail!("unknown argument {flag:?}\n\n{USAGE}");
             }
@@ -682,8 +746,29 @@ impl Config {
                     config.max_queue_wait =
                         parse_queue_wait(&value).context("--max-queue-wait-secs")?;
                 }
+                "--tls-cert" => config.tls_cert = Some(PathBuf::from(value)),
+                "--tls-key" => config.tls_key = Some(PathBuf::from(value)),
+                "--signin-failures-per-user" => {
+                    config.limits.signin_per_user =
+                        parse_limit(&value).context("--signin-failures-per-user")?;
+                }
+                "--signin-failures-per-address" => {
+                    config.limits.signin_per_address =
+                        parse_limit(&value).context("--signin-failures-per-address")?;
+                }
+                "--api-rate-per-key" => {
+                    config.limits.api_per_key =
+                        parse_limit(&value).context("--api-rate-per-key")?;
+                }
+                "--api-rate-per-address" => {
+                    config.limits.api_per_address =
+                        parse_limit(&value).context("--api-rate-per-address")?;
+                }
                 _ => config.port = parse_port(&value).context("--port")?,
             }
+        }
+        if config.tls_cert.is_some() != config.tls_key.is_some() {
+            bail!("--tls-cert and --tls-key must be given together");
         }
         Ok(Command::Run(config))
     }
@@ -692,6 +777,14 @@ impl Config {
 fn parse_host(v: &str) -> Result<IpAddr> {
     v.parse()
         .with_context(|| format!("{v:?} is not an IP address"))
+}
+
+fn parse_limit(v: &str) -> Result<u32> {
+    v.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n <= 1_000_000)
+        .with_context(|| format!("{v:?} is not a number from 0 to 1000000"))
 }
 
 fn parse_public_url(v: &str) -> Result<String> {

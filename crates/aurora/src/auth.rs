@@ -53,8 +53,7 @@ use serde_json::json;
 
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiQuery, ApiResult, created, no_content};
-
-pub const SESSION_COOKIE: &str = "aurora_session";
+use crate::shield::{Guard, Shield, Subject, Throttled};
 pub const CSRF_HEADER: &str = "x-requested-with";
 pub const CSRF_VALUE: &str = "aurora";
 
@@ -99,14 +98,14 @@ fn is_safe(method: &Method) -> bool {
     method == Method::GET || method == Method::HEAD
 }
 
-fn presented(headers: &HeaderMap) -> Result<Presented, ApiError> {
+fn presented(headers: &HeaderMap, cookie_name: &str) -> Result<Presented, ApiError> {
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         return match bearer_token(value) {
             Some(token) => Ok(Presented::Key(token.to_string())),
             None => Err(unauthorized("invalid credentials")),
         };
     }
-    match cookie_value(headers, SESSION_COOKIE) {
+    match cookie_value(headers, cookie_name) {
         Some(token) if !token.is_empty() => Ok(Presented::Session(token.to_string())),
         _ => Err(unauthorized("authentication required")),
     }
@@ -254,13 +253,34 @@ fn check_access(access: &Access, method: &Method, path: &str) -> Result<(), ApiE
     }
 }
 
+fn too_many_requests(wait: Throttled) -> ApiError {
+    ApiError::throttled("too many requests; slow down and retry later", wait)
+}
+
+/// Checks the credentials and counts the call against the rate limits: a key
+/// (or the user of a session) has its own allowance, a request without valid
+/// credentials is counted against the client address.
 pub(crate) async fn authenticate(
     store: &Store,
+    guard: &Guard,
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<(Principal, Via, Access), ApiError> {
-    let presented = presented(headers)?;
+    let shield = &guard.shield;
+    let presented = match presented(headers, shield.cookie_name()) {
+        Ok(presented) => presented,
+        Err(err) => {
+            shield
+                .check_api(guard.ip, None)
+                .map_err(too_many_requests)?;
+            return Err(err);
+        }
+    };
     let now = now_millis();
+    let key_subject = match &presented {
+        Presented::Key(key) => Some(Subject::key(key)),
+        Presented::Session(_) => None,
+    };
     let (found, via) = match presented {
         Presented::Key(key) => (
             store
@@ -275,8 +295,17 @@ pub(crate) async fn authenticate(
             Via::Session,
         ),
     };
-    let found = found.ok_or_else(|| unauthorized("invalid credentials"))?;
+    let Some(found) = found else {
+        shield
+            .check_api(guard.ip, None)
+            .map_err(too_many_requests)?;
+        return Err(unauthorized("invalid credentials"));
+    };
     let principal = found.principal;
+    let subject = key_subject.unwrap_or(Subject::User(principal.user_id));
+    shield
+        .check_api(guard.ip, Some(subject))
+        .map_err(too_many_requests)?;
 
     if !is_safe(method) {
         if !principal.scope.allows_writes() {
@@ -312,12 +341,13 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
     // A request body is not Sync, so nothing borrowed from `req` may be held across an await.
     let method = req.method().clone();
     let headers = req.headers().clone();
+    let guard = Guard::of(req.extensions(), &headers);
     let path = req
         .extensions()
         .get::<OriginalUri>()
         .map_or_else(|| req.uri().path(), |original| original.0.path())
         .to_string();
-    match authenticate(&store, &method, &headers).await {
+    match authenticate(&store, &guard, &method, &headers).await {
         Ok((principal, via, access)) => {
             if let Err(err) = check_access(&access, &method, &path) {
                 return err.into_response();
@@ -333,20 +363,22 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
 
 // ---- cookie ----
 
-/// `Secure` is only added when a proxy says the request came in over HTTPS;
-/// this server speaks plain HTTP itself (TLS and Secure-by-default are not built yet).
+/// `Secure` (and the `__Host-` name prefix, which needs it, `Path=/` and no
+/// `Domain`) comes from the server's settings, not from a request header a
+/// client could set: see `Settings::secure_cookies`.
 fn session_cookie(
-    headers: &HeaderMap,
+    shield: &Shield,
     value: &str,
     max_age_secs: i64,
 ) -> Result<HeaderValue, ApiError> {
-    let https = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("https"));
-    let secure = if https { "; Secure" } else { "" };
+    let name = shield.cookie_name();
+    let secure = if shield.settings().secure_cookies {
+        "; Secure"
+    } else {
+        ""
+    };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{secure}"
+        "{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{secure}"
     ))
     .map_err(|_| StoreError::Panicked.into())
 }
@@ -421,31 +453,41 @@ pub(crate) async fn setup(
 /// `Set-Cookie` value. Shared with the HTML sign-in form.
 pub(crate) async fn open_session_for(
     store: &Store,
-    headers: &HeaderMap,
+    guard: &Guard,
     name: String,
     password: String,
 ) -> ApiResult<(User, HeaderValue)> {
+    let shield = &guard.shield;
+    // Before anything else, so a locked name or address gets the same answer
+    // whether or not the account exists.
+    shield
+        .check_sign_in(guard.ip, &name)
+        .map_err(|wait| ApiError::throttled("too many failed sign-ins; try again later", wait))?;
+    let attempted = name.clone();
     let login = store.read(move |c| auth::login_lookup(c, &name)).await?;
-    let user = blocking(move || auth::check_password(login.as_ref(), &password))
-        .await?
-        .ok_or_else(auth::sign_in_failed)?;
+    let checked = blocking(move || auth::check_password(login.as_ref(), &password)).await?;
+    let Some(user) = checked else {
+        shield.record_sign_in_failure(guard.ip, &attempted);
+        return Err(auth::sign_in_failed().into());
+    };
+    shield.record_sign_in_success(&attempted);
     let now = now_millis();
     let user_id = user.id;
     let session = store
         .write(move |tx| auth::open_session(tx, now, user_id))
         .await?;
     let max_age = (session.expires - now) / 1000;
-    let cookie = session_cookie(headers, &session.token, max_age)?;
+    let cookie = session_cookie(shield, &session.token, max_age)?;
     Ok((user, cookie))
 }
 
 pub(crate) async fn sign_in(
     State(store): State<Store>,
-    headers: HeaderMap,
+    guard: Guard,
     ApiJson(body): ApiJson<Credentials>,
 ) -> ApiResult<Response> {
     let Credentials { name, password } = body;
-    let (user, cookie) = open_session_for(&store, &headers, name, password).await?;
+    let (user, cookie) = open_session_for(&store, &guard, name, password).await?;
     Ok(no_store(with_cookie(
         StatusCode::OK,
         cookie,
@@ -454,14 +496,18 @@ pub(crate) async fn sign_in(
 }
 
 /// Ends the cookie session, if the request has one, and clears the cookie.
-pub async fn sign_out(State(store): State<Store>, headers: HeaderMap) -> ApiResult<Response> {
-    if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
+pub async fn sign_out(
+    State(store): State<Store>,
+    guard: Guard,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    if let Some(token) = cookie_value(&headers, guard.shield.cookie_name()) {
         let token = token.to_string();
         store.write(move |tx| auth::sign_out(tx, &token)).await?;
     }
     Ok(with_cookie(
         StatusCode::NO_CONTENT,
-        session_cookie(&headers, "", 0)?,
+        session_cookie(&guard.shield, "", 0)?,
         no_content(),
     ))
 }

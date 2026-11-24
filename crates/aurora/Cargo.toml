@@ -14,6 +14,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "process", "io-util"] }
+# TLS with the `ring` provider: aws-lc needs cmake and NASM to build on Windows.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = "1.16"
 tower-http = { version = "0.7.1", default-features = false, features = ["catch-panic"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
@@ -28,6 +31,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 # Feature unification: `cargo test` builds the server binary with the failpoints
 # compiled in; `cargo build` does not.
 aurora-store = { version = "0.1.0", path = "../aurora-store", features = ["failpoints"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring"] }
 sha2 = "0.10.9"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["io-util"] }
