@@ -96,12 +96,12 @@ pub async fn reset(
 
 /// The `.running` marker, created exclusively so two of these (or this and a
 /// server) cannot both hold the data file.
-struct Claim {
+pub(crate) struct Claim {
     marker: PathBuf,
 }
 
 impl Claim {
-    fn take(db_path: &Path) -> Result<Claim> {
+    pub(crate) fn take(db_path: &Path) -> Result<Claim> {
         let marker = marker_path(db_path);
         let created = std::fs::OpenOptions::new()
             .write(true)
@@ -109,7 +109,7 @@ impl Claim {
             .open(&marker);
         match created {
             Ok(mut file) => {
-                let _ = writeln!(file, "pid {} reset-password", std::process::id());
+                let _ = writeln!(file, "pid {} offline command", std::process::id());
                 let _ = file.sync_all();
                 Ok(Claim { marker })
             }
@@ -125,7 +125,7 @@ impl Claim {
     }
 
     /// For a failed open, which leaves a marker it did not create in place.
-    fn release(self) {
+    pub(crate) fn release(self) {
         let _ = std::fs::remove_file(&self.marker);
     }
 }

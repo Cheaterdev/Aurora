@@ -110,7 +110,7 @@ pub const INVARIANTS: &[Invariant] = &[
     },
     Invariant {
         name: "events.ids",
-        proves: "event ids are 1..n without gaps and the AUTOINCREMENT counter is not behind them, so no event was lost or an id reused",
+        proves: "event ids have no gaps except the events retention recorded as pruned, and the AUTOINCREMENT counter is not behind them, so no event was lost or an id reused",
         needs_current_schema: true,
         run: event_ids,
     },
@@ -387,7 +387,18 @@ fn event_ids(conn: &Connection) -> Result<Finding, StoreError> {
     // therefore means an event was lost; ids only ever grow, so "strictly
     // increasing" is the id order itself and cannot be broken without
     // breaking this.
-    if total != newest || (total > 0 && oldest != 1) {
+    // Retention records every event it removed, so that many ids are allowed
+    // to be missing, and the log may then start after 1.
+    let pruned = count(conn, "SELECT COALESCE(SUM(count), 0) FROM event_pruned")?;
+    let counter: i64 = conn
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'event'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(newest);
+    let issued = counter.max(newest);
+    if issued - total != pruned {
         let missing = lines(
             conn,
             "SELECT 'event ' || (e.id + 1) || ' is missing between events ' || e.id || ' and ' ||
@@ -399,10 +410,12 @@ fn event_ids(conn: &Connection) -> Result<Finding, StoreError> {
             |r| r.get(0),
         )?;
         violations.extend(missing);
-        if oldest > 1 {
+        if oldest > 1 && pruned == 0 {
             violations.push(format!("the log starts at event {oldest}, not at 1"));
         }
-        violations.push(format!("{total} events but the newest id is {newest}"));
+        violations.push(format!(
+            "{total} events, {pruned} recorded as pruned, but {issued} ids were issued"
+        ));
     }
     let sequence: Option<i64> = conn
         .query_row(
@@ -418,7 +431,10 @@ fn event_ids(conn: &Connection) -> Result<Finding, StoreError> {
         None if total > 0 => violations.push("the event id counter is missing".to_string()),
         _ => {}
     }
-    Finding::of(format!("{total} events, ids 1..{newest}"), violations)
+    Finding::of(
+        format!("{total} events, ids up to {issued}, {pruned} pruned"),
+        violations,
+    )
 }
 
 fn event_triggers(conn: &Connection) -> Result<Finding, StoreError> {

@@ -24,6 +24,7 @@ async fn main() -> ExitCode {
     let config = match command {
         Command::Run(config) => config,
         Command::Check(check) => return aurora::check::run(&check),
+        Command::Compact(compact) => return aurora::compact::run(&compact).await,
         Command::ResetPassword(reset) => return aurora::passwd::run(&reset).await,
         Command::Backup(backup) => return aurora::backups::run_backup(&backup),
         Command::Restore(restore) => return aurora::backups::run_restore(&restore),
@@ -119,7 +120,8 @@ async fn run(config: Config) -> Result<()> {
         )
     });
     // They write events, so they stop before the store closes.
-    let timers: Vec<_> = [schedule, drill]
+    let retention = aurora::retention::spawn(store.clone(), config.retention);
+    let timers: Vec<_> = [schedule, drill, retention]
         .into_iter()
         .flatten()
         .map(|task| task.abort_handle())

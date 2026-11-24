@@ -32,6 +32,19 @@ Usage: aurora [--db <path>] [--host <ip>] [--port <port>] [--backup-dir <path>]
                        often and compare it with its manifest (env
                        AURORA_DRILL_EVERY_HOURS, 1 to 8760, 0 turns it off,
                        default 24)
+  --retain-events-days <n>
+                       remove operational events (backup reports, the start
+                       event of finished runs) older than this; the audit
+                       trail is never removed (env AURORA_RETAIN_EVENTS_DAYS,
+                       1 to 3650, default off)
+  --retain-transcripts-days <n>
+                       delete transcripts of runs that ended longer ago than
+                       this (env AURORA_RETAIN_TRANSCRIPTS_DAYS, 1 to 3650,
+                       default off)
+  --retain-transcripts-mb <n>
+                       delete the oldest finished transcripts until the rest
+                       fit in this many megabytes (env
+                       AURORA_RETAIN_TRANSCRIPTS_MB, default off)
 
 Flags override environment variables.
 
@@ -62,6 +75,13 @@ Flags override environment variables.
   docs/operations.md). Works on an offline file, a copy, or beside a running
   server. Exit code 0: every check passed, 1: a check failed, 2: the database
   could not be opened.
+
+       aurora compact [--db <path>]
+
+  Rewrites the database file without its free pages, after events or
+  transcripts were trimmed. Run it with the server stopped; it refuses while the
+  server holds the file and needs free disk space about the size of the
+  database (see docs/operations.md).
 
        aurora reset-password <user> [--db <path>] [--password-stdin]
 
@@ -108,6 +128,12 @@ pub struct Config {
     /// How often the restore drill runs; `None` means daily and zero means
     /// never. `--drill-every-hours <n>` / `AURORA_DRILL_EVERY_HOURS`, 0 to 8760.
     pub drill_every: Option<Duration>,
+    /// What retention may trim; every limit is off unless set.
+    /// `--retain-events-days <n>` / `AURORA_RETAIN_EVENTS_DAYS`,
+    /// `--retain-transcripts-days <n>` / `AURORA_RETAIN_TRANSCRIPTS_DAYS`,
+    /// `--retain-transcripts-mb <n>` / `AURORA_RETAIN_TRANSCRIPTS_MB`; the time
+    /// between passes is `--retention-every-secs` (tests).
+    pub retention: crate::retention::Policy,
 }
 
 impl Default for Config {
@@ -127,6 +153,7 @@ impl Default for Config {
             backup_every: None,
             backup_keep: None,
             drill_every: None,
+            retention: crate::retention::Policy::default(),
         }
     }
 }
@@ -167,6 +194,13 @@ pub struct CheckConfig {
     pub json: bool,
 }
 
+/// What `aurora compact` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactConfig {
+    pub db_path: PathBuf,
+    pub allow_unsafe_location: bool,
+}
+
 /// What `aurora reset-password` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResetConfig {
@@ -177,10 +211,13 @@ pub struct ResetConfig {
 }
 
 /// What the command line asked for.
+// One value, made once at start-up: boxing `Config` would only add noise at every use.
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Run(Config),
     Check(CheckConfig),
     ResetPassword(ResetConfig),
+    Compact(CompactConfig),
     Backup(BackupConfig),
     Restore(RestoreConfig),
     Recover(RecoverConfig),
@@ -333,6 +370,45 @@ fn parse_secs(v: &str) -> Result<Duration> {
         .with_context(|| format!("{v:?} is not a number of seconds from 1 to 31536000"))
 }
 
+fn parse_compact(
+    args: impl Iterator<Item = String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Command> {
+    let mut db_path = env("AURORA_DB").map_or_else(|| Config::default().db_path, PathBuf::from);
+    let mut allow_unsafe_location = matches!(
+        env("AURORA_ALLOW_UNSAFE_LOCATION").as_deref(),
+        Some("1" | "true")
+    );
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => {
+                (flag.to_owned(), Some(value.to_owned()))
+            }
+            _ => (arg, None),
+        };
+        match (flag.as_str(), inline) {
+            ("--help" | "-h", _) => return Ok(Command::Help),
+            ("--allow-unsafe-location", None) => allow_unsafe_location = true,
+            ("--db", inline) => {
+                let Some(value) = inline.or_else(|| args.next()) else {
+                    bail!("--db needs a value");
+                };
+                db_path = PathBuf::from(value);
+            }
+            _ => bail!(
+                "unknown argument {flag:?} for `aurora compact`
+
+{USAGE}"
+            ),
+        }
+    }
+    Ok(Command::Compact(CompactConfig {
+        db_path,
+        allow_unsafe_location,
+    }))
+}
+
 fn parse_reset(
     args: impl Iterator<Item = String>,
     env: impl Fn(&str) -> Option<String>,
@@ -433,6 +509,10 @@ impl Config {
             args.next();
             return parse_recover(args, env);
         }
+        if args.peek().is_some_and(|first| first == "compact") {
+            args.next();
+            return parse_compact(args, env);
+        }
         if args.peek().is_some_and(|first| first == "reset-password") {
             args.next();
             return parse_reset(args, env);
@@ -488,6 +568,18 @@ impl Config {
         if let Some(v) = env("AURORA_DRILL_EVERY_SECS") {
             config.drill_every = Some(parse_secs(&v).context("AURORA_DRILL_EVERY_SECS")?);
         }
+        if let Some(v) = env("AURORA_RETAIN_EVENTS_DAYS") {
+            config.retention.events_max_age =
+                Some(parse_days(&v).context("AURORA_RETAIN_EVENTS_DAYS")?);
+        }
+        if let Some(v) = env("AURORA_RETAIN_TRANSCRIPTS_DAYS") {
+            config.retention.transcripts_max_age =
+                Some(parse_days(&v).context("AURORA_RETAIN_TRANSCRIPTS_DAYS")?);
+        }
+        if let Some(v) = env("AURORA_RETAIN_TRANSCRIPTS_MB") {
+            config.retention.transcripts_max_bytes =
+                Some(parse_megabytes(&v).context("AURORA_RETAIN_TRANSCRIPTS_MB")?);
+        }
         if let Some(v) = env("AURORA_MAX_QUEUE_WAIT_SECS") {
             config.max_queue_wait = parse_queue_wait(&v).context("AURORA_MAX_QUEUE_WAIT_SECS")?;
         }
@@ -521,6 +613,10 @@ impl Config {
                     | "--backup-every-secs"
                     | "--drill-every-hours"
                     | "--drill-every-secs"
+                    | "--retain-events-days"
+                    | "--retain-transcripts-days"
+                    | "--retain-transcripts-mb"
+                    | "--retention-every-secs"
             ) {
                 bail!("unknown argument {flag:?}\n\n{USAGE}");
             }
@@ -566,6 +662,22 @@ impl Config {
                 "--drill-every-secs" => {
                     config.drill_every = Some(parse_secs(&value).context("--drill-every-secs")?);
                 }
+                "--retain-events-days" => {
+                    config.retention.events_max_age =
+                        Some(parse_days(&value).context("--retain-events-days")?);
+                }
+                "--retain-transcripts-days" => {
+                    config.retention.transcripts_max_age =
+                        Some(parse_days(&value).context("--retain-transcripts-days")?);
+                }
+                "--retain-transcripts-mb" => {
+                    config.retention.transcripts_max_bytes =
+                        Some(parse_megabytes(&value).context("--retain-transcripts-mb")?);
+                }
+                "--retention-every-secs" => {
+                    config.retention.every =
+                        Some(parse_secs(&value).context("--retention-every-secs")?);
+                }
                 "--max-queue-wait-secs" => {
                     config.max_queue_wait =
                         parse_queue_wait(&value).context("--max-queue-wait-secs")?;
@@ -585,6 +697,15 @@ fn parse_host(v: &str) -> Result<IpAddr> {
 fn parse_public_url(v: &str) -> Result<String> {
     aurora_store::normalize_public_url(v)
         .map_err(|why| anyhow::anyhow!("{v:?} is not a usable base URL: {why}"))
+}
+
+fn parse_megabytes(v: &str) -> Result<u64> {
+    v.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|mb| (1..=16_777_216).contains(mb))
+        .map(|mb| mb * 1024 * 1024)
+        .with_context(|| format!("{v:?} is not a number of megabytes from 1 to 16777216"))
 }
 
 fn parse_days(v: &str) -> Result<Duration> {
@@ -654,6 +775,7 @@ mod tests {
             Command::Run(c) => Ok(c),
             Command::Check(_) => bail!("check"),
             Command::ResetPassword(_) => bail!("reset-password"),
+            Command::Compact(_) => bail!("compact"),
             Command::Backup(_) => bail!("backup"),
             Command::Restore(_) => bail!("restore"),
             Command::Recover(_) => bail!("recover"),
@@ -755,6 +877,45 @@ mod tests {
             Command::ResetPassword(c) => Ok(c),
             _ => bail!("not a reset"),
         }
+    }
+
+    #[test]
+    fn retention_is_off_by_default_and_each_limit_is_set_by_flag_or_environment() {
+        assert!(run(&[], &[]).unwrap().retention.is_off());
+        let c = run(
+            &[
+                "--retain-events-days",
+                "30",
+                "--retain-transcripts-days=7",
+                "--retain-transcripts-mb",
+                "512",
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            c.retention.events_max_age,
+            Some(Duration::from_secs(30 * 86400))
+        );
+        assert_eq!(
+            c.retention.transcripts_max_age,
+            Some(Duration::from_secs(7 * 86400))
+        );
+        assert_eq!(c.retention.transcripts_max_bytes, Some(512 * 1024 * 1024));
+        let c = run(&[], &[("AURORA_RETAIN_TRANSCRIPTS_MB", "1")]).unwrap();
+        assert_eq!(c.retention.transcripts_max_bytes, Some(1024 * 1024));
+        assert!(run(&["--retain-events-days", "0"], &[]).is_err());
+        assert!(run(&["--retain-transcripts-mb", "x"], &[]).is_err());
+    }
+
+    #[test]
+    fn compact_takes_a_database_and_nothing_else() {
+        let parse = |args: &[&str]| Config::parse(args.iter().map(|s| s.to_string()), |_| None);
+        match parse(&["compact", "--db", "x.db"]).unwrap() {
+            Command::Compact(c) => assert_eq!(c.db_path, PathBuf::from("x.db")),
+            _ => panic!("not compact"),
+        }
+        assert!(parse(&["compact", "extra"]).is_err());
     }
 
     #[test]

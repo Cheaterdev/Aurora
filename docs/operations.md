@@ -53,8 +53,11 @@ command exits with 2 and says so; check a copy then.
 About `events.ids`: `AUTOINCREMENT` guarantees ids only grow and are never
 reused, not that they are contiguous. SQLite updates its counter inside the
 writing transaction, though, so a rollback gives the ids back and a committed log
-has no holes. A hole therefore means an event was lost, and the check fails on
-it. If events are ever pruned on purpose, this check changes with that decision.
+has no holes. A hole therefore means an event was lost, unless retention removed
+it: every pruning pass writes an `event_pruned` record in the same transaction,
+and the check demands that the number of missing ids (ids issued minus events
+present) equals the sum of those records. A lost event, including the newest one,
+still fails it.
 
 **Event/state agreement** compares, per entity kind, the model rebuilt from the
 log with the tables: projects (key, name), columns (names), issue types,
@@ -201,6 +204,66 @@ missing. Like `restore`, it refuses to touch an existing database and takes
 `--force` to move it aside. Transcripts written after the backup are lost with
 the rest; the working copies of runs are not part of a backup (see
 "Working copies").
+
+## Retention and compaction
+
+By default nothing is ever deleted. Three limits can be set, each on its own
+(flag, or environment variable):
+
+| setting | flag | range |
+|---------|------|-------|
+| `AURORA_RETAIN_EVENTS_DAYS` | `--retain-events-days <n>` | 1 to 3650 |
+| `AURORA_RETAIN_TRANSCRIPTS_DAYS` | `--retain-transcripts-days <n>` | 1 to 3650 |
+| `AURORA_RETAIN_TRANSCRIPTS_MB` | `--retain-transcripts-mb <n>` | 1 to 16777216 |
+
+A pass runs 30 seconds after start-up and then every hour (`--retention-every-secs`
+exists for tests). It is logged (`retention pass`) when it removed something.
+
+* **Events.** Only operational events are ever removed, and only when older than
+  the limit: `backup.failed`, `backup.drill_passed`, `backup.drill_failed` (one
+  or more a day) and the `run.started` event of a run that has finished (the run
+  row keeps its start time and `run.finished` says how it ended). **Everything
+  that is audit or that the replay needs is kept forever**: issue, comment,
+  document, link, project, agent, user and key events, `run.created`,
+  `run.promoted` and `run.finished`. An event a consumer has not acknowledged is
+  never removed (a consumer that stopped for good, or was registered at the
+  beginning and never polled, holds pruning back: delete it with
+  `DELETE /api/v1/consumers/<name>` if it is dead), and the newest event always
+  stays. The delete trigger of the log is lifted only inside the pruning
+  transaction, by a row in `retention_gate` that cannot outlive it; each pass is
+  recorded in `event_pruned`, so `aurora check` still notices a lost event
+  (`events.ids`). Adding a kind to `PRUNABLE_KINDS` in
+  `crates/aurora-store/src/retention.rs` requires that the replay does not
+  depend on it.
+* **Transcripts.** Of finished runs only (an active or queued run keeps its
+  file). By age: a transcript of a run that ended longer ago than the limit.
+  By size: the oldest finished transcripts go until the rest fit in the given
+  megabytes (size on disk; both limits may be set, either one removes). The run
+  row, its last 64 KiB of output and its recorded transcript size stay; reading
+  the transcript of such a run answers "no transcript". The database is told
+  first (`run.transcript_removed`), then the file is deleted; a crash between the
+  two leaves a file that the first pass after the next start deletes. The
+  `runs.transcripts` check only notes a missing file.
+* **Request ids** have their own retention (`AURORA_REQUEST_RETENTION_DAYS`).
+* **Delivery logs.** Aurora has no webhook sender yet and so no delivery log.
+  When one is added it needs its own limit here; until then there is nothing to
+  trim.
+* **Backups** are limited by `--backup-keep`.
+
+Deleted rows leave free pages that SQLite reuses but never returns to the
+operating system. To shrink the file:
+
+```text
+aurora compact [--db <path>]
+```
+
+Run it **with the server stopped**: it claims the `.running` marker (so it
+refuses while a server holds the file, as `reset-password` does), opens the
+database with the usual integrity check, checkpoints the WAL, runs `VACUUM` and
+reports the size before and after. It needs free disk space about the size of the
+database (SQLite writes the new file beside the old one and swaps it in one
+transaction, so a crash leaves the old or the new file). Take a backup first if
+the disk is nearly full. Compaction does not run on its own.
 
 ## Failpoints (development and tests only)
 

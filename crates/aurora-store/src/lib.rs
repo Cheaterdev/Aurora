@@ -35,6 +35,7 @@ pub mod projects;
 pub mod prompt;
 pub mod replay;
 pub mod request_log;
+pub mod retention;
 pub mod runs;
 pub mod search;
 pub mod snapshot;
@@ -475,6 +476,39 @@ impl Store {
                     failpoints::hit(failpoints::Point::AfterCommit);
                 }
                 Ok(value)
+            }))
+            .unwrap_or(Err(StoreError::Panicked));
+            let _ = reply.send(outcome);
+        });
+        sender.send(job).await.map_err(|_| StoreError::Closed)?;
+        response.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Rewrites the database file without its free pages (`VACUUM`) and returns
+    /// the file sizes (database plus WAL) before and after. SQLite builds the
+    /// new file beside the old one and swaps it inside a transaction, so a crash
+    /// leaves the old or the new file, never half. Needs free disk space about
+    /// the size of the database, and blocks every other write while it runs:
+    /// meant for the offline `aurora compact` command.
+    pub async fn compact(&self) -> Result<(u64, u64), StoreError> {
+        let sender = lock(&self.inner.sender)
+            .as_ref()
+            .cloned()
+            .ok_or(StoreError::Closed)?;
+        let path = self.inner.path.clone();
+        let (reply, response) = oneshot::channel();
+        let job: WriteJob = Box::new(move |conn| {
+            let size = |path: &Path| {
+                let mut wal = path.as_os_str().to_owned();
+                wal.push("-wal");
+                let of = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+                of(path) + of(Path::new(&wal))
+            };
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let before = size(&path);
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+                Ok((before, size(&path)))
             }))
             .unwrap_or(Err(StoreError::Panicked));
             let _ = reply.send(outcome);
@@ -1012,6 +1046,8 @@ mod tests_links;
 mod tests_prompt;
 #[cfg(test)]
 mod tests_request_log;
+#[cfg(test)]
+mod tests_retention;
 #[cfg(test)]
 mod tests_runs;
 #[cfg(test)]
