@@ -83,6 +83,9 @@ pub struct Snapshot {
     /// project id -> (has a repository path, has a base branch); only projects
     /// that have either. The values themselves are never in the log.
     pub repos: BTreeMap<i64, (bool, bool)>,
+    /// project id -> the pinned coordinator notes document; only projects
+    /// that have one
+    pub notes: BTreeMap<i64, i64>,
     /// context id -> (agent id, name, status, instructions version); the
     /// saved session and the instructions text are never in the log
     pub contexts: BTreeMap<i64, (i64, String, String, i64)>,
@@ -285,7 +288,7 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     // Budget limits are not modelled here.
                     "max_cost_micros" | "max_run_seconds" => {}
                     // Context settings are not modelled here.
-                    "context_mode" | "manage_contexts" | "manage_automations" => {}
+                    "context_mode" | "manage_contexts" | "manage_automations" | "role" => {}
                     "projects" => agent.projects = strings(to)?,
                     // Text that may hold a secret: the log only says it changed.
                     "description" | "command" | "args" | "model" | "instructions" | "work_dir" => {
@@ -481,6 +484,14 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                         s.repos.remove(&pid);
                     }
                 }
+            }
+        }
+        "project.notes_pinned" => {
+            s.notes.insert(pid, int(&p["document_id"])?);
+        }
+        "project.notes_unpinned" => {
+            if s.notes.remove(&pid) != Some(int(&p["document_id"])?) {
+                return Err("the unpinned notes were not the pinned ones".into());
             }
         }
         "column.created" => entry(&mut s.columns, pid, "project columns")?.push(text(&p["name"])?),
@@ -1093,6 +1104,13 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, flags) = row?;
         s.repos.insert(id, flags);
     }
+    let mut stmt = conn
+        .prepare("SELECT id, notes_document_id FROM project WHERE notes_document_id IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (id, document) = row?;
+        s.notes.insert(id, document);
+    }
     Ok(s)
 }
 
@@ -1220,6 +1238,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "repository settings of project",
         &from_log.repos,
         &from_tables.repos,
+        &mut out,
+    );
+    diff_map(
+        "pinned notes of project",
+        &from_log.notes,
+        &from_tables.notes,
         &mut out,
     );
     out

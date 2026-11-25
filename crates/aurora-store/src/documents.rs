@@ -1016,6 +1016,9 @@ fn set_archived(
         kind,
         &json!({ "title": current.title }),
     )?;
+    if archived {
+        crate::notes::release(tx, now, actor, project.id, Some(id), "archived")?;
+    }
     detail(tx, &project, id)
 }
 

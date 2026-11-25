@@ -324,6 +324,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/issues/{number}/areas` | Writer | issues.write |
 | GET | `/projects/{key}/areas` | Any | issues.read |
 | PUT | `/projects/{key}/areas` | Owner | - |
+| GET | `/projects/{key}/notes` | Any | - |
+| PUT | `/projects/{key}/notes` | Owner | - |
+| DELETE | `/projects/{key}/notes` | Owner | - |
 | GET | `/projects/{key}/parallel` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
 | POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
@@ -949,6 +952,32 @@ most 100 names and 50 prefixes each; a name with no prefix is refused (`422`).
 `project.areas_changed` `{names}`. It takes a request id. A name used by an
 issue and later removed from the map counts as unknown for that issue.
 
+### `GET /api/v1/projects/{key}/notes`
+
+Which document the project pinned as its coordinator notes: `{"project":
+"TRK", "pinned": null}` when none is, otherwise `"pinned": {document_id, title,
+chars, revision, updated}`. The text is a normal document: read it with `GET
+/projects/{key}/documents/{id}`, which keeps its own permission checks. Like
+every project route, an agent that is not registered for the project gets
+`403`.
+
+### `PUT /api/v1/projects/{key}/notes`
+
+Owner only (members and agents get `403`). Body `{"document_id": 12}` pins that
+document as the project's coordinator notes and answers like `GET`. A project
+has one pinned document: pinning another replaces it, pinning the pinned one
+writes nothing. A document of another project or one that does not exist is
+`404`; an archived document is `409`. The event is `project.notes_pinned`
+`{document_id, title, previous?}`. It takes a request id.
+
+### `DELETE /api/v1/projects/{key}/notes`
+
+Owner only. Removes the pin; the document stays. `200` with the same body as
+`GET` (`pinned` is `null`); nothing pinned writes nothing. The event is
+`project.notes_unpinned` `{document_id, reason}` with reason `unpinned`.
+Archiving the pinned document unpins it in the same transaction with the same
+event and reason `archived`. It takes a request id.
+
 ### `GET /api/v1/projects/{key}/parallel`
 
 Which open tasks of the project (not archived, in an unstarted or started
@@ -1107,7 +1136,7 @@ The agent registry describes how an agent runs and what it may reach. It
 holds no secrets: an agent's credentials are its keys, which stay in the keys
 endpoints. An agent is `{id, user_id, name, description, on_assign,
 on_mention, enabled, max_concurrent, timeout_seconds, max_run_seconds,
-max_cost_micros, projects, context_mode, manage_contexts, manage_automations, created, updated}` plus, for the owner only, `{command, args, model, instructions,
+max_cost_micros, projects, context_mode, manage_contexts, manage_automations, role, created, updated}` plus, for the owner only, `{command, args, model, instructions,
 work_dir}`. Everyone else gets the first set (the command, arguments,
 instructions and working directory are redacted). `projects` is the sorted
 list of allowed project keys.
@@ -1126,7 +1155,9 @@ characters, `instructions` at most 20000, `work_dir` (absolute path) at most
 coordinator); `manage_contexts` (default false) lets the agent's own keys create
 and edit its contexts (see Agent contexts); `manage_automations` (default false,
 set by the owner) lets it manage the automation rules of the projects on its
-list (see Automations). An agent with contexts cannot be deleted, only disabled.
+list (see Automations). `role` is `worker` (default) or `coordinator`, set by the
+owner; it grants nothing the registry does not already allow. An agent with
+contexts cannot be deleted, only disabled.
 
 ### `GET /api/v1/agents`
 

@@ -154,6 +154,9 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
 | `get_area_map` | **project** | yes | - |
 | `set_area_map` | **project**, **areas**, request_id | no | - |
+| `get_coordinator_notes` | **project** | yes | - |
+| `pin_coordinator_notes` | **project**, **document**, request_id | no | - |
+| `unpin_coordinator_notes` | **project**, request_id | no | - |
 | `search` | **q**, project, kinds, include_archived, limit, offset | yes | - |
 | `list_documents` | **project**, include_archived, limit, offset | yes | documents.read |
 | `get_document` | **project**, **id**, max_body_chars | yes | documents.read |
@@ -349,6 +352,23 @@ replaced); optional `request_id`. Owner-level callers only: an agent's key is
 refused. A name starts with `@`; a name with no path is refused; at most 100
 names and 50 paths each. Names an issue declares are expanded through this map
 when runs are compared; a name that is not in it counts as touching everything.
+
+### `get_coordinator_notes`
+
+`project`. Which document the project pinned as its coordinator notes, as `GET
+/projects/{key}/notes`: `notes.pinned` is `null` or `{document_id, title, chars,
+revision, updated}`. Read the text with `get_document`.
+
+### `pin_coordinator_notes`
+
+`project` and `document` (the document id); optional `request_id`. Owner-level
+callers only: an agent's key is refused. Replaces a pinned document; a document
+of another project is not found and an archived one is refused.
+
+### `unpin_coordinator_notes`
+
+`project`; optional `request_id`. Owner-level callers only. Removes the pin and
+keeps the document.
 
 ### `search`
 

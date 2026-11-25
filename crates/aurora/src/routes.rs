@@ -33,8 +33,8 @@ use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
 use crate::{
-    agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, prompts,
-    runs, webhooks,
+    agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, notes,
+    prompts, runs, webhooks,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -435,6 +435,13 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/areas",
             &["GET", "PUT"],
             get(areas::get_map).put(areas::put_map),
+        )
+        .route(
+            "/projects/{key}/notes",
+            &["GET", "PUT", "DELETE"],
+            get(notes::get_notes)
+                .put(notes::put_notes)
+                .delete(notes::delete_notes),
         )
         .route(
             "/projects/{key}/parallel",

@@ -1080,6 +1080,11 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"areas": [{"name": "@store", "prefixes": ["crates/aurora-store"]}]}),
             json!({"areas": [{"name": "@docs", "prefixes": ["docs"]}]}),
         ),
+        sample("PUT", "/projects/{key}/notes", &format!("{p}/notes"), 200).body(
+            json!({"document_id": d(0)}),
+            json!({"document_id": d(1)}),
+        ),
+        sample("DELETE", "/projects/{key}/notes", &format!("{p}/notes"), 200),
         sample("POST", "/projects", "/projects", 201).body(
             json!({"key": "NEW", "name": "New"}),
             json!({"key": "NEW2", "name": "New"}),
@@ -1989,6 +1994,16 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "set_area_map",
             json!({"project": "TRK", "areas": [{"name": "@store", "prefixes": ["docs"]}]}),
             json!({"project": "TRK", "areas": [{"name": "@docs", "prefixes": ["docs"]}]}),
+        ),
+        (
+            "pin_coordinator_notes",
+            json!({"project": "TRK", "document": w.docs[0]}),
+            json!({"project": "TRK", "document": w.docs[1]}),
+        ),
+        (
+            "unpin_coordinator_notes",
+            json!({"project": "TRK"}),
+            json!({"project": "OTHER"}),
         ),
         (
             "unlink_issues",

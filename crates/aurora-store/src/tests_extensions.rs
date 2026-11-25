@@ -815,7 +815,7 @@ async fn a_backup_counts_the_extension_table() {
     let backups = w.dir.path().join("backups");
     let (path, manifest) = snapshot::take(&w.dir.path().join("test.db"), &backups).unwrap();
     assert_eq!(manifest.tables.get("extension"), Some(&1));
-    assert_eq!(manifest.schema_version, 34);
+    assert_eq!(manifest.schema_version, 35);
     snapshot::verify(&path).unwrap();
 }
 

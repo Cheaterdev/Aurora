@@ -379,6 +379,46 @@ async fn the_area_map_tools_answer_an_owner_and_refuse_an_empty_name() {
 }
 
 #[tokio::test]
+async fn the_notes_tools_pin_read_and_unpin_for_an_owner() {
+    let server = Server::start().await;
+    server.project().await;
+    let owner = server.owner.clone();
+    let none = server
+        .ok_as(&owner, "get_coordinator_notes", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(none["notes"]["pinned"], Value::Null);
+    let doc = server
+        .ok_as(
+            &owner,
+            "create_document",
+            json!({"project": "TRK", "title": "Notes", "body": "hello"}),
+        )
+        .await;
+    let id = doc["id"].as_i64().expect("document id");
+    let pinned = server
+        .ok_as(
+            &owner,
+            "pin_coordinator_notes",
+            json!({"project": "TRK", "document": id}),
+        )
+        .await;
+    assert_eq!(pinned["notes"]["pinned"]["document_id"], id);
+    assert_eq!(pinned["notes"]["pinned"]["chars"], 5);
+    let bad = server
+        .err_as(
+            &owner,
+            "pin_coordinator_notes",
+            json!({"project": "TRK", "document": 99999}),
+        )
+        .await;
+    assert!(bad.contains("not found"), "{bad}");
+    let gone = server
+        .ok_as(&owner, "unpin_coordinator_notes", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(gone["notes"]["pinned"], Value::Null);
+}
+
+#[tokio::test]
 async fn every_tool_is_documented_in_docs_mcp_md() {
     let server = Server::start().await;
     let list = server.rpc(request(1, "tools/list", json!({}))).await.json();

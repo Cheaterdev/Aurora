@@ -34,6 +34,7 @@ pub mod issues;
 pub mod links;
 mod location;
 mod migrations;
+pub mod notes;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;
@@ -1067,6 +1068,8 @@ mod tests_invariants;
 mod tests_issues;
 #[cfg(test)]
 mod tests_links;
+#[cfg(test)]
+mod tests_notes;
 #[cfg(test)]
 mod tests_prompt;
 #[cfg(test)]

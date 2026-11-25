@@ -78,6 +78,11 @@ a key later with `POST /api/v1/keys` and `user_id`.)
 | `model`, `description`, `instructions` | Text for people; `instructions` replaces the built-in first message (see below). | empty |
 | `context_mode` | `multi` (named contexts) or `single` (one lasting context). | `multi` |
 | `manage_contexts`, `manage_automations` | Let the agent's own key change its contexts, or the automation rules of its projects. | off |
+| `role` | `worker` or `coordinator`. Set by the owner; it grants nothing the other settings do not. | `worker` |
+
+A project can pin one of its documents as its **coordinator notes** (`PUT
+/projects/{key}/notes`, owners only; see [api.md](api.md)). Archiving that
+document unpins it.
 
 A registered agent is **restricted**: its key can use only the projects in
 `projects`, cannot create projects, cannot read the consumers or webhook

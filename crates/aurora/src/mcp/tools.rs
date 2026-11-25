@@ -514,6 +514,31 @@ fn build_specs() -> Vec<Spec> {
             false,
             true,
         ),
+        read_spec(
+            "get_coordinator_notes",
+            "Which document the project pinned as its coordinator notes (id, title, size, revision, last change), or null when none is pinned. Read the text with get_document.",
+            object(vec![project()], &["project"]),
+        ),
+        write_spec(
+            "pin_coordinator_notes",
+            "Pin a document of the project as its coordinator notes, replacing a pinned one (owner only; agents are refused). A coordinator agent's runs start with these notes. An archived document or one of another project is refused.",
+            object(
+                vec![
+                    project(),
+                    ("document", integer("Id of the document to pin")),
+                ],
+                &["project", "document"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "unpin_coordinator_notes",
+            "Remove the project's pinned coordinator notes; the document itself stays (owner only; agents are refused).",
+            object(vec![project()], &["project"]),
+            false,
+            true,
+        ),
         write_spec(
             "set_issue_areas",
             "Replace the areas an issue touches. Runs of issues in the same repository whose areas overlap do not start together. An empty list clears them.",
@@ -1623,6 +1648,9 @@ async fn run(
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
         "get_area_map" => get_area_map(store, args).await,
         "set_area_map" => set_area_map(store, p, args, key).await,
+        "get_coordinator_notes" => get_coordinator_notes(store, args).await,
+        "pin_coordinator_notes" => pin_coordinator_notes(store, p, args, key).await,
+        "unpin_coordinator_notes" => unpin_coordinator_notes(store, p, args, key).await,
         "search" => search_tool(store, access, args).await,
         "list_documents" => list_documents(store, args).await,
         "get_document" => get_document(store, args).await,
@@ -2396,6 +2424,58 @@ async fn set_area_map(
     write_tool(store, request, move |tx| {
         let map = aurora_store::areas::set_map(tx, now_millis(), &p, &key, &list)?;
         Ok(area_map_outcome(&map))
+    })
+    .await
+}
+
+fn notes_outcome(info: &aurora_store::notes::NotesInfo) -> Done {
+    let text = match &info.pinned {
+        Some(pinned) => format!(
+            "coordinator notes: document {} \"{}\" ({} characters)",
+            pinned.document_id, pinned.title, pinned.chars
+        ),
+        None => "no coordinator notes pinned".to_string(),
+    };
+    made(text, json!({ "notes": info }))
+}
+
+async fn get_coordinator_notes(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    args.finish()?;
+    let info = store
+        .read(move |c| aurora_store::notes::info(c, &key))
+        .await
+        .map_err(describe)?;
+    Ok(notes_outcome(&info))
+}
+
+async fn pin_coordinator_notes(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let key = args.req_str("project")?;
+    let document = args.req_i64("document")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let info = aurora_store::notes::pin(tx, now_millis(), &p, &key, document)?;
+        Ok(notes_outcome(&info))
+    })
+    .await
+}
+
+async fn unpin_coordinator_notes(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let key = args.req_str("project")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let info = aurora_store::notes::unpin(tx, now_millis(), &p, &key)?;
+        Ok(notes_outcome(&info))
     })
     .await
 }
