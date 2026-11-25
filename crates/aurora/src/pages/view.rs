@@ -83,6 +83,11 @@ impl<'a> Frame<'a> {
     }
 }
 
+/// `aria-current="page"` when the page belongs to the section, else no attribute.
+fn current(page: &str, section: &[&str]) -> Option<&'static str> {
+    section.contains(&page).then_some("page")
+}
+
 pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
     html! {
         (DOCTYPE)
@@ -109,22 +114,27 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                     a.brand href="/" { "Aurora" }
                     @if frame.user.is_some() {
                         nav.main-nav aria-label="Main" {
-                            a href="/dashboard" { "Dashboard" }
-                            a href="/dashboards" { "Dashboards" }
-                            a href="/agents" { "Agents" }
+                            a href="/dashboard" aria-current=[current(frame.page, &["dashboard"])] { "Dashboard" }
+                            a href="/dashboards" aria-current=[current(frame.page, &["dashboards"])] { "Dashboards" }
+                            a href="/agents" aria-current=[current(frame.page, &["agents", "agent"])] { "Agents" }
                         }
                     }
                     @if let Some(project) = frame.project {
                         nav.project-nav aria-label="Project" {
-                            a.project-link href={ "/p/" (project.key) } {
+                            a.project-link href={ "/p/" (project.key) }
+                                aria-current=[current(frame.page, &["board", "issue", "run"])] {
                                 span.key { (project.key) }
                                 " "
                                 (project.name)
                             }
-                            a href={ "/p/" (project.key) "/initiatives" } { "Initiatives" }
-                            a href={ "/p/" (project.key) "/documents" } { "Documents" }
-                            a href={ "/p/" (project.key) "/automations" } { "Automations" }
-                            a href={ "/p/" (project.key) "/webhooks" } { "Webhooks" }
+                            a href={ "/p/" (project.key) "/initiatives" }
+                                aria-current=[current(frame.page, &["initiatives", "initiative"])] { "Initiatives" }
+                            a href={ "/p/" (project.key) "/documents" }
+                                aria-current=[current(frame.page, &["documents", "document", "history", "revision"])] { "Documents" }
+                            a href={ "/p/" (project.key) "/automations" }
+                                aria-current=[current(frame.page, &["automations"])] { "Automations" }
+                            a href={ "/p/" (project.key) "/webhooks" }
+                                aria-current=[current(frame.page, &["webhooks"])] { "Webhooks" }
                             a href="/?list=1" { "All projects" }
                         }
                     }

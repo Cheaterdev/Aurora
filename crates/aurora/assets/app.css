@@ -10,7 +10,8 @@
   --text: #1c2024;
   --muted: #5d6671;
   --border: #d3d7dd;
-  --accent: #1f6feb;
+  --control-border: #7d8590;
+  --accent: #1b64d8;
   --accent-text: #ffffff;
   --danger: #c62828;
   --danger-bg: #fdecec;
@@ -37,6 +38,7 @@
     --text: #e6e8eb;
     --muted: #9aa3ad;
     --border: #363c45;
+    --control-border: #7d8590;
     --accent: #4c8dff;
     --accent-text: #0b1220;
     --danger: #ff8a80;
@@ -135,7 +137,7 @@ button {
   min-height: var(--target);
   padding: 0 16px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-small);
   cursor: pointer;
 }
@@ -166,7 +168,7 @@ textarea {
   min-height: var(--target);
   padding: 8px 10px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-small);
 }
 
@@ -272,6 +274,14 @@ label {
   align-items: center;
   min-height: var(--target);
   text-decoration: none;
+}
+
+.main-nav a[aria-current="page"],
+.project-nav a[aria-current="page"] {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 6px;
+  text-decoration-thickness: 2px;
 }
 
 .agent-list,
@@ -420,7 +430,8 @@ label {
   gap: 16px;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   white-space: nowrap;
 }
 

@@ -2329,3 +2329,60 @@ async fn the_agents_page_shows_the_housekeeping_panel_to_the_owner_and_escapes_n
     assert!(stray.is_dir(), "looking deletes nothing");
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+
+    let paths = [
+        "/?list=1",
+        "/dashboard",
+        "/dashboards",
+        "/agents",
+        "/p/WEB",
+        "/p/WEB/documents",
+        "/p/WEB/initiatives",
+        "/p/WEB/automations",
+        "/p/WEB/webhooks",
+    ];
+    let mut titles = Vec::new();
+    for path in paths {
+        let resp = get(server.addr, path, Some(&cookie)).await;
+        assert_eq!(resp.status, 200, "{path}");
+        let body = &resp.body;
+        assert!(body.contains("<html lang=\"en\">"), "{path}: lang");
+        assert!(body.contains("name=\"viewport\""), "{path}: viewport");
+        assert!(body.contains("href=\"#main\""), "{path}: skip link");
+        assert!(body.contains("<header") && body.contains("<nav") && body.contains("<main"));
+        let start = index_of(body, "<title>") + "<title>".len();
+        let end = index_of(body, "</title>");
+        titles.push((path, body[start..end].to_string()));
+    }
+    for (i, (path, title)) in titles.iter().enumerate() {
+        for (other, other_title) in &titles[i + 1..] {
+            assert!(
+                title != other_title || (*path == "/dashboard" && *other == "/dashboards"),
+                "{path} and {other} share the title {title:?}"
+            );
+        }
+    }
+
+    for (path, link) in [
+        ("/agents", "href=\"/agents\" aria-current=\"page\""),
+        ("/p/WEB/documents", "/documents\" aria-current=\"page\""),
+        ("/p/WEB/webhooks", "/webhooks\" aria-current=\"page\""),
+        ("/p/WEB/automations", "/automations\" aria-current=\"page\""),
+        ("/p/WEB/initiatives", "/initiatives\" aria-current=\"page\""),
+    ] {
+        let resp = get(server.addr, path, Some(&cookie)).await;
+        assert!(resp.body.contains(link), "{path}: {link}");
+        assert_eq!(
+            resp.body.matches("aria-current=\"page\"").count(),
+            1,
+            "{path}"
+        );
+    }
+    server.shutdown().await;
+}
