@@ -898,8 +898,12 @@ are returned, lowest numbers first; `truncated` says more were left out.
 ### `GET /api/v1/projects/{key}/issues/{number}/areas`
 
 The code the issue says it touches, and what its latest run that kept changes
-did against it: `{"areas": [...], "run_id", "changed_files": [...],
-"changed_files_cut", "state", "outside": [...]}`. `state` is `match` (every
+did against it: `{"areas": [...], "run_id", "branch", "base_ref",
+"changed_files": [...], "changed_files_cut", "state", "outside": [...]}`
+(`branch` and `base_ref` are that run's working-copy branch and the branch it
+started from; the issue page uses them for the merge commands it shows). A run
+also carries `changed_paths` (the files, at most 500, or `null` when none were
+listed), `changed_paths_cut` and `area_override`. `state` is `match` (every
 changed file is inside a declared path), `mismatch` (`outside` lists the files
 no declared path contains) or `unchecked` (nothing declared, no run recorded
 files, or a named area is among the areas: Aurora does not know which paths a

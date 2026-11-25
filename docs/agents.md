@@ -245,8 +245,13 @@ a run of another task in the same repository has an overlapping area; a person
 can release it with "Run anyway" (`POST /api/v1/runs/{id}/override-hold`). A
 task with no areas is never held and never holds another one. When a run ends
 with changes, the files it changed are compared with the declared areas and a
-mismatch is shown on the issue. Two working copies can still conflict when they
-are merged: Aurora never merges them, a person does.
+mismatch is shown on the issue (and, for a task with no areas, the folders of
+the changed files are offered to declare). The issue and the run page then show
+"Next step for a person": the branch of the kept working copy and the
+`git switch` and `git merge --no-ff` commands to bring it in. Two working copies
+can still conflict when they are merged: Aurora never merges them or runs those
+commands, a person does. Agents with an MCP key use `get_issue_areas` and
+`set_issue_areas`.
 
 A coordinator (an agent with a single context) sees which open tasks could run
 in parallel and which must wait in its first message (`parallel.can_run`,

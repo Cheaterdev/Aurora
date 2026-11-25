@@ -488,6 +488,27 @@ fn build_specs() -> Vec<Spec> {
             false,
             false,
         ),
+        read_spec(
+            "get_issue_areas",
+            "The areas (folders, files or named areas such as @store) an issue says it touches, and whether the files its latest run changed stayed inside them.",
+            object(issue_props(), &[]),
+        ),
+        write_spec(
+            "set_issue_areas",
+            "Replace the areas an issue touches. Runs of issues in the same repository whose areas overlap do not start together. An empty list clears them.",
+            object(
+                with(
+                    issue_props(),
+                    vec![(
+                        "areas",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Folders or files of the repository (crates/aurora-store, docs/api.md) or named areas (@store)"}),
+                    )],
+                ),
+                &["areas"],
+            ),
+            false,
+            true,
+        ),
         write_spec(
             "unlink_issues",
             "Remove a link by its link id (shown by get_issue as link_id).",
@@ -1577,6 +1598,8 @@ async fn run(
         "delete_comment" => delete_comment(store, p, args, key).await,
         "link_issues" => link_issues(store, p, args, key).await,
         "unlink_issues" => unlink_issues(store, p, args, key).await,
+        "get_issue_areas" => get_issue_areas(store, args).await,
+        "set_issue_areas" => set_issue_areas(store, p, args, key).await,
         "search" => search_tool(store, access, args).await,
         "list_documents" => list_documents(store, args).await,
         "get_document" => get_document(store, args).await,
@@ -2290,6 +2313,55 @@ async fn link_issues(
             ),
             json!({ "link": link }),
         ))
+    })
+    .await
+}
+
+fn areas_outcome(check: &aurora_store::areas::IssueAreaCheck) -> (String, Value) {
+    (
+        format!(
+            "{} area(s); the latest run's files: {:?}",
+            check.areas.len(),
+            check.state
+        ),
+        json!({ "areas": check }),
+    )
+}
+
+async fn get_issue_areas(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let check = store
+        .read(move |c| aurora_store::areas::check_issue(c, &key, number))
+        .await
+        .map_err(describe)?;
+    let (text, data) = areas_outcome(&check);
+    Ok(made(text, data))
+}
+
+async fn set_issue_areas(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let (key, number) = (target.key, target.number);
+    let bad = || expected("areas", "an array of strings");
+    let areas: Vec<String> = match args.take("areas") {
+        Some(Value::Array(list)) => list
+            .into_iter()
+            .map(|item| item.as_str().map(str::to_string).ok_or_else(bad))
+            .collect::<Result<_, _>>()?,
+        _ => return Err(bad()),
+    };
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        aurora_store::areas::set_areas(tx, now_millis(), &p, &key, number, &areas)?;
+        let check = aurora_store::areas::check_issue(tx, &key, number)?;
+        let (text, data) = areas_outcome(&check);
+        Ok(made(text, data))
     })
     .await
 }

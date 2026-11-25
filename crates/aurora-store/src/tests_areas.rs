@@ -599,3 +599,42 @@ async fn only_a_coordinators_prompt_lists_the_plan() {
     assert!(!builder.contains("could run in parallel"), "{builder}");
     assert!(!builder.contains("must wait"), "{builder}");
 }
+
+#[tokio::test]
+async fn migration_on_a_populated_database_adds_areas_and_the_backup_counts_them() {
+    use crate::migrations::MIGRATIONS;
+    use crate::{OpenOptions, snapshot};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let old =
+        Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..32]).unwrap();
+    assert_eq!(old.schema_version(), 32);
+    old.close().await;
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO user (id, name, kind, role) VALUES (4242, 'Owner', 'human', 'owner');
+         INSERT INTO project (id, key, name, created, next_issue_number) VALUES (1, 'AA', 'First', 10, 2);
+         INSERT INTO \"column\" (id, project_id, name, state_type, position)
+             VALUES (1, 1, 'Todo', 'unstarted', 0);
+         INSERT INTO issue_type (id, project_id, name) VALUES (1, 1, 'Task');
+         INSERT INTO issue (id, project_id, number, type_id, column_id, title, position, created, updated)
+             VALUES (1, 1, 1, 1, 1, 'one', 1.0, 1, 1);",
+    )
+    .unwrap();
+    drop(raw);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version(), 33);
+    let before = store.read(|c| areas::list_areas(c, "AA", 1)).await.unwrap();
+    assert!(before.is_empty());
+    store
+        .write(|tx| {
+            areas::set_areas(tx, 5, &owner(), "AA", 1, &[s("docs"), s("@store")])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store.close().await;
+    let (_, manifest) = snapshot::take(&path, &dir.path().join("backups")).unwrap();
+    assert_eq!(manifest.tables["issue_area"], 2);
+}

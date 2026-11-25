@@ -150,6 +150,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
+| `get_issue_areas` | ISSUE | yes | - |
+| `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
 | `search` | **q**, project, kinds, include_archived, limit, offset | yes | - |
 | `list_documents` | **project**, include_archived, limit, offset | yes | documents.read |
 | `get_document` | **project**, **id**, max_body_chars | yes | documents.read |
@@ -318,6 +320,20 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 ### `unlink_issues`
 
 `link_id` (from `get_issue`) and `project` or `issue`; optional `request_id`.
+
+### `get_issue_areas`
+
+`issue` or `project` and `number`. The areas the issue declares and what its
+latest run that kept changes did against them (`state` `match`, `mismatch` or
+`unchecked`, `outside`, `changed_files`), as `GET
+/projects/{key}/issues/{number}/areas`.
+
+### `set_issue_areas`
+
+`areas` (an array of folders, files or named areas such as `@store`; an empty
+array clears them), `issue` or `project` and `number`; optional `request_id`.
+Replaces the list and answers like `get_issue_areas`. Runs of issues in the
+same repository whose areas overlap do not start together.
 
 ### `search`
 

@@ -502,6 +502,105 @@ async fn a_commit_keeps_the_working_copy_and_counts_it() {
 }
 
 #[tokio::test]
+async fn the_files_a_run_changed_are_stored_and_checked_against_the_declared_areas() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(1, Some(&repo)).await;
+    // The issue declares docs/ but its agent writes notes.txt.
+    server
+        .owner(
+            "PUT",
+            "/projects/AA/issues/1/areas",
+            Some(json!({"areas": ["docs"]})),
+        )
+        .await;
+    let (_, user, _) = server.agent(&["--touch", "notes.txt"], json!({})).await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+    let id = run["id"].as_i64().unwrap();
+
+    assert_eq!(run["changed_paths"], json!(["notes.txt"]), "{run}");
+    assert_eq!(run["changed_paths_cut"], false);
+    let check = server
+        .owner("GET", "/projects/AA/issues/1/areas", None)
+        .await;
+    assert_eq!(check["state"], "mismatch", "{check}");
+    assert_eq!(check["outside"], json!(["notes.txt"]));
+    assert_eq!(check["run_id"], id);
+
+    // The pages: the mismatch and the next step with the exact commands.
+    let issue = server.page("/p/AA/1", &server.owner).await;
+    assert!(
+        issue.body.contains("id=\"areas-mismatch\""),
+        "{}",
+        issue.body
+    );
+    assert!(issue.body.contains("Touches: "));
+    assert!(issue.body.contains("Next step for a person"));
+    let branch = format!("aurora/AA-1-run{id}");
+    assert!(issue.body.contains(&format!("git merge --no-ff {branch}")));
+    let page = server
+        .page(&format!("/p/AA/runs/{id}"), &server.owner)
+        .await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("id=\"changed-files\""), "{}", page.body);
+    assert!(page.body.contains("notes.txt"));
+    assert!(page.body.contains("Next step for a person"));
+    assert!(page.body.contains("git switch main"));
+    // Nothing was merged.
+    assert_eq!(
+        git(
+            repo.path(),
+            &["rev-list", "--count", &format!("main..{branch}")]
+        ),
+        "0"
+    );
+    assert_eq!(
+        git(repo.path(), &["rev-parse", "main"]),
+        run["base_commit"].as_str().unwrap()
+    );
+
+    // Declaring the right area turns the same run into a match.
+    server
+        .owner(
+            "PUT",
+            "/projects/AA/issues/1/areas",
+            Some(json!({"areas": ["notes.txt"]})),
+        )
+        .await;
+    let check = server
+        .owner("GET", "/projects/AA/issues/1/areas", None)
+        .await;
+    assert_eq!(check["state"], "match", "{check}");
+}
+
+#[tokio::test]
+async fn a_committed_file_is_listed_and_an_issue_without_areas_is_offered_a_suggestion() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(1, Some(&repo)).await;
+    let (_, user, _) = server
+        .agent(&["--touch", "feature.txt", "--commit"], json!({}))
+        .await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+
+    assert_eq!(run["changed_paths"], json!(["feature.txt"]), "{run}");
+    let check = server
+        .owner("GET", "/projects/AA/issues/1/areas", None)
+        .await;
+    assert_eq!(check["state"], "unchecked", "{check}");
+    let issue = server.page("/p/AA/1", &server.owner).await;
+    assert!(
+        issue.body.contains("id=\"areas-suggest\""),
+        "{}",
+        issue.body
+    );
+    assert!(issue.body.contains("<code>feature.txt</code>"));
+    assert!(issue.body.contains("not declared"));
+}
+
+#[tokio::test]
 async fn two_runs_at_once_get_two_working_copies() {
     let repo = Repo::new();
     let server = Server::start().await;

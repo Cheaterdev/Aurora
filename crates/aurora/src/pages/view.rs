@@ -2161,6 +2161,43 @@ fn link_group(title: &str, items: &[LinkedIssue], key: &str, lookup: &Lookup<'_>
     }
 }
 
+/// The folders of the changed files, at most two levels deep, as areas to
+/// offer. A file at the top of the repository stands for itself.
+fn suggested_areas(files: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for file in files {
+        let parts: Vec<&str> = file.split('/').collect();
+        let area = if parts.len() <= 1 {
+            file.clone()
+        } else {
+            parts[..parts.len().min(3) - 1].join("/")
+        };
+        if !found.contains(&area) {
+            found.push(area);
+        }
+    }
+    found.truncate(10);
+    found
+}
+
+/// What a person does with a kept working copy. Shown, never run.
+fn merge_hint(run: i64, branch: &str, base: Option<&str>) -> Markup {
+    let base = base.unwrap_or("<the branch the run started from>");
+    html! {
+        div.merge-hint #merge-hint {
+            h3 { "Next step for a person" }
+            p.hint {
+                "Run " (run) " kept its work on the branch " code { (branch) }
+                ". Aurora does not merge it. To bring it into " code { (base) } ", run these in the repository yourself:"
+            }
+            pre {
+                "git switch " (base) "\n"
+                "git merge --no-ff " (branch)
+            }
+        }
+    }
+}
+
 /// The code the issue says it touches, and whether the latest run that kept
 /// changes stayed inside it. Shown as text so the result never depends on colour.
 fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
@@ -2185,21 +2222,29 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
                     @if check.outside.len() > 20 {
                         p.hint { "and " (check.outside.len() - 20) " more." }
                     }
-                    p.hint {
-                        "Next step for a person: look at that run's working copy and merge it by hand. Aurora never merges it."
-                    }
                 }
                 CheckState::Match => {
                     p.meta #areas-match {
                         "Run " (check.run_id.unwrap_or_default()) " stayed inside the declared areas ("
-                        (check.changed_files.len()) " file(s)). Next step for a person: merge its working copy by hand."
+                        (check.changed_files.len()) " file(s))."
                     }
                 }
                 CheckState::Unchecked => {
-                    @if check.run_id.is_some() {
+                    @if check.areas.is_empty() && check.run_id.is_some() {
+                        p.blocked-note #areas-suggest role="status" {
+                            "No areas are declared, so nothing is held back for this task. Run "
+                            (check.run_id.unwrap_or_default()) " changed these files; declare the folders they are in:"
+                        }
+                        ul.areas-outside {
+                            @for folder in suggested_areas(&check.changed_files) { li { code { (folder) } } }
+                        }
+                    } @else if check.run_id.is_some() {
                         p.meta { "The changed files cannot be checked against these areas." }
                     }
                 }
+            }
+            @if let (Some(run), Some(branch)) = (check.run_id, &check.branch) {
+                (merge_hint(run, branch, check.base_ref.as_deref()))
             }
             label for="f-areas" { "One area per line" }
             textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
@@ -3095,6 +3140,23 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                     dd { (note) }
                 }
             }
+            @if let Some(files) = &run.changed_paths {
+                section #changed-files aria-labelledby="changed-files-heading" {
+                    h2 #changed-files-heading { "Changed files" }
+                    ul.areas-outside {
+                        @for file in files.iter().take(100) { li { code { (file) } } }
+                    }
+                    @if files.len() > 100 {
+                        p.hint { "and " (files.len() - 100) " more." }
+                    }
+                    @if run.changed_paths_cut {
+                        p.hint { "The list was cut at " (aurora_store::areas::MAX_CHANGED_PATHS) " files." }
+                    }
+                }
+            }
+            @if let (true, Some(branch)) = (run.has_changes, &run.branch) {
+                (merge_hint(run.id, branch, run.base_ref.as_deref()))
+            }
             h2 { "First message" }
             @if run.status == RunStatus::Queued && data.detail.message.is_empty() {
                 p.empty { "It is written when the run starts, from the issue as it is then." }
@@ -3266,6 +3328,17 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (activity_list(&data.activity, &lookup))
                     }
                     aside.issue-side aria-label="Fields" {
+                        p.meta #touches {
+                            strong { "Touches: " }
+                            @if data.areas.areas.is_empty() {
+                                a href="#areas" { "not declared" }
+                            } @else {
+                                @for (index, area) in data.areas.areas.iter().enumerate() {
+                                    @if index > 0 { ", " }
+                                    code { (area) }
+                                }
+                            }
+                        }
                         div.field {
                             label for="f-column" { "Column" }
                             select #f-column data-field="column" {

@@ -1977,6 +1977,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             json!({"issue": "TRK-5", "to": 6, "kind": "blocks"}),
         ),
         (
+            "set_issue_areas",
+            json!({"issue": "TRK-5", "areas": ["docs"]}),
+            json!({"issue": "TRK-5", "areas": ["crates"]}),
+        ),
+        (
             "unlink_issues",
             json!({"project": "TRK", "link_id": w.link}),
             json!({"project": "TRK", "link_id": w.link + 1000}),

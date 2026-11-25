@@ -427,6 +427,9 @@ pub struct IssueAreaCheck {
     pub areas: Vec<String>,
     /// The run whose files were compared; `None` when no run has recorded any.
     pub run_id: Option<i64>,
+    /// That run's branch and the branch it started from, for the merge hint.
+    pub branch: Option<String>,
+    pub base_ref: Option<String>,
     pub changed_files: Vec<String>,
     /// The recorded list was cut at [`MAX_CHANGED_PATHS`].
     pub changed_files_cut: bool,
@@ -446,20 +449,31 @@ pub fn check_issue(
 ) -> Result<IssueAreaCheck, StoreError> {
     let (_, issue_id) = issue_ids(conn, key, number)?;
     let areas = areas_of_issue(conn, issue_id)?;
-    let latest: Option<(i64, String, bool)> = conn
+    type Latest = (i64, String, bool, Option<String>, Option<String>);
+    let latest: Option<Latest> = conn
         .query_row(
-            "SELECT id, changed_paths, changed_paths_cut <> 0 FROM run
+            "SELECT id, changed_paths, changed_paths_cut <> 0, branch, base_ref FROM run
              WHERE issue_id = ?1 AND changed_paths IS NOT NULL AND status NOT IN
                    ('queued', 'starting', 'running')
              ORDER BY id DESC LIMIT 1",
             [issue_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((run_id, raw, cut)) = latest else {
+    let Some((run_id, raw, cut, branch, base_ref)) = latest else {
         return Ok(IssueAreaCheck {
             areas,
             run_id: None,
+            branch: None,
+            base_ref: None,
             changed_files: Vec::new(),
             changed_files_cut: false,
             state: CheckState::Unchecked,
@@ -471,6 +485,8 @@ pub fn check_issue(
     Ok(IssueAreaCheck {
         areas,
         run_id: Some(run_id),
+        branch,
+        base_ref,
         changed_files: files,
         changed_files_cut: cut,
         state: found.state,

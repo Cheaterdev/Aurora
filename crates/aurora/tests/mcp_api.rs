@@ -314,6 +314,8 @@ async fn tools_list_describes_every_tool() {
         "delete_comment",
         "link_issues",
         "unlink_issues",
+        "get_issue_areas",
+        "set_issue_areas",
         "search",
         "list_documents",
         "get_document",
@@ -734,6 +736,20 @@ async fn an_agent_works_an_issue_through_tools_only() {
             json!({"issue": "TRK-1", "link_id": linked["link"]["id"]}),
         )
         .await;
+
+    let set = server
+        .ok_as(
+            &key,
+            "set_issue_areas",
+            json!({"issue": "TRK-1", "areas": ["./Crates\\x/", "@Store"]}),
+        )
+        .await;
+    assert_eq!(set["areas"]["areas"], json!(["Crates/x", "@store"]));
+    let got = server
+        .ok_as(&key, "get_issue_areas", json!({"issue": "TRK-1"}))
+        .await;
+    assert_eq!(got["areas"]["areas"], json!(["Crates/x", "@store"]));
+    assert_eq!(got["areas"]["state"], "unchecked");
 
     let listed = server
         .ok_as(
