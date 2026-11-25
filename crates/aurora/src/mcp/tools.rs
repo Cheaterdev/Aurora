@@ -493,6 +493,27 @@ fn build_specs() -> Vec<Spec> {
             "The areas (folders, files or named areas such as @store) an issue says it touches, and whether the files its latest run changed stayed inside them.",
             object(issue_props(), &[]),
         ),
+        read_spec(
+            "get_area_map",
+            "The project's named areas: each name (@store) and the path prefixes it stands for. Names an issue declares are expanded through this map when runs are compared.",
+            object(vec![project()], &["project"]),
+        ),
+        write_spec(
+            "set_area_map",
+            "Replace the project's whole area map (owner only; agents are refused). Each entry is a name starting with @ and 1 to 50 repository paths; at most 100 names. A name with no path is refused.",
+            object(
+                vec![
+                    project(),
+                    (
+                        "areas",
+                        json!({"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "prefixes": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "prefixes"]}, "description": "The new map, e.g. [{\"name\": \"@store\", \"prefixes\": [\"crates/aurora-store\"]}]"}),
+                    ),
+                ],
+                &["project", "areas"],
+            ),
+            false,
+            true,
+        ),
         write_spec(
             "set_issue_areas",
             "Replace the areas an issue touches. Runs of issues in the same repository whose areas overlap do not start together. An empty list clears them.",
@@ -1600,6 +1621,8 @@ async fn run(
         "unlink_issues" => unlink_issues(store, p, args, key).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
+        "get_area_map" => get_area_map(store, args).await,
+        "set_area_map" => set_area_map(store, p, args, key).await,
         "search" => search_tool(store, access, args).await,
         "list_documents" => list_documents(store, args).await,
         "get_document" => get_document(store, args).await,
@@ -2338,6 +2361,43 @@ async fn get_issue_areas(store: &Store, mut args: Args) -> Outcome {
         .map_err(describe)?;
     let (text, data) = areas_outcome(&check);
     Ok(made(text, data))
+}
+
+fn area_map_outcome(map: &[aurora_store::areas::NamedArea]) -> Done {
+    made(
+        format!("{} named area(s)", map.len()),
+        json!({ "areas": map }),
+    )
+}
+
+async fn get_area_map(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    args.finish()?;
+    let map = store
+        .read(move |c| aurora_store::areas::map_of_project(c, &key))
+        .await
+        .map_err(describe)?;
+    Ok(area_map_outcome(&map))
+}
+
+async fn set_area_map(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let key = args.req_str("project")?;
+    let list: Vec<aurora_store::areas::NamedArea> = match args.take("areas") {
+        Some(value) => serde_json::from_value(value)
+            .map_err(|_| expected("areas", "an array of {name, prefixes}"))?,
+        None => return Err(expected("areas", "an array of {name, prefixes}")),
+    };
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let map = aurora_store::areas::set_map(tx, now_millis(), &p, &key, &list)?;
+        Ok(area_map_outcome(&map))
+    })
+    .await
 }
 
 async fn set_issue_areas(

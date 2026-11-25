@@ -432,6 +432,11 @@ fn api_tables() -> (Table, Table) {
             get(areas::get_areas).put(areas::put_areas),
         )
         .route(
+            "/projects/{key}/areas",
+            &["GET", "PUT"],
+            get(areas::get_map).put(areas::put_map),
+        )
+        .route(
             "/projects/{key}/parallel",
             &["GET"],
             get(areas::get_parallel),

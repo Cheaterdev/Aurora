@@ -322,6 +322,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/dependency-graph` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/areas` | Any | issues.read |
 | PUT | `/projects/{key}/issues/{number}/areas` | Writer | issues.write |
+| GET | `/projects/{key}/areas` | Any | issues.read |
+| PUT | `/projects/{key}/areas` | Owner | - |
 | GET | `/projects/{key}/parallel` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
 | POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
@@ -906,16 +908,20 @@ also carries `changed_paths` (the files, at most 500, or `null` when none were
 listed), `changed_paths_cut` and `area_override`. `state` is `match` (every
 changed file is inside a declared path), `mismatch` (`outside` lists the files
 no declared path contains) or `unchecked` (nothing declared, no run recorded
-files, or a named area is among the areas: Aurora does not know which paths a
-name stands for). The comparison is made when the answer is built, from the
-areas as they are now.
+files, or a name is among the areas that the project's map does not know).
+`names` lists the named areas the issue declares that the map knows, each
+`{name, prefixes}`; `unknown` lists the ones it does not. The comparison is made
+when the answer is built, from the areas and the map as they are now; names are
+expanded to their prefixes first.
 
 An area is a folder or a file of the repository (`crates/aurora-store`,
 `docs/api.md`; `/` or `\` separators, no `..`, `.` for the whole repository) or
 a named area written `@name` (`@store`; letters, digits, `- _ . :`, compared
 without case). Two paths overlap when they are equal or one is a folder that
 contains the other (whole components: `crates/a` does not contain
-`crates/ab`). A named area overlaps only the same name, never a path.
+`crates/ab`). A named area is replaced by the paths the project's area map
+gives it (see `PUT /projects/{key}/areas`) before two areas are compared. A name
+the map does not contain is unknown and counts as touching everything.
 
 ### `PUT /api/v1/projects/{key}/issues/{number}/areas`
 
@@ -923,7 +929,25 @@ Body `{"areas": ["crates/aurora-store", "@docs"]}` replaces the list (at most
 50 areas of at most 300 characters; they are normalised and repeats collapse).
 `200` with the answer of `GET`. An unchanged list writes nothing;
 `issue.areas_changed` `{areas}` is the event otherwise. It takes a request id.
-`422` for an invalid area.
+`422` for an invalid area, or for a name that is not in the project's area map
+when the project has one.
+
+### `GET /api/v1/projects/{key}/areas`
+
+The project's named areas: `{"areas": [{"name": "@store", "prefixes":
+["crates/aurora-store"]}]}`, in the order the owner gave them; empty when there
+are none.
+
+### `PUT /api/v1/projects/{key}/areas`
+
+Owner only (members and agents get `403`). Body `{"areas": [{"name": "@store",
+"prefixes": ["crates/aurora-store", "docs/api.md"]}]}` replaces the whole map.
+Names are written like issue areas (`@` and a slug, compared without case) and
+are unique; prefixes are paths normalised like issue areas, repeats collapse. At
+most 100 names and 50 prefixes each; a name with no prefix is refused (`422`).
+`200` with the new map. An unchanged map writes nothing; otherwise the event is
+`project.areas_changed` `{names}`. It takes a request id. A name used by an
+issue and later removed from the map counts as unknown for that issue.
 
 ### `GET /api/v1/projects/{key}/parallel`
 

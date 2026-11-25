@@ -624,12 +624,13 @@ async fn migration_on_a_populated_database_adds_areas_and_the_backup_counts_them
     .unwrap();
     drop(raw);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 33);
+    assert_eq!(store.schema_version(), 34);
     let before = store.read(|c| areas::list_areas(c, "AA", 1)).await.unwrap();
     assert!(before.is_empty());
     store
         .write(|tx| {
             areas::set_areas(tx, 5, &owner(), "AA", 1, &[s("docs"), s("@store")])?;
+            areas::set_map(tx, 6, &owner(), "AA", &[named("@store", &["crates/a"])])?;
             Ok(())
         })
         .await
@@ -637,4 +638,199 @@ async fn migration_on_a_populated_database_adds_areas_and_the_backup_counts_them
     store.close().await;
     let (_, manifest) = snapshot::take(&path, &dir.path().join("backups")).unwrap();
     assert_eq!(manifest.tables["issue_area"], 2);
+    assert_eq!(manifest.tables["project_area"], 1);
+}
+
+fn named(name: &str, prefixes: &[&str]) -> areas::NamedArea {
+    areas::NamedArea {
+        name: name.to_string(),
+        prefixes: prefixes.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+async fn set_map(w: &World, list: Vec<areas::NamedArea>) -> Result<(), StoreError> {
+    w.store
+        .write(move |tx| {
+            areas::set_map(tx, 5, &owner(), "TRK", &list)?;
+            Ok(())
+        })
+        .await
+}
+
+#[test]
+fn a_name_expands_to_its_prefixes_before_areas_are_compared() {
+    let map = [
+        named("@store", &["crates/aurora-store"]),
+        named("@docs", &["docs", "README.md"]),
+    ];
+    let overlap = |a: &[&str], b: &[&str]| {
+        let a: Vec<String> = a.iter().map(|x| x.to_string()).collect();
+        let b: Vec<String> = b.iter().map(|x| x.to_string()).collect();
+        any_overlap(
+            &areas::resolve(&map, &a).prefixes,
+            &areas::resolve(&map, &b).prefixes,
+        )
+    };
+    // named against path, both ways
+    assert!(overlap(&["@store"], &["crates/aurora-store/src/runs.rs"]));
+    assert!(overlap(&["crates/aurora-store"], &["@store"]));
+    assert!(!overlap(&["@store"], &["crates/aurora"]));
+    // named against named
+    assert!(overlap(&["@store"], &["@store"]));
+    assert!(!overlap(&["@store"], &["@docs"]));
+    assert!(overlap(&["@docs"], &["README.md"]));
+    // an unknown name touches everything
+    assert!(overlap(&["@nope"], &["docs/api.md"]));
+    assert!(overlap(&["@nope"], &["@store"]));
+    let resolved = areas::resolve(&map, &[s("@store"), s("@nope"), s("docs")]);
+    assert_eq!(resolved.unknown, ["@nope"]);
+    assert_eq!(resolved.names, [named("@store", &["crates/aurora-store"])]);
+    assert!(resolved.prefixes.contains(&s(".")));
+}
+
+#[tokio::test]
+async fn the_area_map_is_validated_capped_owner_only_and_each_change_is_an_event() {
+    let w = world().await;
+    for bad in [
+        vec![named("store", &["a"])],
+        vec![named("@", &["a"])],
+        vec![named("@store", &[])],
+        vec![named("@store", &["../x"])],
+        vec![named("@store", &["@docs"])],
+        vec![named("@store", &["a"]), named("@Store", &["b"])],
+    ] {
+        let err = set_map(&w, bad.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, StoreError::Rejected(Rejection::Invalid(_))),
+            "{bad:?}: {err:?}"
+        );
+    }
+    let many: Vec<String> = (0..=areas::MAX_PREFIXES).map(|n| format!("p{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert!(set_map(&w, vec![named("@big", &many)]).await.is_err());
+    assert!(
+        set_map(&w, vec![named("@big", &many[..areas::MAX_PREFIXES])])
+            .await
+            .is_ok()
+    );
+    let names: Vec<_> = (0..=areas::MAX_NAMES)
+        .map(|n| named(&format!("@n{n}"), &["x"]))
+        .collect();
+    assert!(set_map(&w, names.clone()).await.is_err());
+    assert!(
+        set_map(&w, names[..areas::MAX_NAMES].to_vec())
+            .await
+            .is_ok()
+    );
+
+    set_map(
+        &w,
+        vec![named("@Store", &["./crates\\a/", "crates/a", "docs"])],
+    )
+    .await
+    .unwrap();
+    let map = w
+        .store
+        .read(|c| areas::map_of_project(c, "TRK"))
+        .await
+        .unwrap();
+    assert_eq!(map, [named("@store", &["crates/a", "docs"])]);
+    // The same map again writes nothing.
+    set_map(&w, vec![named("@store", &["crates/a", "docs"])])
+        .await
+        .unwrap();
+    let events: i64 = w
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'project.areas_changed'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(events, 3, "big, 100 names, and the last change");
+
+    for role in [Role::Member, Role::Agent] {
+        let who = Principal { role, ..owner() };
+        let err = w
+            .store
+            .write(move |tx| {
+                areas::set_map(tx, 6, &who, "TRK", &[])?;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Rejected(Rejection::Forbidden(_))),
+            "{role:?}: {err:?}"
+        );
+    }
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn an_issue_may_only_declare_names_the_map_knows_once_there_is_a_map() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["@anything"]).await;
+    set_map(&w, vec![named("@store", &["crates/a"])])
+        .await
+        .unwrap();
+    declare(&w, "TRK", 2, &["@store"]).await;
+    let refused = w
+        .store
+        .write(|tx| {
+            areas::set_areas(tx, 7, &owner(), "TRK", 3, &[s("@missing")])?;
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        StoreError::Rejected(Rejection::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn named_areas_hold_runs_through_the_map_and_an_unknown_name_holds_with_a_warning() {
+    let w = world().await;
+    declare(&w, "TRK", 4, &["@gone"]).await;
+    set_map(&w, vec![named("@store", &["crates/a"])])
+        .await
+        .unwrap();
+    declare(&w, "TRK", 1, &["@store"]).await;
+    declare(&w, "TRK", 2, &["crates/a/src/x.rs"]).await;
+    declare(&w, "TRK", 3, &["docs"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    assert_eq!(first.status, RunStatus::Starting);
+    assert_eq!(
+        start(&w, 11, "TRK", 2).await.status,
+        RunStatus::Queued,
+        "a path under the name's prefix"
+    );
+    assert_eq!(start(&w, 12, "TRK", 3).await.status, RunStatus::Starting);
+    let unknown = start(&w, 13, "TRK", 4).await;
+    assert_eq!(unknown.status, RunStatus::Queued, "an unknown name holds");
+    let view = w.store.read(|c| queue_view(c, None, None)).await.unwrap();
+    let entry = view.queued.iter().find(|e| e.issue == "TRK-4").unwrap();
+    assert!(entry.reason.starts_with("touches the same code as TRK-1"));
+    assert!(entry.reason.contains("warning: @gone not in the area map"));
+
+    let check = w
+        .store
+        .read(|c| areas::check_issue(c, "TRK", 4))
+        .await
+        .unwrap();
+    assert_eq!(check.unknown, ["@gone"]);
+    // A task that would use the name waits behind the run that holds its paths.
+    declare(&w, "TRK", 5, &["@store"]).await;
+    let plan = w
+        .store
+        .read(|c| areas::parallel_plan(c, "TRK"))
+        .await
+        .unwrap();
+    let waiting = plan.must_wait.iter().find(|t| t.key == "TRK-5").unwrap();
+    assert!(waiting.reason.contains("TRK-1"), "{}", waiting.reason);
+    invariants_hold(&w).await;
 }

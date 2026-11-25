@@ -270,6 +270,8 @@
       removeLink(button);
     } else if (action === 'save-areas') {
       saveAreas(button);
+    } else if (action === 'save-area-map') {
+      saveAreaMap(button);
     } else if (action === 'override-hold') {
       overrideHold(button);
     } else if (action === 'show-reply' || action === 'show-edit') {
@@ -999,6 +1001,34 @@
       .then(function () { location.reload(); }, function (err) {
         button.disabled = false;
         message($('#areas-msg'), err.message, 'error');
+      });
+  }
+
+  // One name per line, "@name = path, path"; the server checks and normalises.
+  function saveAreaMap(button) {
+    var box = $('#f-area-map');
+    if (!box) { return; }
+    var areas = [];
+    var lines = box.value.split('\n').map(function (line) { return line.trim(); })
+      .filter(function (line) { return line !== ''; });
+    for (var i = 0; i < lines.length; i++) {
+      var at = lines[i].indexOf('=');
+      if (at < 1) {
+        message($('#area-map-msg'), 'Line ' + (i + 1) + ' needs a name, an equals sign and paths.', 'error');
+        return;
+      }
+      areas.push({
+        name: lines[i].slice(0, at).trim(),
+        prefixes: lines[i].slice(at + 1).split(',').map(function (p) { return p.trim(); })
+          .filter(function (p) { return p !== ''; })
+      });
+    }
+    button.disabled = true;
+    message($('#area-map-msg'), '');
+    api('PUT', '/projects/' + encodeURIComponent(project) + '/areas', { areas: areas })
+      .then(function () { location.reload(); }, function (err) {
+        button.disabled = false;
+        message($('#area-map-msg'), err.message, 'error');
       });
   }
 

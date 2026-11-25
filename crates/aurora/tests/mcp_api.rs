@@ -354,6 +354,31 @@ async fn tools_list_describes_every_tool() {
 }
 
 #[tokio::test]
+async fn the_area_map_tools_answer_an_owner_and_refuse_an_empty_name() {
+    let server = Server::start().await;
+    server.project().await;
+    let owner = server.owner.clone();
+    let map = json!({"project": "TRK", "areas": [{"name": "@Store", "prefixes": ["./crates/"]}]});
+    let set = server.ok_as(&owner, "set_area_map", map).await;
+    assert_eq!(
+        set["areas"],
+        json!([{"name": "@store", "prefixes": ["crates"]}])
+    );
+    let got = server
+        .ok_as(&owner, "get_area_map", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(got["areas"], set["areas"]);
+    let bad = server
+        .err_as(
+            &owner,
+            "set_area_map",
+            json!({"project": "TRK", "areas": [{"name": "@empty", "prefixes": []}]}),
+        )
+        .await;
+    assert!(bad.contains("stands for no path"), "{bad}");
+}
+
+#[tokio::test]
 async fn every_tool_is_documented_in_docs_mcp_md() {
     let server = Server::start().await;
     let list = server.rpc(request(1, "tools/list", json!({}))).await.json();
@@ -750,6 +775,15 @@ async fn an_agent_works_an_issue_through_tools_only() {
         .await;
     assert_eq!(got["areas"]["areas"], json!(["Crates/x", "@store"]));
     assert_eq!(got["areas"]["state"], "unchecked");
+
+    // The area map: anyone reads, only an owner-level caller writes.
+    let none = server
+        .ok_as(&key, "get_area_map", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(none["areas"], json!([]));
+    let map = json!({"project": "TRK", "areas": [{"name": "@Store", "prefixes": ["./crates/"]}]});
+    let why = server.err_as(&key, "set_area_map", map.clone()).await;
+    assert!(why.contains("only an owner"), "{why}");
 
     let listed = server
         .ok_as(

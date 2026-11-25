@@ -862,7 +862,9 @@ pub fn create_run_choosing(
             Some(_) => areas::hold_for(tx, project_id, issue_id, None)?,
             None => Vec::new(),
         };
-        hold = (!holders.is_empty()).then(|| areas::hold_reason(&holders));
+        if !holders.is_empty() {
+            hold = Some(areas::hold_text(tx, issue_id, &holders)?);
+        }
         if context_busy || full || hold.is_some() {
             if let Some(limits) = &new.limits {
                 let waiting: i64 = tx.query_row(

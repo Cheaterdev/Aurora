@@ -1164,3 +1164,120 @@ async fn the_pages_show_the_working_copy_and_only_the_owner_sets_the_repository(
     assert!(!page.body.contains("<script>alert(1)"));
     assert!(page.head.contains("no-store"));
 }
+
+#[tokio::test]
+async fn named_areas_hold_a_run_and_the_run_page_offers_run_anyway_to_people_only() {
+    let repo = Repo::new();
+    let mut server = Server::start().await;
+    server.project(3, Some(&repo)).await;
+    let (_, user, agent_key) = server
+        .agent(&["--sleep", "30"], json!({"max_concurrent": 3}))
+        .await;
+
+    // The map: owners only, validated, and the page lists it.
+    let empty = server.page("/p/AA/areas", &server.owner).await;
+    assert_eq!(empty.status, 200);
+    assert!(empty.body.contains("No named areas yet"), "{}", empty.body);
+    let put = server
+        .raw(
+            "PUT",
+            "/api/v1/projects/AA/areas",
+            Some(&agent_key),
+            "Content-Type: application/json\r\n",
+            r#"{"areas":[{"name":"@store","prefixes":["src"]}]}"#,
+        )
+        .await;
+    assert_eq!(put.status, 403, "{}", put.body);
+    let none = server
+        .raw(
+            "PUT",
+            "/api/v1/projects/AA/areas",
+            Some(&server.owner),
+            "Content-Type: application/json\r\n",
+            r#"{"areas":[{"name":"@store","prefixes":[]}]}"#,
+        )
+        .await;
+    assert_eq!(none.status, 422, "{}", none.body);
+    let made = server
+        .owner(
+            "PUT",
+            "/projects/AA/areas",
+            Some(json!({"areas": [{"name": "@Store", "prefixes": ["./src/"]}]})),
+        )
+        .await;
+    assert_eq!(
+        made["areas"],
+        json!([{"name": "@store", "prefixes": ["src"]}])
+    );
+    let listed = server.page("/p/AA/areas", &server.owner).await;
+    assert!(listed.body.contains("@store"), "{}", listed.body);
+    assert!(listed.body.contains("id=\"f-area-map\""));
+    assert!(!listed.body.contains("No named areas yet"));
+
+    // A name the map lacks is refused for an issue; a known one expands.
+    let refused = server
+        .raw(
+            "PUT",
+            "/api/v1/projects/AA/issues/3/areas",
+            Some(&server.owner),
+            "Content-Type: application/json\r\n",
+            r#"{"areas":["@missing"]}"#,
+        )
+        .await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    server
+        .owner(
+            "PUT",
+            "/projects/AA/issues/1/areas",
+            Some(json!({"areas": ["@store"]})),
+        )
+        .await;
+    server
+        .owner(
+            "PUT",
+            "/projects/AA/issues/2/areas",
+            Some(json!({"areas": ["src/lib.rs"]})),
+        )
+        .await;
+    let issue = server.page("/p/AA/1", &server.owner).await;
+    assert!(
+        issue.body.contains("id=\"touches-expansion\""),
+        "{}",
+        issue.body
+    );
+    assert!(issue.body.contains("title=\"src\""));
+
+    // Issue 1's run goes; issue 2's run is held through the name.
+    server.assign(1, user).await;
+    let started = Instant::now();
+    let first = loop {
+        let runs = server.runs().await;
+        if let Some(run) = runs.first() {
+            break run["id"].as_i64().unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no first run");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    server.assign(2, user).await;
+    let held = loop {
+        let runs = server.runs().await;
+        if let Some(run) = runs.iter().find(|r| r["id"].as_i64() != Some(first)) {
+            break run["id"].as_i64().unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no second run");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let run = server.owner("GET", &format!("/runs/{held}"), None).await;
+    assert_eq!(run["status"], "queued", "{run}");
+    let page = server
+        .page(&format!("/p/AA/runs/{held}"), &server.owner)
+        .await;
+    assert!(page.body.contains("id=\"run-hold\""), "{}", page.body);
+    assert!(page.body.contains("touches the same code as AA-1"));
+    assert!(page.body.contains("data-action=\"override-hold\""));
+    assert!(page.body.contains("Run anyway"));
+    // An agent's own view of the page has no button.
+    let as_agent = server.page(&format!("/p/AA/runs/{held}"), &agent_key).await;
+    assert!(!as_agent.body.contains("data-action=\"override-hold\""));
+    server.shutdown().await;
+}

@@ -7,9 +7,10 @@
 //!   (`docs/api.md`), with `/` as separator, no leading `./` or `/`, no trailing
 //!   `/`, no `..`. `.` is the whole repository;
 //! * a **named area** (`@store`, `@docs`): a name the team agrees on for a crate,
-//!   a module or a theme. Named areas overlap only another area with the same
-//!   name (compared without case); they never overlap a path, because Aurora does
-//!   not know which paths a name stands for.
+//!   a module or a theme. The project's area map (see [`set_map`]) says which
+//!   path prefixes a name stands for; before two area sets are compared every
+//!   name is replaced by its prefixes ([`resolve`]). A name that is not in the
+//!   map is *unknown* and counts as touching everything, the safe default.
 //!
 //! Two paths overlap when they are equal or one is a folder that contains the
 //! other (compared by whole components, so `crates/a` does not contain
@@ -37,6 +38,8 @@
 //! # Events
 //!
 //! Entity kind `issue`: `issue.areas_changed` `{areas: [...]}` (the new list).
+//! Entity kind `project`: `project.areas_changed` `{names: [...]}` (the new map's
+//! names).
 //! Entity kind `run`: `run.hold_overridden` `{issue}`. Neither changes anything
 //! the replay models.
 
@@ -59,10 +62,233 @@ pub const MAX_AREA_CHARS: usize = 300;
 pub const MAX_CHANGED_PATHS: usize = 500;
 /// The prompt lists at most this many tasks per list.
 pub const MAX_PLAN_ITEMS: usize = 100;
+/// A project's area map has at most this many names.
+pub const MAX_NAMES: usize = 100;
+/// One name stands for at most this many path prefixes.
+pub const MAX_PREFIXES: usize = 50;
 
 /// The text of a hold, as the queue and the run show it.
 pub fn hold_reason(identifiers: &[String]) -> String {
     format!("touches the same code as {}", identifiers.join(", "))
+}
+
+/// A hold's text, with a warning when the held issue names an area that is not
+/// in its project's map (it then counts as touching everything).
+pub fn hold_text(
+    conn: &Connection,
+    issue_id: i64,
+    holders: &[String],
+) -> Result<String, StoreError> {
+    let unknown = resolved_of_issue(conn, issue_id)?.unknown;
+    Ok(hold_reason(holders) + &unknown_warning(&unknown))
+}
+
+/// The warning a hold shows for names the map does not know; empty for none.
+fn unknown_warning(unknown: &[String]) -> String {
+    if unknown.is_empty() {
+        return String::new();
+    }
+    format!(
+        " (warning: {} not in the area map, so it counts as touching everything)",
+        unknown.join(", ")
+    )
+}
+
+/// One named area of a project: the path prefixes the name stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedArea {
+    pub name: String,
+    pub prefixes: Vec<String>,
+}
+
+/// Declared areas with every name replaced by its prefixes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Resolved {
+    /// Path prefixes only. An unknown name contributes `.` (everything).
+    pub prefixes: Vec<String>,
+    /// Names that are not in the map.
+    pub unknown: Vec<String>,
+    /// The known names among the declared areas, with their prefixes.
+    pub names: Vec<NamedArea>,
+}
+
+/// Replaces the names in `areas` by their prefixes from `map`. Pure.
+pub fn resolve(map: &[NamedArea], areas: &[String]) -> Resolved {
+    let mut out = Resolved::default();
+    for area in areas {
+        if !is_named(area) {
+            if !out.prefixes.contains(area) {
+                out.prefixes.push(area.clone());
+            }
+            continue;
+        }
+        let found = map.iter().find(|entry| entry.name == *area);
+        let list: &[String] = match found {
+            Some(entry) => {
+                out.names.push(entry.clone());
+                &entry.prefixes
+            }
+            None => {
+                out.unknown.push(area.clone());
+                &[]
+            }
+        };
+        let everything = [".".to_string()];
+        for prefix in if found.is_some() { list } else { &everything } {
+            if !out.prefixes.contains(prefix) {
+                out.prefixes.push(prefix.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The area map of a project, in the order the owner gave it.
+pub fn get_map(conn: &Connection, project_id: i64) -> Result<Vec<NamedArea>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT name, prefixes FROM project_area WHERE project_id = ?1 ORDER BY position",
+    )?;
+    let rows = stmt
+        .query_map([project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, raw)| NamedArea {
+            name,
+            prefixes: serde_json::from_str(&raw).unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// The area map of the project with this key.
+pub fn map_of_project(conn: &Connection, key: &str) -> Result<Vec<NamedArea>, StoreError> {
+    get_map(conn, get_project(conn, key)?.id)
+}
+
+fn resolved_of_issue(conn: &Connection, issue_id: i64) -> Result<Resolved, StoreError> {
+    let project_id: i64 = conn.query_row(
+        "SELECT project_id FROM issue WHERE id = ?1",
+        [issue_id],
+        |row| row.get(0),
+    )?;
+    let areas = areas_of_issue(conn, issue_id)?;
+    Ok(resolve(&get_map(conn, project_id)?, &areas))
+}
+
+/// Checks a map as a request gives it: names normalised and unique, prefixes
+/// normalised paths (duplicates collapse), nothing empty, within the caps.
+pub fn validate_map(list: &[NamedArea]) -> Result<Vec<NamedArea>, StoreError> {
+    if list.len() > MAX_NAMES {
+        return Err(invalid(format!(
+            "an area map has at most {MAX_NAMES} names"
+        )));
+    }
+    let mut out: Vec<NamedArea> = Vec::new();
+    for entry in list {
+        let name = normalize(&entry.name).map_err(invalid)?;
+        if !is_named(&name) {
+            return Err(invalid(format!(
+                "{:?} is not a name: a name starts with @",
+                entry.name
+            )));
+        }
+        if out.iter().any(|existing| existing.name == name) {
+            return Err(invalid(format!("{name} is listed twice")));
+        }
+        let mut prefixes: Vec<String> = Vec::new();
+        for text in &entry.prefixes {
+            let prefix = normalize(text).map_err(invalid)?;
+            if is_named(&prefix) {
+                return Err(invalid(format!(
+                    "{name} lists {text:?}: a name stands for paths, not for another name"
+                )));
+            }
+            if !prefixes.contains(&prefix) {
+                prefixes.push(prefix);
+            }
+        }
+        if prefixes.is_empty() {
+            return Err(invalid(format!("{name} stands for no path")));
+        }
+        if prefixes.len() > MAX_PREFIXES {
+            return Err(invalid(format!(
+                "{name} stands for more than {MAX_PREFIXES} paths"
+            )));
+        }
+        out.push(NamedArea { name, prefixes });
+    }
+    Ok(out)
+}
+
+/// Replaces a project's whole area map. Owners only. An unchanged map writes
+/// nothing. Errors: not an owner (forbidden), a bad map (invalid).
+pub fn set_map(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    key: &str,
+    list: &[NamedArea],
+) -> Result<Vec<NamedArea>, StoreError> {
+    if actor.role != crate::auth::Role::Owner {
+        return Err(StoreError::from(crate::projects::Rejection::Forbidden(
+            "only an owner can change the area map".into(),
+        )));
+    }
+    let map = validate_map(list)?;
+    let project = get_project(tx, key)?;
+    if get_map(tx, project.id)? == map {
+        return Ok(map);
+    }
+    tx.execute(
+        "DELETE FROM project_area WHERE project_id = ?1",
+        [project.id],
+    )?;
+    for (position, entry) in map.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO project_area (project_id, name, prefixes, position) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                project.id,
+                entry.name,
+                serde_json::to_string(&entry.prefixes).unwrap_or_else(|_| "[]".into()),
+                i64::try_from(position).unwrap_or(i64::MAX)
+            ],
+        )?;
+    }
+    let names: Vec<&str> = map.iter().map(|entry| entry.name.as_str()).collect();
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "project",
+        project.id,
+        "project.areas_changed",
+        &json!({ "names": names }),
+    )?;
+    Ok(map)
+}
+
+/// Whether a name is known when a map exists; an issue's names are checked
+/// against it on save. With no map at all any name is accepted (it is unknown
+/// until the map says what it stands for).
+fn check_names_known(
+    conn: &Connection,
+    project_id: i64,
+    areas: &[String],
+) -> Result<(), StoreError> {
+    let map = get_map(conn, project_id)?;
+    if map.is_empty() {
+        return Ok(());
+    }
+    for area in areas.iter().filter(|area| is_named(area)) {
+        if !map.iter().any(|entry| entry.name == *area) {
+            return Err(invalid(format!("{area} is not in this project's area map")));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a queue reason is an area hold.
@@ -127,7 +353,8 @@ fn finish(area: String) -> Result<String, String> {
     Ok(area)
 }
 
-/// Whether two normalised areas touch the same code.
+/// Whether two normalised areas touch the same code. Names are compared only
+/// with themselves here; [`resolve`] them first to compare through the map.
 pub fn overlaps(a: &str, b: &str) -> bool {
     match (is_named(a), is_named(b)) {
         (true, true) => a == b,
@@ -251,6 +478,7 @@ pub fn set_areas(
     if areas_of_issue(tx, issue_id)? == areas {
         return Ok(areas);
     }
+    check_names_known(tx, project_id, &areas)?;
     tx.execute("DELETE FROM issue_area WHERE issue_id = ?1", [issue_id])?;
     for (position, area) in areas.iter().enumerate() {
         tx.execute(
@@ -274,6 +502,7 @@ pub fn set_areas(
 /// A run that occupies code: active, with the areas of its issue.
 struct Claim {
     identifier: String,
+    /// Path prefixes, names already expanded through the claim's project.
     areas: Vec<String>,
 }
 
@@ -287,7 +516,7 @@ fn claims(
     before: Option<(i64, i64)>,
 ) -> Result<Vec<Claim>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT r.issue_id, p.key, i.number, r.status, r.queued_at, r.id
+        "SELECT r.issue_id, p.key, i.number, r.status, r.queued_at, r.id, r.project_id
          FROM run r
          JOIN project p ON p.id = r.project_id
          JOIN issue i ON i.id = r.issue_id
@@ -305,19 +534,21 @@ fn claims(
                 row.get::<_, RunStatus>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut out = Vec::new();
-    for (other_issue, key, number, status, queued_at, run_id) in rows {
+    for (other_issue, key, number, status, queued_at, run_id, other_project) in rows {
         if status == RunStatus::Queued
             && let Some(mine) = before
             && (queued_at.unwrap_or(i64::MAX), run_id) >= mine
         {
             continue;
         }
-        let areas = areas_of_issue(conn, other_issue)?;
-        if !areas.is_empty() {
+        let declared = areas_of_issue(conn, other_issue)?;
+        if !declared.is_empty() {
+            let areas = resolve(&get_map(conn, other_project)?, &declared).prefixes;
             out.push(Claim {
                 identifier: format!("{key}-{number}"),
                 areas,
@@ -336,10 +567,10 @@ pub fn hold_for(
     issue_id: i64,
     queued: Option<(i64, i64)>,
 ) -> Result<Vec<String>, StoreError> {
-    let mine = areas_of_issue(conn, issue_id)?;
-    if mine.is_empty() {
+    if areas_of_issue(conn, issue_id)?.is_empty() {
         return Ok(Vec::new());
     }
+    let mine = resolved_of_issue(conn, issue_id)?.prefixes;
     let mut found: Vec<String> = Vec::new();
     for claim in claims(conn, project_id, issue_id, queued)? {
         if any_overlap(&mine, &claim.areas) && !found.contains(&claim.identifier) {
@@ -367,7 +598,10 @@ pub fn queued_hold(conn: &Connection, run_id: i64) -> Result<Option<String>, Sto
         return Ok(None);
     }
     let holders = hold_for(conn, project_id, issue_id, Some((queued_at, run_id)))?;
-    Ok((!holders.is_empty()).then(|| hold_reason(&holders)))
+    if holders.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(hold_text(conn, issue_id, &holders)?))
 }
 
 /// A person releases a held run: it is never held again. Only a queued run
@@ -435,6 +669,11 @@ pub struct IssueAreaCheck {
     pub changed_files_cut: bool,
     pub state: CheckState,
     pub outside: Vec<String>,
+    /// The names among `areas` that the project's map knows, with their prefixes.
+    pub names: Vec<NamedArea>,
+    /// The names among `areas` that the map does not know: they count as
+    /// touching everything and make the comparison `unchecked`.
+    pub unknown: Vec<String>,
 }
 
 /// What [`runs::finish_run`] stores for a run's changed files.
@@ -449,6 +688,7 @@ pub fn check_issue(
 ) -> Result<IssueAreaCheck, StoreError> {
     let (_, issue_id) = issue_ids(conn, key, number)?;
     let areas = areas_of_issue(conn, issue_id)?;
+    let resolved = resolved_of_issue(conn, issue_id)?;
     type Latest = (i64, String, bool, Option<String>, Option<String>);
     let latest: Option<Latest> = conn
         .query_row(
@@ -478,10 +718,17 @@ pub fn check_issue(
             changed_files_cut: false,
             state: CheckState::Unchecked,
             outside: Vec::new(),
+            names: resolved.names,
+            unknown: resolved.unknown,
         });
     };
     let files: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
-    let found = check(&areas, &files);
+    // An unknown name stands for "everything", which would make any change match.
+    let found = if resolved.unknown.is_empty() {
+        check(&resolved.prefixes, &files)
+    } else {
+        check(&[], &files)
+    };
     Ok(IssueAreaCheck {
         areas,
         run_id: Some(run_id),
@@ -491,6 +738,8 @@ pub fn check_issue(
         changed_files_cut: cut,
         state: found.state,
         outside: found.outside,
+        names: resolved.names,
+        unknown: resolved.unknown,
     })
 }
 
@@ -547,6 +796,9 @@ pub fn parallel_plan(conn: &Connection, project_key: &str) -> Result<ParallelPla
     // Any issue id works to ask for "everything active in this repository".
     let busy = claims(conn, project.id, -1, None)?;
     let mut plan = ParallelPlan::default();
+    let map = get_map(conn, project.id)?;
+    // The expanded areas of the tasks in `can_run`, by key.
+    let mut chosen: Vec<(String, Vec<String>)> = Vec::new();
     for (id, number, title, has_run) in tasks {
         if has_run {
             continue;
@@ -569,21 +821,25 @@ pub fn parallel_plan(conn: &Connection, project_key: &str) -> Result<ParallelPla
             plan.undeclared.push(task);
             continue;
         }
+        let resolved = resolve(&map, &areas);
         let mut holders: Vec<String> = Vec::new();
         for claim in &busy {
-            if any_overlap(&areas, &claim.areas) && !holders.contains(&claim.identifier) {
+            if any_overlap(&resolved.prefixes, &claim.areas) && !holders.contains(&claim.identifier)
+            {
                 holders.push(claim.identifier.clone());
             }
         }
-        for earlier in &plan.can_run {
-            if any_overlap(&areas, &earlier.areas) && !holders.contains(&earlier.key) {
-                holders.push(earlier.key.clone());
+        for (earlier, prefixes) in &chosen {
+            if any_overlap(&resolved.prefixes, prefixes) && !holders.contains(earlier) {
+                holders.push(earlier.clone());
             }
         }
         if holders.is_empty() {
+            chosen.push((task.key.clone(), resolved.prefixes));
             plan.can_run.push(task);
         } else {
             task.reason = hold_reason(&holders);
+            task.reason.push_str(&unknown_warning(&resolved.unknown));
             plan.must_wait.push(task);
         }
     }

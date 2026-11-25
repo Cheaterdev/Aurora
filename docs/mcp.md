@@ -152,6 +152,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
 | `get_issue_areas` | ISSUE | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
+| `get_area_map` | **project** | yes | - |
+| `set_area_map` | **project**, **areas**, request_id | no | - |
 | `search` | **q**, project, kinds, include_archived, limit, offset | yes | - |
 | `list_documents` | **project**, include_archived, limit, offset | yes | documents.read |
 | `get_document` | **project**, **id**, max_body_chars | yes | documents.read |
@@ -334,6 +336,19 @@ latest run that kept changes did against them (`state` `match`, `mismatch` or
 array clears them), `issue` or `project` and `number`; optional `request_id`.
 Replaces the list and answers like `get_issue_areas`. Runs of issues in the
 same repository whose areas overlap do not start together.
+
+### `get_area_map`
+
+`project`. The project's named areas, each `{name, prefixes}`, as `GET
+/projects/{key}/areas`.
+
+### `set_area_map`
+
+`project` and `areas` (an array of `{name, prefixes}`; the whole map is
+replaced); optional `request_id`. Owner-level callers only: an agent's key is
+refused. A name starts with `@`; a name with no path is refused; at most 100
+names and 50 paths each. Names an issue declares are expanded through this map
+when runs are compared; a name that is not in it counts as touching everything.
 
 ### `search`
 

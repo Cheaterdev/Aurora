@@ -12,6 +12,7 @@
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
 //! owner), except fragment requests from the script, which get a 401.
 
+mod area_map;
 mod assets;
 mod automations;
 mod automations_view;
@@ -89,6 +90,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             get(revision_page),
         )
         .route("/p/{key}/graph", get(graph::page))
+        .route("/p/{key}/areas", get(area_map::page))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/webhooks", get(webhooks::page))
         .route("/p/{key}/runs/{id}", get(run_page))

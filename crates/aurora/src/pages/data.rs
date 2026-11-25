@@ -94,6 +94,9 @@ pub struct RunPageData {
     pub project: Project,
     pub detail: RunDetail,
     pub last_event: i64,
+    /// Why the run is held back for touching the same code as another run
+    /// (with the warning for an unknown named area); `None` when it is not held.
+    pub hold: Option<String>,
 }
 
 /// A run is shown under its own project only.
@@ -108,11 +111,13 @@ pub fn load_run(
     if detail.run.project != key {
         return Err(StoreError::Rejected(Rejection::NotFound("run".into())));
     }
+    let hold = aurora_store::areas::queued_hold(conn, id)?;
     Ok(RunPageData {
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         detail,
         last_event,
+        hold,
     })
 }
 

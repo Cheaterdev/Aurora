@@ -135,6 +135,8 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                                 aria-current=[current(frame.page, &["documents", "document", "history", "revision"])] { "Documents" }
                             a href={ "/p/" (project.key) "/graph" }
                                 aria-current=[current(frame.page, &["graph"])] { "Graph" }
+                            a href={ "/p/" (project.key) "/areas" }
+                                aria-current=[current(frame.page, &["areas"])] { "Areas" }
                             a href={ "/p/" (project.key) "/automations" }
                                 aria-current=[current(frame.page, &["automations"])] { "Automations" }
                             a href={ "/p/" (project.key) "/webhooks" }
@@ -3023,6 +3025,18 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                     "overall limit of runs is reached. It starts by itself, oldest first."
                 }
             }
+            @if let Some(hold) = &data.hold {
+                p.blocked-note #run-hold role="status" {
+                    "Held: " (hold) ". It starts when that run is done."
+                }
+                @if data.user.kind == "human" {
+                    div.row {
+                        button type="button" data-action="override-hold" data-run-id=(run.id) {
+                            "Run anyway"
+                        }
+                    }
+                }
+            }
             @if run.status == RunStatus::Interrupted {
                 p.hint {
                     "Interrupted: the server stopped or crashed while this run was active, "
@@ -3335,7 +3349,29 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             } @else {
                                 @for (index, area) in data.areas.areas.iter().enumerate() {
                                     @if index > 0 { ", " }
-                                    code { (area) }
+                                    @if let Some(entry) = data.areas.names.iter().find(|n| n.name == *area) {
+                                        code title=(entry.prefixes.join(", ")) { (area) }
+                                    } @else {
+                                        code { (area) }
+                                    }
+                                }
+                            }
+                        }
+                        @if !data.areas.unknown.is_empty() {
+                            p.blocked-note #touches-unknown role="status" {
+                                strong { "Warning: " }
+                                (data.areas.unknown.join(", "))
+                                " is not in the project's named areas, so it counts as touching everything."
+                            }
+                        }
+                        @if !data.areas.names.is_empty() {
+                            ul.areas-outside #touches-expansion {
+                                @for entry in &data.areas.names {
+                                    li {
+                                        code { (entry.name) }
+                                        " = "
+                                        (entry.prefixes.join(", "))
+                                    }
                                 }
                             }
                         }
