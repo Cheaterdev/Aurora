@@ -381,6 +381,7 @@
       command: e.command.value.trim(),
       args: e.args.value.split(/\r?\n/).filter(function (line) { return line !== ''; }),
       instructions: e.instructions.value,
+      role: e.role.value,
       max_concurrent: Number(e.max_concurrent.value),
       timeout_seconds: Number(e.timeout_seconds.value),
       on_assign: e.on_assign.checked,
@@ -866,6 +867,13 @@
     'new-label': function (form) {
       return api('POST', '/projects/' + encodeURIComponent(project) + '/labels',
         { name: form.elements.name.value.trim(), color: form.elements.color.value }).then(function () { location.reload(); });
+    },
+    'pin-notes': function (form) {
+      return api('PUT', '/projects/' + encodeURIComponent(project) + '/notes',
+        { document_id: Number(form.elements.document.value) }).then(function () { location.reload(); });
+    },
+    'unpin-notes': function () {
+      return api('DELETE', '/projects/' + encodeURIComponent(project) + '/notes').then(function () { location.reload(); });
     },
     'repo-settings': function (form) {
       var path = form.elements.repo_path.value.trim();

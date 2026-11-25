@@ -278,6 +278,14 @@ pub fn context_for(
         MAX_LIST_ITEMS,
     );
 
+    let layers = super::coordinator::layers_for(
+        conn,
+        request.agent_id,
+        project.id,
+        key,
+        request.public_url.map(|url| url.trim_end_matches('/')),
+    )?;
+    truncated |= layers.truncated;
     let areas = crate::areas::areas_of_issue(conn, issue.id)?;
     // Only a coordinator (an agent with one lasting context) plans the others'
     // work; the plan costs a few queries per open task.
@@ -434,6 +442,15 @@ pub fn context_for(
     put("project.key", text(project.key.clone()));
     put("project.name", text(project.name.clone()));
     put("project.rules", text(project.rules.clone()));
+    put("coordinator", json!(layers.coordinator));
+    put("project.notes", text(layers.notes));
+    put("handoffs", Value::Array(layers.handoffs));
+    put("board.counts", Value::Array(layers.counts));
+    put("board.needs_person", Value::Array(layers.needs_person));
+    put(
+        "board.needs_person.omitted",
+        json!(layers.needs_person_omitted),
+    );
     put(
         "initiative.name",
         text(issue.initiative.unwrap_or_default()),

@@ -701,6 +701,49 @@ fn repository_form(project: &Project) -> Markup {
     }
 }
 
+fn coordinator_notes_box(data: &BoardData) -> Markup {
+    let owner = data.user.role == Role::Owner;
+    let key = &data.project.key;
+    html! {
+        section.notes-box aria-labelledby="notes-heading" {
+            h2 #notes-heading { "Coordinator notes" }
+            @if let Some(pinned) = &data.notes.pinned {
+                p.notes-pinned {
+                    a href={ "/p/" (key) "/documents/" (pinned.document_id) } { (pinned.title) }
+                    " · " (pinned.chars) " characters · changed " (when_tag(pinned.updated))
+                    " · "
+                    a href={ "/p/" (key) "/documents/" (pinned.document_id) } { "Edit" }
+                }
+                @if owner {
+                    form.inline-form data-form="unpin-notes" {
+                        button type="submit" { "Unpin" }
+                        p.field-msg role="alert" {}
+                    }
+                }
+            } @else {
+                p.empty { "No coordinator notes pinned yet." }
+            }
+            @if owner && !data.documents.is_empty() {
+                form.inline-form data-form="pin-notes" {
+                    div.field {
+                        label for="notes-document" { "Document to pin" }
+                        select #notes-document name="document" {
+                            @for doc in &data.documents {
+                                option value=(doc.id)
+                                    selected[data.notes.pinned.as_ref().is_some_and(|p| p.document_id == doc.id)] {
+                                    (doc.title)
+                                }
+                            }
+                        }
+                    }
+                    button type="submit" { "Pin as coordinator notes" }
+                    p.field-msg role="alert" {}
+                }
+            }
+        }
+    }
+}
+
 pub fn board_page(data: &BoardData) -> Markup {
     let mut frame = Frame::new(&data.project.name, "board");
     frame.user = Some(&data.user);
@@ -713,6 +756,7 @@ pub fn board_page(data: &BoardData) -> Markup {
                 div.board-head {
                     h1 { (data.project.name) }
                 }
+                (coordinator_notes_box(data))
                 @if data.types.is_empty() {
                     p.notice {
                         "This project has no issue types yet. Add one under Project tools below."
@@ -1332,6 +1376,18 @@ fn agent_fields(agent: Option<&Agent>, projects: &[Project]) -> Markup {
                 "\n" (private.map_or("", |p| p.instructions.as_str()))
             }
         }
+        div.field {
+            label for="a-role" { "Role" }
+            select #a-role name="role" {
+                option value="worker" selected[agent.is_none_or(|a| a.role != "coordinator")] {
+                    "Worker: does the cards it is given"
+                }
+                option value="coordinator" selected[agent.is_some_and(|a| a.role == "coordinator")] {
+                    "Coordinator: starts with the project's notes, handoffs and board state"
+                }
+            }
+            p.hint { "The role grants nothing extra; it only decides what the first message contains." }
+        }
         fieldset.field.checks {
             legend { "Start a run when" }
             label.check {
@@ -1769,6 +1825,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                             @if agent.on_mention { "mentioned" }
                             @if !agent.on_assign && !agent.on_mention { "never" }
                         }
+                        dt { "Role" } dd { (agent.role) }
                         dt { "Max concurrent runs" } dd { (agent.max_concurrent) }
                         dt { "Timeout" } dd { (agent.timeout_seconds) " seconds" }
                         dt { "Budget per run" }

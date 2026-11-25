@@ -38,6 +38,10 @@ pub struct BoardData {
     pub initiatives: Vec<Initiative>,
     /// Open blockers of the blocked issues, by issue id.
     pub blockers: HashMap<i64, Vec<Blocker>>,
+    /// The pinned coordinator notes, if any.
+    pub notes: aurora_store::notes::NotesInfo,
+    /// The documents that can be pinned (not archived), flat.
+    pub documents: Vec<DocumentSummary>,
     /// Read before the rest, so a stream started after it misses nothing.
     pub last_event: i64,
 }
@@ -402,6 +406,8 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         users: auth::list_users(conn)?,
         initiatives: project_initiatives(conn, key)?,
         blockers: links::open_blockers(conn, key)?,
+        notes: aurora_store::notes::info(conn, key)?,
+        documents: documents::list_documents(conn, key, false)?,
         last_event,
     })
 }

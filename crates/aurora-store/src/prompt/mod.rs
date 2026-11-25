@@ -24,6 +24,7 @@
 pub mod builtin;
 pub mod catalogue;
 pub mod context;
+pub mod coordinator;
 pub mod lang;
 pub mod templates;
 

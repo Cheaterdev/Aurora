@@ -128,6 +128,37 @@ const PLAN_FIELDS: &[Field] = &[
     ),
 ];
 
+const HANDOFF_FIELDS: &[Field] = &[
+    field("key", Scalar::Text, "the issue key"),
+    field("title", Scalar::Text, "the issue title"),
+    field("url", Scalar::Text, "where the comment is shown"),
+    field("created", Scalar::Text, "ISO-8601 UTC time of the comment"),
+    field(
+        "line",
+        Scalar::Text,
+        "the first line of the comment, cut at 200 characters",
+    ),
+];
+
+const COUNT_FIELDS: &[Field] = &[
+    field(
+        "state_type",
+        Scalar::Text,
+        "backlog, unstarted, started, completed or canceled",
+    ),
+    field("count", Scalar::Number, "the number of cards"),
+];
+
+const NEEDS_FIELDS: &[Field] = &[
+    field("key", Scalar::Text, "the issue key"),
+    field("title", Scalar::Text, "the issue title"),
+    field(
+        "reason",
+        Scalar::Text,
+        "labelled decision, waiting for confirmation, or both",
+    ),
+];
+
 const COMMENT_FIELDS: &[Field] = &[
     field("author", Scalar::Text, "the author's name"),
     field("kind", Scalar::Text, "human or agent"),
@@ -233,6 +264,39 @@ pub const VARIABLES: &[Variable] = &[
         "project.rules",
         "The project's rules text (may be empty). Inserted as it is, never read as template text.",
         "Use British spelling.",
+    ),
+    flag(
+        "coordinator",
+        "True when the agent's role is coordinator and it is registered for the project, so the notes, handoffs and board state below are filled in.",
+        "true",
+    ),
+    text(
+        "project.notes",
+        "For a coordinator only: the text of the document the project pinned as its coordinator notes, at most 32 KiB; a longer text is cut and ends with a marker that links the whole document. Empty for other agents, for an agent not registered for the project, and when nothing is pinned. Inserted as it is, never read as template text.",
+        "Release rhythm: Fridays.",
+    ),
+    list(
+        "handoffs",
+        ItemKind::Record(HANDOFF_FIELDS),
+        "For a coordinator only: the last agent comment on each card in a completed column, newest first, at most 20.",
+        "TRK-12 Add a webhook page: Done; see crates/aurora/src/pages",
+    ),
+    list(
+        "board.counts",
+        ItemKind::Record(COUNT_FIELDS),
+        "For a coordinator only: the number of cards per state type (backlog, unstarted, started, completed, canceled), in that order; archived cards are not counted.",
+        "started: 3",
+    ),
+    list(
+        "board.needs_person",
+        ItemKind::Record(NEEDS_FIELDS),
+        "For a coordinator only: open cards labelled `decision` or waiting for a person's confirmation, by number, at most 20.",
+        "TRK-9 Choose the colour scheme: labelled decision",
+    ),
+    number(
+        "board.needs_person.omitted",
+        "For a coordinator only: how many cards that need a person are not in the list because of the cap.",
+        "0",
     ),
     text(
         "initiative.name",

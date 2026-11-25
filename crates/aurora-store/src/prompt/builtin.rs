@@ -48,6 +48,45 @@ Earlier work in this context exists: you are continuing a saved session. Paths f
 ## Instructions for this context
 {{context.instructions}}
 {{/if}}
+{{#if coordinator}}
+
+## You are coordinating this project
+You decide what is done, what is open and what needs a person; you do not do the cards yourself. Use the notes, the handoffs and the board state below, then check the cards with the MCP tools before you act.
+{{#if project.notes}}
+
+## Coordinator notes
+{{project.notes}}
+{{else}}
+
+No coordinator notes are pinned for this project.
+{{/if}}
+{{#if handoffs}}
+
+## Handoffs
+The last agent comment on each finished card, newest first:
+{{#each handoffs}}
+- {{this.key}} {{this.title}} - {{this.url}} - {{this.created}} - {{this.line}}
+{{/each}}
+{{/if}}
+
+## Board state
+{{#each board.counts}}
+- {{this.state_type}}: {{this.count}}
+{{/each}}
+{{#if board.needs_person}}
+
+## Needs a person
+{{#each board.needs_person}}
+- {{this.key}} {{this.title}} ({{this.reason}})
+{{/each}}
+{{#if board.needs_person.omitted}}
+({{board.needs_person.omitted}} more are not listed.)
+{{/if}}
+{{else}}
+
+Nothing needs a person.
+{{/if}}
+{{/if}}
 
 ## The task
 Type: {{issue.type}}. Column: {{issue.column}} ({{issue.state_type}}).{{#if issue.priority}} Priority: {{issue.priority}}.{{/if}}{{#if issue.assignee}} Assignee: {{issue.assignee}}.{{/if}}

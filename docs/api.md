@@ -1290,6 +1290,12 @@ templates, and a test checks that every name is listed here.
 | `project.key` | text | The project key. |
 | `project.name` | text | The project name. |
 | `project.rules` | text | The project's rules text (may be empty). |
+| `coordinator` | boolean | True when the agent's role is `coordinator` and it is registered for the project; the five variables below are filled in only then. |
+| `project.notes` | text | Coordinator only: the text of the document the project pinned as its coordinator notes, at most 32 KiB (a longer text is cut and ends with a marker that links the whole document); empty when nothing is pinned. |
+| `handoffs` | list | Coordinator only: the last agent comment on each card in a completed column, newest 20 first; items have `key`, `title`, `url` (the comment), `created` (ISO-8601 UTC), `line` (its first line, cut at 200 characters). |
+| `board.counts` | list | Coordinator only: cards per state type in the order backlog, unstarted, started, completed, canceled (archived cards are not counted); items have `state_type`, `count`. |
+| `board.needs_person` | list | Coordinator only: open cards labelled `decision` or waiting for a person's confirmation, by number, at most 20; items have `key`, `title`, `reason`. |
+| `board.needs_person.omitted` | number | Coordinator only: how many such cards the cap left out. |
 | `initiative.name` | text | The issue's initiative; empty when none. |
 | `comments` | list | The last 30 comments not deleted, oldest first; items have `author`, `kind` (`human` or `agent`), `created` (ISO-8601 UTC), `body`, `is_trigger`. |
 | `comments.omitted` | number | How many older comments are not in `comments`. |

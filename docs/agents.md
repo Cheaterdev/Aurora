@@ -82,7 +82,16 @@ a key later with `POST /api/v1/keys` and `user_id`.)
 
 A project can pin one of its documents as its **coordinator notes** (`PUT
 /projects/{key}/notes`, owners only; see [api.md](api.md)). Archiving that
-document unpins it.
+document unpins it. A run of an agent with role `coordinator` that is
+registered for the project starts with the notes, then a generated **Handoffs**
+list (the last agent comment on each card in a completed column, newest 20,
+each with a link to the comment) and a **Board state** section (cards per state
+type, and the open cards that need a person: labelled `decision` or waiting for
+confirmation). These come from the built-in message, or from the variables
+listed under "The first message" in a custom template. A worker, and an agent
+not registered for the project, gets none of it. The pin, its Edit link and the
+controls to pin and unpin are in the "Coordinator notes" box on the project
+page; the role is a field of the agent form.
 
 A registered agent is **restricted**: its key can use only the projects in
 `projects`, cannot create projects, cannot read the consumers or webhook
@@ -193,6 +202,8 @@ Variables you will use most:
 | `comments` | The last 30 comments (`author`, `body`, `is_trigger`). |
 | `blockers` | Open blockers (`key`, `title`). |
 | `project.rules` | The project's rules text. |
+| `coordinator`, `project.notes` | Coordinator runs only: the pinned notes (at most 32 KiB; a longer text ends with a marker and the document link). |
+| `handoffs`, `board.counts`, `board.needs_person` | Coordinator runs only: the last agent comment on each finished card (newest 20), the cards per state type, and the open cards that need a person. |
 | `trigger`, `trigger.comment`, `trigger.actor` | Why the run started. |
 | `workdir`, `run.branch` | The working copy. |
 | `context.name`, `context.resumed`, `context.instructions` | The context (see below). |

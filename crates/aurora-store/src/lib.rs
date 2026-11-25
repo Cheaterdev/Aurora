@@ -1049,6 +1049,8 @@ mod tests_comments;
 #[cfg(test)]
 mod tests_contexts;
 #[cfg(test)]
+mod tests_coordinator;
+#[cfg(test)]
 mod tests_dashboard;
 #[cfg(test)]
 mod tests_dashboards;
