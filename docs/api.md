@@ -320,6 +320,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
 | GET | `/projects/{key}/dependency-graph` | Any | issues.read |
+| GET | `/projects/{key}/issues/{number}/areas` | Any | issues.read |
+| PUT | `/projects/{key}/issues/{number}/areas` | Writer | issues.write |
+| GET | `/projects/{key}/parallel` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
 | POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
 | GET | `/projects/{key}/comments/{id}` | Any | comments.read |
@@ -392,6 +395,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/runs` | Any (an agent: its projects) | runs.read |
 | GET | `/runs/{id}` | Any (an agent gets less) | runs.read |
 | POST | `/runs/{id}/cancel` | Person | - |
+| POST | `/runs/{id}/override-hold` | Person | - |
 | GET | `/runs/{id}/transcript` | Person | - |
 | GET | `/runs/{id}/transcript.txt` | Person | - |
 | GET | `/queue` | Any | - |
@@ -891,6 +895,56 @@ loop; their nodes have `cyclic: true` and share a layer. The write path refuses
 a cycle, so this only shows data that came in another way. At most 1000 issues
 are returned, lowest numbers first; `truncated` says more were left out.
 
+### `GET /api/v1/projects/{key}/issues/{number}/areas`
+
+The code the issue says it touches, and what its latest run that kept changes
+did against it: `{"areas": [...], "run_id", "changed_files": [...],
+"changed_files_cut", "state", "outside": [...]}`. `state` is `match` (every
+changed file is inside a declared path), `mismatch` (`outside` lists the files
+no declared path contains) or `unchecked` (nothing declared, no run recorded
+files, or a named area is among the areas: Aurora does not know which paths a
+name stands for). The comparison is made when the answer is built, from the
+areas as they are now.
+
+An area is a folder or a file of the repository (`crates/aurora-store`,
+`docs/api.md`; `/` or `\` separators, no `..`, `.` for the whole repository) or
+a named area written `@name` (`@store`; letters, digits, `- _ . :`, compared
+without case). Two paths overlap when they are equal or one is a folder that
+contains the other (whole components: `crates/a` does not contain
+`crates/ab`). A named area overlaps only the same name, never a path.
+
+### `PUT /api/v1/projects/{key}/issues/{number}/areas`
+
+Body `{"areas": ["crates/aurora-store", "@docs"]}` replaces the list (at most
+50 areas of at most 300 characters; they are normalised and repeats collapse).
+`200` with the answer of `GET`. An unchanged list writes nothing;
+`issue.areas_changed` `{areas}` is the event otherwise. It takes a request id.
+`422` for an invalid area.
+
+### `GET /api/v1/projects/{key}/parallel`
+
+Which open tasks of the project (not archived, in an unstarted or started
+column, with no active run of their own) could run at the same time:
+`{"can_run": [...], "must_wait": [...], "undeclared": [...]}`, each task
+`{key, title, areas, reason}`. Tasks are taken in board order. `can_run` tasks
+overlap no active or queued run of the repository and no task before them in
+`can_run`; `must_wait` tasks have a `reason` (`touches the same code as TRK-n`,
+or `blocked by TRK-n` for an open blocker); `undeclared` tasks declare no area,
+so Aurora cannot tell what they touch and never holds them. At most 100 tasks
+per list. The same lists are the `parallel.*` prompt variables of an agent
+with a single context.
+
+### `POST /api/v1/runs/{id}/override-hold`
+
+Owner or member (an agent's key gets `403`). Releases a run that is `queued`
+because it touches the same code as an active run: it is never held again and
+starts when the limits allow (`area_override` is true on the run; event
+`run.hold_overridden` `{issue}`). `409` for a run that is not queued, `404`.
+It takes a request id. Two working copies can still conflict when merged; the
+hold lowers the chance, it does not remove it, and Aurora never merges working
+copies itself: the issue page shows merging a kept working copy as the next step
+for a person.
+
 ## Comments
 
 A comment is `{id, issue: {number, identifier}, parent, author: {id, name,
@@ -1169,6 +1223,10 @@ templates, and a test checks that every name is listed here.
 | `issue.labels` | list of text | The label names (`{{this}}`). |
 | `issue.parent` | text | The parent's key; empty for a top-level issue. |
 | `issue.children` | list | Sub-issues not archived; items have `key`, `title`, `state_type`. |
+| `issue.areas` | list of text | The areas the issue says it touches (`{{this}}`); empty when none. |
+| `parallel.can_run` | list | Coordinator only (an agent with a single context; empty for others): open tasks that overlap no active or queued run and no earlier task here; items have `key`, `title`, `areas` (comma separated), `reason` (empty). |
+| `parallel.must_wait` | list | Coordinator only: open tasks that must wait; items as `parallel.can_run`, `reason` says why. |
+| `parallel.undeclared` | list | Coordinator only: open tasks that declare no area; items as `parallel.can_run`. |
 | `issue.url` | text | The issue's page: absolute with a public URL, otherwise `/p/KEY/N`. |
 | `project.key` | text | The project key. |
 | `project.name` | text | The project name. |
@@ -2036,7 +2094,10 @@ Read scope. The run queue and the limits: `{"running": n, "limit": n, "queued":
 `starting` or `running`, `limit` the overall limit (`AURORA_MAX_RUNS`). `queued`
 is oldest first; `position` is the 1-based place among all queued runs and
 `waiting_on` is `context` when another run of the run's agent context is going
-(`reason` is then `context busy`), else `agent` when the run's agent is at its
+(`reason` is then `context busy`), else `area` when it touches the same code as
+an active run or an older queued run of the same repository (`reason` is
+`touches the same code as TRK-n`; `POST /runs/{id}/override-hold` releases it),
+else `agent` when the run's agent is at its
 own `max_concurrent`, else `global` (the overall limit, or an older run that
 goes first).
 `queue_full_drops` counts triggers dropped since the server started because

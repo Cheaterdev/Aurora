@@ -1949,7 +1949,7 @@ fn the_default_template_is_valid_and_uses_only_known_variables() {
     for name in parsed.variables_used() {
         assert!(prompt::catalogue::find(&name).is_some(), "{name}");
     }
-    assert!(DEFAULT_TEMPLATE.lines().count() < 110);
+    assert!(DEFAULT_TEMPLATE.lines().count() < 140);
     assert!(DEFAULT_TEMPLATE.chars().count() < MAX_TEMPLATE_CHARS);
 }
 

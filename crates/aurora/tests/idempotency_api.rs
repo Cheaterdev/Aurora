@@ -286,6 +286,9 @@ struct World {
     agent_runs: i64,
     /// An active run with no process behind it, for the cancel sample.
     run_cancel: i64,
+    /// A queued run held back because its issue touches the same code as the
+    /// cancel sample's, for the override sample.
+    run_held: i64,
     /// Contexts of `agent_runs`: edit, reset (holding a session) and archive,
     /// for the REST samples, then the same three for the MCP cases.
     contexts: Vec<i64>,
@@ -517,6 +520,54 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // Issue 8 touches the same code as issue 10, whose run is going, so its
+    // run waits in the queue (a hold) for the override sample.
+    let boot = s.runner.boot_id().to_string();
+    let run_held = s
+        .store
+        .write(move |tx| {
+            let owner = aurora_store::auth::Principal {
+                user_id: 1,
+                role: aurora_store::auth::Role::Owner,
+                scope: aurora_store::auth::Scope::Write,
+            };
+            for number in [8, 10] {
+                aurora_store::areas::set_areas(
+                    tx,
+                    aurora_store::now_millis(),
+                    &owner,
+                    "TRK",
+                    number,
+                    &["held-area".to_string()],
+                )?;
+            }
+            let made = aurora_store::runs::create_run(
+                tx,
+                aurora_store::now_millis(),
+                None,
+                aurora_store::runs::NewRun {
+                    agent_id: agent_runs,
+                    project: "TRK".into(),
+                    number: 8,
+                    reason: aurora_store::runs::RunReason::Manual,
+                    trigger_event_id: None,
+                    message: Some("held".into()),
+                    template_source: None,
+                    template_id: None,
+                    edited: false,
+                    boot_id: boot,
+                    failed: None,
+                    worktree_root: None,
+                    base_branch: None,
+                    comment_id: None,
+                    limits: Some(aurora_store::runs::Limits::default()),
+                },
+            )?;
+            assert_eq!(made.run.status, aurora_store::runs::RunStatus::Queued);
+            Ok(made.run.id)
+        })
+        .await
+        .unwrap();
     let mut contexts = Vec::new();
     for n in 0..8 {
         let made = s
@@ -649,6 +700,7 @@ async fn build_world(s: &Server) -> World {
     World {
         agent_runs,
         run_cancel,
+        run_held,
         contexts,
         rules,
         hooks,
@@ -1004,9 +1056,25 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample(
             "POST",
+            "/runs/{id}/override-hold",
+            &format!("/runs/{}/override-hold", w.run_held),
+            200,
+        ),
+        sample(
+            "POST",
             "/runs/{id}/cancel",
             &format!("/runs/{}/cancel", w.run_cancel),
             200,
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/issues/{number}/areas",
+            &format!("{p}/issues/9/areas"),
+            200,
+        )
+        .body(
+            json!({"areas": ["docs", "@store"]}),
+            json!({"areas": ["crates"]}),
         ),
         sample("POST", "/projects", "/projects", 201).body(
             json!({"key": "NEW", "name": "New"}),

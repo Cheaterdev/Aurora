@@ -1086,12 +1086,10 @@ impl Runner {
             }
         };
         if found.has_changes {
-            return Some(WorktreeEnd::kept(
-                true,
-                found.changed_files,
-                found.ahead,
-                None,
-            ));
+            return Some(
+                WorktreeEnd::kept(true, found.changed_files, found.ahead, None)
+                    .with_files(found.files, false),
+            );
         }
         if !self.is_planned_path(run_id, &target) {
             return Some(WorktreeEnd::kept(

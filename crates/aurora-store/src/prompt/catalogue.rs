@@ -113,6 +113,21 @@ const ISSUE_REF: &[Field] = &[
     ),
 ];
 
+const PLAN_FIELDS: &[Field] = &[
+    field("key", Scalar::Text, "the issue key"),
+    field("title", Scalar::Text, "the issue title"),
+    field(
+        "areas",
+        Scalar::Text,
+        "the declared areas, separated by commas",
+    ),
+    field(
+        "reason",
+        Scalar::Text,
+        "why the task must wait; empty for the other lists",
+    ),
+];
+
 const COMMENT_FIELDS: &[Field] = &[
     field("author", Scalar::Text, "the author's name"),
     field("kind", Scalar::Text, "human or agent"),
@@ -182,6 +197,30 @@ pub const VARIABLES: &[Variable] = &[
         ItemKind::Record(ISSUE_REF),
         "The issue's sub-issues that are not archived.",
         "TRK-13 Add a test (unstarted)",
+    ),
+    list(
+        "issue.areas",
+        ItemKind::Text,
+        "The areas of code the issue says it touches: folders or files of the repository, or named areas such as @store (use {{this}}). Empty when none are declared.",
+        "crates/aurora-store, docs/api.md",
+    ),
+    list(
+        "parallel.can_run",
+        ItemKind::Record(PLAN_FIELDS),
+        "For a coordinator (an agent with a single lasting context) only: the open tasks of the project that overlap no active or queued run and no earlier task in this list, so they can run at the same time. Empty for other agents.",
+        "TRK-14 Add a webhook page (crates/aurora/src/pages)",
+    ),
+    list(
+        "parallel.must_wait",
+        ItemKind::Record(PLAN_FIELDS),
+        "For a coordinator only: the open tasks that must wait, each with its reason (`touches the same code as TRK-n`, or `blocked by TRK-n`).",
+        "TRK-15 Change the webhook schema: touches the same code as TRK-14",
+    ),
+    list(
+        "parallel.undeclared",
+        ItemKind::Record(PLAN_FIELDS),
+        "For a coordinator only: the open tasks that declare no area. Aurora cannot tell what they touch, so it never holds them; declare their areas before running them side by side.",
+        "TRK-16 Tidy the readme",
     ),
     text(
         "issue.url",

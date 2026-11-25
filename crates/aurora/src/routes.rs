@@ -33,8 +33,8 @@ use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
 use crate::{
-    agents, auth, automations, contexts, dashboards, extensions, idem, markdown, prompts, runs,
-    webhooks,
+    agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, prompts,
+    runs, webhooks,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -235,6 +235,11 @@ fn api_tables() -> (Table, Table) {
         .route("/runs", &["GET"], get(runs::list_runs))
         .route("/runs/{id}", &["GET"], get(runs::get_run))
         .route("/runs/{id}/cancel", &["POST"], post(runs::cancel_run))
+        .route(
+            "/runs/{id}/override-hold",
+            &["POST"],
+            post(areas::override_hold),
+        )
         .route("/runs/{id}/transcript", &["GET"], get(runs::get_transcript))
         .route(
             "/runs/{id}/transcript.txt",
@@ -420,6 +425,16 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/areas",
+            &["GET", "PUT"],
+            get(areas::get_areas).put(areas::put_areas),
+        )
+        .route(
+            "/projects/{key}/parallel",
+            &["GET"],
+            get(areas::get_parallel),
         )
         .route(
             "/projects/{key}/links/{id}",

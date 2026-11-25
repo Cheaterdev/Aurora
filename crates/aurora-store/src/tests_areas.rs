@@ -1,0 +1,601 @@
+//! Areas: overlap rules, the hold in the run queue, the override, the
+//! declared-versus-actual comparison and the plan the coordinator is told.
+
+use crate::agents::{self, NewAgent};
+use crate::areas::{self, CheckState, any_overlap, check, normalize, overlaps};
+use crate::auth::{Principal, Role, Scope};
+use crate::invariants;
+use crate::projects::{ProjectPatch, Rejection, StateType};
+use crate::prompt::{PromptRequest, TriggerCtx, TriggerKind, render_prompt};
+use crate::runs::{
+    self, Limits, NewRun, Outcome, RunReason, RunStatus, WorktreeEnd, create_run, finish_run,
+    get_run, queue_view, schedule,
+};
+use crate::tests_support::issues::{self, NewIssue};
+use crate::tests_support::{projects, test_actor};
+use crate::{Store, StoreError};
+
+fn s(text: &str) -> String {
+    text.to_string()
+}
+
+fn owner() -> Principal {
+    Principal {
+        user_id: crate::tests_support::TEST_USER_ID,
+        role: Role::Owner,
+        scope: Scope::Write,
+    }
+}
+
+#[test]
+fn a_folder_contains_its_files_and_nothing_next_to_it() {
+    assert!(overlaps(
+        "crates/aurora-store",
+        "crates/aurora-store/src/runs.rs"
+    ));
+    assert!(overlaps(
+        "crates/aurora-store/src/runs.rs",
+        "crates/aurora-store"
+    ));
+    assert!(overlaps("crates/a/b", "crates/a"));
+    assert!(
+        !overlaps("crates/a", "crates/ab/x.rs"),
+        "whole components, not prefixes of text"
+    );
+}
+
+#[test]
+fn equal_areas_overlap_and_disjoint_areas_do_not() {
+    assert!(overlaps("docs/api.md", "docs/api.md"));
+    assert!(overlaps("@store", "@store"));
+    assert!(!overlaps("docs", "crates"));
+    assert!(!overlaps("docs/api.md", "docs/agents.md"));
+    assert!(any_overlap(&[s("docs"), s("crates/a")], &[s("crates/a/x")]));
+    assert!(!any_overlap(&[s("docs")], &[s("crates")]));
+    assert!(!any_overlap(&[], &[s("crates")]));
+}
+
+#[test]
+fn the_whole_repository_overlaps_every_path_and_a_name_overlaps_only_itself() {
+    assert!(overlaps(".", "crates/a/x.rs"));
+    assert!(overlaps("docs", "."));
+    assert!(!overlaps("@store", "crates/aurora-store"));
+    assert!(!overlaps("@store", "."));
+    assert!(!overlaps("@store", "@docs"));
+}
+
+#[test]
+fn areas_are_normalised_and_bad_ones_refused() {
+    assert_eq!(normalize("./crates\\a//b/").unwrap(), "crates/a/b");
+    assert_eq!(normalize("/").unwrap(), ".");
+    assert_eq!(normalize("  .  ").unwrap(), ".");
+    assert_eq!(normalize("@Store").unwrap(), "@store");
+    for bad in ["", "   ", "../x", "a/../b", "@", "@a b", "C:/x", "a\u{0}b"] {
+        assert!(normalize(bad).is_err(), "{bad:?}");
+    }
+    assert!(normalize(&"x".repeat(301)).is_err());
+}
+
+#[test]
+fn declared_areas_are_compared_with_the_files_that_changed() {
+    let declared = [s("crates/a"), s("docs/api.md")];
+    let ok = check(&declared, &[s("crates/a/x.rs"), s("docs/api.md")]);
+    assert_eq!((ok.state, ok.outside.len()), (CheckState::Match, 0));
+    let bad = check(&declared, &[s("crates/a/x.rs"), s("crates/b/y.rs")]);
+    assert_eq!(bad.state, CheckState::Mismatch);
+    assert_eq!(bad.outside, ["crates/b/y.rs"]);
+    // Nothing is declared, or a name stands for paths Aurora does not know.
+    assert_eq!(check(&[], &[s("x")]).state, CheckState::Unchecked);
+    assert_eq!(
+        check(&[s("@store")], &[s("x")]).state,
+        CheckState::Unchecked
+    );
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    store: Store,
+    builder: i64,
+    coordinator: i64,
+}
+
+fn repo(name: &str) -> String {
+    std::env::temp_dir()
+        .join(format!("aurora-tests-areas-{name}"))
+        .display()
+        .to_string()
+}
+
+/// TRK (repository `one`) with issues 1-6 in the first unstarted column and
+/// OTH (repository `two`) with issue 1. Agents `builder` (multi) and
+/// `coordinator` (single context), both allowed in both projects.
+async fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let (builder, coordinator) = store
+        .write(|tx| {
+            let actor = test_actor(tx);
+            for (key, repo_name, count) in [("TRK", "one", 6), ("OTH", "two", 1)] {
+                projects::create_project(tx, 1, key, key, None)?;
+                projects::create_issue_type(tx, 1, key, "Task")?;
+                crate::projects::update_project(
+                    tx,
+                    1,
+                    &actor,
+                    key,
+                    ProjectPatch {
+                        repo_path: Some(Some(repo(repo_name))),
+                        base_branch: Some(Some("main".into())),
+                        ..ProjectPatch::default()
+                    },
+                )?;
+                let todo = projects::list_columns(tx, key)?
+                    .into_iter()
+                    .find(|c| c.state_type == StateType::Unstarted)
+                    .map(|c| c.id);
+                for n in 0..count {
+                    issues::create_issue(
+                        tx,
+                        2,
+                        key,
+                        NewIssue {
+                            title: format!("task {n}"),
+                            column_id: todo,
+                            ..NewIssue::default()
+                        },
+                    )?;
+                }
+            }
+            let mut ids = Vec::new();
+            for (name, mode) in [("builder", "multi"), ("coordinator", "single")] {
+                ids.push(
+                    agents::create_agent(
+                        tx,
+                        3,
+                        &actor,
+                        NewAgent {
+                            name: Some(name.into()),
+                            command: "x".into(),
+                            projects: vec!["TRK".into(), "OTH".into()],
+                            max_concurrent: Some(10),
+                            context_mode: Some(mode.into()),
+                            ..NewAgent::default()
+                        },
+                    )?
+                    .id,
+                );
+            }
+            Ok((ids[0], ids[1]))
+        })
+        .await
+        .unwrap();
+    World {
+        _dir: dir,
+        store,
+        builder,
+        coordinator,
+    }
+}
+
+fn limits() -> Limits {
+    Limits {
+        max_runs: 10,
+        ..Limits::default()
+    }
+}
+
+async fn declare(w: &World, project: &str, number: i64, list: &[&str]) {
+    let project = project.to_string();
+    let list: Vec<String> = list.iter().map(|a| a.to_string()).collect();
+    w.store
+        .write(move |tx| {
+            areas::set_areas(tx, 5, &owner(), &project, number, &list)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn start(w: &World, now: i64, project: &str, number: i64) -> runs::Run {
+    let agent = w.builder;
+    let project = project.to_string();
+    w.store
+        .write(move |tx| {
+            Ok(create_run(
+                tx,
+                now,
+                None,
+                NewRun {
+                    agent_id: agent,
+                    project,
+                    number,
+                    reason: RunReason::Manual,
+                    trigger_event_id: None,
+                    message: Some("hello".into()),
+                    template_source: Some("inline".into()),
+                    template_id: None,
+                    edited: true,
+                    boot_id: "boot-1".into(),
+                    failed: None,
+                    worktree_root: Some(repo("data")),
+                    base_branch: None,
+                    comment_id: None,
+                    limits: Some(limits()),
+                },
+            )?
+            .run)
+        })
+        .await
+        .unwrap()
+}
+
+async fn pass(w: &World, now: i64) -> runs::Scheduled {
+    w.store
+        .write(move |tx| schedule(tx, now, "boot-2", None, &limits(), true))
+        .await
+        .unwrap()
+}
+
+async fn status(w: &World, id: i64) -> RunStatus {
+    w.store
+        .read(move |c| get_run(c, id))
+        .await
+        .unwrap()
+        .run
+        .status
+}
+
+async fn finish(w: &World, now: i64, id: i64, end: Option<WorktreeEnd>) {
+    w.store
+        .write(move |tx| {
+            let mut outcome = Outcome::new(RunStatus::Succeeded);
+            outcome.worktree = end;
+            finish_run(tx, now, None, id, outcome)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn invariants_hold(w: &World) {
+    let report = w.store.read(|c| Ok(invariants::check(c))).await.unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn areas_of_an_issue_are_stored_normalised_and_each_change_is_an_event() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["./crates/a/", "docs", "docs", "@Store"]).await;
+    let list = w
+        .store
+        .read(|c| areas::list_areas(c, "TRK", 1))
+        .await
+        .unwrap();
+    assert_eq!(list, ["crates/a", "docs", "@store"]);
+    // The same list again writes nothing.
+    declare(&w, "TRK", 1, &["crates/a", "docs", "@store"]).await;
+    let events: i64 = w
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'issue.areas_changed'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+    let bad = w
+        .store
+        .write(|tx| areas::set_areas(tx, 6, &owner(), "TRK", 1, &[s("../out")]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(bad, StoreError::Rejected(Rejection::Invalid(_))),
+        "{bad:?}"
+    );
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn a_run_that_touches_the_same_code_is_queued_with_the_reason_and_waits() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a/src/x.rs"]).await;
+    declare(&w, "TRK", 3, &["docs"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    assert_eq!(first.status, RunStatus::Starting);
+    let second = start(&w, 11, "TRK", 2).await;
+    assert_eq!(second.status, RunStatus::Queued);
+    let third = start(&w, 12, "TRK", 3).await;
+    assert_eq!(
+        third.status,
+        RunStatus::Starting,
+        "disjoint areas run together"
+    );
+
+    let view = w.store.read(|c| queue_view(c, None, None)).await.unwrap();
+    assert_eq!(view.queued.len(), 1);
+    assert_eq!(view.queued[0].waiting_on, "area");
+    assert_eq!(view.queued[0].reason, "touches the same code as TRK-1");
+
+    // The scheduler leaves it queued while TRK-1 runs, and starts it after.
+    let held = pass(&w, 13).await;
+    assert!(held.promoted.is_empty());
+    assert_eq!(status(&w, second.id).await, RunStatus::Queued);
+    finish(&w, 14, first.id, None).await;
+    let moved = pass(&w, 15).await;
+    assert_eq!(moved.promoted.len(), 1);
+    assert_eq!(status(&w, second.id).await, RunStatus::Starting);
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn an_issue_without_areas_and_a_run_in_another_repository_are_never_held() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "OTH", 1, &["crates/a"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    assert_eq!(first.status, RunStatus::Starting);
+    assert_eq!(
+        start(&w, 11, "OTH", 1).await.status,
+        RunStatus::Starting,
+        "another repository"
+    );
+    assert_eq!(
+        start(&w, 12, "TRK", 4).await.status,
+        RunStatus::Starting,
+        "no areas declared"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_run_only_waits_for_older_runs_so_two_held_runs_cannot_wait_for_each_other() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a/one"]).await;
+    declare(&w, "TRK", 3, &["crates/a/one/deep"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let second = start(&w, 11, "TRK", 2).await;
+    let third = start(&w, 12, "TRK", 3).await;
+    assert_eq!(first.status, RunStatus::Starting);
+    assert_eq!(second.status, RunStatus::Queued);
+    assert_eq!(third.status, RunStatus::Queued);
+    let view = w.store.read(|c| queue_view(c, None, None)).await.unwrap();
+    assert_eq!(view.queued[0].reason, "touches the same code as TRK-1");
+    assert_eq!(
+        view.queued[1].reason,
+        "touches the same code as TRK-1, TRK-2"
+    );
+    finish(&w, 13, first.id, None).await;
+    let moved = pass(&w, 14).await;
+    assert_eq!(moved.promoted.len(), 1, "the older one goes first");
+    assert_eq!(status(&w, second.id).await, RunStatus::Starting);
+    assert_eq!(status(&w, third.id).await, RunStatus::Queued);
+}
+
+#[tokio::test]
+async fn a_held_run_does_not_block_a_younger_run_that_could_start() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    let free = start(&w, 12, "TRK", 5).await;
+    assert_eq!(first.status, RunStatus::Starting);
+    assert_eq!(free.status, RunStatus::Starting);
+}
+
+#[tokio::test]
+async fn a_person_can_override_a_hold_and_the_run_then_starts() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    assert!(pass(&w, 12).await.promoted.is_empty());
+
+    let released = w
+        .store
+        .write(move |tx| areas::override_hold(tx, 13, &owner(), held.id))
+        .await
+        .unwrap();
+    assert!(released.run.area_override);
+    let again = w
+        .store
+        .write(move |tx| areas::override_hold(tx, 14, &owner(), held.id))
+        .await;
+    assert!(again.is_ok(), "releasing twice is harmless");
+    let events: i64 = w
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'run.hold_overridden'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+    let view = w.store.read(|c| queue_view(c, None, None)).await.unwrap();
+    assert_eq!(view.queued[0].waiting_on, "global");
+
+    assert_eq!(pass(&w, 15).await.promoted.len(), 1);
+    assert_eq!(status(&w, held.id).await, RunStatus::Starting);
+    assert_eq!(status(&w, first.id).await, RunStatus::Starting);
+
+    // Only a queued run can be released.
+    let late = w
+        .store
+        .write(move |tx| areas::override_hold(tx, 16, &owner(), held.id))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(late, StoreError::Rejected(Rejection::Conflict(_))),
+        "{late:?}"
+    );
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn a_finished_run_reports_its_files_and_they_are_checked_against_the_areas() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    let run = start(&w, 10, "TRK", 1).await;
+    finish(
+        &w,
+        11,
+        run.id,
+        Some(
+            WorktreeEnd::kept(true, 2, 0, None)
+                .with_files(vec![s("crates/a/x.rs"), s("docs/api.md")], false),
+        ),
+    )
+    .await;
+    let stored = w.store.read(move |c| get_run(c, run.id)).await.unwrap().run;
+    assert_eq!(
+        stored.changed_paths.as_deref(),
+        Some(&[s("crates/a/x.rs"), s("docs/api.md")][..])
+    );
+    let found = w
+        .store
+        .read(|c| areas::check_issue(c, "TRK", 1))
+        .await
+        .unwrap();
+    assert_eq!(found.state, CheckState::Mismatch);
+    assert_eq!(found.outside, ["docs/api.md"]);
+    assert_eq!(found.run_id, Some(run.id));
+
+    // Declaring the other folder too turns the mismatch into a match, because
+    // the comparison is made when it is read.
+    declare(&w, "TRK", 1, &["crates/a", "docs"]).await;
+    let found = w
+        .store
+        .read(|c| areas::check_issue(c, "TRK", 1))
+        .await
+        .unwrap();
+    assert_eq!(found.state, CheckState::Match);
+}
+
+#[tokio::test]
+async fn an_issue_nobody_changed_files_for_has_nothing_to_check() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    let run = start(&w, 10, "TRK", 1).await;
+    finish(&w, 11, run.id, Some(WorktreeEnd::removed())).await;
+    let found = w
+        .store
+        .read(|c| areas::check_issue(c, "TRK", 1))
+        .await
+        .unwrap();
+    assert_eq!((found.state, found.run_id), (CheckState::Unchecked, None));
+}
+
+#[tokio::test]
+async fn the_plan_separates_tasks_that_can_run_together_from_those_that_must_wait() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a/src"]).await;
+    declare(&w, "TRK", 3, &["docs"]).await;
+    declare(&w, "TRK", 4, &["crates/b"]).await;
+    // TRK-5 declares nothing; TRK-6 is running and holds crates/b.
+    declare(&w, "TRK", 6, &["crates/b"]).await;
+    let running = start(&w, 10, "TRK", 6).await;
+    assert_eq!(running.status, RunStatus::Starting);
+
+    let plan = w
+        .store
+        .read(|c| areas::parallel_plan(c, "TRK"))
+        .await
+        .unwrap();
+    let keys = |list: &[areas::PlanTask]| list.iter().map(|t| t.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&plan.can_run), ["TRK-1", "TRK-3"]);
+    assert_eq!(keys(&plan.undeclared), ["TRK-5"]);
+    assert_eq!(keys(&plan.must_wait), ["TRK-2", "TRK-4"]);
+    assert_eq!(plan.must_wait[0].reason, "touches the same code as TRK-1");
+    assert_eq!(plan.must_wait[1].reason, "touches the same code as TRK-6");
+}
+
+#[tokio::test]
+async fn a_blocked_task_must_wait_in_the_plan() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["docs"]).await;
+    declare(&w, "TRK", 2, &["crates"]).await;
+    w.store
+        .write(|tx| {
+            crate::links::add_link(tx, 7, &owner(), "TRK", 1, 2, crate::links::LinkKind::Blocks)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let plan = w
+        .store
+        .read(|c| areas::parallel_plan(c, "TRK"))
+        .await
+        .unwrap();
+    assert_eq!(plan.can_run.len(), 1);
+    assert_eq!(plan.must_wait[0].key, "TRK-2");
+    assert_eq!(plan.must_wait[0].reason, "blocked by TRK-1");
+}
+
+#[tokio::test]
+async fn only_a_coordinators_prompt_lists_the_plan() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    declare(&w, "TRK", 3, &["docs"]).await;
+    let render = |agent: i64| {
+        let store = w.store.clone();
+        async move {
+            store
+                .read(move |c| {
+                    render_prompt(
+                        c,
+                        1_000,
+                        &PromptRequest {
+                            agent_id: agent,
+                            project: "TRK",
+                            number: 4,
+                            trigger: TriggerCtx::new(TriggerKind::Manual),
+                            workdir: None,
+                            branch: None,
+                            run_id: None,
+                            public_url: None,
+                            override_template: None,
+                        },
+                    )
+                })
+                .await
+                .unwrap()
+                .text
+        }
+    };
+    let coordinator = render(w.coordinator).await;
+    assert!(
+        coordinator.contains("## Tasks that could run in parallel"),
+        "{coordinator}"
+    );
+    assert!(
+        coordinator.contains("- TRK-1 task 0 (crates/a)"),
+        "{coordinator}"
+    );
+    assert!(
+        coordinator.contains("- TRK-3 task 2 (docs)"),
+        "{coordinator}"
+    );
+    assert!(
+        coordinator.contains("## Tasks that must wait"),
+        "{coordinator}"
+    );
+    assert!(
+        coordinator.contains("- TRK-2 task 1: touches the same code as TRK-1"),
+        "{coordinator}"
+    );
+    let builder = render(w.builder).await;
+    assert!(!builder.contains("could run in parallel"), "{builder}");
+    assert!(!builder.contains("must wait"), "{builder}");
+}

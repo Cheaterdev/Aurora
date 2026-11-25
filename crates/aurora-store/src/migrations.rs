@@ -172,6 +172,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "dashboards",
         sql: include_str!("../migrations/0032_dashboards.sql"),
     },
+    Migration {
+        version: 33,
+        name: "issue_areas",
+        sql: include_str!("../migrations/0033_issue_areas.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

@@ -55,8 +55,10 @@ pub struct QueuedRun {
     pub queued_at: i64,
     /// 1-based among all queued runs, oldest first.
     pub position: i64,
-    /// `agent` or `global`, as in the queue view.
+    /// `context`, `area`, `agent` or `global`, as in the queue view.
     pub waiting_on: &'static str,
+    /// The same in words, as in the queue view.
+    pub reason: String,
 }
 
 /// How a finished run ended, in the words the dashboard uses.
@@ -244,6 +246,7 @@ fn queued(
             queued_at: entry.queued_at,
             position: entry.position,
             waiting_on: entry.waiting_on,
+            reason: entry.reason,
         });
     }
     Ok((list, total))

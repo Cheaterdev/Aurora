@@ -1,6 +1,7 @@
 //! The Aurora server: configuration and the HTTP surface.
 
 pub mod agents;
+pub mod areas;
 pub mod auth;
 pub mod automations;
 pub mod backups;

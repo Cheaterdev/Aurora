@@ -70,6 +70,9 @@ pub struct Inspection {
     /// Commits beyond the base commit.
     pub ahead: i64,
     pub has_changes: bool,
+    /// Every file that differs from the base: uncommitted, untracked and
+    /// committed, sorted, without repeats, `/` separated.
+    pub files: Vec<String>,
 }
 
 struct Output {
@@ -132,6 +135,25 @@ pub fn count_status(raw: &[u8]) -> i64 {
         }
     }
     count
+}
+
+/// The paths in `git status --porcelain=v1 -z` output; both names of a rename
+/// or copy (the old one is touched, too).
+pub fn status_paths(raw: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut parts = raw.split(|byte| *byte == 0).filter(|part| !part.is_empty());
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        out.push(String::from_utf8_lossy(&entry[3..]).into_owned());
+        if (matches!(entry[0], b'R' | b'C') || matches!(entry[1], b'R' | b'C'))
+            && let Some(old) = parts.next()
+        {
+            out.push(String::from_utf8_lossy(old).into_owned());
+        }
+    }
+    out
 }
 
 /// Replaces the repository's path (in either slash spelling) in `text` with
@@ -529,10 +551,37 @@ impl Git {
             .await?
             .text();
         let moved = head != base;
+        let mut files = status_paths(&status.stdout);
+        if ahead > 0 || moved {
+            // A failure here only loses the file list, not the inspection.
+            if let Ok(diff) = self
+                .ok(argv![
+                    "-C",
+                    path,
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "-z",
+                    base,
+                    "HEAD"
+                ])
+                .await
+            {
+                files.extend(
+                    diff.stdout
+                        .split(|byte| *byte == 0)
+                        .filter(|part| !part.is_empty())
+                        .map(|part| String::from_utf8_lossy(part).into_owned()),
+                );
+            }
+        }
+        files.sort();
+        files.dedup();
         Ok(Inspection {
             changed_files,
             ahead,
             has_changes: changed_files > 0 || ahead > 0 || moved,
+            files,
         })
     }
 

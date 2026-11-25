@@ -232,7 +232,26 @@ curl -s -H "Authorization: Bearer $KEY" $AURORA/queue
 ```
 
 `waiting_on` is `agent` (the agent is at `max_concurrent`), `global` (the server
-limit) or `context` (another run of the same context is going).
+limit), `context` (another run of the same context is going) or `area` (the
+task touches the same code as a run that is going; see below).
+
+### Tasks that touch different code run together
+
+A task can list the areas it touches (`PUT
+/api/v1/projects/{key}/issues/{number}/areas`, or the Areas box on the issue
+page): folders or files of the repository, or a named area such as `@store`. A
+run waits in the queue, with the reason `touches the same code as TRK-n`, while
+a run of another task in the same repository has an overlapping area; a person
+can release it with "Run anyway" (`POST /api/v1/runs/{id}/override-hold`). A
+task with no areas is never held and never holds another one. When a run ends
+with changes, the files it changed are compared with the declared areas and a
+mismatch is shown on the issue. Two working copies can still conflict when they
+are merged: Aurora never merges them, a person does.
+
+A coordinator (an agent with a single context) sees which open tasks could run
+in parallel and which must wait in its first message (`parallel.can_run`,
+`parallel.must_wait`, `parallel.undeclared`; `GET /projects/{key}/parallel`
+gives the same lists).
 
 Cancel a run, queued or active, with `POST /api/v1/runs/{id}/cancel`. A queued
 run is canceled at once; an active one has its whole process tree stopped.

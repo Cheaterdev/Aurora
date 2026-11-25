@@ -134,6 +134,7 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::agents;
+use crate::areas;
 use crate::auth::{self, Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::contexts;
@@ -307,6 +308,11 @@ pub struct WorktreeEnd {
     pub changed_files: i64,
     pub ahead: i64,
     pub note: Option<String>,
+    /// The files that were changed (repository-relative, `/` separators), at
+    /// most [`areas::MAX_CHANGED_PATHS`]; empty when nobody listed them.
+    pub files: Vec<String>,
+    /// `files` was cut at its cap.
+    pub files_cut: bool,
 }
 
 /// Counts of changed files and commits are bounded.
@@ -322,6 +328,8 @@ impl WorktreeEnd {
             changed_files: 0,
             ahead: 0,
             note: Some(note.into()),
+            files: Vec::new(),
+            files_cut: false,
         }
     }
 
@@ -333,6 +341,8 @@ impl WorktreeEnd {
             changed_files: 0,
             ahead: 0,
             note: None,
+            files: Vec::new(),
+            files_cut: false,
         }
     }
 
@@ -350,7 +360,17 @@ impl WorktreeEnd {
             changed_files: changed_files.clamp(0, MAX_COUNT),
             ahead: ahead.clamp(0, MAX_COUNT),
             note,
+            files: Vec::new(),
+            files_cut: false,
         }
+    }
+
+    /// Adds the list of changed files (cut to [`areas::MAX_CHANGED_PATHS`]).
+    pub fn with_files(mut self, mut files: Vec<String>, cut: bool) -> WorktreeEnd {
+        self.files_cut = cut || files.len() > areas::MAX_CHANGED_PATHS;
+        files.truncate(areas::MAX_CHANGED_PATHS);
+        self.files = files;
+        self
     }
 
     fn not_inspected() -> WorktreeEnd {
@@ -455,6 +475,13 @@ pub struct Run {
     pub context_reason: Option<String>,
     /// The name of that context now (it may have been renamed since).
     pub context_name: Option<String>,
+    /// A person released this run from an area hold (see `areas`).
+    pub area_override: bool,
+    /// The files the run's working copy changed, when they were listed (see
+    /// `areas`); `None` when nobody looked.
+    pub changed_paths: Option<Vec<String>>,
+    /// `changed_paths` was cut at its cap.
+    pub changed_paths_cut: bool,
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -481,7 +508,7 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
         COALESCE(cx.name, 'deleted context ' || r.context_deleted_name),
-        r.limit_hit, r.limit_reset_at
+        r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -541,6 +568,11 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             context_name: row.get(45)?,
             limit_hit: row.get(46)?,
             limit_reset_at: row.get(47)?,
+            area_override: row.get(48)?,
+            changed_paths: row
+                .get::<_, Option<String>>(49)?
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
+            changed_paths_cut: row.get(50)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -815,6 +847,7 @@ pub fn create_run_choosing(
     }
     let context_id = choice.context;
     let mut queued = false;
+    let mut hold: Option<String> = None;
     if new.failed.is_none() {
         let context_busy = match context_id {
             Some(id) => context_is_busy(tx, id)?,
@@ -824,7 +857,13 @@ pub fn create_run_choosing(
             Some(limits) => !has_capacity(tx, agent.id, agent.max_concurrent, limits)?,
             None => false,
         };
-        if context_busy || full {
+        // Like the limits, the hold only applies when the caller runs a queue.
+        let holders = match new.limits {
+            Some(_) => areas::hold_for(tx, project_id, issue_id, None)?,
+            None => Vec::new(),
+        };
+        hold = (!holders.is_empty()).then(|| areas::hold_reason(&holders));
+        if context_busy || full || hold.is_some() {
             if let Some(limits) = &new.limits {
                 let waiting: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM run WHERE agent_id = ?1 AND status = 'queued'",
@@ -927,6 +966,7 @@ pub fn create_run_choosing(
             "branch": branch,
             "worktree_state": worktree_state,
             "queued": queued,
+            "hold": hold,
             "context_id": context_id,
         }),
     )?;
@@ -1015,19 +1055,29 @@ fn has_capacity(
     if mine >= max_concurrent {
         return Ok(false);
     }
-    let older_waits: bool = conn.query_row(
-        &format!(
-            "SELECT EXISTS (
-                 SELECT 1 FROM run q JOIN agent a ON a.id = q.agent_id
-                 WHERE q.status = 'queued' AND {CONTEXT_FREE}
-                   AND (SELECT COUNT(*) FROM run x
-                        WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
-                       < a.max_concurrent)"
-        ),
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(!older_waits)
+    Ok(next_startable(conn)?.is_none())
+}
+
+/// The oldest queued run that could start now: its agent and context have
+/// room and no area hold stops it. (The global limit is the caller's.)
+fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
+         WHERE q.status = 'queued' AND {CONTEXT_FREE}
+           AND (SELECT COUNT(*) FROM run x
+                WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
+               < a.max_concurrent
+         ORDER BY q.queued_at, q.id"
+    ))?;
+    let ids = stmt
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in ids {
+        if areas::queued_hold(conn, id)?.is_none() {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// A condition on a queued run `q`: its context (if any) has no run starting or
@@ -1240,21 +1290,7 @@ pub fn schedule(
         if running >= limits.max_runs {
             break;
         }
-        let next: Option<i64> = tx
-            .query_row(
-                &format!(
-                    "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
-                     WHERE q.status = 'queued' AND {CONTEXT_FREE}
-                       AND (SELECT COUNT(*) FROM run x
-                            WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
-                           < a.max_concurrent
-                     ORDER BY q.queued_at, q.id LIMIT 1"
-                ),
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(id) = next else {
+        let Some(id) = next_startable(tx)? else {
             break;
         };
         out.promoted
@@ -1362,9 +1398,9 @@ pub struct QueueEntry {
     /// `global`: the overall limit (or an older run that goes first) holds it
     /// back.
     pub waiting_on: &'static str,
-    /// The same in words: `context busy`, `agent at its limit` or `waiting
-    /// for a free slot`.
-    pub reason: &'static str,
+    /// The same in words: `context busy`, `touches the same code as TRK-n`
+    /// (waiting on `area`), `agent at its limit` or `waiting for a free slot`.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1416,6 +1452,7 @@ pub fn queue_view(
     for (index, row) in rows.enumerate() {
         let (run_id, agent, name, project, number, queued_at, agent_full, context_busy) = row?;
         if visible(&project, agent) {
+            let hold = areas::queued_hold(conn, run_id)?;
             queued.push(QueueEntry {
                 run_id,
                 agent_id: agent,
@@ -1426,17 +1463,21 @@ pub fn queue_view(
                 position: i64::try_from(index).unwrap_or(i64::MAX - 1) + 1,
                 waiting_on: if context_busy {
                     "context"
+                } else if hold.is_some() {
+                    "area"
                 } else if agent_full {
                     "agent"
                 } else {
                     "global"
                 },
                 reason: if context_busy {
-                    CONTEXT_BUSY
+                    CONTEXT_BUSY.to_string()
+                } else if let Some(hold) = hold {
+                    hold
                 } else if agent_full {
-                    "agent at its limit"
+                    "agent at its limit".to_string()
                 } else {
-                    "waiting for a free slot"
+                    "waiting for a free slot".to_string()
                 },
             });
         }
@@ -1970,7 +2011,8 @@ fn apply_worktree_end(
     let note = end.note.as_deref().map(|n| clip(n, MAX_NOTE_CHARS));
     let changed = tx.execute(
         "UPDATE run SET worktree_state = ?1, has_changes = ?2, changed_files = ?3,
-                        ahead = ?4, worktree_note = ?5
+                        ahead = ?4, worktree_note = ?5, changed_paths = ?7,
+                        changed_paths_cut = ?8
          WHERE id = ?6 AND worktree_state = 'created'",
         params![
             end.state,
@@ -1978,7 +2020,13 @@ fn apply_worktree_end(
             end.changed_files.clamp(0, MAX_COUNT),
             end.ahead.clamp(0, MAX_COUNT),
             note,
-            run_id
+            run_id,
+            if end.files.is_empty() {
+                None
+            } else {
+                areas::encode_paths(&end.files)
+            },
+            end.files_cut
         ],
     )?;
     Ok(changed > 0)

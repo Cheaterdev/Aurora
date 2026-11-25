@@ -1829,6 +1829,8 @@ fn queue_panel(data: &AgentData) -> Markup {
                             span.meta {
                                 @if entry.waiting_on == "context" {
                                     (aurora_store::runs::CONTEXT_BUSY)
+                                } @else if entry.waiting_on == "area" {
+                                    (entry.reason)
                                 } @else if entry.waiting_on == "agent" {
                                     "waiting for this agent's limit"
                                 } @else {
@@ -1838,6 +1840,12 @@ fn queue_panel(data: &AgentData) -> Markup {
                             " "
                             (run_time("queued", Some(entry.queued_at)))
                             " "
+                            @if entry.waiting_on == "area" {
+                                button type="button" data-action="override-hold" data-run-id=(entry.run_id) {
+                                    "Run anyway"
+                                }
+                                " "
+                            }
                             button type="button" data-action="cancel-run" data-run-id=(entry.run_id) {
                                 "Cancel"
                             }
@@ -2149,6 +2157,56 @@ fn link_group(title: &str, items: &[LinkedIssue], key: &str, lookup: &Lookup<'_>
                     }
                 }
             }
+        }
+    }
+}
+
+/// The code the issue says it touches, and whether the latest run that kept
+/// changes stayed inside it. Shown as text so the result never depends on colour.
+fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
+    use aurora_store::areas::CheckState;
+    html! {
+        section #areas aria-labelledby="areas-heading" {
+            h2 #areas-heading { "Areas" }
+            p.hint {
+                "The folders, files or named areas (such as @store) this task touches. "
+                "Runs that touch the same code do not start at the same time."
+            }
+            @match check.state {
+                CheckState::Mismatch => {
+                    p.blocked-note #areas-mismatch role="status" {
+                        strong { "Mismatch." }
+                        " Run " (check.run_id.unwrap_or_default())
+                        " changed " (check.outside.len()) " file(s) outside the declared areas:"
+                    }
+                    ul.areas-outside {
+                        @for file in check.outside.iter().take(20) { li { code { (file) } } }
+                    }
+                    @if check.outside.len() > 20 {
+                        p.hint { "and " (check.outside.len() - 20) " more." }
+                    }
+                    p.hint {
+                        "Next step for a person: look at that run's working copy and merge it by hand. Aurora never merges it."
+                    }
+                }
+                CheckState::Match => {
+                    p.meta #areas-match {
+                        "Run " (check.run_id.unwrap_or_default()) " stayed inside the declared areas ("
+                        (check.changed_files.len()) " file(s)). Next step for a person: merge its working copy by hand."
+                    }
+                }
+                CheckState::Unchecked => {
+                    @if check.run_id.is_some() {
+                        p.meta { "The changed files cannot be checked against these areas." }
+                    }
+                }
+            }
+            label for="f-areas" { "One area per line" }
+            textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
+            div.row {
+                button type="button" data-action="save-areas" { "Save areas" }
+            }
+            p.field-msg #areas-msg role="alert" {}
         }
     }
 }
@@ -2645,6 +2703,8 @@ fn dash_queue(d: &Dashboard) -> Markup {
                                 "waiting " (elapsed(d.now, run.queued_at)) ", held back by "
                                 @if run.waiting_on == "context" {
                                     "its context (" (aurora_store::runs::CONTEXT_BUSY) ")"
+                                } @else if run.waiting_on == "area" {
+                                    "an overlap (" (run.reason) ")"
                                 } @else if run.waiting_on == "agent" {
                                     "the agent's own limit"
                                 } @else {
@@ -3198,6 +3258,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             }
                         }
                         (links_section(&data.detail.links, issue.blocked, key, &lookup))
+                        (areas_section(&data.areas))
                         (documents_section(&data.detail.documents, key))
                         (runs_list(key, &data.runs, &data.usage))
                         (output_panel("issue-output", None, ""))

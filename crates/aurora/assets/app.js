@@ -268,6 +268,10 @@
       saveField($('#f-description'));
     } else if (action === 'remove-link') {
       removeLink(button);
+    } else if (action === 'save-areas') {
+      saveAreas(button);
+    } else if (action === 'override-hold') {
+      overrideHold(button);
     } else if (action === 'show-reply' || action === 'show-edit') {
       showCommentForm(button, action === 'show-reply' ? '.reply-form' : '.comment-edit');
     } else if (action === 'hide-comment-form') {
@@ -980,6 +984,30 @@
       .then(function () { location.reload(); }, function (err) {
         button.disabled = false;
         message($('#links-msg'), err.message, 'error');
+      });
+  }
+
+  // One area per line; the server normalises them and answers with the list.
+  function saveAreas(button) {
+    var box = $('#f-areas');
+    if (!box) { return; }
+    var areas = box.value.split('\n').map(function (line) { return line.trim(); })
+      .filter(function (line) { return line !== ''; });
+    button.disabled = true;
+    message($('#areas-msg'), '');
+    api('PUT', '/projects/' + encodeURIComponent(project) + '/issues/' + body.dataset.issueNumber + '/areas', { areas: areas })
+      .then(function () { location.reload(); }, function (err) {
+        button.disabled = false;
+        message($('#areas-msg'), err.message, 'error');
+      });
+  }
+
+  function overrideHold(button) {
+    button.disabled = true;
+    api('POST', '/runs/' + button.dataset.runId + '/override-hold')
+      .then(function () { location.reload(); }, function (err) {
+        button.disabled = false;
+        toast(err.message, 'error');
       });
   }
 

@@ -165,11 +165,12 @@ pub fn context_for(
     now: i64,
     request: &PromptRequest<'_>,
 ) -> Result<Context, StoreError> {
-    let agent_name: String = conn
+    let (agent_name, context_mode): (String, String) = conn
         .query_row(
-            "SELECT u.name FROM agent a JOIN user u ON u.id = a.user_id WHERE a.id = ?1",
+            "SELECT u.name, a.context_mode FROM agent a JOIN user u ON u.id = a.user_id
+             WHERE a.id = ?1",
             [request.agent_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?
         .ok_or_else(|| not_found("agent"))?;
@@ -276,6 +277,30 @@ pub fn context_for(
             .collect(),
         MAX_LIST_ITEMS,
     );
+
+    let areas = crate::areas::areas_of_issue(conn, issue.id)?;
+    // Only a coordinator (an agent with one lasting context) plans the others'
+    // work; the plan costs a few queries per open task.
+    let plan = if context_mode == "single" {
+        crate::areas::parallel_plan(conn, key)?
+    } else {
+        crate::areas::ParallelPlan::default()
+    };
+    let plan_list = |tasks: &[crate::areas::PlanTask]| -> Value {
+        Value::Array(
+            tasks
+                .iter()
+                .map(|task| {
+                    json!({
+                        "key": task.key,
+                        "title": task.title,
+                        "areas": task.areas.join(", "),
+                        "reason": task.reason,
+                    })
+                })
+                .collect(),
+        )
+    };
 
     let total_comments: i64 = conn.query_row(
         "SELECT COUNT(*) FROM comment WHERE issue_id = ?1 AND deleted IS NULL",
@@ -395,6 +420,10 @@ pub fn context_for(
         ),
     );
     put("issue.children", Value::Array(children.items));
+    put("issue.areas", json!(areas));
+    put("parallel.can_run", plan_list(&plan.can_run));
+    put("parallel.must_wait", plan_list(&plan.must_wait));
+    put("parallel.undeclared", plan_list(&plan.undeclared));
     put(
         "issue.url",
         text(match base {

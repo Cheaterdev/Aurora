@@ -56,6 +56,7 @@ pub struct IssueData {
     pub comments: Vec<Comment>,
     pub runs: Vec<Run>,
     pub usage: UsageTotals,
+    pub areas: aurora_store::areas::IssueAreaCheck,
     pub last_event: i64,
 }
 
@@ -464,6 +465,7 @@ pub fn load_issue(
         comments: comments::list_comments(conn, key, number)?,
         runs: issue_runs(conn, key, number)?,
         usage: runs::issue_usage(conn, key, number)?,
+        areas: aurora_store::areas::check_issue(conn, key, number)?,
         last_event,
     })
 }

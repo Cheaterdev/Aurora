@@ -69,6 +69,33 @@ Parent issue: {{issue.parent}}
 - {{this.key}} {{this.title}} ({{this.state_type}})
 {{/each}}
 {{/if}}
+{{#if issue.areas}}
+Areas this task touches:{{#each issue.areas}} {{this}}{{/each}}
+Stay inside them. If the work needs code outside them, say so in your handoff comment.
+{{/if}}
+{{#if parallel.can_run}}
+
+## Tasks that could run in parallel
+These open tasks overlap no running or queued work and no task above them, so they can be given to other agents at the same time:
+{{#each parallel.can_run}}
+- {{this.key}} {{this.title}} ({{this.areas}})
+{{/each}}
+{{/if}}
+{{#if parallel.must_wait}}
+
+## Tasks that must wait
+{{#each parallel.must_wait}}
+- {{this.key}} {{this.title}}: {{this.reason}}
+{{/each}}
+{{/if}}
+{{#if parallel.undeclared}}
+
+## Tasks with no declared areas
+Aurora cannot tell what these touch, so it does not hold them. Declare their areas before you run them next to other work:
+{{#each parallel.undeclared}}
+- {{this.key}} {{this.title}}
+{{/each}}
+{{/if}}
 {{#if comments}}
 
 ## Recent comments, oldest first

@@ -239,7 +239,8 @@ async fn a_worktree_is_made_inspected_and_removed() {
         Inspection {
             changed_files: 0,
             ahead: 0,
-            has_changes: false
+            has_changes: false,
+            files: Vec::new(),
         }
     );
     git()
@@ -272,6 +273,7 @@ async fn untracked_modified_and_committed_work_counts_as_changes_and_blocks_remo
         (found.changed_files, found.ahead, found.has_changes),
         (2, 0, true)
     );
+    assert_eq!(found.files, ["README.md", "new.txt"]);
 
     // Removal refuses and leaves everything in place.
     let why = git()
@@ -292,6 +294,11 @@ async fn untracked_modified_and_committed_work_counts_as_changes_and_blocks_remo
         (found.changed_files, found.ahead, found.has_changes),
         (0, 1, true)
     );
+    assert_eq!(
+        found.files,
+        ["README.md", "new.txt"],
+        "committed files are listed too"
+    );
     let why = git()
         .remove_worktree(&repo, &path, "aurora/TRK-1-run8", Some(&base.commit))
         .await
@@ -302,6 +309,19 @@ async fn untracked_modified_and_committed_work_counts_as_changes_and_blocks_remo
         "aurora/TRK-1-run8"
     );
     assert!(path.is_dir());
+}
+
+#[test]
+fn status_paths_lists_both_names_of_a_rename() {
+    assert!(status_paths(b"").is_empty());
+    assert_eq!(
+        status_paths(b" M a.txt\0?? dir/b c.txt\0"),
+        ["a.txt", "dir/b c.txt"]
+    );
+    assert_eq!(
+        status_paths(b"R  new.txt\0old.txt\0?? x\0"),
+        ["new.txt", "old.txt", "x"]
+    );
 }
 
 #[tokio::test]

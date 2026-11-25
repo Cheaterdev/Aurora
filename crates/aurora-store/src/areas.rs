@@ -1,0 +1,578 @@
+//! Areas: the code an issue says it touches, so runs that would collide are not
+//! started together.
+//!
+//! An area is text, stored normalised ([`normalize`]):
+//!
+//! * a **path** in the repository: a folder (`crates/aurora-store`) or a file
+//!   (`docs/api.md`), with `/` as separator, no leading `./` or `/`, no trailing
+//!   `/`, no `..`. `.` is the whole repository;
+//! * a **named area** (`@store`, `@docs`): a name the team agrees on for a crate,
+//!   a module or a theme. Named areas overlap only another area with the same
+//!   name (compared without case); they never overlap a path, because Aurora does
+//!   not know which paths a name stands for.
+//!
+//! Two paths overlap when they are equal or one is a folder that contains the
+//! other (compared by whole components, so `crates/a` does not contain
+//! `crates/ab`). An issue without areas overlaps nothing: Aurora cannot tell what
+//! it touches, so it is never held and never holds another (the coordinator is
+//! told such tasks are *undeclared*).
+//!
+//! # The hold
+//!
+//! A run is **held** (it waits in the queue, whatever the limits say) while an
+//! active run of another issue in the same repository (the same `repo_path`) has
+//! an overlapping area. For a queued run only the runs that are older than it
+//! count, so two held runs never wait for each other. A person may release a
+//! hold ([`override_hold`]); the run is then never held again and starts as soon
+//! as the limits allow. The hold reduces conflicts, it does not remove them: two
+//! working copies can still collide when merged.
+//!
+//! # Declared versus actual
+//!
+//! A finished run that kept changes records the files it changed
+//! (`run.changed_paths`). [`check_issue`] compares them with the issue's
+//! areas *when read*: files outside every path area are a mismatch. An issue
+//! with a named area cannot be checked that way and is `unchecked`.
+//!
+//! # Events
+//!
+//! Entity kind `issue`: `issue.areas_changed` `{areas: [...]}` (the new list).
+//! Entity kind `run`: `run.hold_overridden` `{issue}`. Neither changes anything
+//! the replay models.
+
+use std::collections::BTreeSet;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::StoreError;
+use crate::auth::Principal;
+use crate::projects::{conflict, emit, emit_as, get_project, invalid, not_found};
+use crate::runs::{self, RunStatus};
+
+/// An issue declares at most this many areas.
+pub const MAX_AREAS: usize = 50;
+/// One area is at most this many characters once normalised.
+pub const MAX_AREA_CHARS: usize = 300;
+/// A run records at most this many changed files.
+pub const MAX_CHANGED_PATHS: usize = 500;
+/// The prompt lists at most this many tasks per list.
+pub const MAX_PLAN_ITEMS: usize = 100;
+
+/// The text of a hold, as the queue and the run show it.
+pub fn hold_reason(identifiers: &[String]) -> String {
+    format!("touches the same code as {}", identifiers.join(", "))
+}
+
+/// Whether a queue reason is an area hold.
+pub fn is_hold_reason(reason: &str) -> bool {
+    reason.starts_with("touches the same code as ")
+}
+
+fn is_named(area: &str) -> bool {
+    area.starts_with('@')
+}
+
+/// The canonical form of one area, or why it is not one.
+pub fn normalize(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("an area must not be empty".to_string());
+    }
+    if text.contains('\0') || text.chars().any(char::is_control) {
+        return Err("an area must not contain control characters".to_string());
+    }
+    if let Some(name) = text.strip_prefix('@') {
+        let name = name.trim().to_lowercase();
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+        if !valid {
+            return Err(format!(
+                "a named area is @ and letters, digits, - _ . or :, not {text:?}"
+            ));
+        }
+        return finish(format!("@{name}"));
+    }
+    let unified = text.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in unified.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err("an area must not contain ..".to_string()),
+            other => parts.push(other.trim_end()),
+        }
+    }
+    if parts.iter().any(|part| part.is_empty()) {
+        return Err("an area has an empty folder name".to_string());
+    }
+    if parts.first().is_some_and(|first| first.ends_with(':')) {
+        return Err("an area is relative to the repository, not a drive path".to_string());
+    }
+    finish(if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    })
+}
+
+fn finish(area: String) -> Result<String, String> {
+    if area.chars().count() > MAX_AREA_CHARS {
+        return Err(format!(
+            "an area must be at most {MAX_AREA_CHARS} characters"
+        ));
+    }
+    Ok(area)
+}
+
+/// Whether two normalised areas touch the same code.
+pub fn overlaps(a: &str, b: &str) -> bool {
+    match (is_named(a), is_named(b)) {
+        (true, true) => a == b,
+        (false, false) => contains(a, b) || contains(b, a),
+        _ => false,
+    }
+}
+
+/// `outer` is the same path as `inner` or a folder above it.
+fn contains(outer: &str, inner: &str) -> bool {
+    outer == "."
+        || outer == inner
+        || inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether any area of `a` overlaps any area of `b`.
+pub fn any_overlap(a: &[String], b: &[String]) -> bool {
+    a.iter().any(|x| b.iter().any(|y| overlaps(x, y)))
+}
+
+/// What comparing declared areas with the files a run changed found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    /// Every changed file is inside a declared path area.
+    Match,
+    /// Some changed files are outside every declared area.
+    Mismatch,
+    /// It cannot be decided: no areas declared, or a named area is among them.
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AreaCheck {
+    pub state: CheckState,
+    /// The changed files no declared path area contains (all of them when the
+    /// issue declared none and `state` is `unchecked`: nothing is listed then).
+    pub outside: Vec<String>,
+}
+
+/// Declared areas against the files that were changed. Pure.
+pub fn check(declared: &[String], files: &[String]) -> AreaCheck {
+    if declared.is_empty() || declared.iter().any(|area| is_named(area)) {
+        return AreaCheck {
+            state: CheckState::Unchecked,
+            outside: Vec::new(),
+        };
+    }
+    let outside: Vec<String> = files
+        .iter()
+        .filter(|file| !declared.iter().any(|area| contains(area, file)))
+        .cloned()
+        .collect();
+    AreaCheck {
+        state: if outside.is_empty() {
+            CheckState::Match
+        } else {
+            CheckState::Mismatch
+        },
+        outside,
+    }
+}
+
+/// Normalises a list the way a request gives it: duplicates collapse (order of
+/// first appearance kept), the count is bounded.
+pub fn normalize_all(list: &[String]) -> Result<Vec<String>, StoreError> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for text in list {
+        let area = normalize(text).map_err(invalid)?;
+        if seen.insert(area.clone()) {
+            out.push(area);
+        }
+    }
+    if out.len() > MAX_AREAS {
+        return Err(invalid(format!(
+            "an issue may declare at most {MAX_AREAS} areas"
+        )));
+    }
+    Ok(out)
+}
+
+fn issue_ids(conn: &Connection, key: &str, number: i64) -> Result<(i64, i64), StoreError> {
+    let project = get_project(conn, key)?;
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+            params![project.id, number],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok((project.id, id.ok_or_else(|| not_found("issue"))?))
+}
+
+/// The declared areas of an issue, in the order they were given.
+pub fn areas_of_issue(conn: &Connection, issue_id: i64) -> Result<Vec<String>, StoreError> {
+    let mut stmt =
+        conn.prepare("SELECT area FROM issue_area WHERE issue_id = ?1 ORDER BY position, area")?;
+    let rows = stmt.query_map([issue_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn list_areas(conn: &Connection, key: &str, number: i64) -> Result<Vec<String>, StoreError> {
+    let (_, id) = issue_ids(conn, key, number)?;
+    areas_of_issue(conn, id)
+}
+
+/// Replaces the areas of an issue. An unchanged list writes nothing.
+pub fn set_areas(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    key: &str,
+    number: i64,
+    areas: &[String],
+) -> Result<Vec<String>, StoreError> {
+    let areas = normalize_all(areas)?;
+    let (project_id, issue_id) = issue_ids(tx, key, number)?;
+    if areas_of_issue(tx, issue_id)? == areas {
+        return Ok(areas);
+    }
+    tx.execute("DELETE FROM issue_area WHERE issue_id = ?1", [issue_id])?;
+    for (position, area) in areas.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO issue_area (issue_id, area, position) VALUES (?1, ?2, ?3)",
+            params![issue_id, area, i64::try_from(position).unwrap_or(i64::MAX)],
+        )?;
+    }
+    emit(
+        tx,
+        now,
+        actor,
+        project_id,
+        "issue",
+        issue_id,
+        "issue.areas_changed",
+        &json!({ "areas": areas }),
+    )?;
+    Ok(areas)
+}
+
+/// A run that occupies code: active, with the areas of its issue.
+struct Claim {
+    identifier: String,
+    areas: Vec<String>,
+}
+
+/// The active runs in the repository of `project_id` other than `issue_id`'s.
+/// With `before` (a queued run's `queued_at` and id) only runs that go ahead of
+/// it count: every running run and the queued runs queued earlier.
+fn claims(
+    conn: &Connection,
+    project_id: i64,
+    issue_id: i64,
+    before: Option<(i64, i64)>,
+) -> Result<Vec<Claim>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.issue_id, p.key, i.number, r.status, r.queued_at, r.id
+         FROM run r
+         JOIN project p ON p.id = r.project_id
+         JOIN issue i ON i.id = r.issue_id
+         WHERE r.status IN ('queued', 'starting', 'running') AND r.issue_id <> ?1
+           AND p.repo_path IS NOT NULL
+           AND p.repo_path = (SELECT repo_path FROM project WHERE id = ?2)
+         ORDER BY r.id",
+    )?;
+    let rows = stmt
+        .query_map(params![issue_id, project_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, RunStatus>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::new();
+    for (other_issue, key, number, status, queued_at, run_id) in rows {
+        if status == RunStatus::Queued
+            && let Some(mine) = before
+            && (queued_at.unwrap_or(i64::MAX), run_id) >= mine
+        {
+            continue;
+        }
+        let areas = areas_of_issue(conn, other_issue)?;
+        if !areas.is_empty() {
+            out.push(Claim {
+                identifier: format!("{key}-{number}"),
+                areas,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The issues whose runs hold `issue_id` back, empty when nothing does (or the
+/// issue declares no area, or its project has no repository). `queued` is the
+/// run's `(queued_at, id)` when it is already in the queue.
+pub fn hold_for(
+    conn: &Connection,
+    project_id: i64,
+    issue_id: i64,
+    queued: Option<(i64, i64)>,
+) -> Result<Vec<String>, StoreError> {
+    let mine = areas_of_issue(conn, issue_id)?;
+    if mine.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<String> = Vec::new();
+    for claim in claims(conn, project_id, issue_id, queued)? {
+        if any_overlap(&mine, &claim.areas) && !found.contains(&claim.identifier) {
+            found.push(claim.identifier);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the queued run is held now: not overridden and overlapping an
+/// active run that goes ahead of it. The reason is the text for people.
+pub fn queued_hold(conn: &Connection, run_id: i64) -> Result<Option<String>, StoreError> {
+    let row: Option<(i64, i64, i64, bool)> = conn
+        .query_row(
+            "SELECT project_id, issue_id, COALESCE(queued_at, created), area_override <> 0
+             FROM run WHERE id = ?1 AND status = 'queued'",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((project_id, issue_id, queued_at, overridden)) = row else {
+        return Ok(None);
+    };
+    if overridden {
+        return Ok(None);
+    }
+    let holders = hold_for(conn, project_id, issue_id, Some((queued_at, run_id)))?;
+    Ok((!holders.is_empty()).then(|| hold_reason(&holders)))
+}
+
+/// A person releases a held run: it is never held again. Only a queued run
+/// can be released; releasing one that is not held changes nothing but is not
+/// an error (the person's intent is satisfied). Errors: unknown run (not
+/// found), a run that is not queued (conflict).
+pub fn override_hold(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    run_id: i64,
+) -> Result<runs::RunDetail, StoreError> {
+    let row: Option<(RunStatus, i64, i64, bool, String, i64)> = tx
+        .query_row(
+            "SELECT r.status, r.project_id, r.issue_id, r.area_override <> 0, p.key, i.number
+             FROM run r JOIN project p ON p.id = r.project_id JOIN issue i ON i.id = r.issue_id
+             WHERE r.id = ?1",
+            [run_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((status, project_id, _, already, key, number)) = row else {
+        return Err(not_found("run"));
+    };
+    if status != RunStatus::Queued {
+        return Err(conflict("only a queued run can be released from a hold"));
+    }
+    if !already {
+        tx.execute("UPDATE run SET area_override = 1 WHERE id = ?1", [run_id])?;
+        emit_as(
+            tx,
+            now,
+            Some(actor.user_id),
+            Some(project_id),
+            "run",
+            run_id,
+            "run.hold_overridden",
+            &json!({ "issue": format!("{key}-{number}") }),
+        )?;
+    }
+    runs::get_run(tx, run_id)
+}
+
+/// The files the newest finished run with changes of an issue changed, against
+/// the issue's areas now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IssueAreaCheck {
+    pub areas: Vec<String>,
+    /// The run whose files were compared; `None` when no run has recorded any.
+    pub run_id: Option<i64>,
+    pub changed_files: Vec<String>,
+    /// The recorded list was cut at [`MAX_CHANGED_PATHS`].
+    pub changed_files_cut: bool,
+    pub state: CheckState,
+    pub outside: Vec<String>,
+}
+
+/// What [`runs::finish_run`] stores for a run's changed files.
+pub fn encode_paths(files: &[String]) -> Option<String> {
+    serde_json::to_string(&files[..files.len().min(MAX_CHANGED_PATHS)]).ok()
+}
+
+pub fn check_issue(
+    conn: &Connection,
+    key: &str,
+    number: i64,
+) -> Result<IssueAreaCheck, StoreError> {
+    let (_, issue_id) = issue_ids(conn, key, number)?;
+    let areas = areas_of_issue(conn, issue_id)?;
+    let latest: Option<(i64, String, bool)> = conn
+        .query_row(
+            "SELECT id, changed_paths, changed_paths_cut <> 0 FROM run
+             WHERE issue_id = ?1 AND changed_paths IS NOT NULL AND status NOT IN
+                   ('queued', 'starting', 'running')
+             ORDER BY id DESC LIMIT 1",
+            [issue_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((run_id, raw, cut)) = latest else {
+        return Ok(IssueAreaCheck {
+            areas,
+            run_id: None,
+            changed_files: Vec::new(),
+            changed_files_cut: false,
+            state: CheckState::Unchecked,
+            outside: Vec::new(),
+        });
+    };
+    let files: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    let found = check(&areas, &files);
+    Ok(IssueAreaCheck {
+        areas,
+        run_id: Some(run_id),
+        changed_files: files,
+        changed_files_cut: cut,
+        state: found.state,
+        outside: found.outside,
+    })
+}
+
+// ---- what the coordinator is told ----
+
+/// One open task in the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanTask {
+    pub key: String,
+    pub title: String,
+    pub areas: Vec<String>,
+    /// For a task that must wait: why. Empty otherwise.
+    pub reason: String,
+}
+
+/// Which open tasks of a project could run side by side now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ParallelPlan {
+    /// Tasks that overlap nothing active or queued and nothing earlier in this
+    /// list: start them together.
+    pub can_run: Vec<PlanTask>,
+    /// Tasks that overlap an active or queued run or an earlier task of
+    /// `can_run`; `reason` names it.
+    pub must_wait: Vec<PlanTask>,
+    /// Tasks that declare no area: Aurora cannot tell what they touch.
+    pub undeclared: Vec<PlanTask>,
+}
+
+/// The open tasks (not archived, in an unstarted or started column, no active
+/// run of their own, no open blocker) of a project, sorted into those that
+/// could start now together and those that must wait. Tasks are taken in board
+/// order, so an earlier task wins an overlap.
+pub fn parallel_plan(conn: &Connection, project_key: &str) -> Result<ParallelPlan, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let blockers = crate::links::open_blockers(conn, project_key)?;
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.number, i.title,
+                EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id
+                        AND r.status IN ('queued', 'starting', 'running'))
+         FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.project_id = ?1 AND i.archived = 0 AND c.state_type IN ('unstarted', 'started')
+         ORDER BY c.position, i.position, i.id",
+    )?;
+    let tasks = stmt
+        .query_map([project.id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    // Any issue id works to ask for "everything active in this repository".
+    let busy = claims(conn, project.id, -1, None)?;
+    let mut plan = ParallelPlan::default();
+    for (id, number, title, has_run) in tasks {
+        if has_run {
+            continue;
+        }
+        let key = format!("{}-{number}", project.key);
+        let areas = areas_of_issue(conn, id)?;
+        let mut task = PlanTask {
+            key,
+            title,
+            areas: areas.clone(),
+            reason: String::new(),
+        };
+        if let Some(open) = blockers.get(&id) {
+            let names: Vec<&str> = open.iter().map(|b| b.identifier.as_str()).collect();
+            task.reason = format!("blocked by {}", names.join(", "));
+            plan.must_wait.push(task);
+            continue;
+        }
+        if areas.is_empty() {
+            plan.undeclared.push(task);
+            continue;
+        }
+        let mut holders: Vec<String> = Vec::new();
+        for claim in &busy {
+            if any_overlap(&areas, &claim.areas) && !holders.contains(&claim.identifier) {
+                holders.push(claim.identifier.clone());
+            }
+        }
+        for earlier in &plan.can_run {
+            if any_overlap(&areas, &earlier.areas) && !holders.contains(&earlier.key) {
+                holders.push(earlier.key.clone());
+            }
+        }
+        if holders.is_empty() {
+            plan.can_run.push(task);
+        } else {
+            task.reason = hold_reason(&holders);
+            plan.must_wait.push(task);
+        }
+    }
+    for list in [&mut plan.can_run, &mut plan.must_wait, &mut plan.undeclared] {
+        list.truncate(MAX_PLAN_ITEMS);
+    }
+    Ok(plan)
+}
