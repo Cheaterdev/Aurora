@@ -73,6 +73,7 @@ pub async fn reset(
     let claim = Claim::take(db_path)?;
     let options = OpenOptions {
         allow_unsafe_location,
+        marker_claimed: true,
         ..OpenOptions::default()
     };
     let store = match Store::open_with(db_path, &options) {

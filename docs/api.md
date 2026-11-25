@@ -64,26 +64,20 @@ with `POST /api/v1/users` stays unrestricted until it is registered.
 
 * Requests with a body are JSON with `Content-Type: application/json`.
   Unknown fields are rejected.
-* Errors are `{"error": "<what to fix>"}` with a status code:
-  `400` bad request, `401` no valid credentials, `403` not allowed,
-  `404` `"<thing> not found"`, `409` conflict (duplicate, cycle, a document
-  edited since `base_revision`, ...), `415` missing JSON content type,
-  `422` invalid body, query or values, `500` `"internal server error"`.
+* Errors are `{"error": "<what to fix>"}` with a status code; see Errors.
 * `201` for creates, `200` with a body for reads and updates, `204` with no
   body for deletes.
 * Times are Unix milliseconds (`created`, `updated`, ...). Initiative target
   dates are calendar dates `YYYY-MM-DD`.
-* Projects are addressed by their key (`TRK`), issues by project key and
-  number (`/projects/TRK/issues/12`, identifier `TRK-12`), everything else
+* Projects are addressed by their key (`DEMO`), issues by project key and
+  number (`/projects/DEMO/issues/12`, identifier `DEMO-12`), everything else
   (columns, labels, comments, links, initiatives, documents, keys) by numeric
   `id`. Fields named `..._id` are ids, `parent` on an issue is an issue number,
   `parent` on a document is a document id.
 * A `PATCH` changes only the fields present; `null` clears the fields that
   can be cleared (said per endpoint). A write that changes nothing writes
   nothing and emits no event.
-* Pagination: `limit` and `offset` where listed. A `limit` above the maximum
-  is clamped; the response says the `limit`, `offset` and `total` used.
-  Event streams page with a cursor (`after` / consumers).
+* Pagination: see Pagination.
 * Every change and its event are committed in one transaction.
 * Changing requests can be made safe to repeat with a request id, see
   Idempotency.
@@ -142,6 +136,343 @@ applying it twice.
   `POST /agents/{id}/prompt-preview` and `POST /extensions/self/ack` (nothing to repeat): the header is ignored
   there, even a malformed one. The web pages'
   forms use session cookies and do not take ids.
+
+## Errors
+
+Every error from a route under `/api/v1` is JSON with one field,
+`{"error": "<what to fix>"}`, and an HTTP status. The text says what is wrong in
+words and never contains a secret. Examples seen on a running server:
+
+```text
+401  {"error":"authentication required"}            (no credentials)
+401  {"error":"invalid credentials"}                (unknown, revoked or rotated key)
+403  {"error":"this key has read scope and cannot change anything"}
+404  {"error":"project not found"}
+415  {"error":"expected a JSON body (Content-Type: application/json)"}
+422  {"error":"title must be 1-300 characters"}
+422  {"error":"invalid JSON body: ... unknown field `bogus`, expected one of `title`, ..."}
+429  {"error":"too many failed sign-ins; try again later"}      + Retry-After: 900
+```
+
+| Status | Meaning |
+|---|---|
+| `400` | A path segment is malformed, for example `/issues/abc`. This one answers with a plain text message, not the JSON object. |
+| `401` | No valid credentials. Has `WWW-Authenticate: Bearer`. |
+| `403` | Credentials are valid but not enough: a `read` key making a change, a role (owner only, a person only), a registered agent outside its projects, an extension without the permission (named in the message), or a cookie request without `X-Requested-With: aurora`. |
+| `404` | `"<thing> not found"`. A path that is not a route at all answers `404` with an empty body. |
+| `405` | The path exists but not for this method; empty body. |
+| `409` | A conflict: a duplicate, a cycle, a document edited since `base_revision`, a rule that refused a move. A refused move also has a `refusal` object (see Completion policy). |
+| `413` | The body is too large (2 MiB when a request id is sent). |
+| `415` | A body without `Content-Type: application/json`. |
+| `422` | The body, query or a value is invalid, including a malformed JSON body, an unknown field and a bad request id. |
+| `429` | A rate limit; has `Retry-After`. See Rate limits. |
+| `500` | `{"error":"internal server error"}`. Nothing is half applied: a change and its event are one transaction. |
+| `503` | A part of the server is not available, for example runs on a server started without a runner. |
+
+A client should treat `4xx` as "do not repeat unchanged" (except `429`), and
+`5xx` or a lost connection as "repeat with the same request id".
+
+## Request ids
+
+The request id of a write is the `Idempotency-Key` header, described under
+Idempotency. A response carries no id of its own; the key is the client's
+handle. The same id is the `request_id` argument of the MCP write tools.
+
+## Pagination
+
+Lists that can grow are paged. The others (projects, columns, issue types,
+labels, links, comments of one issue, contexts, agents) return everything.
+
+| Endpoint | Paging | Default / maximum `limit` |
+|---|---|---|
+| `GET /projects/{key}/issues` | `limit`, `offset`; answers `total`, `limit`, `offset` | 50 / 200 |
+| `GET /runs` | `limit`, `offset` | 50 / 200 |
+| `GET /search` | `limit`, `offset`; answers `total`, `total_capped` | 20 / 100 |
+| `GET /projects/{key}/issues/{number}/events` | `limit`; newest events, oldest first | 50 / 500 |
+| `GET /events`, `GET /consumers/{name}/events` | cursor: `after` (event id), `limit` | 100 / 500 |
+| `GET /extensions/self/events` | cursor: `after`, `limit`; answers `through` and `more` | 100 / 500 |
+| automation firings, webhook deliveries | `before` (an id) and `limit`; answers `next_before` while older entries remain | 50 / 200 |
+| `GET /runs/{id}/transcript` | `after` (byte offset), `limit` (bytes); answers `next` and `done` | 65536 / 262144 |
+
+A `limit` above the maximum is reduced to it, and the answer says the value used
+(`?limit=9999` on issues answered `"limit":200`). A `limit` that is not a number
+is `422`. To read a whole list, repeat with the next `offset`, or with the last
+id as `after` or `before`, until fewer than `limit` items come back (or `more`
+is false). The MCP tools use `limit`, `offset` and `next_offset`.
+
+## Rate limits
+
+Limits are per process and in memory; a restart clears them. `0` turns one off
+(see [configuration.md](configuration.md)).
+
+| What is counted | Default | Over the limit |
+|---|---|---|
+| Calls per minute per key (a session counts as its user; MCP calls count too) | 600 | `429` `{"error":"too many requests; slow down and retry later"}`, `Retry-After` in seconds |
+| Calls per minute per address, without valid credentials | 120 | `429` |
+| Failed sign-ins per user name, 15 minutes | 5 | `429`, `Retry-After: 900` |
+| Failed sign-ins per address, 15 minutes | 20 | `429` |
+
+Wait the number of seconds in `Retry-After`, then repeat the request (a rate
+limit answer changed nothing, so the same request id is fine). A locked sign-in
+is refused before the password is checked, so the answer never tells whether a
+user name exists. Checked with `--api-rate-per-key 5`: the sixth call in a minute
+answered `429` with `retry-after: 11`.
+
+## Versioning
+
+* The REST API is under `/api/v1`; the `v1` is the version of the API.
+  `GET /api/v1` lists the routes and also shows the server's own release
+  version (`"version":"0.1.0"`), which is not the API version.
+* Within `v1` changes only add: new routes, new optional request fields, new
+  fields in answers and event payloads, new event kinds. Nothing is removed or
+  changes meaning. Write clients that ignore fields and event kinds they do not
+  know. Requests are strict the other way: an unknown request field is `422`, so
+  a misspelled field is never ignored silently.
+* A breaking change would be a new prefix (`/api/v2`) served beside `/api/v1`
+  for a stated period.
+* Extensions have their own contract version, `api_version`, see
+  [extensions.md](extensions.md). It is currently 1 for both.
+* The data file has a schema version (`GET /health` shows `schema_version`);
+  migrations only go forward, see [install.md](install.md).
+
+## Route index
+
+Every route, by area, with who may call it. The sections below describe each
+one; a test checks that this table holds exactly the routes the server serves.
+
+**Who** values:
+
+* **Public**: no credentials.
+* **Any**: any valid credentials. A key with `read` scope may use the `GET`
+  routes only. A registered agent sees only its allowed projects.
+* **Writer**: a key with `write` scope. A registered agent is limited to its
+  allowed projects and, where the note says so, refused.
+* **Person**: the owner, or a member. An agent's key gets `403`.
+* **Owner**: the owner only.
+
+**Extension** is the permission an extension's key needs; `-` means extensions
+cannot call the route at all (`403`). Extensions are never allowed on the users,
+keys, agents, consumers, search, transcripts and project-settings routes.
+
+### Authentication, keys and users
+
+[Authentication endpoints](#authentication-endpoints), [Keys and users](#keys-and-users)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/` | Any | - |
+| POST | `/setup` | Public; `409` once an owner exists | - |
+| POST | `/auth/sign-in` | Public | - |
+| POST | `/auth/sign-out` | Any | - |
+| GET | `/auth/me` | Any | always allowed |
+| GET | `/keys` | Any (your own keys; another user's: Owner) | - |
+| POST | `/keys` | Writer (for yourself; for another user: Owner) | - |
+| DELETE | `/keys/{id}` | Writer (your own key; any key: Owner) | - |
+| POST | `/keys/{id}/rotate` | Writer (your own key; any key: Owner) | - |
+| GET | `/users` | Owner | - |
+| POST | `/users` | Owner | - |
+
+### Projects, columns, issue types and labels
+
+[Projects](#projects), [Completion policy](#completion-policy)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/projects` | Any | issues.read |
+| POST | `/projects` | Writer (not a registered agent) | - |
+| GET | `/projects/{key}` | Any | issues.read |
+| PATCH | `/projects/{key}` | Writer (`repo_path`, `base_branch`: Owner) | - |
+| GET | `/projects/{key}/completion-policy` | Any | - |
+| PATCH | `/projects/{key}/completion-policy` | Owner | - |
+| GET | `/projects/{key}/columns` | Any | issues.read |
+| POST | `/projects/{key}/columns` | Writer | - |
+| PUT | `/projects/{key}/columns/order` | Writer | - |
+| PATCH | `/projects/{key}/columns/{id}` | Writer | - |
+| DELETE | `/projects/{key}/columns/{id}` | Writer | - |
+| GET | `/projects/{key}/issue-types` | Any | issues.read |
+| POST | `/projects/{key}/issue-types` | Writer | - |
+| PATCH | `/projects/{key}/issue-types/{id}` | Writer | - |
+| DELETE | `/projects/{key}/issue-types/{id}` | Writer | - |
+| GET | `/projects/{key}/labels` | Any | issues.read |
+| POST | `/projects/{key}/labels` | Writer | - |
+| PATCH | `/projects/{key}/labels/{id}` | Writer | - |
+| DELETE | `/projects/{key}/labels/{id}` | Writer | - |
+
+### Issues, links and comments
+
+[Issues](#issues), [Links](#links), [Comments](#comments)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/projects/{key}/issues` | Any | issues.read |
+| POST | `/projects/{key}/issues` | Writer | issues.write |
+| GET | `/projects/{key}/issues/{number}` | Any | issues.read |
+| PATCH | `/projects/{key}/issues/{number}` | Writer | issues.write |
+| POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
+| GET | `/projects/{key}/issues/{number}/confirmation` | Any | - |
+| PUT | `/projects/{key}/issues/{number}/confirmation` | Person | - |
+| POST | `/projects/{key}/issues/{number}/confirmation/confirm` | Person | - |
+| POST | `/projects/{key}/issues/{number}/confirmation/send-back` | Person | - |
+| POST | `/projects/{key}/issues/{number}/archive` | Writer | issues.write |
+| POST | `/projects/{key}/issues/{number}/unarchive` | Writer | issues.write |
+| GET | `/projects/{key}/issues/{number}/events` | Any | issues.read |
+| GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
+| POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
+| DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
+| GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
+| POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
+| GET | `/projects/{key}/comments/{id}` | Any | comments.read |
+| PATCH | `/projects/{key}/comments/{id}` | Writer (the author, or Owner) | comments.write |
+| DELETE | `/projects/{key}/comments/{id}` | Writer (the author, or Owner) | comments.write |
+
+### Initiatives and documents
+
+[Initiatives](#initiatives), [Documents](#documents)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/projects/{key}/initiatives` | Any | - |
+| POST | `/projects/{key}/initiatives` | Writer | - |
+| GET | `/projects/{key}/initiatives/{id}` | Any | - |
+| PATCH | `/projects/{key}/initiatives/{id}` | Writer | - |
+| DELETE | `/projects/{key}/initiatives/{id}` | Writer | - |
+| GET | `/projects/{key}/documents` | Any | documents.read |
+| POST | `/projects/{key}/documents` | Writer | documents.write |
+| POST | `/projects/{key}/documents/preview` | Writer | documents.read |
+| GET | `/projects/{key}/documents/{id}` | Any | documents.read |
+| PATCH | `/projects/{key}/documents/{id}` | Writer | documents.write |
+| POST | `/projects/{key}/documents/{id}/move` | Writer | documents.write |
+| POST | `/projects/{key}/documents/{id}/archive` | Writer | documents.write |
+| POST | `/projects/{key}/documents/{id}/unarchive` | Writer | documents.write |
+| GET | `/projects/{key}/documents/{id}/revisions` | Any | documents.read |
+| GET | `/projects/{key}/documents/{id}/revisions/{number}` | Any | documents.read |
+| POST | `/projects/{key}/documents/{id}/restore` | Writer | documents.write |
+| POST | `/projects/{key}/documents/{id}/links` | Writer | documents.write |
+| DELETE | `/projects/{key}/documents/{id}/links/{link_id}` | Writer | documents.write |
+
+### Agents, templates and contexts
+
+[Agents](#agents), [Prompt templates](#prompt-templates), [Agent contexts](#agent-contexts)
+
+"Agent" in the Who column means the agent's own key, for its own entry.
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/agents` | Any (redacted unless Owner) | - |
+| POST | `/agents` | Owner | - |
+| GET | `/agents/{id}` | Any (redacted unless Owner) | - |
+| PATCH | `/agents/{id}` | Owner | - |
+| DELETE | `/agents/{id}` | Owner | - |
+| POST | `/agents/{id}/enable` | Owner | - |
+| POST | `/agents/{id}/disable` | Owner | - |
+| GET | `/agents/{id}/templates` | Owner | - |
+| PUT | `/agents/{id}/templates` | Owner | - |
+| DELETE | `/agents/{id}/templates/{template_id}` | Owner | - |
+| POST | `/agents/{id}/prompt-preview` | Person | - |
+| GET | `/prompt/variables` | Any | - |
+| GET | `/agents/{id}/contexts` | Any (an agent: its own) | - |
+| POST | `/agents/{id}/contexts` | Person; an agent with `manage_contexts` for itself | - |
+| GET | `/agents/{id}/context-rules` | Any (an agent: its own) | - |
+| PUT | `/agents/{id}/context-rules` | Person; an agent with `manage_contexts` for itself | - |
+| GET | `/contexts/{id}` | Any (an agent: its own) | - |
+| PATCH | `/contexts/{id}` | Person; an agent with `manage_contexts` for itself | - |
+| DELETE | `/contexts/{id}` | Person; an agent with `manage_contexts` for itself | - |
+| POST | `/contexts/{id}/reset` | Person; an agent with `manage_contexts` for itself | - |
+| POST | `/contexts/{id}/archive` | Person; an agent with `manage_contexts` for itself | - |
+| POST | `/contexts/{id}/approve-instructions` | Person | - |
+
+### Runs and usage
+
+[Runs](#runs)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| POST | `/agents/{id}/runs` | Person | - |
+| GET | `/runs` | Any (an agent: its projects) | runs.read |
+| GET | `/runs/{id}` | Any (an agent gets less) | runs.read |
+| POST | `/runs/{id}/cancel` | Person | - |
+| GET | `/runs/{id}/transcript` | Person | - |
+| GET | `/runs/{id}/transcript.txt` | Person | - |
+| GET | `/queue` | Any | - |
+| GET | `/usage` | Any | - |
+| GET | `/dashboard` | Any | - |
+| GET | `/admin/housekeeping` | Owner | - |
+
+### Extensions
+
+[Extensions](#extensions)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| POST | `/extensions` | Owner | - |
+| GET | `/extensions` | Person | - |
+| GET | `/extensions/permissions` | Any | - |
+| GET | `/extensions/{id}` | Person | - |
+| PUT | `/extensions/{id}` | Owner | - |
+| DELETE | `/extensions/{id}` | Owner | - |
+| POST | `/extensions/{id}/enable` | Owner | - |
+| POST | `/extensions/{id}/disable` | Owner | - |
+| POST | `/extensions/{id}/rotate-key` | Owner | - |
+| GET | `/extensions/self` | An extension's own key | always allowed |
+| GET | `/extensions/self/events` | An extension's own key | events.read |
+| POST | `/extensions/self/ack` | An extension's own key | events.read |
+
+### Automations, webhooks and dashboards
+
+[Automations](#automations), [Webhooks](#webhooks), [Dashboards](#dashboards)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/projects/{key}/automations` | Any | automations.manage |
+| POST | `/projects/{key}/automations` | Person; an agent with `manage_automations` | automations.manage |
+| POST | `/projects/{key}/automations/test` | Person; an agent with `manage_automations` | automations.manage |
+| GET | `/projects/{key}/automations/{id}` | Any | automations.manage |
+| PATCH | `/projects/{key}/automations/{id}` | Person; an agent with `manage_automations` | automations.manage |
+| DELETE | `/projects/{key}/automations/{id}` | Person; an agent with `manage_automations` | automations.manage |
+| POST | `/projects/{key}/automations/{id}/enable` | Person; an agent with `manage_automations` | automations.manage |
+| POST | `/projects/{key}/automations/{id}/disable` | Person; an agent with `manage_automations` | automations.manage |
+| GET | `/projects/{key}/automation-firings` | Any | automations.manage |
+| GET | `/projects/{key}/webhooks` | Person (agents: `403`) | webhooks.manage |
+| POST | `/projects/{key}/webhooks` | Owner | webhooks.manage |
+| GET | `/projects/{key}/webhooks/{id}` | Person | webhooks.manage |
+| PATCH | `/projects/{key}/webhooks/{id}` | Owner | webhooks.manage |
+| DELETE | `/projects/{key}/webhooks/{id}` | Owner | webhooks.manage |
+| POST | `/projects/{key}/webhooks/{id}/enable` | Owner | webhooks.manage |
+| POST | `/projects/{key}/webhooks/{id}/disable` | Owner | webhooks.manage |
+| POST | `/projects/{key}/webhooks/{id}/rotate-secret` | Owner | webhooks.manage |
+| POST | `/projects/{key}/webhooks/{id}/ping` | Owner | webhooks.manage |
+| GET | `/projects/{key}/webhooks/{id}/deliveries` | Person | webhooks.manage |
+| GET | `/projects/{key}/webhooks/{id}/deliveries/{delivery}` | Person | webhooks.manage |
+| POST | `/projects/{key}/webhooks/{id}/deliveries/{delivery}/redeliver` | Owner | webhooks.manage |
+| GET | `/dashboards` | Any | dashboards.manage |
+| POST | `/dashboards` | Person (agents: `403`) | dashboards.manage |
+| POST | `/dashboards/validate` | Writer | dashboards.manage |
+| GET | `/dashboards/{name}` | Any | dashboards.manage |
+| PUT | `/dashboards/{name}` | Person (agents: `403`) | dashboards.manage |
+| DELETE | `/dashboards/{name}` | Person (agents: `403`) | dashboards.manage |
+| GET | `/dashboards/{name}/data` | Any | dashboards.manage |
+
+### Search, events and consumers
+
+[Search](#search), [Events and consumers](#events-and-consumers)
+
+An agent registered for some projects gets `403` on the consumers routes and
+sees only its projects' events.
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/search` | Any | - |
+| GET | `/events` | Any | - |
+| GET | `/consumers` | Any (not a registered agent) | - |
+| PUT | `/consumers/{name}` | Writer (not a registered agent) | - |
+| DELETE | `/consumers/{name}` | Writer (not a registered agent) | - |
+| GET | `/consumers/{name}/events` | Any (not a registered agent) | - |
+| POST | `/consumers/{name}/ack` | Writer (not a registered agent) | - |
+
+Which of these a given kind of key may call was probed on a running server with
+an owner key, a registered agent's key, an extension's key, a `read` key and no
+key; the table follows the answers (`403` where the key is refused) and the rules
+stated in the sections below.
 
 ## Index
 
@@ -341,7 +672,7 @@ machine-readable:
 
 ```json
 {"refused": true, "rule": "blockers_done",
- "blockers": [{"identifier": "TRK-1", "title": "...", "column": "In Progress"}]}
+ "blockers": [{"identifier": "DEMO-1", "title": "...", "column": "In Progress"}]}
 
 {"refused": true, "rule": "check", "outcome": "failed",
  "exit_code": 3, "detail": null,
@@ -741,10 +1072,9 @@ for it. Repeating it changes nothing.
 
 The first message of a run is rendered from a template, so an agent starts
 with the issue, why it was started, the recent comments, the open blockers and
-the project's rules, and a person can change what it says. The pieces that do
-not need a run exist now: the template language, storage, resolution, the
-preview and the variable catalogue. The runner (see Runs) calls one function,
-`aurora_store::prompt::render_prompt`, and stores what it returns.
+the project's rules, and a person can change what it says. The runner (see Runs)
+calls one function, `aurora_store::prompt::render_prompt`, and stores what it
+returns.
 
 **Which template applies**, most specific first:
 
@@ -804,7 +1134,7 @@ templates, and a test checks that every name is listed here.
 
 | Variable | Type | Meaning |
 |---|---|---|
-| `issue.key` | text | The issue key, e.g. `TRK-12`. |
+| `issue.key` | text | The issue key, e.g. `DEMO-12`. |
 | `issue.number` | number | The issue number within its project. |
 | `issue.title` | text | The issue title. |
 | `issue.description` | text | The description (may be empty). |
@@ -859,8 +1189,8 @@ variables_used}`; the run stores exactly that text and `template_source` /
 `template_id`, so a later edit of the template never changes what a past run
 was told. It fails with `404` (unknown agent, project or issue) or `422` (the
 comment is not on the issue, or the stored template no longer validates).
-No run table exists yet: storing the text, showing it on the run and a
-"start with an edited message" input belong to those tasks.
+The run stores the text it was sent (`message` of `GET /runs/{id}`) and a person
+can start a run with an edited message (`message` of `POST /agents/{id}/runs`).
 
 ### `GET /api/v1/agents/{id}/templates`
 
@@ -1787,7 +2117,7 @@ Query: `q`, `project` (key), `kind` (comma separated `issue`, `comment`,
 `{"query", "total", "total_capped", "limit", "offset", "hits": [...]}`. A hit
 has `kind`, `project`, `issue` (`{number, identifier, title}`), `comment_id`,
 `document` (`{id, title}`), `title` and `snippet` (lists of `{text, matched}`
-segments), `archived`, `exact`, `rank`. An identifier such as `TRK-12` finds
+segments), `archived`, `exact`, `rank`. An identifier such as `DEMO-12` finds
 the issue exactly.
 
 ## Events and consumers

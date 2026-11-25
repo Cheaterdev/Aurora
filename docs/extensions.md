@@ -118,7 +118,7 @@ The first answers:
       "time": 1767225600000,
       "actor": {"id": 7, "name": "Ada", "kind": "human"},
       "subject": {"kind": "issue", "id": 31},
-      "project": "TRK",
+      "project": "DEMO",
       "payload": {"from": {"column_id": 2, "position": 1000}, "to": {"column_id": 4, "position": 1000}, "renumbered": false},
       "api_version": 1
     }
@@ -191,8 +191,8 @@ are what limit it. A disabled extension's key answers `401`.
 
 | status | meaning |
 |--------|---------|
-| `400` | the body is not valid JSON of the expected shape |
-| `422` | a rule was broken: a manifest rule, an acknowledgement beyond the newest event |
+| `400` | a path segment is malformed (an id that is not a number); plain text answer |
+| `422` | the body is not valid JSON of the expected shape, or a rule was broken: a manifest rule, an acknowledgement beyond the newest event |
 | `401` | the key is unknown, revoked, rotated away, or the extension is disabled |
 | `403` | the permission is missing (named in the message), or the endpoint is not available to extensions |
 | `404` | no such thing |

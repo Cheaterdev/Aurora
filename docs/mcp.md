@@ -116,14 +116,80 @@ changed and no event is written.
 
 ## Addressing
 
-An issue is named by `issue: "TRK-12"` or by `project: "TRK"` plus `number: 12`.
+An issue is named by `issue: "DEMO-12"` or by `project: "DEMO"` plus `number: 12`.
 In arguments that point at another issue (`parent`, `to`, `before`, `after`) a
-bare number means an issue of the same project and `"TRK-12"` must name the same
+bare number means an issue of the same project and `"DEMO-12"` must name the same
 project. A column is named by `column_id`, `column` (name, case-insensitive) or
 `state_type` (the first column of that type in board order): give one. Labels,
 issue types and assignees may be given by name where the schema says so.
 
 ## Tools
+
+There are 48 tools. The table lists every one with all its arguments; required
+arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
+plus `number`, one of the two forms. Every tool that changes data also takes
+`request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
+may call only these. **Extension** is the permission an extension needs;
+`-` means the tool is not available to extensions. The table was made from a
+live `tools/list`, and a test checks that every tool has a section below.
+
+| Tool | Arguments | RO | Extension |
+|---|---|---|---|
+| `list_projects` | none | yes | issues.read |
+| `get_project` | **project** | yes | issues.read |
+| `list_issues` | **project**, column_id, column, state_type, label_id, label, assignee_id, parent, include_archived, archived_only, limit, offset | yes | issues.read |
+| `get_issue` | ISSUE | yes | issues.read |
+| `create_issue` | **project**, **title**, description, type_id, type, column_id, column, state_type, assignee_id, assignee, parent, initiative, priority, labels, request_id | no | issues.write |
+| `update_issue` | ISSUE, title, description, type_id, type, assignee_id, assignee, parent, initiative, priority, labels, request_id | no | issues.write |
+| `move_issue` | ISSUE, one of column_id / column / state_type, before, after, note, request_id | no | issues.write |
+| `archive_issue` | ISSUE, request_id | no | issues.write |
+| `unarchive_issue` | ISSUE, request_id | no | issues.write |
+| `add_comment` | ISSUE, **body**, parent, request_id | no | comments.write |
+| `list_comments` | ISSUE, limit, offset | yes | comments.read |
+| `edit_comment` | **comment_id**, **body**, issue or project, request_id | no | comments.write |
+| `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
+| `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
+| `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
+| `search` | **q**, project, kinds, include_archived, limit, offset | yes | - |
+| `list_documents` | **project**, include_archived, limit, offset | yes | documents.read |
+| `get_document` | **project**, **id**, max_body_chars | yes | documents.read |
+| `create_document` | **project**, **title**, body, parent, request_id | no | documents.write |
+| `update_document` | **project**, **id**, title, body, parent, base_revision, request_id | no | documents.write |
+| `list_initiatives` | **project**, status | yes | - |
+| `list_agents` | none | yes | - |
+| `get_usage` | from, to | yes | - |
+| `get_current_user` | none | yes | always allowed |
+| `list_contexts` | agent, archived | yes | - |
+| `create_context` | **name**, instructions, agent, request_id | no | - |
+| `update_context` | **id**, name, instructions, request_id | no | - |
+| `reset_context` | **id**, request_id | no | - |
+| `approve_context_instructions` | **id**, **version**, request_id | no | - |
+| `archive_context` | **id**, request_id | no | - |
+| `get_context_rules` | agent | yes | - |
+| `set_context_rules` | **rules**, default_context, agent, request_id | no | - |
+| `list_automations` | **project** | yes | - |
+| `get_automation` | **project**, **id** | yes | - |
+| `create_automation` | **project**, **name**, **trigger**, **actions**, condition, enabled, request_id | no | - |
+| `update_automation` | **project**, **id**, name, trigger, condition, actions, request_id | no | - |
+| `enable_automation` | **project**, **id**, request_id | no | - |
+| `disable_automation` | **project**, **id**, request_id | no | - |
+| `delete_automation` | **project**, **id**, request_id | no | - |
+| `list_automation_firings` | **project**, rule, before, limit | yes | - |
+| `list_webhooks` | **project** | yes | webhooks.manage |
+| `get_webhook` | **project**, **id** | yes | webhooks.manage |
+| `create_webhook` | **project**, **name**, **url**, **kinds**, enabled, request_id | no | webhooks.manage |
+| `update_webhook` | **project**, **id**, name, url, kinds, request_id | no | webhooks.manage |
+| `enable_webhook` | **project**, **id**, request_id | no | webhooks.manage |
+| `disable_webhook` | **project**, **id**, request_id | no | webhooks.manage |
+| `delete_webhook` | **project**, **id**, request_id | no | webhooks.manage |
+| `list_webhook_deliveries` | **project**, **id**, state, before, delivery, limit | yes | webhooks.manage |
+
+Who may call a tool is the same as for the matching REST route (see the route
+index in [api.md](api.md#route-index)): the tools that change contexts need a
+person, or an agent with `manage_contexts` for itself (approving instructions is
+for a person only); the tools that change automation rules need a person, or an
+agent with `manage_automations`; the webhook tools are for the owner, and members
+may read. Unknown arguments are errors.
 
 ### `list_projects`
 
@@ -135,7 +201,7 @@ No arguments. `{"projects": [{id, key, name, created}]}`.
 `labels` and `initiatives` (with progress). Call it first to learn the ids.
 
 ```json
-{"name": "get_project", "arguments": {"project": "TRK"}}
+{"name": "get_project", "arguments": {"project": "DEMO"}}
 ```
 
 ### `list_issues`
@@ -146,7 +212,7 @@ No arguments. `{"projects": [{id, key, name, created}]}`.
 "offset", "next_offset"?}`.
 
 ```json
-{"name": "list_issues", "arguments": {"project": "TRK", "state_type": "started"}}
+{"name": "list_issues", "arguments": {"project": "DEMO", "state_type": "started"}}
 ```
 
 ### `get_issue`
@@ -164,7 +230,7 @@ backlog column), `assignee_id` or `assignee` (user name), `parent`, `initiative`
 `request_id`. Returns the issue detail.
 
 ```json
-{"name": "create_issue", "arguments": {"project": "TRK", "title": "Fix login", "priority": "high", "labels": ["bug"]}}
+{"name": "create_issue", "arguments": {"project": "DEMO", "title": "Fix login", "priority": "high", "labels": ["bug"]}}
 ```
 
 ### `update_issue`
@@ -176,7 +242,7 @@ clears `description`, `assignee_id`, `assignee`, `parent`, `initiative` and
 `priority`. The column is changed with `move_issue`. Optional `request_id`.
 
 ```json
-{"name": "update_issue", "arguments": {"issue": "TRK-12", "priority": null, "assignee": "alice"}}
+{"name": "update_issue", "arguments": {"issue": "DEMO-12", "priority": null, "assignee": "alice"}}
 ```
 
 ### `move_issue`
@@ -200,7 +266,7 @@ it back. Do not repeat the move; wait for the person. Without `note` the call
 fails and nothing changes.
 
 ```json
-{"name": "move_issue", "arguments": {"issue": "TRK-12", "state_type": "completed"}}
+{"name": "move_issue", "arguments": {"issue": "DEMO-12", "state_type": "completed"}}
 ```
 
 ### `archive_issue`
@@ -221,7 +287,7 @@ optional `parent` (id of a top-level comment, to reply) and `request_id`.
 and emits `mention.created`, which an agent user's runner is woken by.
 
 ```json
-{"name": "add_comment", "arguments": {"issue": "TRK-12", "body": "Done, @alice please review"}}
+{"name": "add_comment", "arguments": {"issue": "DEMO-12", "body": "Done, @alice please review"}}
 ```
 
 ### `list_comments`
@@ -246,7 +312,7 @@ only; replies stay.
 Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 
 ```json
-{"name": "link_issues", "arguments": {"issue": "TRK-12", "to": "TRK-13", "kind": "blocks"}}
+{"name": "link_issues", "arguments": {"issue": "DEMO-12", "to": "DEMO-13", "kind": "blocks"}}
 ```
 
 ### `unlink_issues`
@@ -258,7 +324,7 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 `q`; optional `project`, `kinds` (any of `issue`, `comment`, `document`),
 `include_archived`, `limit` (10, max 50), `offset`. Hits carry the kind,
 project, issue or document, a plain-text `title` and `snippet`. An identifier
-like `TRK-12` is found directly (`exact: true`).
+like `DEMO-12` is found directly (`exact: true`).
 
 ### `list_documents`
 
@@ -282,7 +348,7 @@ pass `base_revision` (from `get_document`) to get a `conflict` error instead of
 overwriting a newer edit. Optional `request_id`.
 
 ```json
-{"name": "update_document", "arguments": {"project": "TRK", "id": 3, "body": "# New", "base_revision": 2}}
+{"name": "update_document", "arguments": {"project": "DEMO", "id": 3, "body": "# New", "base_revision": 2}}
 ```
 
 ### `list_initiatives`
@@ -456,6 +522,6 @@ An agent connects with the key of its agent user and may do everything the
 tools above allow with the user's rights: read projects, issues, documents and
 search; create, change, move, archive and link issues; comment; write
 documents. It cannot create users, keys or projects, nor administer anything
-(use the REST API with the owner's key). Per the tracker's rules, an agent
-moves its issue to a `started` column before working and to a `completed` one
-when done, using `move_issue` with `state_type`.
+(use the REST API with the owner's key). The built-in first message tells an
+agent to move its issue to a `started` column before working and to a
+`completed` one when done, using `move_issue` with `state_type`.

@@ -8,7 +8,7 @@ the server.
 
 GitHub sends it webhooks; it answers by writing to the board:
 
-* a commit or pull request that mentions a card key (`TRK-25`) gets **one
+* a commit or pull request that mentions a card key (`DEMO-25`) gets **one
   comment** on that card;
 * the comment is **edited** when the pull request changes state, never
   repeated;
@@ -97,10 +97,10 @@ environment overrides the file. Unknown fields are an error.
 
 ```json
 {
-  "projects": ["TRK"],
+  "projects": ["DEMO"],
   "default_branch": "main",
   "moves": {
-    "TRK": { "pr_opened": "started", "pr_merged": "completed" },
+    "DEMO": { "pr_opened": "started", "pr_merged": "completed" },
     "*":   { "pr_merged": "Done" }
   }
 }
@@ -118,8 +118,8 @@ Keep it where the extension can write: it is replaced atomically.
 
 * **Which cards.** Keys of the form `KEY-123` in a commit message (up to 100
   commits per push), a pull request's title, body and branch name. The match is
-  case-insensitive (`trk-25` is `TRK-25`) and stands on word boundaries: `TRK-25a`
-  and `my_TRK-25` are not keys. A key of a project that is not in `projects`, or
+  case-insensitive (`demo-25` is `DEMO-25`) and stands on word boundaries: `DEMO-25a`
+  and `my_DEMO-25` are not keys. A key of a project that is not in `projects`, or
   of a card that does not exist, is ignored. At most 20 keys per event.
 * **Branch names.** On a push the branch name speaks for the newest commit only,
   so a long branch does not bury a card in comments.
@@ -187,13 +187,13 @@ secret:
 
 ```text
 BODY='{"ref":"refs/heads/main","after":"abc1234","repository":{"full_name":"acme/widgets"},
-"commits":[{"id":"abc1234def","message":"Fix parser (TRK-1)","url":"https://example.com/c/abc1234","author":{"username":"octocat"}}]}'
+"commits":[{"id":"abc1234def","message":"Fix parser (DEMO-1)","url":"https://example.com/c/abc1234","author":{"username":"octocat"}}]}'
 SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$AURORA_GIT_WEBHOOK_SECRET" | sed 's/^.* //')
 curl -i http://127.0.0.1:8788/ -H "X-GitHub-Event: push" -H "X-GitHub-Delivery: try-1" \
   -H "X-Hub-Signature-256: sha256=$SIG" -H "Content-Type: application/json" -d "$BODY"
 ```
 
-Card `TRK-1` then has a comment for commit `abc1234`. Sending the same delivery
+Card `DEMO-1` then has a comment for commit `abc1234`. Sending the same delivery
 id again answers `duplicate delivery ignored`; a wrong signature answers `401`.
 
 ## Troubleshooting

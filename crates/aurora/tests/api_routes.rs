@@ -172,6 +172,34 @@ async fn every_endpoint_is_documented_and_every_documented_endpoint_exists() {
     }
 }
 
+#[test]
+fn the_route_index_has_a_row_for_every_route_and_no_other() {
+    let endpoints = api_endpoints();
+    let known: BTreeSet<(String, String)> = endpoints
+        .iter()
+        .map(|e| (e.method.to_string(), e.path.to_string()))
+        .collect();
+    for (method, path) in &known {
+        let row = format!("| {method} | `{path}` |");
+        assert!(
+            DOCS.lines().any(|line| line.starts_with(&row)),
+            "the route index in docs/api.md has no row {row}"
+        );
+    }
+    for line in DOCS.lines() {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        if let [_, method, path, ..] = cells.as_slice()
+            && METHODS.contains(method)
+            && let Some(path) = path.strip_prefix('`').and_then(|p| p.strip_suffix('`'))
+        {
+            assert!(
+                known.contains(&((*method).to_string(), path.to_string())),
+                "the route index in docs/api.md lists {method} {path}, which is not a route"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_index_lists_the_route_table_and_needs_a_key() {
     let server = Server::start().await;

@@ -43,6 +43,7 @@ pub async fn compact(config: &CompactConfig) -> Result<(u64, u64)> {
     let claim = Claim::take(db_path)?;
     let options = OpenOptions {
         allow_unsafe_location: config.allow_unsafe_location,
+        marker_claimed: true,
         ..OpenOptions::default()
     };
     let store = match Store::open_with(db_path, &options) {

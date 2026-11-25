@@ -53,7 +53,7 @@ within a version:
   "time": 1764000000000,
   "actor": {"id": 1, "name": "cheater", "kind": "human"},
   "subject": {"kind": "issue", "id": 7},
-  "project": "TRK",
+  "project": "DEMO",
   "payload": {"from_column_id": 3, "to_column_id": 5},
   "api_version": 1
 }

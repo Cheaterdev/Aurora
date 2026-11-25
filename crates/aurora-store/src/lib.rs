@@ -148,6 +148,10 @@ pub struct OpenOptions {
     /// used for absolute links in prompt messages. Validate with
     /// [`normalize_public_url`] first; `None` means links stay relative.
     pub public_url: Option<String>,
+    /// The caller has just created the `.running` marker itself (an offline
+    /// command that claims the data file first), so a marker on disk is not a
+    /// sign of a crash and the quick check is enough.
+    pub marker_claimed: bool,
 }
 
 /// Checks a public base URL and returns it without trailing slashes: an
@@ -294,7 +298,7 @@ impl Store {
         }
 
         let marker = marker_path(&path);
-        let unclean_shutdown = marker.exists();
+        let unclean_shutdown = marker.exists() && !options.marker_claimed;
         let integrity_check = if unclean_shutdown {
             tracing::warn!(
                 marker = %marker.display(),
@@ -1341,6 +1345,23 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(store.open_report().integrity_check, IntegrityCheck::Quick);
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_marker_the_caller_claimed_is_not_an_unclean_shutdown() {
+        let (_dir, path) = temp_db();
+        filled_db(&path).await;
+        std::fs::write(marker_path(&path), "pid 0 offline command").unwrap();
+
+        let options = OpenOptions {
+            marker_claimed: true,
+            ..OpenOptions::default()
+        };
+        let store = Store::open_with(&path, &options).unwrap();
+        assert!(!store.open_report().unclean_shutdown);
+        assert_eq!(store.open_report().integrity_check, IntegrityCheck::Quick);
+        store.close().await;
+        assert!(!marker_path(&path).exists());
     }
 
     #[tokio::test]

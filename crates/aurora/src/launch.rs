@@ -20,6 +20,7 @@ pub async fn run(
         allow_unsafe_location: config.allow_unsafe_location,
         request_retention: config.request_retention,
         public_url: config.public_url.clone(),
+        marker_claimed: false,
     };
     // Before the database is opened: a bad certificate must stop start-up first.
     let security = crate::Security::from_config(&config).context("TLS certificate")?;

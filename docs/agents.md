@@ -1,0 +1,455 @@
+# Agents and the runner
+
+An **agent** is a program Aurora starts to work on a card (an issue): a coding
+assistant, a script, anything that can read standard input and call HTTP. A
+**run** is one start of that program for one card. The **runner** is the part of
+the server that decides when to start runs, starts them, watches them and
+records what happened.
+
+This page is for the person who registers agents. The full field lists are in
+[api.md](api.md) (Agents, Runs, Agent contexts); the operating details are in
+[operations.md](operations.md).
+
+The examples use `curl` against a server on `127.0.0.1:8787` and an owner key:
+
+```bash
+AURORA=http://127.0.0.1:8787/api/v1
+KEY=aur_...          # an owner's key, see install.md
+```
+
+In PowerShell use `curl.exe` and write the JSON bodies to files
+(`-d '@agent.json'`), because PowerShell changes quotes and backslashes.
+
+## The pieces
+
+| Piece | What it is |
+|---|---|
+| agent user | A user of kind `agent`. It appears as the assignee, the author of comments, and the actor of events. |
+| registry entry | The agent's settings: command, arguments, limits, allowed projects. Created by the owner. |
+| key | The agent user's own API key. A run also gets a key of its own that lives as long as the run. |
+| run | One start of the command for one card. It has a status, a transcript and (when reported) a cost. |
+| context | A named, saved session of the agent program, kept between runs. Optional. |
+
+## Register an agent
+
+Only the owner registers agents. `agent.json`:
+
+```json
+{
+  "name": "builder",
+  "command": "D:/tools/fake_agent.exe",
+  "args": ["--say", "hello from the agent", "--comment", "done by the fake agent", "--cost", "0.02"],
+  "projects": ["DEMO"],
+  "max_concurrent": 1,
+  "create_key": true
+}
+```
+
+(`fake_agent` is the test agent described at the end of this page. Use forward
+slashes in JSON paths, or double every backslash.)
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d @agent.json $AURORA/agents
+```
+
+```text
+{"agent":{"id":1,"user_id":2,"name":"builder","command":"D:/tools/fake_agent.exe",
+"args":["--say","hello from the agent","--comment","done by the fake agent","--cost","0.02"],
+"enabled":true,"max_concurrent":1,"timeout_seconds":3600,"projects":["DEMO"],...},
+"key":"aur_82d8...","key_info":{...}}
+```
+
+(Shortened. `key` is shown once; store it. `create_key` is optional: you can make
+a key later with `POST /api/v1/keys` and `user_id`.)
+
+| Field | Meaning | Default |
+|---|---|---|
+| `name` | The agent user's name. Unique. Used for `@name` mentions. | required |
+| `command` | The program to start (1 to 500 characters). No shell is used, so quoting is not interpreted. | required |
+| `args` | Arguments, at most 50. `{issue}`, `{run_id}`, `{prompt}` and `{mcp_config}` are replaced (see below). | none |
+| `projects` | Project keys the agent may use. **An empty list means no project at all.** | none |
+| `on_assign`, `on_mention` | Start a run when a card is assigned to the agent, or a comment mentions it. | both on |
+| `enabled` | A disabled agent starts nothing, and its keys get `403` except on `GET /auth/me`. | on |
+| `max_concurrent` | Runs of this agent at once, 1 to 16. | 1 |
+| `timeout_seconds` | A run that takes longer fails. 60 to 86400. | 3600 |
+| `max_run_seconds`, `max_cost_micros` | Budget limits (see Budgets). | none |
+| `work_dir` | An absolute folder the agent always starts in. Gives up the per-run working copy. | none |
+| `model`, `description`, `instructions` | Text for people; `instructions` replaces the built-in first message (see below). | empty |
+| `context_mode` | `multi` (named contexts) or `single` (one lasting context). | `multi` |
+| `manage_contexts`, `manage_automations` | Let the agent's own key change its contexts, or the automation rules of its projects. | off |
+
+A registered agent is **restricted**: its key can use only the projects in
+`projects`, cannot create projects, cannot read the consumers or webhook
+endpoints, cannot read transcripts and cannot start runs. See
+[security.md](security.md).
+
+### Registering a real coding assistant
+
+Aurora passes the first message on standard input. For the Claude Code command
+line the arguments below make it read standard input and print JSON lines
+(needed for contexts and cost). For a command named `claude` the runner also
+writes a file that points the program at Aurora's MCP endpoint with the run's
+key, and adds `--mcp-config <that file>` itself:
+
+```json
+{
+  "name": "claude-builder",
+  "command": "claude",
+  "args": ["-p", "--output-format", "stream-json", "--verbose"],
+  "projects": ["DEMO"],
+  "max_run_seconds": 3600
+}
+```
+
+Not run on the reference machine: it needs the `claude` program and a model
+account, and a run costs money. Check the arguments against the program's own
+`--help` for your version.
+
+## What starts a run
+
+| Trigger (`reason`) | When |
+|---|---|
+| `assigned` | A card is assigned to the agent's user, and the agent has `on_assign`. |
+| `mentioned` | A comment contains `@name`, and the agent has `on_mention`. |
+| `manual` | The owner starts one: `POST /api/v1/agents/{id}/runs` or the button on the agent page. |
+| `schedule` | An automation rule starts it (see [automations.md](automations.md)). |
+
+A run starts only if the agent is enabled and the card's project is in its
+`projects`. A card has at most one active run (`queued`, `starting` or
+`running`); a trigger that arrives meanwhile is dropped. Runs are never
+replayed from old events: the runner starts at the newest event the first time
+the server runs.
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: demo-run-0001" \
+  -d '{"issue":"DEMO-5"}' $AURORA/agents/1/runs
+```
+
+```text
+{"id":2,"agent_id":1,"agent":"builder","project":"DEMO","issue":"DEMO-5",
+"reason":"manual","status":"starting",...}
+```
+
+The request id (`Idempotency-Key`) makes a repeat safe: no second process starts.
+
+## The process a run starts
+
+The command is started as a plain child process, with no console window. On
+Windows it is looked up on `PATH` with `PATHEXT` (`.exe`, `.cmd`, `.bat`).
+
+| Part | Value |
+|---|---|
+| Standard input | The first message, then end of file. If an argument contains `{prompt}`, the message goes there instead. |
+| Arguments | `{issue}` is `DEMO-5`, `{run_id}` the run's number, `{mcp_config}` the path of a JSON file with the MCP address and the run's key. |
+| `AURORA_URL` | The server's address (`--public-url` if set). |
+| `AURORA_MCP_URL` | The MCP endpoint, `AURORA_URL` plus `/mcp`. |
+| `AURORA_API_KEY` | A write key made for this run. Revoked when the run ends. |
+| `AURORA_RUN_ID`, `AURORA_ISSUE`, `AURORA_PROJECT`, `AURORA_TRIGGER` | The run, the card (`DEMO-5`), the project key, and the reason. |
+| `AURORA_WORKDIR` | The folder the process starts in. |
+| `AURORA_BRANCH` | The git branch of the working copy, when there is one. |
+
+The working folder is, in this order: a **git worktree** of its own when the
+project has a `repo_path` (set by the owner, see api.md) and the agent has no
+`work_dir`; the agent's `work_dir`; or an empty folder `runs/<id>/work` next to
+the database. A worktree is a new branch `aurora/DEMO-5-run2` made from the
+project's base branch, so two agents never write to the same files. When the
+run ends the worktree is removed if nothing changed, and kept (with its branch)
+if something did: Aurora never deletes work. Details: "Working copies" in
+[operations.md](operations.md).
+
+Everything the process prints is stored as the run's **transcript**, one JSON
+line per piece, in `transcripts/<run id>.log` beside the database. The run's own
+key is replaced by `[key]` in it. The transcript can still contain secrets the
+agent printed: see [security.md](security.md).
+
+A run ends as `succeeded` (exit code 0), `failed` (another exit code, a timeout,
+a command that cannot start), `canceled` (a person, a budget or a usage limit)
+or `interrupted` (the server stopped or crashed while it was active).
+
+## The first message
+
+The first message is made from a template, so an agent starts with the card,
+why it was started, the recent comments, the open blockers and the project's
+rules. The template that applies is the first of: the agent's override for the
+project and issue type, its override for the project, its `instructions`, the
+built-in text. The language has `{{variable}}`, `{{#if}}`, `{{#each}}` and
+comments, nothing else; a value is inserted as it is and never read again as a
+template. Every variable is in api.md (Prompt templates) and in
+`GET /api/v1/prompt/variables`.
+
+Variables you will use most:
+
+| Variable | Value |
+|---|---|
+| `issue.key`, `issue.title`, `issue.description` | The card. |
+| `issue.column`, `issue.state_type` | Where it is. |
+| `comments` | The last 30 comments (`author`, `body`, `is_trigger`). |
+| `blockers` | Open blockers (`key`, `title`). |
+| `project.rules` | The project's rules text. |
+| `trigger`, `trigger.comment`, `trigger.actor` | Why the run started. |
+| `workdir`, `run.branch` | The working copy. |
+| `context.name`, `context.resumed`, `context.instructions` | The context (see below). |
+
+Save an override for a project and look at the result before any run uses it:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"project":"DEMO","body":"Task {{issue.key}}: {{issue.title}}\n{{#if blockers}}Blocked by:\n{{#each blockers}}- {{this.key}}\n{{/each}}{{/if}}Reason: {{trigger}}.\n"}' \
+  $AURORA/agents/1/templates
+
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"project":"DEMO","number":7}' $AURORA/agents/1/prompt-preview
+```
+
+```text
+{"text":"Task DEMO-7: limit card\nBlocked by:\n- DEMO-8\nReason: manual.\n",
+"chars":61,"template_source":"project","template_id":1,"truncated":false,
+"variables_used":["blockers","issue.key","issue.title","trigger"]}
+```
+
+A mistake is refused with its place: `unknown variable issue.titel ... (line 1,
+column 1)`. The message a run was sent is stored with the run (`message`, visible
+to the owner only), so editing a template later never changes history.
+
+## Limits and the queue
+
+At most `--max-runs` runs (default 4) are active at once, all agents together,
+and at most the agent's `max_concurrent`. A run over a limit is created
+`queued`. It has no process, key or working copy yet; its first message is made
+when it starts. Queued runs start oldest first, and survive a restart.
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" $AURORA/queue
+```
+
+```text
+{"limit":4,"queue_full_drops":0,"running":1,
+ "queued":[{"agent":"slow","agent_id":2,"issue":"DEMO-6","position":1,
+ "project":"DEMO","queued_at":1795597793642,"reason":"agent at its limit",
+ "run_id":3,"waiting_on":"agent"}]}
+```
+
+`waiting_on` is `agent` (the agent is at `max_concurrent`), `global` (the server
+limit) or `context` (another run of the same context is going).
+
+Cancel a run, queued or active, with `POST /api/v1/runs/{id}/cancel`. A queued
+run is canceled at once; an active one has its whole process tree stopped.
+
+An agent may have at most 20 queued runs (`--max-queued-per-agent`); more
+triggers are dropped and counted in `queue_full_drops`. A queued run can be
+canceled automatically after `--max-queue-wait-secs`.
+
+## Budgets, usage and limit hits
+
+Every run records `duration_ms`. If the agent prints JSON lines with
+`"type": "result"` or a `total_cost_usd`, the run also records `cost_micros` and
+token counts. An agent that reports nothing leaves them `null`, which means "not
+reported", never zero.
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" "$AURORA/usage"
+```
+
+```text
+{"from":"2026-10-27","to":"2026-11-25","total":{"runs":1,"runs_with_cost":1,
+"cost_micros":20000,"duration_ms":38,"limit_hits":0,...},"by_project":[...],
+"by_agent":[...],"by_day":[...]}
+```
+
+Two limits per agent stop a run: `max_run_seconds` always works; `max_cost_micros`
+works only if the agent reports its cost while it runs. A stopped run ends
+`canceled` with `budget_stop` set:
+
+```text
+"status":"canceled","error":"stopped by budget limit: the run took longer than 2 s",
+"budget_stop":"duration"
+```
+
+**Usage limit hits.** If a run fails and its last 30 lines of output say the
+model provider's usage limit was reached, the run ends `canceled` (not `failed`),
+with `limit_hit: true` and, when the provider gave one, `limit_reset_at`. A
+`run.limit_hit` event is written, which an automation can use to stop giving
+work to that agent until the reset time.
+
+```text
+"status":"canceled","error":"usage limit reached; the provider did not say when it resets",
+"limit_hit":true,"limit_reset_at":null
+```
+
+Lowering a limit never stops a run that is already going.
+
+## Contexts
+
+A context keeps an agent program's own session (its working memory) from one
+run to the next. Aurora stores the name, the instructions and an opaque
+session reference; resuming is done by the program. Resume works today for a
+command named `claude` run with `--output-format stream-json`; for any other
+program a context still names the run and its instructions but nothing is
+resumed.
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"name":"web","instructions":"Work on the web UI. Keep changes small."}' \
+  $AURORA/agents/1/contexts
+
+curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"rules":[{"kind":"label","value":"ui","context":"web"}],"default_context":"main"}' \
+  $AURORA/agents/1/context-rules
+
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"issue":"DEMO-5","context_name":"web"}' $AURORA/agents/1/runs
+```
+
+The run then says why it has this context:
+
+```text
+"context_id":1,"context_name":"web","context_resumed":false,
+"context_reason":"chosen by hand"
+```
+
+How a run gets its context, first match wins: named by hand in the request; the
+only context of a `single` agent; the first rule that matches the card's label
+or issue type (rules are tried in order, names compared without regard to case);
+the agent's `default_context`; none. A rule may name a context that does not
+exist yet: it is created empty the first time it is needed. A run of a context
+waits while another run of the same context is active.
+
+**Instructions and approval.** The instructions are put in the first message
+when a session starts fresh and again after they change. Instructions a person
+wrote are used at once. Instructions an agent wrote (it needs `manage_contexts`)
+are **not sent** until a person approves that version with
+`POST /api/v1/contexts/{id}/approve-instructions`. So an agent cannot give a
+later run of itself orders without a person seeing them.
+
+**Resume that fails.** If the program reports that the saved session is gone,
+the run starts again once without a session; the context's `restarts` count goes
+up, the run's `context_note` says so and the card gets one comment. A crash keeps
+the saved session. `POST /api/v1/contexts/{id}/reset` drops it by hand.
+
+Each run of a context starts in `<data folder>/contexts/<context id>`, because
+the Claude program keeps its sessions per working folder. The working copy is
+still named in the message. `AURORA_CONTEXT_FOLDERS=0` turns this off; read
+"Agent contexts in runs" in [operations.md](operations.md) before you do.
+
+## Completion policy and confirmation
+
+Two rules can limit what an agent may do when it moves a card into a column of
+the completed kind. They bind agents only; a person can always move a card.
+
+**Completion policy** (owner sets it per project):
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"require_blockers_done":true}' $AURORA/projects/DEMO/completion-policy
+```
+
+```text
+{"require_blockers_done":true,"require_check":false,"check_command":null,
+"check_dir":null,"check_timeout_seconds":600}
+```
+
+With `require_blockers_done`, an agent's move to Done is refused while a
+blocker is open:
+
+```text
+HTTP 409
+{"error":"completion refused: these blockers are not done yet: DEMO-8 \"budget card\" (in Backlog)",
+ "refusal":{"blockers":[{"column":"Backlog","identifier":"DEMO-8","title":"budget card"}],
+ "refused":true,"rule":"blockers_done"}}
+```
+
+With `require_check`, the server runs `check_command` (a program and arguments,
+no shell, in `check_dir`, killed after `check_timeout_seconds`) and refuses the
+move unless it exits with 0. The refusal carries the exit code and the end of
+the output. The move leaves the card where it was, adds one comment and one
+event, and a repeat with the same request id gives the same answer.
+
+**Human confirmation** is for results a person must look at. A person marks the
+card (`PUT .../confirmation {"required": true}`). The agent must then send a
+`note` with its move saying exactly what to look at; without it the move is
+`422`. With the note the move is **not applied**: the card becomes `ready`, one
+comment quotes the note, and the answer is `409` with `"rule":"confirmation"`.
+Only a person can then confirm (the card moves to Done) or send it back with a
+reason.
+
+```text
+HTTP 422  {"error":"this card needs a person to confirm it: give a note saying exactly what to look at"}
+HTTP 409  {"error":"completion refused: only a person can confirm this card; it is now ready for confirmation",
+           "refusal":{"note":"Open /p/DEMO/6 and check that the title is correct.",
+           "refused":true,"rule":"confirmation","state":"ready_for_confirmation"}}
+```
+
+## Containment and crashes
+
+Each run's process tree is contained. On Windows the agent starts in a job
+object that is closed when the server ends in any way, so a crashed server does
+not leave agents running. On Linux and macOS the agent gets its own process
+group and is stopped by signal on cancel, timeout and shutdown; it does **not**
+die when the server is killed, and start-up looks for leftovers (Linux only).
+The Linux and macOS paths were written but not run on the reference machine.
+
+If the server stops or crashes while a run is active, the next start marks it
+`interrupted`, revokes its key, comments on the card and moves a card that is
+still in a started column back to the first unstarted column. **Nothing is
+restarted by itself.** Start the run again by hand or assign the card again.
+
+Checked on Windows by ending the server with `taskkill /F` while a run was
+active: the agent process was gone at once, and the next start logged
+`previous run did not shut down cleanly; running the full integrity check`,
+marked the run `interrupted` with the error `server restarted` and
+`"reaped":"process already gone"`, and added this comment to the card and moved
+it from In Progress back to Todo:
+
+```text
+[Aurora] Run 11 was interrupted because the server restarted. Process: process already gone. The card was moved back to Todo.
+```
+
+## Trying it without a model: the fake agent
+
+`crates/aurora/examples/fake_agent.rs` is a small stand-in agent used by the
+tests. Build it and register it:
+
+```bash
+cargo build --release --example fake_agent
+# the program is target/release/examples/fake_agent  (fake_agent.exe on Windows)
+```
+
+It prints its standard input (the first message), the names of the `AURORA_*`
+variables it got (never the values), its arguments and working folder, and then
+does what its own flags say:
+
+| Flag | Effect |
+|---|---|
+| `--say <text>` | Print a line. |
+| `--sleep <seconds>` | Wait, so the run stays active (queue, cancel, budget tests). |
+| `--exit <code>` | Exit with this code. |
+| `--comment <text>` | Call the MCP tool `add_comment` with the run's key, proving the key works. |
+| `--cost <usd>` | Report a running cost, like a real agent does. |
+| `--report <in>,<out>,<usd>` | Print a final result line with tokens and cost. |
+| `--stderr <text>` | Print a line on standard error (use `usage limit reached` to test a limit hit). |
+| `--touch <file>`, `--commit` | Change the working copy, and commit in it. |
+
+Example from the run above: `--say "hello from the agent" --comment "done by
+the fake agent" --cost 0.02`. After assigning a card to its user the run
+succeeded in 38 ms, the card had the comment, and `GET /usage` showed
+`cost_micros` 20000.
+
+## Troubleshooting
+
+| Symptom | Likely cause and what to do |
+|---|---|
+| Assigning a card starts nothing | The card's project is not in the agent's `projects` (an empty list means none); the agent is disabled; `on_assign` is off; or the card already has an active run. Look at `GET /api/v1/runs?issue=DEMO-5`. |
+| A run stays `queued` | `GET /api/v1/queue` says why: `waiting_on` is `agent`, `global` or `context`. Raise `max_concurrent` or `--max-runs`, or cancel the run in front. The scheduler checks every 5 seconds. |
+| A run fails at once with `could not create worktree` | The project's `repo_path` is not a git repository with a commit, or `git` is not on `PATH`. The message names the reason. |
+| `failed` with the command not found | The `command` is not on the server's `PATH`. Use an absolute path. On Windows a `.cmd` shim cannot take `{prompt}`; use standard input. |
+| `failed` with `timed out after N s` | Raise `timeout_seconds`, or the agent is stuck. The transcript ends with `run timed out`. |
+| `canceled` with `usage limit reached` | The model provider's limit. `limit_reset_at` has the reset time if the provider gave one. Wait, or assign another agent. |
+| `canceled` with `stopped by budget limit` | `max_run_seconds` or `max_cost_micros` was reached. The cost limit works only if the agent reports cost while running. |
+| `interrupted`, error `server restarted` | The server crashed or was killed during the run. Start it again by hand; nothing restarts by itself. The card has an `[Aurora]` comment. |
+| A context never resumes | The command is not named `claude`, or `--output-format stream-json` is missing from `args`, so no session id is seen. |
+| An agent's context instructions are not used | An agent wrote them and no person approved that version. The run's `context_note` says so. |
+| Agent gets `403 this agent may not access project KEY` | The project is not in its `projects`. |
+| Agent gets `403 agent is disabled` | Enable it: `POST /api/v1/agents/{id}/enable`. |
+| A transcript is empty or ends early | The process printed nothing, or the size cap (8 MiB by default, `--transcript-max-bytes`) was reached; the run itself keeps going. |

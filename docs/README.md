@@ -42,19 +42,31 @@ extension system.
 
 ## State of this documentation
 
-The documents are being rewritten as one set. Done and checked against the
-code: this file, `install.md` and `configuration.md`. Not yet written:
-`agents.md`, `security.md`, `extension-guide.md`. The API and MCP references
-(`api.md`, `mcp.md`) have not yet been checked for completeness, and the
-older documents may differ in style or overlap. Links to the three missing
-files work once they exist.
+`install.md`, `configuration.md`, `agents.md`, `security.md`,
+`extension-guide.md` and this file were written as one set and checked against
+the code. `api.md` and `mcp.md` have a route and tool index with the
+permissions, and sections on errors, request ids, pagination, rate limits and
+versioning; tests fail when either file and the server disagree about which
+routes and tools exist. `operations.md`, `extensions.md`, `webhooks.md`,
+`automations.md`, `dashboards.md` and `git-extension.md` were written feature
+by feature; they are accurate but longer and more detailed, and they overlap
+the newer files in places. `api.md` is long (it is a reference); search it by
+the route headings or use the index at the top.
 
 ## Examples that were run
 
-Every command line and HTTP example in `install.md` and `configuration.md` was
-run against a build of this repository on the reference machine: Windows 11
-(x64), a release build, a scratch server on `127.0.0.1` and a scratch data
-folder. Commands were run from Git Bash and PowerShell.
+Every command line and HTTP example in `install.md`, `configuration.md`,
+`agents.md`, `security.md` and `extension-guide.md`, and the tool calls in
+`mcp.md`, was run against a build of this repository on the reference machine:
+Windows 11 (x64), a release build, scratch servers on `127.0.0.1` (one with
+TLS and a low rate limit, using a self-signed certificate) and scratch data
+folders, deleted afterwards. Commands were run from Git Bash and PowerShell.
+Outputs shown in the documents are shortened and use the sample project key
+`DEMO`; ids, times and keys differ on every run. Where a document gives a
+program path (`D:/tools/fake_agent.exe`) it stands for the path on your machine.
+The examples in the older documents (`operations.md`, `webhooks.md`,
+`automations.md`, `dashboards.md`, `git-extension.md`, `extensions.md`) were not
+all re-run in this pass; the ones that are listed below were.
 
 | Document | Example | Run on | Platform | Result |
 |---|---|---|---|---|
@@ -67,6 +79,29 @@ folder. Commands were run from Git Bash and PowerShell.
 | configuration.md | `aurora restore`, repeated (exit 1) | 2026-11-25 | Windows 11 | as written |
 | configuration.md | `aurora recover`, `compact`, `reset-password --password-stdin` | 2026-11-25 | Windows 11 | exit 0, output as described |
 | configuration.md | unknown flag prints the usage, exit 1 | 2026-11-25 | Windows 11 | as written |
+| configuration.md | `backup`, `restore`, then `compact` and `reset-password` on the restored copy | 2026-11-25 | Windows 11 | exit 0; no "did not shut down cleanly" warning in the log |
+| agents.md | register an agent with `create_key`; assign a card to it | 2026-11-25 | Windows 11 | run `succeeded`, comment added by the agent, `cost_micros` 20000 |
+| agents.md | `POST /agents/{id}/runs` with `Idempotency-Key`; second run queued; `GET /queue`; cancel a queued run | 2026-11-25 | Windows 11 | as written |
+| agents.md | usage limit hit (`--stderr`), budget stop (`max_run_seconds`) | 2026-11-25 | Windows 11 | `canceled` with `limit_hit` / `budget_stop` as written |
+| agents.md | prompt template: `PUT .../templates`, `prompt-preview`, a bad variable | 2026-11-25 | Windows 11 | as written |
+| agents.md | context, context rules, run with `context_name`, mention starts a run | 2026-11-25 | Windows 11 | as written |
+| agents.md | completion policy refusal (`409`), confirmation (`422`, `409`, `confirm`) | 2026-11-25 | Windows 11 | as written |
+| agents.md | server killed with `taskkill /F` during a run, then restart | 2026-11-25 | Windows 11 | agent gone at once; run `interrupted`, card commented and moved back |
+| agents.md | the Claude Code registration example | not run | any | not run on the reference machine: needs the `claude` program and a paid model account |
+| agents.md | Linux and macOS containment | not run | Linux, macOS | not run on the reference machine: only Windows is available |
+| security.md | TLS (self-signed certificate): HSTS header, `__Host-aurora_session` cookie, plain HTTP to the TLS port | 2026-11-25 | Windows 11 | as written |
+| security.md | CSRF header on a cookie write; `read` key refused; registered agent `403` list; extension `403` | 2026-11-25 | Windows 11 | as written |
+| security.md | rate limits: sign-in lock (`429`, `Retry-After: 900`), `--api-rate-per-key 5` | 2026-11-25 | Windows 11 | as written |
+| security.md | webhook to `localhost` saved and refused when sent; `http` to another host refused at save | 2026-11-25 | Windows 11 | as written |
+| extension-guide.md | list permissions, register, `GET /extensions/self`, read events, comment with a request id | 2026-11-25 | Windows 11 | as written |
+| extension-guide.md | `sample_extension --once`, run twice | 2026-11-25 | Windows 11 | `handled 1 events`, then `handled 0 events`; one comment |
+| extension-guide.md | disable, enable, update (same version `409`), rotate key, delete | 2026-11-25 | Windows 11 | as written |
+| extension-guide.md | dashboard shipped by an extension, `validate` with a bad field; the automation rule | 2026-11-25 | Windows 11 | as written |
+| api.md | error bodies and statuses, `Idempotency-Key` repeat and mismatch, pagination clamp | 2026-11-25 | Windows 11 | as written |
+| api.md | the route index: each route probed with an owner key, a registered agent's key, an extension's key, a `read` key and no key | 2026-11-25 | Windows 11 | the Who and Extension columns follow the answers |
+| mcp.md | `tools/list` (48 tools); the `get_project`, `list_issues`, `create_issue`, `update_issue`, `move_issue`, `add_comment`, `link_issues` and `update_document` calls | 2026-11-25 | Windows 11 | as written; a stale `base_revision` gave an error result |
+| mcp.md | `claude mcp add ...` | not run | any | not run on the reference machine: needs the `claude` program |
+| git-extension.md | the whole document | not run | any | not run in this pass: needs the `aurora-git` program and a signed GitHub delivery; it was checked by its own tests |
 | install.md | build on Linux and macOS (bash commands) | not run | Linux, macOS | not run on the reference machine: only Windows is available |
 | install.md | `aurora service install` | not run | Windows, systemd | not run on the reference machine: it needs an administrator prompt and changes the machine |
 | install.md | browser `/setup` page | not run | any | needs a person to look at it |
