@@ -303,10 +303,31 @@ fn a_live_server_backs_up_on_schedule_verifies_prunes_and_drills() {
         seen.len() >= 3
     });
     for folder in snapshot::list(&backups) {
-        let marker = snapshot::verification(&folder).expect("every backup is marked");
-        assert!(marker.verified, "{marker:?}");
-        assert!(folder.join(VERIFIED).is_file());
-        assert!(snapshot::verify(&folder).is_ok());
+        // The server keeps pruning while this loop runs: a folder that is
+        // gone by now was pruned, not broken.
+        if !folder.exists() {
+            continue;
+        }
+        let checked = || {
+            let marker = snapshot::verification(&folder).ok_or("not marked")?;
+            if !marker.verified || !folder.join(VERIFIED).is_file() {
+                return Err("not verified");
+            }
+            snapshot::verify(&folder).map_err(|_| "does not verify")
+        };
+        // A prune removes a folder file by file, so a failing check is only
+        // a real failure if the folder is still there a moment later.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match checked() {
+                Ok(_) => break,
+                Err(_) if !folder.exists() => break,
+                Err(why) if std::time::Instant::now() > deadline => {
+                    panic!("{}: {why}", folder.display())
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
     }
 
     // The drill ran against a backup and said so in the log of events.
