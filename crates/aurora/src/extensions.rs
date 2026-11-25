@@ -68,6 +68,7 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
         ["projects", _, "issues", _, "move" | "archive" | "unarchive"] if post => {
             Verdict::Needs("issues.write")
         }
+        ["projects", _, "dependency-graph"] if get => Verdict::Needs("issues.read"),
         ["projects", _, "issues", _, "links"] if post => Verdict::Needs("links.write"),
         ["projects", _, "links", _] if delete => Verdict::Needs("links.write"),
 

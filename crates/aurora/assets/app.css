@@ -1854,3 +1854,115 @@ a.button.danger {
   padding: 8px 12px;
   margin: 0 0 var(--gap);
 }
+
+/* Dependency graph. State colours reinforce the word in each box; they are not the only cue. */
+.graph-page {
+  --g-todo: #ebedf0;
+  --g-started: #fff1c2;
+  --g-done: #d3f0dc;
+  --g-canceled: #e3e5e8;
+  --g-line: #6b7480;
+}
+
+@media (prefers-color-scheme: dark) {
+  .graph-page {
+    --g-todo: #2b3038;
+    --g-started: #4a3e12;
+    --g-done: #1d4029;
+    --g-canceled: #25292f;
+    --g-line: #98a1ac;
+  }
+}
+
+.graph-summary {
+  margin: 0 0 var(--space-2);
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-small);
+}
+
+.graph-legend .swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--control-border);
+  border-radius: 3px;
+  vertical-align: -2px;
+}
+
+.swatch.gs-todo { background: var(--g-todo); }
+.swatch.gs-started { background: var(--g-started); }
+.swatch.gs-done { background: var(--g-done); }
+.swatch.gs-canceled { background: var(--g-canceled); }
+.swatch.is-ready { border: 2px solid var(--success); }
+
+.graph-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: var(--space-2);
+}
+
+.graph-tools button {
+  min-height: var(--target);
+  min-width: var(--target);
+}
+
+.graph-scroll {
+  overflow: auto;
+  max-width: 100%;
+  max-height: 75vh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  -webkit-overflow-scrolling: touch;
+}
+
+.depgraph {
+  display: block;
+  font-family: var(--font);
+}
+
+.gedge {
+  fill: none;
+  stroke: var(--g-line);
+  stroke-width: 1.5;
+}
+
+.garrow { fill: var(--g-line); }
+.gedge-cycle { stroke: var(--danger); stroke-dasharray: 5 3; }
+.garrow-cycle { fill: var(--danger); }
+
+.gnode rect {
+  fill: var(--g-todo);
+  stroke: var(--control-border);
+  stroke-width: 1;
+}
+
+.gnode.gs-started rect { fill: var(--g-started); }
+.gnode.gs-done rect { fill: var(--g-done); }
+.gnode.gs-canceled rect { fill: var(--g-canceled); }
+.gnode.is-ready rect { stroke: var(--success); stroke-width: 3; }
+.gnode.is-cycle rect { stroke: var(--danger); stroke-width: 3; stroke-dasharray: 5 3; }
+.gnode:hover rect,
+.gnode:focus rect { stroke: var(--accent); stroke-width: 3; }
+.gnode:focus { outline: none; }
+.gnode:focus-visible rect { stroke: var(--focus); stroke-width: 4; }
+
+.gnode text {
+  fill: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.gnode .gid { font-weight: 700; font-family: var(--font-mono); font-size: 12px; }
+.gnode .gword { fill: var(--muted); font-size: 12px; }
+.gnode.gs-done .gtitle,
+.gnode.gs-canceled .gtitle { fill: var(--muted); }

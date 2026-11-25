@@ -1369,8 +1369,63 @@
     if (event.persisted && $('form[data-sending]')) { location.reload(); }
   });
 
+  // ---- dependency graph ----
+
+  // The drawing is server-made SVG at its natural size; zooming only changes
+  // the width and height it is shown at. Without the script it just scrolls.
+  function startGraph() {
+    var view = $('[data-graph-view]');
+    var svg = view && $('svg.depgraph', view);
+    var scroll = view && $('.graph-scroll', view);
+    if (!svg || !scroll) { return; }
+    var natural = { w: Number(svg.dataset.width) || 1, h: Number(svg.dataset.height) || 1 };
+    var scale = 1;
+
+    function apply(next, anchorX, anchorY) {
+      var before = scale;
+      scale = Math.max(0.2, Math.min(3, next));
+      svg.setAttribute('width', String(Math.round(natural.w * scale)));
+      svg.setAttribute('height', String(Math.round(natural.h * scale)));
+      if (anchorX !== undefined) {
+        scroll.scrollLeft = (scroll.scrollLeft + anchorX) * (scale / before) - anchorX;
+        scroll.scrollTop = (scroll.scrollTop + anchorY) * (scale / before) - anchorY;
+      }
+    }
+
+    function fit() { apply(Math.min(1, scroll.clientWidth / natural.w)); scroll.scrollLeft = 0; }
+
+    view.addEventListener('click', function (event) {
+      var button = event.target.closest ? event.target.closest('[data-graph-zoom]') : null;
+      if (!button) { return; }
+      var how = button.dataset.graphZoom;
+      var middle = [scroll.clientWidth / 2, scroll.clientHeight / 2];
+      if (how === 'in') { apply(scale * 1.25, middle[0], middle[1]); }
+      else if (how === 'out') { apply(scale / 1.25, middle[0], middle[1]); }
+      else if (how === 'fit') { fit(); }
+      else { apply(1); }
+    });
+
+    scroll.addEventListener('wheel', function (event) {
+      if (!event.ctrlKey) { return; }
+      event.preventDefault();
+      var box = scroll.getBoundingClientRect();
+      apply(scale * (event.deltaY < 0 ? 1.1 : 1 / 1.1), event.clientX - box.left, event.clientY - box.top);
+    }, { passive: false });
+
+    scroll.addEventListener('keydown', function (event) {
+      if (event.target !== scroll) { return; }
+      if (event.key === '+' || event.key === '=') { apply(scale * 1.25); event.preventDefault(); }
+      else if (event.key === '-') { apply(scale / 1.25); event.preventDefault(); }
+      else if (event.key === '0') { apply(1); event.preventDefault(); }
+    });
+
+    // A narrow screen starts with the whole width in view.
+    if (scroll.clientWidth && natural.w > scroll.clientWidth && scroll.clientWidth < 700) { fit(); }
+  }
+
   // ---- start ----
 
+  startGraph();
   startContextPreview();
   colorize(document);
   localizeTimes(document);

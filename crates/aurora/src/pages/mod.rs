@@ -21,6 +21,7 @@ mod dashboards;
 mod dashboards_view;
 mod data;
 mod forms;
+mod graph;
 mod stream;
 pub(crate) mod time;
 mod view;
@@ -87,6 +88,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/documents/{id}/history/{number}",
             get(revision_page),
         )
+        .route("/p/{key}/graph", get(graph::page))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/webhooks", get(webhooks::page))
         .route("/p/{key}/runs/{id}", get(run_page))

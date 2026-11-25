@@ -11,6 +11,7 @@ use aurora_store::auth::{Principal, Role};
 use aurora_store::comments::{self, NewComment};
 use aurora_store::documents::{self, DocumentMove, DocumentPatch, DocumentTarget, NewDocument};
 use aurora_store::events::{self, EventFilter, Start};
+use aurora_store::graph::{self, GraphFilter};
 use aurora_store::initiatives::{self, InitiativePatch, InitiativeStatus, NewInitiative};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
@@ -424,6 +425,11 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/links/{id}",
             &["DELETE"],
             delete(remove_link),
+        )
+        .route(
+            "/projects/{key}/dependency-graph",
+            &["GET"],
+            get(dependency_graph),
         )
         .route(
             "/projects/{key}/issues/{number}/comments",
@@ -1423,6 +1429,30 @@ async fn add_link(
         }
     })
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphQuery {
+    initiative: Option<i64>,
+    open: Option<bool>,
+    q: Option<String>,
+}
+
+async fn dependency_graph(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+    ApiQuery(query): ApiQuery<GraphQuery>,
+) -> ApiResult<Response> {
+    let filter = GraphFilter {
+        initiative: query.initiative,
+        open_only: query.open.unwrap_or(false),
+        text: query.q.filter(|text| !text.trim().is_empty()),
+    };
+    let graph = store
+        .read(move |c| graph::dependency_graph(c, &key, &filter))
+        .await?;
+    Ok(Json(graph).into_response())
 }
 
 async fn remove_link(

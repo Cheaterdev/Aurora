@@ -103,6 +103,7 @@ fn session_cookie(resp: &Resp) -> String {
 
 struct Server {
     addr: SocketAddr,
+    store: Store,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<anyhow::Result<()>>>,
     _dir: tempfile::TempDir,
@@ -117,7 +118,7 @@ impl Server {
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(aurora::serve(
             listener,
-            store,
+            store.clone(),
             async {
                 let _ = stopped.await;
             },
@@ -125,6 +126,7 @@ impl Server {
         ));
         Server {
             addr,
+            store,
             stop: Some(stop),
             task: Some(task),
             _dir: dir,
@@ -2387,5 +2389,250 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
             "{path}"
         );
     }
+    server.shutdown().await;
+}
+
+/// The `<a class="gnode ...">` element of one issue in the dependency graph.
+fn gnode<'a>(body: &'a str, key: &str, number: i64) -> &'a str {
+    let marker = format!("href=\"/p/{key}/{number}\" aria-label");
+    let at = index_of(body, &marker);
+    let start = body[..at].rfind("<a ").unwrap();
+    let end = at + body[at..].find("</a>").unwrap();
+    &body[start..end]
+}
+
+fn gnode_x(node: &str) -> i64 {
+    let rect = &node[index_of(node, "<rect x=\"") + 9..];
+    rect[..rect.find('"').unwrap()].parse().unwrap()
+}
+
+async fn link(server: &Server, cookie: &str, from: i64, to: i64) {
+    let (status, body) = server
+        .api(
+            cookie,
+            "POST",
+            &format!("/projects/WEB/issues/{from}/links"),
+            json!({"kind": "blocks", "to": to}),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+}
+
+#[tokio::test]
+async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await; // WEB-1, WEB-2, WEB-3
+    link(&server, &cookie, 1, 2).await;
+    link(&server, &cookie, 2, 3).await;
+
+    let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let body = resp.body;
+    assert!(body.contains("<svg"), "{body}");
+    assert!(
+        body.contains("3 issues, 2 links, 1 ready to start."),
+        "{body}"
+    );
+    let (a, b, c) = (
+        gnode(&body, "WEB", 1),
+        gnode(&body, "WEB", 2),
+        gnode(&body, "WEB", 3),
+    );
+    assert!(gnode_x(a) < gnode_x(b) && gnode_x(b) < gnode_x(c));
+    assert!(a.contains("is-ready") && a.contains(">ready<"), "{a}");
+    assert!(!b.contains("is-ready") && b.contains(">blocked<"), "{b}");
+    assert!(!c.contains("is-ready"), "{c}");
+    assert_eq!(body.matches("class=\"gedge\"").count(), 2);
+    assert!(body.contains("WEB-1 blocks WEB-2"));
+    assert!(body.contains("aria-current=\"page\""));
+    assert!(!body.contains(" style="), "no inline style in the page");
+
+    // A done blocker frees the next issue and is coloured as done.
+    let (_, columns) = server
+        .api(&cookie, "GET", "/projects/WEB/columns", Value::Null)
+        .await;
+    let started = columns[2]["id"].as_i64().unwrap();
+    let done = columns[3]["id"].as_i64().unwrap();
+    for (n, column) in [(1, done), (3, started)] {
+        let (status, _) = server
+            .api(
+                &cookie,
+                "POST",
+                &format!("/projects/WEB/issues/{n}/move"),
+                json!({"column_id": column}),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+    let body = get(server.addr, "/p/WEB/graph", Some(&cookie)).await.body;
+    assert!(gnode(&body, "WEB", 1).contains("gs-done"));
+    assert!(gnode(&body, "WEB", 2).contains("is-ready"));
+    assert!(gnode(&body, "WEB", 3).contains("gs-started"));
+
+    let body = get(server.addr, "/p/WEB/graph?q=third", Some(&cookie))
+        .await
+        .body;
+    assert!(body.contains("href=\"/p/WEB/3\"") && !body.contains("href=\"/p/WEB/2\""));
+    let body = get(server.addr, "/p/WEB/graph?open=1", Some(&cookie))
+        .await
+        .body;
+    assert!(!body.contains("href=\"/p/WEB/1\" aria-label") && body.contains("2 issues"));
+    let body = get(
+        server.addr,
+        "/p/WEB/graph?q=nothing-like-this",
+        Some(&cookie),
+    )
+    .await
+    .body;
+    assert!(body.contains("No issues match this filter."));
+    let resp = get(server.addr, "/p/WEB/graph?initiative=abc", Some(&cookie)).await;
+    assert_eq!(resp.status, 200);
+
+    let anon = get(server.addr, "/p/WEB/graph", None).await;
+    assert_eq!(anon.status, 303);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn graph_page_escapes_titles_and_handles_empty_projects() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let (status, _) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/issues",
+            json!({"title": "<script>alert(1)</script> & \"q\""}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    link(&server, &cookie, 1, 4).await;
+    let body = get(server.addr, "/p/WEB/graph", Some(&cookie)).await.body;
+    assert!(!body.contains("<script>alert"), "{body}");
+    assert!(body.contains("&lt;script&gt;alert(1)"), "{body}");
+
+    let (status, _) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects",
+            json!({"key": "EMP", "name": "Empty"}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    let resp = get(server.addr, "/p/EMP/graph", Some(&cookie)).await;
+    assert_eq!(resp.status, 200);
+    assert!(resp.body.contains("This project has no issues yet."));
+    assert!(!resp.body.contains("<svg"));
+    let (status, graph) = server
+        .api(
+            &cookie,
+            "GET",
+            "/projects/EMP/dependency-graph",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        graph,
+        json!({"nodes": [], "edges": [], "cycles": [], "truncated": false})
+    );
+    assert_eq!(
+        get(server.addr, "/p/NOPE/graph", Some(&cookie))
+            .await
+            .status,
+        404
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn graph_page_shows_a_cycle_instead_of_breaking() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    link(&server, &cookie, 1, 2).await;
+    link(&server, &cookie, 2, 3).await;
+    // The write path refuses this; an import could leave it.
+    server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO issue_link (from_issue_id, to_issue_id, kind, created)
+                 SELECT a.id, b.id, 'blocks', 1 FROM issue a, issue b
+                 WHERE a.number = 3 AND b.number = 1 AND a.project_id = b.project_id",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert!(resp.body.contains("block one another in a loop"));
+    assert!(resp.body.contains("gedge gedge-cycle"));
+    assert!(gnode(&resp.body, "WEB", 2).contains("is-cycle"));
+
+    let (status, graph) = server
+        .api(
+            &cookie,
+            "GET",
+            "/projects/WEB/dependency-graph",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(graph["cycles"], json!([[1, 2, 3]]));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn graph_api_returns_nodes_and_edges() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    link(&server, &cookie, 1, 2).await;
+    let (status, graph) = server
+        .api(
+            &cookie,
+            "GET",
+            "/projects/WEB/dependency-graph",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(graph["edges"], json!([{"from": 1, "to": 2}]));
+    assert_eq!(graph["truncated"], false);
+    let nodes = graph["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(
+        nodes[1],
+        json!({"number": 2, "identifier": "WEB-2", "title": "Second",
+               "state_type": "backlog", "initiative_id": null, "layer": 1,
+               "ready": false, "cyclic": false})
+    );
+    assert_eq!(nodes[0]["ready"], true);
+    let (status, only) = server
+        .api(
+            &cookie,
+            "GET",
+            "/projects/WEB/dependency-graph?q=second&open=true",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(only["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(only["nodes"][0]["ready"], false);
+    let (status, _) = server
+        .api(
+            &cookie,
+            "GET",
+            "/projects/WEB/dependency-graph?open=maybe",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 422);
     server.shutdown().await;
 }

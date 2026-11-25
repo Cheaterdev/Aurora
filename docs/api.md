@@ -319,6 +319,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
+| GET | `/projects/{key}/dependency-graph` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
 | POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
 | GET | `/projects/{key}/comments/{id}` | Any | comments.read |
@@ -867,6 +868,28 @@ Body `{"kind": "blocks"|"relates", "to": number | "KEY-n", "direction"?:
 ### `DELETE /api/v1/projects/{key}/links/{id}`
 
 `204`.
+
+### `GET /api/v1/projects/{key}/dependency-graph`
+
+The issues of the project as nodes and its `blocks` links as edges, read only.
+Query (all optional): `initiative` (an initiative id), `open` (`true` leaves out
+completed and canceled issues), `q` (text the identifier or title contains,
+ignoring case). Archived issues are never included. Response
+`{"nodes": [...], "edges": [...], "cycles": [...], "truncated"}`.
+
+A node is `{number, identifier, title, state_type, initiative_id, layer,
+ready, cyclic}`. `layer` is 0 for an issue nothing blocks and one more than its
+deepest blocker otherwise, so the issues of one layer do not block each other
+and a blocker always has a lower layer. `ready` is true for an issue in a
+backlog or unstarted column with no open blocker (a blocker is open until it is
+completed, canceled or archived); it is judged against the whole project, so a
+filter never makes a blocked issue look ready. An edge is `{from, to}`, issue
+numbers, `from` blocks `to`; only edges between two returned nodes appear.
+
+`cycles` lists each group of issues (by number) that block one another in a
+loop; their nodes have `cyclic: true` and share a layer. The write path refuses
+a cycle, so this only shows data that came in another way. At most 1000 issues
+are returned, lowest numbers first; `truncated` says more were left out.
 
 ## Comments
 
