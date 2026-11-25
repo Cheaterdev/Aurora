@@ -81,6 +81,7 @@ available to extensions in version 1).
 | `links.write` | add and remove links between issues |
 | `runs.read` | read agent runs (not their transcripts). Delivers run events |
 | `automations.manage` | read, create, change, turn on and off and delete automation rules, and read their firing log (see `docs/automations.md`). Delivers no events |
+| `webhooks.manage` | read, create, change, turn on and off and delete webhooks, rotate their secrets, send test pings, redeliver, and read their delivery log (see `docs/webhooks.md`). Delivers no events |
 
 A call outside the grant answers `403` with the missing permission named:
 `{"error": "this extension lacks the permission issues.write"}`. A route no

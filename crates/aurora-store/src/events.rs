@@ -257,6 +257,11 @@ pub fn delete_consumer(tx: &Transaction<'_>, name: &str) -> Result<(), StoreErro
             "this consumer belongs to an extension; delete the extension instead",
         ));
     }
+    if name.starts_with(crate::webhooks::CURSOR_PREFIX) {
+        return Err(crate::projects::conflict(
+            "this consumer belongs to a webhook; delete the webhook instead",
+        ));
+    }
     let removed = tx.execute("DELETE FROM consumer_cursor WHERE name = ?1", [name])?;
     if removed == 0 {
         return Err(not_found("consumer"));

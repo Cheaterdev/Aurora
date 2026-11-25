@@ -274,7 +274,12 @@ where
         let mut redacted = full.clone();
         scrub(&mut redacted);
         if let Some(object) = redacted.as_object_mut() {
-            object.insert("key".into(), Value::Null);
+            // A key (API keys) or a secret (webhooks): whichever this answer carries.
+            for field in ["key", "secret"] {
+                if object.contains_key(field) || field == "key" {
+                    object.insert(field.into(), Value::Null);
+                }
+            }
             object.insert("key_replayed".into(), Value::Bool(true));
             object.insert("message".into(), Value::String(KEY_NOTE.into()));
         }

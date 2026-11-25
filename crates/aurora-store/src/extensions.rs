@@ -85,6 +85,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
         "automations.manage",
         "Read, create, change, turn on and off, and delete automation rules, and read their firing log.",
     ),
+    (
+        "webhooks.manage",
+        "Read, create, change, turn on and off, and delete webhooks, rotate their secrets, send test pings, redeliver, and read their delivery log.",
+    ),
 ];
 
 pub fn is_permission(name: &str) -> bool {
@@ -203,7 +207,7 @@ impl Grant {
     }
 }
 
-fn subscription_matches(entry: &str, kind: &str) -> bool {
+pub(crate) fn subscription_matches(entry: &str, kind: &str) -> bool {
     match entry.strip_suffix('*') {
         Some(prefix) => kind.starts_with(prefix),
         None => entry == kind,
@@ -243,7 +247,7 @@ fn valid_version(version: &str) -> bool {
 
 /// A subscription is an event kind (`issue.moved`) or a family (`issue.*`) of
 /// kinds an extension can be sent at all.
-fn valid_subscription(entry: &str) -> bool {
+pub(crate) fn valid_subscription(entry: &str) -> bool {
     let shaped = entry.split_once('.').is_some_and(|(family, rest)| {
         !family.is_empty()
             && family.chars().all(|c| c.is_ascii_lowercase() || c == '_')
@@ -754,7 +758,12 @@ pub struct Delivery {
     pub cursor: Cursor,
 }
 
-fn envelope(conn: &Connection, cache: &mut HashMap<i64, Option<ActorView>>, e: Event) -> Envelope {
+/// The envelope of one event, as extensions and webhooks receive it.
+pub fn envelope(
+    conn: &Connection,
+    cache: &mut HashMap<i64, Option<ActorView>>,
+    e: Event,
+) -> Envelope {
     let actor = e.actor.and_then(|id| {
         cache
             .entry(id)

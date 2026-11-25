@@ -1254,6 +1254,97 @@ Turns the rule off. `200` with the rule.
 Newest first. Query: `rule` (a rule id), `before` (a firing id, to page back),
 `limit` (1-200, default 50).
 
+## Webhooks
+
+A webhook sends the events of one project to a URL, signed, with retries and a
+log of every try. What is sent, how a receiver checks it and how retries work
+are in `docs/webhooks.md`; this section is the endpoint reference. The owner
+manages webhooks; members read them and their delivery log; a registered agent
+gets `403` on every call. An extension needs the `webhooks.manage` permission
+and may then do everything the owner may. Changes take a request id.
+
+A webhook is `{id, project, name, url, kinds, enabled, disabled_reason,
+consecutive_failures, created_by, created, updated, pending, last_attempt}`:
+`kinds` are the event kinds it is sent (`issue.moved`) or families (`issue.*`),
+`disabled_reason` says why the server switched it off, `pending` counts
+deliveries still waiting and `last_attempt` is the time of the newest try. The
+secret is never part of it. A delivery is `{id, webhook_id, event_id, kind,
+state, attempts, next_attempt, created, finished, last: {time, outcome, status}
+| null}` with `state` one of `pending`, `delivered` and `failed`; one delivery
+read adds `attempt_log`, the tries `{attempt, time, outcome, status,
+duration_ms, response, error}` with `outcome` one of `ok`, `failed` and
+`refused`.
+
+### `GET /api/v1/projects/{key}/webhooks`
+
+The webhooks of the project, oldest first.
+
+### `POST /api/v1/projects/{key}/webhooks`
+
+Body `{name, url, kinds, enabled?}`. `url` must be `https` (plain `http` only
+for `localhost`, for hosts the owner allowed with `--webhook-allow-host`, or
+everywhere when the server runs with `--allow-insecure-webhooks`), without credentials or a fragment, at most 2048
+characters. `kinds` must name at least one event kind or family that
+extensions may read (`docs/extensions.md`); users, keys, agents, backups,
+automations and webhooks are never sent. `201` with the webhook and `secret`,
+the signing secret, **shown only in this answer** (the answer is not cached; a
+repeat with the same request id answers with `secret: null`). `422` with the
+reason for a bad body, `409` for a name that is already used in the project
+(ignoring case). A new webhook starts from the current end of the event log.
+
+### `GET /api/v1/projects/{key}/webhooks/{id}`
+
+One webhook; `404` when it is not a webhook of this project.
+
+### `PATCH /api/v1/projects/{key}/webhooks/{id}`
+
+Only the fields present change (`name`, `url`, `kinds`); the same rules as
+creating. `200` with the webhook; nothing changes, and no event is written,
+when the body changes nothing.
+
+### `DELETE /api/v1/projects/{key}/webhooks/{id}`
+
+`204`. Removes the webhook, its secret, its cursor and its whole delivery log.
+
+### `POST /api/v1/projects/{key}/webhooks/{id}/enable`
+
+Turns the webhook on, clears its failure count and the reason it was switched
+off, and starts from the current end of the event log: events that happened
+while it was off are not sent. `200` with the webhook; nothing changes when it
+was on.
+
+### `POST /api/v1/projects/{key}/webhooks/{id}/disable`
+
+Turns the webhook off: no new deliveries are made and waiting ones are not sent
+until it is on again (they are given up after their time limit). `200`.
+
+### `POST /api/v1/projects/{key}/webhooks/{id}/rotate-secret`
+
+Makes a new secret and answers `200` with the webhook and `secret`, shown only
+here. The old secret stops being used with the commit.
+
+### `POST /api/v1/projects/{key}/webhooks/{id}/ping`
+
+Writes a `webhook.ping` event and sends it to the URL even if the webhook is
+off, to check the URL, the secret and the receiver's check. `202` with the
+delivery; read its log to see the result.
+
+### `GET /api/v1/projects/{key}/webhooks/{id}/deliveries`
+
+The deliveries of the webhook, newest first. Query: `state` (`pending`,
+`delivered` or `failed`), `before` (a delivery id, to page back), `limit`
+(1-200, default 50).
+
+### `GET /api/v1/projects/{key}/webhooks/{id}/deliveries/{delivery}`
+
+One delivery with every try made for it.
+
+### `POST /api/v1/projects/{key}/webhooks/{id}/deliveries/{delivery}/redeliver`
+
+Sends a delivery again, under the same delivery id, with a new try at once and
+a fresh budget of tries. `202` with the delivery; `409` while it is still
+waiting to be sent (it is tried again by itself).
+
 ## Runs
 
 A run is one launch of an agent's command for one issue. The server starts it

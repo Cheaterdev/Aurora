@@ -162,6 +162,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "agent_manage_automations",
         sql: include_str!("../migrations/0030_agent_manage_automations.sql"),
     },
+    Migration {
+        version: 31,
+        name: "webhooks",
+        sql: include_str!("../migrations/0031_webhooks.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

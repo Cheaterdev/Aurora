@@ -8,6 +8,14 @@ publish.workspace = true
 anyhow = "1.0.104"
 aurora-store = { version = "0.1.0", path = "../aurora-store" }
 axum = "0.8.9"
+bytes = "1"
+# The outbound client for webhooks: hyper over a socket this crate connects and
+# checks itself (see src/webhooks/send.rs), so no extra HTTP client is built.
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+sha2 = "0.10.9"
+webpki-roots = "1"
 futures-util = { version = "0.3", default-features = false }
 maud = "0.27"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -32,7 +40,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 # compiled in; `cargo build` does not.
 aurora-store = { version = "0.1.0", path = "../aurora-store", features = ["failpoints"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring"] }
-sha2 = "0.10.9"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["io-util"] }
 

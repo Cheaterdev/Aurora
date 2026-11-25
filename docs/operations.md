@@ -257,7 +257,7 @@ the rest; the working copies of runs are not part of a backup (see
 
 ## Retention and compaction
 
-By default nothing is ever deleted. Three limits can be set, each on its own
+By default nothing is ever deleted. Four limits can be set, each on its own
 (flag, or environment variable):
 
 | setting | flag | range |
@@ -265,6 +265,7 @@ By default nothing is ever deleted. Three limits can be set, each on its own
 | `AURORA_RETAIN_EVENTS_DAYS` | `--retain-events-days <n>` | 1 to 3650 |
 | `AURORA_RETAIN_TRANSCRIPTS_DAYS` | `--retain-transcripts-days <n>` | 1 to 3650 |
 | `AURORA_RETAIN_TRANSCRIPTS_MB` | `--retain-transcripts-mb <n>` | 1 to 16777216 |
+| `AURORA_RETAIN_WEBHOOK_LOG_DAYS` | `--retain-webhook-log-days <n>` | 1 to 3650 |
 
 A pass runs 30 seconds after start-up and then every hour (`--retention-every-secs`
 exists for tests). It is logged (`retention pass`) when it removed something.
@@ -297,9 +298,12 @@ exists for tests). It is logged (`retention pass`) when it removed something.
   two leaves a file that the first pass after the next start deletes. The
   `runs.transcripts` check only notes a missing file.
 * **Request ids** have their own retention (`AURORA_REQUEST_RETENTION_DAYS`).
-* **Delivery logs.** Aurora has no webhook sender yet and so no delivery log.
-  When one is added it needs its own limit here; until then there is nothing to
-  trim.
+* **Webhook delivery log.** `--retain-webhook-log-days` removes deliveries that
+  settled (`delivered` or `failed`) longer ago than the limit, with all their
+  tries. A delivery that is still waiting is never removed, and a webhook keeps
+  its settings and its failure count. Off by default (nothing is trimmed). The
+  events that created the deliveries are audit events and stay (see
+  `docs/webhooks.md`).
 * **Backups** are limited by `--backup-keep`.
 
 Deleted rows leave free pages that SQLite reuses but never returns to the
@@ -317,6 +321,42 @@ database (SQLite writes the new file beside the old one and swaps it in one
 transaction, so a crash leaves the old or the new file). Take a backup first if
 the disk is nearly full. Compaction does not run on its own.
 
+## Webhooks
+
+Webhooks (`docs/webhooks.md`) are sent by a task inside the server. What the
+owner sets, by flag or environment variable:
+
+| setting | flag | meaning |
+|---------|------|---------|
+| `AURORA_ALLOW_INSECURE_WEBHOOKS=1` | `--allow-insecure-webhooks` | allow plain `http` URLs and targets on private networks for every webhook |
+| `AURORA_WEBHOOK_ALLOW_HOSTS` | `--webhook-allow-host <host>` (repeat) | allow these hosts to resolve to private addresses (a receiver on your own network); the list is comma separated in the variable |
+| `AURORA_WEBHOOK_TIMEOUT_SECS` | `--webhook-timeout-secs <n>` | how long one try may take, 1 to 120, default 10 |
+| `AURORA_WEBHOOK_MAX_IN_FLIGHT` | `--webhook-max-in-flight <n>` | requests at once, 1 to 64, default 4 |
+| `AURORA_WEBHOOK_MAX_ATTEMPTS` | `--webhook-max-attempts <n>` | tries per delivery, 1 to 20, default 7 |
+| `AURORA_WEBHOOK_MAX_AGE_HOURS` | `--webhook-max-age-hours <n>` | give up on a delivery this long after it began, 1 to 720, default 24 |
+| `AURORA_WEBHOOK_DISABLE_AFTER` | `--webhook-disable-after <n>` | failed tries in a row that switch a webhook off, 1 to 10000, default 50 |
+| `AURORA_WEBHOOK_RETRY_DELAYS_MS` | `--webhook-retry-delays-ms <list>` | the waits between tries, in milliseconds (for tests); the default is 10 s, 30 s, 2 min, 10 min, 1 h, 6 h |
+
+* **The secret.** A webhook's signing secret cannot be hashed (it signs every
+  request), so it is stored as it is in the table `webhook_secret`, apart from
+  the webhook rows. It is never in an event, a log line, a request id record or
+  an API read; a backup contains it like every credential the server needs to
+  run, so protect backups as you protect the data file.
+* **Addresses.** Before connecting, the host is resolved once. If any address it
+  resolves to is loopback, private, link-local (this includes the cloud
+  metadata address `169.254.169.254`), unique-local, shared (CGNAT), multicast
+  or reserved, the try is refused (`refused` in the log) and nothing is sent;
+  the connection then goes to the address that was checked, so a name that
+  answers differently a second time cannot redirect it. `--webhook-allow-host`
+  and `--allow-insecure-webhooks` lift the check for the hosts named or for all.
+* **Restarts and crashes.** A webhook's cursor and its waiting deliveries are in
+  the database. After a restart the sender continues; a try that was in flight
+  when the server died is made again once its lease (the timeout plus 30
+  seconds) has run out, so a receiver can see one delivery twice.
+* **A webhook that is switched off** keeps its cursor, which skips ahead as
+  events arrive, so it does not hold back event pruning. A webhook's cursor,
+  `webhook.<id>`, is not managed through the consumer endpoints.
+
 ## Failpoints (development and tests only)
 
 Failpoints kill the process (`std::process::abort`, as power loss would) at a
@@ -331,6 +371,7 @@ named place in the write path. They are listed in one place,
 | `before_event_delivery` | live stream or consumer poll: events read, none sent | events still in the log; a consumer that did not acknowledge gets them again (at least once) |
 | `mid_migration` | inside a migration's transaction, SQL run, version not recorded | old schema intact; the next start backs up and migrates once |
 | `extension_mid_register` | registering an extension: user, key, record, cursor and event written, `COMMIT` not issued | no extension, user, key, cursor or event; registering again applies once |
+| `webhook_mid_step` | webhook consumer: delivery rows written for a batch of events, cursor not moved, `COMMIT` not issued | no delivery rows and the cursor where it was; after the restart each matching event has exactly one delivery |
 | `mid_ack` | consumer ack transaction, cursor updated, not committed | the cursor where it was; the events are delivered again |
 | `backup_mid_copy` | `aurora backup` (or the scheduled one), database and files copied into the `.tmp` folder, manifest not written | no accepted backup: `restore` and `recover` refuse the `.tmp` folder, and the next backup sweeps it |
 | `restore_staged` | `aurora restore` / `recover`, files copied into the staging folder, nothing placed | no database file and no data folder; a second restore works |

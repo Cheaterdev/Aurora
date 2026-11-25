@@ -31,7 +31,9 @@ use serde_json::json;
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
-use crate::{agents, auth, automations, contexts, extensions, idem, markdown, prompts, runs};
+use crate::{
+    agents, auth, automations, contexts, extensions, idem, markdown, prompts, runs, webhooks,
+};
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
 
@@ -266,6 +268,53 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/automation-firings",
             &["GET"],
             get(automations::list_firings),
+        )
+        .route(
+            "/projects/{key}/webhooks",
+            &["GET", "POST"],
+            get(webhooks::list).post(webhooks::create),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}",
+            &["GET", "PATCH", "DELETE"],
+            get(webhooks::get)
+                .patch(webhooks::update)
+                .delete(webhooks::delete),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/enable",
+            &["POST"],
+            post(webhooks::enable),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/disable",
+            &["POST"],
+            post(webhooks::disable),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/rotate-secret",
+            &["POST"],
+            post(webhooks::rotate_secret),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/ping",
+            &["POST"],
+            post(webhooks::ping),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/deliveries",
+            &["GET"],
+            get(webhooks::list_deliveries),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/deliveries/{delivery}",
+            &["GET"],
+            get(webhooks::get_delivery),
+        )
+        .route(
+            "/projects/{key}/webhooks/{id}/deliveries/{delivery}/redeliver",
+            &["POST"],
+            post(webhooks::redeliver),
         )
         .route(
             "/projects/{key}/columns",

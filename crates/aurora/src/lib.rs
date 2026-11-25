@@ -32,6 +32,7 @@ mod signal;
 pub mod supervise;
 pub mod tls;
 pub mod transcript;
+pub mod webhooks;
 
 use std::any::Any;
 use std::future::{Future, IntoFuture};
@@ -81,7 +82,14 @@ async fn health(State(store): State<Store>) -> Json<Health> {
 fn app_routes(store: Store) -> Router<Store> {
     // Nothing stops these streams; only `serve` can end them at shutdown.
     let (live, _control) = Live::start(store.clone());
-    app_routes_with(store, live, None, Checks::default(), Arc::default())
+    app_routes_with(
+        store,
+        live,
+        None,
+        Checks::default(),
+        Arc::default(),
+        Arc::default(),
+    )
 }
 
 async fn strict_transport_security(req: Request, next: Next) -> Response {
@@ -101,6 +109,7 @@ fn app_routes_with(
     runner: Option<Runner>,
     checks: Checks,
     shield: Arc<Shield>,
+    webhook_policy: Arc<aurora_store::webhooks::UrlPolicy>,
 ) -> Router<Store> {
     let hsts = shield.settings().hsts;
     let router = Router::new()
@@ -109,7 +118,8 @@ fn app_routes_with(
         .merge(mcp::router())
         .merge(pages::router(store, live))
         .layer(axum::Extension(runner))
-        .layer(axum::Extension(checks));
+        .layer(axum::Extension(checks))
+        .layer(axum::Extension(webhook_policy));
     let router = if hsts {
         router.layer(middleware::from_fn(strict_transport_security))
     } else {
@@ -179,7 +189,11 @@ pub async fn serve_secure(
     runner: Option<Runner>,
     security: Security,
 ) -> Result<()> {
-    let Security { settings, tls } = security;
+    let Security {
+        settings,
+        tls,
+        webhook_policy,
+    } = security;
     idem::register_purge_stop(
         &mut hooks,
         idem::spawn_purge(store.clone(), idem::PURGE_INTERVAL),
@@ -203,6 +217,7 @@ pub async fn serve_secure(
             runner,
             checks.clone(),
             Arc::new(Shield::new(settings)),
+            Arc::new(webhook_policy),
         )
         .with_state(store.clone()),
     );

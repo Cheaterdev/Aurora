@@ -88,6 +88,23 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
             Verdict::Needs("automations.manage")
         }
 
+        ["projects", _, "webhooks"] if get || post => Verdict::Needs("webhooks.manage"),
+        ["projects", _, "webhooks", _] if get || patch || delete => {
+            Verdict::Needs("webhooks.manage")
+        }
+        [
+            "projects",
+            _,
+            "webhooks",
+            _,
+            "enable" | "disable" | "rotate-secret" | "ping",
+        ] if post => Verdict::Needs("webhooks.manage"),
+        ["projects", _, "webhooks", _, "deliveries"] if get => Verdict::Needs("webhooks.manage"),
+        ["projects", _, "webhooks", _, "deliveries", _] if get => Verdict::Needs("webhooks.manage"),
+        ["projects", _, "webhooks", _, "deliveries", _, "redeliver"] if post => {
+            Verdict::Needs("webhooks.manage")
+        }
+
         ["projects", _, "documents"] if get => Verdict::Needs("documents.read"),
         ["projects", _, "documents"] if post => Verdict::Needs("documents.write"),
         ["projects", _, "documents", "preview"] if post => Verdict::Needs("documents.read"),

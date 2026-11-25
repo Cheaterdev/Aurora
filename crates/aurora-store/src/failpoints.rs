@@ -23,6 +23,7 @@
 //! | `reconcile_after_kill`         | start-up, a leftover process was killed, the database not yet updated    | the next start finds it gone ("process already gone"); the run ends `interrupted` once, one comment, one card move |
 //! | `automation_mid_fire`          | a rule fired: actions applied and the firing logged, cursor not yet moved, `COMMIT` not yet issued | nothing of it: no effect, no firing row, cursor where it was; after the restart the rule fires once |
 //! | `extension_mid_register`       | registering an extension: user, key, record, cursor and event written, `COMMIT` not yet issued | no extension, no user, no key, no cursor, no event; registering again with the same request id applies once |
+//! | `webhook_mid_step`             | webhook consumer: delivery rows written for a batch of events, cursor not yet moved, `COMMIT` not yet issued | no delivery rows and the cursor where it was; after the restart each matching event has exactly one delivery |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -65,10 +66,11 @@ pub enum Point {
     ReconcileAfterKill,
     ExtensionMidRegister,
     AutomationMidFire,
+    WebhookMidStep,
 }
 
 impl Point {
-    pub const ALL: [Point; 18] = [
+    pub const ALL: [Point; 19] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -87,6 +89,7 @@ impl Point {
         Point::ReconcileAfterKill,
         Point::ExtensionMidRegister,
         Point::AutomationMidFire,
+        Point::WebhookMidStep,
     ];
 
     pub fn name(self) -> &'static str {
@@ -109,6 +112,7 @@ impl Point {
             Point::ReconcileAfterKill => "reconcile_after_kill",
             Point::ExtensionMidRegister => "extension_mid_register",
             Point::AutomationMidFire => "automation_mid_fire",
+            Point::WebhookMidStep => "webhook_mid_step",
         }
     }
 

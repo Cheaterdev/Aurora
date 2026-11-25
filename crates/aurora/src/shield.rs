@@ -143,6 +143,8 @@ impl Default for Settings {
 pub struct Security {
     pub settings: Settings,
     pub tls: Option<tokio_rustls::TlsAcceptor>,
+    /// What a webhook URL may be; applied when one is created or changed.
+    pub webhook_policy: aurora_store::webhooks::UrlPolicy,
 }
 
 impl Security {
@@ -176,7 +178,11 @@ impl Security {
                 "listening on a non-loopback address without TLS: passwords and keys cross the network in clear text; use --tls-cert and --tls-key or put a TLS-terminating proxy in front"
             );
         }
-        Ok(Security { settings, tls })
+        Ok(Security {
+            settings,
+            tls,
+            webhook_policy: config.webhooks.url_policy(),
+        })
     }
 }
 

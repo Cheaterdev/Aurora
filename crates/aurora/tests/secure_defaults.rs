@@ -163,7 +163,11 @@ impl Server {
             },
             aurora::ShutdownHooks::new(),
             None,
-            Security { settings, tls },
+            Security {
+                settings,
+                tls,
+                ..Security::default()
+            },
         ));
         Server {
             addr,

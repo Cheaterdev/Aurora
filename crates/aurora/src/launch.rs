@@ -119,7 +119,19 @@ pub async fn run(
             return Err(err).context("starting automations");
         }
     };
-    let timers: Vec<_> = [schedule, drill, retention, automations]
+    let webhooks = match crate::webhooks::spawn(
+        store.clone(),
+        crate::webhooks::Settings::from_config(&config),
+    )
+    .await
+    {
+        Ok(task) => Some(task),
+        Err(err) => {
+            store.close().await;
+            return Err(err).context("starting webhooks");
+        }
+    };
+    let timers: Vec<_> = [schedule, drill, retention, automations, webhooks]
         .into_iter()
         .flatten()
         .map(|task| task.abort_handle())

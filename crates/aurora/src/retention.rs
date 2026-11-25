@@ -1,14 +1,14 @@
 //! Retention: keeps the data folder from growing without bound.
 //!
-//! Three limits, each off unless set (nothing is ever trimmed by default):
-//! the age of operational events, the age of finished runs' transcripts and the
-//! total size of finished runs' transcripts. What may go is decided in
+//! Four limits, each off unless set (nothing is ever trimmed by default):
+//! the age of operational events, the age of finished runs' transcripts, the
+//! total size of finished runs' transcripts and the age of the webhook delivery
+//! log (settled deliveries and their tries; never one still waiting). What may go is decided in
 //! `aurora_store::retention`: the audit trail (issue, comment, document, link,
 //! user, key and run creation/finish events) is never removed, an active run
 //! keeps its transcript, and an event a consumer has not acknowledged stays.
 //! The run row, its output tail and its recorded transcript size stay when the
-//! file goes. Request ids have their own retention (`AURORA_REQUEST_RETENTION_DAYS`);
-//! there is no delivery log to trim yet.
+//! file goes. Request ids have their own retention (`AURORA_REQUEST_RETENTION_DAYS`).
 //!
 //! A transcript is first marked removed in the database, then the file is
 //! deleted. A crash in between leaves a file that the start-up pass deletes.
@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use aurora_store::retention::{self, PRUNE_BATCH, TranscriptEntry};
 use aurora_store::runs::transcript_path;
+use aurora_store::webhooks;
 use aurora_store::{Store, StoreError, now_millis};
 use tokio::task::JoinHandle;
 
@@ -36,6 +37,9 @@ pub struct Policy {
     pub transcripts_max_age: Option<Duration>,
     /// Oldest finished transcripts are removed until the rest fit in this.
     pub transcripts_max_bytes: Option<u64>,
+    /// Webhook deliveries (and their tries) that settled longer ago than this
+    /// are removed; a delivery still waiting to be sent never is.
+    pub webhook_log_max_age: Option<Duration>,
     /// Time between passes; `None` means [`DEFAULT_EVERY`].
     pub every: Option<Duration>,
 }
@@ -45,12 +49,14 @@ impl Policy {
         self.events_max_age.is_none()
             && self.transcripts_max_age.is_none()
             && self.transcripts_max_bytes.is_none()
+            && self.webhook_log_max_age.is_none()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Outcome {
     pub events_pruned: usize,
+    pub webhook_deliveries_removed: usize,
     pub transcripts_removed: usize,
     pub transcript_bytes_freed: u64,
 }
@@ -116,6 +122,20 @@ pub async fn run_pass(store: &Store, policy: &Policy, sweep: bool) -> Result<Out
                 .write_background(move |tx| retention::prune_events(tx, now, age, PRUNE_BATCH))
                 .await?;
             outcome.events_pruned += removed;
+            if removed < PRUNE_BATCH {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+    if let Some(age) = policy.webhook_log_max_age {
+        let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
+        loop {
+            let cutoff = now_millis().saturating_sub(age);
+            let removed = store
+                .write_background(move |tx| webhooks::prune_log(tx, cutoff, PRUNE_BATCH))
+                .await?;
+            outcome.webhook_deliveries_removed += removed;
             if removed < PRUNE_BATCH {
                 break;
             }
@@ -200,6 +220,7 @@ pub fn spawn(store: Store, policy: Policy) -> Option<JoinHandle<()>> {
                         if done != Outcome::default() {
                             tracing::info!(
                                 events_pruned = done.events_pruned,
+                                webhook_deliveries_removed = done.webhook_deliveries_removed,
                                 transcripts_removed = done.transcripts_removed,
                                 bytes_freed = done.transcript_bytes_freed,
                                 "retention pass"

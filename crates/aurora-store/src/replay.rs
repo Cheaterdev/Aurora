@@ -12,6 +12,7 @@
 //! documents (parent, title, archived, revision, body length), document links
 //! registered agents (name, user, triggers, limits, allowed projects),
 //! registered extensions (name, version, enabled, permissions),
+//! webhooks (project, name, enabled),
 //! the length of each project's rules text, the prompt template overrides
 //! of each agent (project, issue type, text length), whether a project has a
 //! repository path and a base branch (never their values), and each run's
@@ -89,6 +90,9 @@ pub struct Snapshot {
     /// automation id -> (project id, name, enabled, trigger event); the
     /// conditions and actions are not compared
     pub automations: BTreeMap<i64, (i64, String, bool, String)>,
+    /// webhook id -> (project id, name, enabled); the URL and the secret are
+    /// never compared (the log holds the host only)
+    pub webhooks: BTreeMap<i64, (i64, String, bool)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -722,6 +726,26 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         }
         // Firings are history, not state; a rule may have been deleted since.
         "automation.fired" | "automation.refused" | "automation.rate_limited" => {}
+        "webhook.created" => {
+            s.webhooks
+                .insert(e.entity_id, (pid, text(&p["name"])?, flag(&p["enabled"])?));
+        }
+        "webhook.updated" => {
+            entry(&mut s.webhooks, e.entity_id, "webhook")?.1 = text(&p["name"])?;
+        }
+        "webhook.enabled" => {
+            entry(&mut s.webhooks, e.entity_id, "webhook")?.2 = true;
+        }
+        "webhook.disabled" | "webhook.auto_disabled" => {
+            entry(&mut s.webhooks, e.entity_id, "webhook")?.2 = false;
+        }
+        "webhook.deleted" => {
+            if s.webhooks.remove(&e.entity_id).is_none() {
+                return Err("no such webhook at this point of the log".into());
+            }
+        }
+        // Neither changes a modelled field; a ping is a test, not state.
+        "webhook.secret_rotated" | "webhook.ping" => {}
         // The policy and a refused move change no modelled state (the refusal's
         // comment is its own `comment.created` event).
         "completion_policy.updated"
@@ -1013,6 +1037,14 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, rule) = row?;
         s.automations.insert(id, rule);
     }
+    let mut stmt = conn.prepare("SELECT id, project_id, name, enabled FROM webhook")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+    })?;
+    for row in rows {
+        let (id, hook) = row?;
+        s.webhooks.insert(id, hook);
+    }
     let mut stmt = conn.prepare("SELECT id, name, version, enabled, permissions FROM extension")?;
     let rows = stmt.query_map([], |r| {
         let permissions: String = r.get(4)?;
@@ -1140,6 +1172,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "automation",
         &from_log.automations,
         &from_tables.automations,
+        &mut out,
+    );
+    diff_map(
+        "webhook",
+        &from_log.webhooks,
+        &from_tables.webhooks,
         &mut out,
     );
     diff_map(

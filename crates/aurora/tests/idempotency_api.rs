@@ -294,6 +294,10 @@ struct World {
     ext: Vec<i64>,
     /// Automation rules of TRK: update, enable (starts off), disable, delete.
     rules: Vec<i64>,
+    /// Webhooks of TRK: update, enable (starts off), disable, delete, rotate
+    /// the secret, and one that holds a finished delivery for redelivery.
+    hooks: Vec<i64>,
+    hook_delivery: i64,
 }
 
 async fn build_world(s: &Server) -> World {
@@ -567,6 +571,40 @@ async fn build_world(s: &Server) -> World {
         None,
     )
     .await;
+    let mut hooks = Vec::new();
+    for n in 0..6 {
+        let made = s
+            .ok(
+                "POST",
+                "/api/v1/projects/TRK/webhooks",
+                Some(json!({
+                    "name": format!("hook-{n}"),
+                    "url": "https://hooks.example.com/a",
+                    "kinds": ["issue.*"],
+                    "enabled": n != 1,
+                })),
+            )
+            .await;
+        hooks.push(id(&made));
+    }
+    let pinged = s
+        .ok(
+            "POST",
+            &format!("/api/v1/projects/TRK/webhooks/{}/ping", hooks[5]),
+            None,
+        )
+        .await;
+    let hook_delivery = id(&pinged);
+    // Only a finished delivery can be sent again.
+    s.store
+        .write(move |tx| {
+            Ok(tx.execute(
+                "UPDATE webhook_delivery SET state = 'failed', finished = 1 WHERE id = ?1",
+                [hook_delivery],
+            )?)
+        })
+        .await
+        .unwrap();
     let with_session = vec![contexts[1], contexts[4]];
     let agent_written = contexts[6];
     s.store
@@ -605,6 +643,8 @@ async fn build_world(s: &Server) -> World {
         run_cancel,
         contexts,
         rules,
+        hooks,
+        hook_delivery,
         ext,
         cols,
         col_order,
@@ -771,6 +811,59 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/{key}/automations/{id}",
             &format!("/projects/TRK/automations/{}", w.rules[3]),
             204,
+        ),
+        sample("POST", "/projects/{key}/webhooks", "/projects/TRK/webhooks", 201)
+            .body(
+                json!({"name": "new hook", "url": "https://hooks.example.com/b", "kinds": ["issue.*"]}),
+                json!({"name": "other hook", "url": "https://hooks.example.com/c", "kinds": ["issue.*"]}),
+            )
+            .secret(),
+        sample(
+            "PATCH",
+            "/projects/{key}/webhooks/{id}",
+            &format!("/projects/TRK/webhooks/{}", w.hooks[0]),
+            200,
+        )
+        .body(json!({"name": "renamed"}), json!({"name": "renamed again"})),
+        sample(
+            "POST",
+            "/projects/{key}/webhooks/{id}/enable",
+            &format!("/projects/TRK/webhooks/{}/enable", w.hooks[1]),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/webhooks/{id}/disable",
+            &format!("/projects/TRK/webhooks/{}/disable", w.hooks[2]),
+            200,
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/webhooks/{id}",
+            &format!("/projects/TRK/webhooks/{}", w.hooks[3]),
+            204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/webhooks/{id}/rotate-secret",
+            &format!("/projects/TRK/webhooks/{}/rotate-secret", w.hooks[4]),
+            200,
+        )
+        .secret(),
+        sample(
+            "POST",
+            "/projects/{key}/webhooks/{id}/ping",
+            &format!("/projects/TRK/webhooks/{}/ping", w.hooks[0]),
+            202,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/webhooks/{id}/deliveries/{delivery}/redeliver",
+            &format!(
+                "/projects/TRK/webhooks/{}/deliveries/{}/redeliver",
+                w.hooks[5], w.hook_delivery
+            ),
+            202,
         ),
         sample("POST", "/users", "/users", 201)
             .body(json!({"name": "user-new"}), json!({"name": "user-other"})),
@@ -1189,7 +1282,14 @@ fn concrete(template: &str) -> String {
 fn strip_secret(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for field in ["key", "key_replayed", "key_prefix", "message", "prefix"] {
+            for field in [
+                "key",
+                "secret",
+                "key_replayed",
+                "key_prefix",
+                "message",
+                "prefix",
+            ] {
                 map.remove(field);
             }
             map.values_mut().for_each(strip_secret);
@@ -1245,9 +1345,18 @@ async fn every_mutating_endpoint_applies_a_repeated_request_id_once() {
         if x.secret {
             let mut original = first.json();
             let mut replay = second.json();
-            let secret = original["key"].as_str().unwrap_or_default().to_string();
-            assert!(secret.starts_with("aur_"), "{what}: {original}");
-            assert_eq!(replay["key"], Value::Null, "{what}");
+            // API keys answer in "key", webhooks in "secret".
+            let field = if original.get("secret").is_some() {
+                "secret"
+            } else {
+                "key"
+            };
+            let secret = original[field].as_str().unwrap_or_default().to_string();
+            assert!(
+                secret.starts_with("aur_") || secret.starts_with("whsec_"),
+                "{what}: {original}"
+            );
+            assert_eq!(replay[field], Value::Null, "{what}");
             assert_eq!(replay["key_replayed"], true, "{what}");
             assert!(replay["message"].is_string(), "{what}");
             assert!(!second.body.contains(&secret), "{what}");

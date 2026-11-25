@@ -45,6 +45,17 @@ Usage: aurora [--db <path>] [--host <ip>] [--port <port>] [--backup-dir <path>]
                        delete the oldest finished transcripts until the rest
                        fit in this many megabytes (env
                        AURORA_RETAIN_TRANSCRIPTS_MB, default off)
+  --retain-webhook-log-days <n>
+                       remove the webhook delivery log (deliveries and their
+                       tries) that settled longer ago than this (env
+                       AURORA_RETAIN_WEBHOOK_LOG_DAYS, 1 to 3650, default off)
+  --allow-insecure-webhooks
+                       let webhooks use plain http and reach private
+                       addresses (env AURORA_ALLOW_INSECURE_WEBHOOKS=1)
+  --webhook-allow-host <host>
+                       let webhooks reach this host even if it resolves to a
+                       private address; repeat for more (env
+                       AURORA_WEBHOOK_ALLOW_HOSTS, comma separated)
   --tls-cert <file>    serve HTTPS with this PEM certificate chain (env
   --tls-key <file>     AURORA_TLS_CERT) and this PEM private key (env
                        AURORA_TLS_KEY); give both or neither. A renewed
@@ -118,6 +129,94 @@ Flags override environment variables.
   line from standard input. It refuses while the server holds the file and on a
   database that fails its integrity check (see docs/operations.md).";
 
+/// How webhooks are sent. Every setting but the two switches is unset by
+/// default (the defaults are in `crate::webhooks` and `aurora_store::webhooks`)
+/// and is not in the usage text: `--allow-insecure-webhooks` /
+/// `AURORA_ALLOW_INSECURE_WEBHOOKS`, `--webhook-allow-host` /
+/// `AURORA_WEBHOOK_ALLOW_HOSTS`, `--webhook-timeout-secs` (1 to 120),
+/// `--webhook-max-in-flight` (1 to 64), `--webhook-max-attempts` (1 to 20),
+/// `--webhook-max-age-hours` (1 to 720), `--webhook-disable-after` (1 to
+/// 10000) and `--webhook-retry-delays-ms` (comma separated, for tests),
+/// each with an `AURORA_WEBHOOK_...` variable of the same name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebhookConfig {
+    pub allow_insecure: bool,
+    pub allow_hosts: Vec<String>,
+    pub timeout: Option<Duration>,
+    pub max_in_flight: Option<usize>,
+    pub max_attempts: Option<u32>,
+    pub max_age: Option<Duration>,
+    pub disable_after: Option<i64>,
+    pub retry_delays_ms: Option<Vec<u64>>,
+}
+
+impl WebhookConfig {
+    pub fn url_policy(&self) -> aurora_store::webhooks::UrlPolicy {
+        aurora_store::webhooks::UrlPolicy {
+            allow_insecure: self.allow_insecure,
+            allow_hosts: self.allow_hosts.clone(),
+        }
+    }
+
+    /// Applies one setting by its flag name (`webhook-timeout-secs`, ...);
+    /// the environment uses the same names in upper case.
+    fn set(&mut self, name: &str, value: &str) -> Result<()> {
+        match name {
+            "webhook-allow-host" => {
+                for host in value.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+                    self.allow_hosts.push(host.to_ascii_lowercase());
+                }
+            }
+            "webhook-timeout-secs" => {
+                self.timeout = Some(Duration::from_secs(
+                    u64::try_from(parse_in_range(value, 1, 120)?).unwrap_or(10),
+                ));
+            }
+            "webhook-max-in-flight" => {
+                self.max_in_flight =
+                    Some(usize::try_from(parse_in_range(value, 1, 64)?).unwrap_or(4));
+            }
+            "webhook-max-attempts" => {
+                self.max_attempts = Some(u32::try_from(parse_in_range(value, 1, 20)?).unwrap_or(7));
+            }
+            "webhook-max-age-hours" => {
+                self.max_age = Some(Duration::from_secs(
+                    u64::try_from(parse_in_range(value, 1, 720)?).unwrap_or(24) * 3600,
+                ));
+            }
+            "webhook-disable-after" => {
+                self.disable_after = Some(parse_in_range(value, 1, 10_000)?);
+            }
+            "webhook-retry-delays-ms" => {
+                let delays = value
+                    .split(',')
+                    .map(|part| {
+                        part.trim()
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|n| (1..=86_400_000).contains(n))
+                            .with_context(|| format!("{part:?} is not a number of milliseconds"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.retry_delays_ms = Some(delays);
+            }
+            other => bail!("unknown webhook setting {other:?}"),
+        }
+        Ok(())
+    }
+}
+
+/// The settings that take a value, so the flag and the environment share one list.
+const WEBHOOK_SETTINGS: &[&str] = &[
+    "webhook-allow-host",
+    "webhook-timeout-secs",
+    "webhook-max-in-flight",
+    "webhook-max-attempts",
+    "webhook-max-age-hours",
+    "webhook-disable-after",
+    "webhook-retry-delays-ms",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub db_path: PathBuf,
@@ -173,6 +272,8 @@ pub struct Config {
     /// `--retain-transcripts-mb <n>` / `AURORA_RETAIN_TRANSCRIPTS_MB`; the time
     /// between passes is `--retention-every-secs` (tests).
     pub retention: crate::retention::Policy,
+    /// How webhooks are sent; see [`WebhookConfig`].
+    pub webhooks: WebhookConfig,
     /// PEM certificate chain and private key; both or neither.
     /// `--tls-cert <file>` / `AURORA_TLS_CERT`, `--tls-key <file>` / `AURORA_TLS_KEY`.
     pub tls_cert: Option<PathBuf>,
@@ -207,6 +308,7 @@ impl Default for Config {
             backup_keep: None,
             drill_every: None,
             retention: crate::retention::Policy::default(),
+            webhooks: WebhookConfig::default(),
             tls_cert: None,
             tls_key: None,
             trust_proxy: false,
@@ -650,6 +752,28 @@ impl Config {
             config.retention.transcripts_max_bytes =
                 Some(parse_megabytes(&v).context("AURORA_RETAIN_TRANSCRIPTS_MB")?);
         }
+        if let Some(v) = env("AURORA_RETAIN_WEBHOOK_LOG_DAYS") {
+            config.retention.webhook_log_max_age =
+                Some(parse_days(&v).context("AURORA_RETAIN_WEBHOOK_LOG_DAYS")?);
+        }
+        if let Some(v) = env("AURORA_ALLOW_INSECURE_WEBHOOKS") {
+            config.webhooks.allow_insecure = matches!(v.as_str(), "1" | "true");
+        }
+        if let Some(v) = env("AURORA_WEBHOOK_ALLOW_HOSTS") {
+            config
+                .webhooks
+                .set("webhook-allow-host", &v)
+                .context("AURORA_WEBHOOK_ALLOW_HOSTS")?;
+        }
+        for name in WEBHOOK_SETTINGS
+            .iter()
+            .filter(|name| **name != "webhook-allow-host")
+        {
+            let var = format!("AURORA_{}", name.to_uppercase().replace('-', "_"));
+            if let Some(v) = env(&var) {
+                config.webhooks.set(name, &v).context(var)?;
+            }
+        }
         if let Some(v) = env("AURORA_MAX_QUEUE_WAIT_SECS") {
             config.max_queue_wait = parse_queue_wait(&v).context("AURORA_MAX_QUEUE_WAIT_SECS")?;
         }
@@ -697,6 +821,20 @@ impl Config {
                 config.trust_proxy = true;
                 continue;
             }
+            if flag == "--allow-insecure-webhooks" && inline.is_none() {
+                config.webhooks.allow_insecure = true;
+                continue;
+            }
+            if let Some(name) = flag
+                .strip_prefix("--")
+                .filter(|name| WEBHOOK_SETTINGS.contains(name))
+            {
+                let Some(value) = inline.or_else(|| args.next()) else {
+                    bail!("{flag} needs a value");
+                };
+                config.webhooks.set(name, &value).context(flag.clone())?;
+                continue;
+            }
             if !matches!(
                 flag.as_str(),
                 "--db"
@@ -719,6 +857,7 @@ impl Config {
                     | "--retain-events-days"
                     | "--retain-transcripts-days"
                     | "--retain-transcripts-mb"
+                    | "--retain-webhook-log-days"
                     | "--retention-every-secs"
                     | "--tls-cert"
                     | "--tls-key"
@@ -790,6 +929,10 @@ impl Config {
                 "--retain-transcripts-mb" => {
                     config.retention.transcripts_max_bytes =
                         Some(parse_megabytes(&value).context("--retain-transcripts-mb")?);
+                }
+                "--retain-webhook-log-days" => {
+                    config.retention.webhook_log_max_age =
+                        Some(parse_days(&value).context("--retain-webhook-log-days")?);
                 }
                 "--retention-every-secs" => {
                     config.retention.every =
