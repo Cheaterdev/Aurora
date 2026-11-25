@@ -9,6 +9,7 @@ pub mod compact;
 pub mod completion;
 pub mod config;
 pub mod contexts;
+pub mod dashboards;
 pub mod extensions;
 pub mod gitwork;
 pub mod housekeeping;

@@ -1345,6 +1345,70 @@ Sends a delivery again, under the same delivery id, with a new try at once and
 a fresh budget of tries. `202` with the delivery; `409` while it is still
 waiting to be sent (it is tried again by itself).
 
+## Dashboards
+
+A dashboard is a JSON definition, a title and a list of widgets (counts,
+charts, tables) with queries over issues and runs; the server evaluates it
+when it is read. The format, the fields, the metrics and how a bad definition
+shows are in `docs/dashboards.md`; this section is the endpoint reference.
+Owners and members save, replace and delete dashboards. An extension needs the
+`dashboards.manage` permission and then changes only the dashboards it
+shipped itself (its own are deleted with it); any other agent gets `403` when
+it tries to change one. Everyone with a key may read a dashboard and its
+data: the widgets only count what the key's projects allow. Changes take a
+request id. A dashboard is `{id, name, title, description, widgets,
+extension, created, updated, definition}`; `widgets` is how many, `extension`
+is the extension that shipped it (`null` for one a person made) and
+`definition` is the JSON as it was saved. The built-in `GET /dashboard` of live
+runs is separate.
+
+### `GET /api/v1/dashboards`
+
+Read scope. Every dashboard by title, without definitions:
+`[{id, name, title, description, widgets, extension, updated}]`.
+
+### `POST /api/v1/dashboards`
+
+Write scope. The body is the definition, `{"name", "title", "description"?,
+"widgets": [...]}`. `201` with the dashboard. `422` when the definition has
+problems: the message names every one with where it is (for example
+`widgets[2].where[0].field: unknown field ...`); `409` when the name is taken
+or there are 200 dashboards already.
+
+### `POST /api/v1/dashboards/validate`
+
+Read scope. The dry run: the same check as saving, nothing is saved, and no
+request id is needed. Always `200` with `{"valid": bool, "errors": [text]}`.
+
+### `GET /api/v1/dashboards/{name}`
+
+Read scope. One dashboard with its definition. `404` if there is none.
+
+### `PUT /api/v1/dashboards/{name}`
+
+Write scope. Replaces the definition. The `name` in the body must be the
+dashboard's own: to rename, save a new one and delete the old (`422`
+otherwise). Saving what is already saved changes nothing. `200` with the
+dashboard; `403` for an extension that did not ship it.
+
+### `DELETE /api/v1/dashboards/{name}`
+
+Write scope. Deletes the dashboard. `204`; `403` for an extension that did not
+ship it.
+
+### `GET /api/v1/dashboards/{name}/data`
+
+Read scope. Evaluates the dashboard now: `{name, title, description,
+extension, now, widgets: [...]}`. Each widget is `{title, type, width, source,
+data}` or `{title, type, width, source, error}`: a widget that cannot be
+evaluated carries its own `error` and the others are still there. `data` is
+`{metric, unit, value, rows, reported}` for a count (`value` is `null`, "not
+reported", when no row reported the number), `{metric, unit, group_by, points:
+[{label, start?, value}], truncated}` for a chart and `{columns: [{name,
+kind}], rows}` for a table. A stored definition that no longer parses answers
+`200` with `error` set and no widgets. A key restricted to some projects sees
+only those.
+
 ## Runs
 
 A run is one launch of an agent's command for one issue. The server starts it

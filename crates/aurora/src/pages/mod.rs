@@ -17,6 +17,8 @@ mod automations;
 mod automations_view;
 mod contexts;
 mod contexts_view;
+mod dashboards;
+mod dashboards_view;
 mod data;
 mod stream;
 pub(crate) mod time;
@@ -55,6 +57,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/search", get(search_page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
+        .route("/dashboards", get(dashboards::list_page))
+        .route("/dashboards/{name}", get(dashboards::view_page))
         .route("/agents", get(agents_page))
         .route("/agents/{id}", get(agent_page))
         .route("/agents/{id}/contexts", get(contexts::list_page))

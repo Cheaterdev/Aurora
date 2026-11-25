@@ -89,6 +89,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
         "webhooks.manage",
         "Read, create, change, turn on and off, and delete webhooks, rotate their secrets, send test pings, redeliver, and read their delivery log.",
     ),
+    (
+        "dashboards.manage",
+        "Read dashboards and their data, check definitions, and create, replace and delete the dashboards the extension itself shipped.",
+    ),
 ];
 
 pub fn is_permission(name: &str) -> bool {
@@ -692,6 +696,7 @@ pub fn delete(
         "DELETE FROM consumer_cursor WHERE name = ?1",
         [cursor_name(&ext.name)],
     )?;
+    crate::dashboards::delete_of_extension(tx, now, actor.user_id, id)?;
     tx.execute("DELETE FROM extension WHERE id = ?1", [id])?;
     auth::retire_user(
         tx,

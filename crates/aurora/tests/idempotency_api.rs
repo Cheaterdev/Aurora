@@ -587,6 +587,14 @@ async fn build_world(s: &Server) -> World {
             .await;
         hooks.push(id(&made));
     }
+    for name in ["put-me", "delete-me"] {
+        s.ok(
+            "POST",
+            "/api/v1/dashboards",
+            Some(dashboard(name, "Before")),
+        )
+        .await;
+    }
     let pinged = s
         .ok(
             "POST",
@@ -682,6 +690,14 @@ struct Sample {
     status: u16,
     /// The response carries a one-time key.
     secret: bool,
+}
+
+fn dashboard(name: &str, title: &str) -> Value {
+    json!({
+        "name": name,
+        "title": title,
+        "widgets": [{"title": "All", "type": "count", "source": "issues"}],
+    })
 }
 
 fn sample(method: &'static str, template: &'static str, path: &str, status: u16) -> Sample {
@@ -812,6 +828,15 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("/projects/TRK/automations/{}", w.rules[3]),
             204,
         ),
+        sample("POST", "/dashboards", "/dashboards", 201).body(
+            dashboard("new-dash", "New"),
+            dashboard("other-dash", "Other"),
+        ),
+        sample("PUT", "/dashboards/{name}", "/dashboards/put-me", 200).body(
+            dashboard("put-me", "After"),
+            dashboard("put-me", "After again"),
+        ),
+        sample("DELETE", "/dashboards/{name}", "/dashboards/delete-me", 204),
         sample("POST", "/projects/{key}/webhooks", "/projects/TRK/webhooks", 201)
             .body(
                 json!({"name": "new hook", "url": "https://hooks.example.com/b", "kinds": ["issue.*"]}),

@@ -32,7 +32,8 @@ use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
 use crate::{
-    agents, auth, automations, contexts, extensions, idem, markdown, prompts, runs, webhooks,
+    agents, auth, automations, contexts, dashboards, extensions, idem, markdown, prompts, runs,
+    webhooks,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -207,6 +208,24 @@ fn api_tables() -> (Table, Table) {
         .route("/queue", &["GET"], get(runs::get_queue))
         .route("/usage", &["GET"], get(runs::get_usage))
         .route("/dashboard", &["GET"], get(runs::get_dashboard))
+        .route(
+            "/dashboards",
+            &["GET", "POST"],
+            get(dashboards::list).post(dashboards::create),
+        )
+        .route(
+            "/dashboards/validate",
+            &["POST"],
+            post(dashboards::validate),
+        )
+        .route(
+            "/dashboards/{name}",
+            &["GET", "PUT", "DELETE"],
+            get(dashboards::get)
+                .put(dashboards::replace)
+                .delete(dashboards::delete),
+        )
+        .route("/dashboards/{name}/data", &["GET"], get(dashboards::data))
         .route(
             "/admin/housekeeping",
             &["GET"],

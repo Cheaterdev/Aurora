@@ -105,6 +105,13 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
             Verdict::Needs("webhooks.manage")
         }
 
+        ["dashboards"] if get || post => Verdict::Needs("dashboards.manage"),
+        ["dashboards", "validate"] if post => Verdict::Needs("dashboards.manage"),
+        ["dashboards", _] if get || delete || *method == Method::PUT => {
+            Verdict::Needs("dashboards.manage")
+        }
+        ["dashboards", _, "data"] if get => Verdict::Needs("dashboards.manage"),
+
         ["projects", _, "documents"] if get => Verdict::Needs("documents.read"),
         ["projects", _, "documents"] if post => Verdict::Needs("documents.write"),
         ["projects", _, "documents", "preview"] if post => Verdict::Needs("documents.read"),

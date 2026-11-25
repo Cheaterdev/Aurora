@@ -110,6 +110,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                     @if frame.user.is_some() {
                         nav.main-nav aria-label="Main" {
                             a href="/dashboard" { "Dashboard" }
+                            a href="/dashboards" { "Dashboards" }
                             a href="/agents" { "Agents" }
                         }
                     }
@@ -2357,7 +2358,7 @@ fn run_time(label: &str, at: Option<i64>) -> Markup {
 }
 
 /// `45 s`, `3 min 05 s`, `2 h 03 min`.
-fn duration_text(ms: i64) -> String {
+pub(super) fn duration_text(ms: i64) -> String {
     let secs = (ms.max(0) + 500) / 1000;
     match secs {
         0..=59 => format!("{secs} s"),
@@ -2377,7 +2378,7 @@ pub(super) fn cost_text(micros: i64) -> String {
 }
 
 /// `12,345` with thousands separators.
-fn count_text(n: i64) -> String {
+pub(super) fn count_text(n: i64) -> String {
     let digits = n.max(0).to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

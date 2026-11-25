@@ -19,6 +19,7 @@ pub mod completion;
 pub mod confirmation;
 pub mod contexts;
 pub mod dashboard;
+pub mod dashboards;
 pub mod documents;
 pub mod events;
 pub mod extensions;
@@ -1040,6 +1041,8 @@ mod tests_comments;
 mod tests_contexts;
 #[cfg(test)]
 mod tests_dashboard;
+#[cfg(test)]
+mod tests_dashboards;
 #[cfg(test)]
 mod tests_documents;
 #[cfg(test)]

@@ -1460,6 +1460,80 @@ mark {
   fill: var(--border);
 }
 
+/* ---- declarative dashboards ---- */
+
+.dash-index {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.dash-index .hint {
+  margin: 2px 0 0;
+}
+
+.widgets {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1000px) {
+  .widgets {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .widget-third {
+    grid-column: span 2;
+  }
+
+  .widget-half {
+    grid-column: span 3;
+  }
+
+  .widget-full {
+    grid-column: span 6;
+  }
+}
+
+.widget {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 16px 12px;
+  min-width: 0;
+}
+
+.widget-value {
+  font-size: 2rem;
+  font-weight: 600;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.widget-value.not-reported {
+  color: var(--muted);
+  font-size: 1.2rem;
+  font-weight: 400;
+}
+
+.widget-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9rem;
+}
+
+.widget-table th,
+.widget-table td {
+  text-align: left;
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .card,
   .column {

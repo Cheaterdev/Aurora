@@ -13,6 +13,7 @@
 //! registered agents (name, user, triggers, limits, allowed projects),
 //! registered extensions (name, version, enabled, permissions),
 //! webhooks (project, name, enabled),
+//! dashboards (name, title),
 //! the length of each project's rules text, the prompt template overrides
 //! of each agent (project, issue type, text length), whether a project has a
 //! repository path and a base branch (never their values), and each run's
@@ -93,6 +94,8 @@ pub struct Snapshot {
     /// webhook id -> (project id, name, enabled); the URL and the secret are
     /// never compared (the log holds the host only)
     pub webhooks: BTreeMap<i64, (i64, String, bool)>,
+    /// dashboard id -> (name, title); the widgets are not compared
+    pub dashboards: BTreeMap<i64, (String, String)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -386,6 +389,18 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         "extension.deleted" => {
             if s.extensions.remove(&e.entity_id).is_none() {
                 return Err("no such extension at this point of the log".into());
+            }
+        }
+        "dashboard.created" => {
+            s.dashboards
+                .insert(e.entity_id, (text(&p["name"])?, text(&p["title"])?));
+        }
+        "dashboard.updated" => {
+            entry(&mut s.dashboards, e.entity_id, "dashboard")?.1 = text(&p["title"])?;
+        }
+        "dashboard.deleted" => {
+            if s.dashboards.remove(&e.entity_id).is_none() {
+                return Err("no such dashboard at this point of the log".into());
             }
         }
         _ => return Ok(false),
@@ -1045,6 +1060,12 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, hook) = row?;
         s.webhooks.insert(id, hook);
     }
+    let mut stmt = conn.prepare("SELECT id, name, title FROM dashboard")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?))))?;
+    for row in rows {
+        let (id, dashboard) = row?;
+        s.dashboards.insert(id, dashboard);
+    }
     let mut stmt = conn.prepare("SELECT id, name, version, enabled, permissions FROM extension")?;
     let rows = stmt.query_map([], |r| {
         let permissions: String = r.get(4)?;
@@ -1178,6 +1199,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "webhook",
         &from_log.webhooks,
         &from_tables.webhooks,
+        &mut out,
+    );
+    diff_map(
+        "dashboard",
+        &from_log.dashboards,
+        &from_tables.dashboards,
         &mut out,
     );
     diff_map(
