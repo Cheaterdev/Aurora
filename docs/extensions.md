@@ -12,7 +12,9 @@ The contract below is deliberately plain (events in, commands out) so that it
 does not depend on how the extension is run.
 
 A complete working example is `crates/aurora/examples/sample_extension.rs`
-(`cargo run --example sample_extension`). It uses nothing but HTTP.
+(`cargo run --example sample_extension`). It uses nothing but HTTP. A real one
+is `aurora-git` (`crates/aurora-git`, see [git-extension.md](git-extension.md)),
+which links cards to GitHub commits and pull requests.
 
 ## The pieces
 

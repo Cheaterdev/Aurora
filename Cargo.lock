@@ -104,6 +104,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-git"
+version = "0.1.0"
+dependencies = [
+ "aurora-store",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "aurora-store"
 version = "0.1.0"
 dependencies = [

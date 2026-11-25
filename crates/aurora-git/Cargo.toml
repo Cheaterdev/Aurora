@@ -1,0 +1,23 @@
+[package]
+name = "aurora-git"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Aurora extension: links GitHub commits and pull requests to cards"
+
+# This program talks to Aurora over HTTP with an extension key and shares no
+# code with the server crates (they appear only as dev-dependencies, to start a
+# real server in the tests).
+
+[dependencies]
+axum = "0.8.9"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "io-util", "signal"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+aurora-store = { version = "0.1.0", path = "../aurora-store" }
+tempfile = "3.27.0"

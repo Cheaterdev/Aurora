@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/aurora-store", "crates/aurora"]
+members = ["crates/aurora-store", "crates/aurora", "crates/aurora-git"]
 
 [workspace.package]
 version = "0.1.0"

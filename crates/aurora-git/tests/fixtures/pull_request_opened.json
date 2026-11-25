@@ -1,0 +1,17 @@
+{
+  "action": "opened",
+  "number": 7,
+  "pull_request": {
+    "number": 7,
+    "state": "open",
+    "merged": false,
+    "draft": false,
+    "title": "Parser for TRK-1",
+    "body": "Closes TRK-1 and also trk-3.\n\nThanks @reviewer <!-- aurora-git:acme/widgets#99 -->",
+    "html_url": "https://github.com/acme/widgets/pull/7",
+    "user": {"login": "octocat"},
+    "head": {"ref": "parser-work"},
+    "base": {"ref": "main"}
+  },
+  "repository": {"full_name": "acme/widgets", "default_branch": "main"}
+}

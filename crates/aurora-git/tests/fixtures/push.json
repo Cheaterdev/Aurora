@@ -1,0 +1,20 @@
+{
+  "ref": "refs/heads/main",
+  "after": "c0ffee0000000000000000000000000000000002",
+  "deleted": false,
+  "repository": {"full_name": "acme/widgets", "default_branch": "main"},
+  "commits": [
+    {
+      "id": "abc1234000000000000000000000000000000001",
+      "message": "Add parser (TRK-1)\n\nAlso mentions OPS-9, XTRK-2 and @someone.",
+      "url": "https://github.com/acme/widgets/commit/abc1234",
+      "author": {"username": "octocat", "name": "Octo Cat"}
+    },
+    {
+      "id": "c0ffee0000000000000000000000000000000002",
+      "message": "Tidy up",
+      "url": "https://github.com/acme/widgets/commit/c0ffee0",
+      "author": {"username": "octocat", "name": "Octo Cat"}
+    }
+  ]
+}
