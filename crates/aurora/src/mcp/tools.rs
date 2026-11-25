@@ -27,6 +27,7 @@ use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
+use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -864,6 +865,114 @@ fn build_specs() -> Vec<Spec> {
                 &["project"],
             ),
         ),
+        read_spec(
+            "list_webhooks",
+            "List the webhooks of a project (people who own the project, and extensions with webhooks.manage): name, URL, subscribed event kinds, on or off, why it was switched off, waiting deliveries. The secret is never listed. Agents cannot use webhooks. See docs/webhooks.md.",
+            object(vec![project()], &["project"]),
+        ),
+        read_spec(
+            "get_webhook",
+            "One webhook of a project. The secret is never shown.",
+            object(
+                vec![project(), ("id", integer("Webhook id"))],
+                &["project", "id"],
+            ),
+        ),
+        write_spec(
+            "create_webhook",
+            "Create a webhook that sends events of the project to a URL (owner only). `kinds` names the event kinds to send: exact (issue.moved) or a family (issue.*); there is no default. The URL is https; plain http only for localhost or hosts the server's owner allowed. The answer carries the signing `secret`, shown once: a repeated call with the same request_id does not show it again.",
+            object(
+                vec![
+                    project(),
+                    (
+                        "name",
+                        string("Name, unique in the project, at most 80 characters"),
+                    ),
+                    ("url", string("Where to send events, https://...")),
+                    (
+                        "kinds",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Event kinds or families to send, e.g. [\"issue.moved\", \"comment.*\"]"}),
+                    ),
+                    ("enabled", boolean("Start turned on; default true")),
+                ],
+                &["project", "name", "url", "kinds"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_webhook",
+            "Change a webhook (owner only); only the fields you pass change.",
+            object(
+                vec![
+                    project(),
+                    ("id", integer("Webhook id")),
+                    ("name", string("New name")),
+                    ("url", string("New URL")),
+                    (
+                        "kinds",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "New list of event kinds or families (replaces all)"}),
+                    ),
+                ],
+                &["project", "id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "enable_webhook",
+            "Turn a webhook on (owner only). It starts from now: events from while it was off are not sent.",
+            object(
+                vec![project(), ("id", integer("Webhook id"))],
+                &["project", "id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "disable_webhook",
+            "Turn a webhook off (owner only). It sends nothing while off.",
+            object(
+                vec![project(), ("id", integer("Webhook id"))],
+                &["project", "id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "delete_webhook",
+            "Delete a webhook and its delivery log (owner only).",
+            object(
+                vec![project(), ("id", integer("Webhook id"))],
+                &["project", "id"],
+            ),
+            true,
+            true,
+        ),
+        read_spec(
+            "list_webhook_deliveries",
+            "The delivery log of a webhook, newest first: each delivery with its state (pending, delivered, failed), number of tries and last try. Pass `delivery` to get one delivery with every try (time, outcome, HTTP status, duration, the start of the answer, error).",
+            object(
+                vec![
+                    project(),
+                    ("id", integer("Webhook id")),
+                    (
+                        "delivery",
+                        integer("One delivery id: returns it with every try"),
+                    ),
+                    (
+                        "state",
+                        string("Only deliveries in this state: pending, delivered or failed"),
+                    ),
+                    (
+                        "before",
+                        integer("Delivery id: only older deliveries, to page back"),
+                    ),
+                    ("limit", integer("1 to 200, default 50")),
+                ],
+                &["project", "id"],
+            ),
+        ),
     ]
 }
 
@@ -1265,14 +1374,48 @@ async fn write_tool<F>(store: &Store, key: Option<RequestKey>, change: F) -> Out
 where
     F: FnOnce(&Transaction<'_>) -> Result<Done, StoreError> + Send + 'static,
 {
+    write_tool_hiding(store, key, None, change).await
+}
+
+/// Like [`write_tool`], for a result that carries a one-time secret in the
+/// top-level field `hide`: the call answers with it, the request log keeps the
+/// result with that field `null`, so a repeat can only say it was shown once.
+async fn write_tool_hiding<F>(
+    store: &Store,
+    key: Option<RequestKey>,
+    hide: Option<&'static str>,
+    change: F,
+) -> Outcome
+where
+    F: FnOnce(&Transaction<'_>) -> Result<Done, StoreError> + Send + 'static,
+{
     let now = now_millis();
     let retention = store.request_retention();
     let run = store
         .write(move |tx| {
             request_log::run(tx, key.as_ref(), now, retention, || {
                 let done = change(tx)?;
-                let body = json!({ "summary": done.summary, "data": done.data });
-                Ok(Reply::new(200, body.to_string()))
+                let body = json!({ "summary": done.summary, "data": done.data }).to_string();
+                let Some(field) = hide else {
+                    return Ok(Reply::new(200, body));
+                };
+                let mut kept = json!({ "summary": done.summary, "data": done.data });
+                if let Some(data) = kept.get_mut("data").and_then(Value::as_object_mut) {
+                    data.insert(field.into(), Value::Null);
+                    data.insert("secret_replayed".into(), Value::Bool(true));
+                    data.insert(
+                        "message".into(),
+                        Value::String(
+                            "This call was already applied; the secret was shown once, with the first answer".into(),
+                        ),
+                    );
+                }
+                Ok(Reply {
+                    status: 200,
+                    body,
+                    stored_body: Some(kept.to_string()),
+                    keep: false,
+                })
             })
         })
         .await
@@ -1353,6 +1496,7 @@ fn guard(access: &Access, arguments: &Value) -> Result<(), String> {
 pub async fn call(
     store: &Store,
     checks: &Checks,
+    policy: &UrlPolicy,
     principal: &Principal,
     access: &Access,
     name: &str,
@@ -1377,6 +1521,13 @@ pub async fn call(
         }
     };
     let outcome = match Args::new(arguments) {
+        Ok(args)
+            if name.ends_with("webhook")
+                || name.ends_with("webhooks")
+                || name.ends_with("webhook_deliveries") =>
+        {
+            run_webhook(store, policy, *principal, name, args, key).await
+        }
         Ok(args) => run(store, checks, *principal, access, name, args, key).await,
         Err(message) => Err(message),
     };
@@ -2763,6 +2914,229 @@ async fn list_automation_firings(store: &Store, mut args: Args) -> Outcome {
     done(
         format!("{} firing(s)", list.len()),
         json!({ "firings": list.iter().map(js).collect::<Vec<_>>(), "next_before": next }),
+    )
+}
+
+// ---- webhooks ----
+
+fn take_kinds(args: &mut Args) -> Result<Option<Vec<String>>, String> {
+    let bad = || expected("kinds", "an array of event kind strings");
+    match args.take("kinds") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) => list
+            .into_iter()
+            .map(|item| item.as_str().map(str::to_string).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        Some(_) => Err(bad()),
+    }
+}
+
+async fn run_webhook(
+    store: &Store,
+    policy: &UrlPolicy,
+    p: Principal,
+    name: &str,
+    args: Args,
+    key: Option<RequestKey>,
+) -> Outcome {
+    match name {
+        "list_webhooks" => list_webhooks(store, p, args).await,
+        "get_webhook" => get_webhook(store, p, args).await,
+        "create_webhook" => create_webhook(store, policy, p, args, key).await,
+        "update_webhook" => update_webhook(store, policy, p, args, key).await,
+        "enable_webhook" => set_webhook_enabled(store, p, args, key, true).await,
+        "disable_webhook" => set_webhook_enabled(store, p, args, key, false).await,
+        "delete_webhook" => delete_webhook(store, p, args, key).await,
+        "list_webhook_deliveries" => list_webhook_deliveries(store, p, args).await,
+        other => Err(format!("unknown tool {other}")),
+    }
+}
+
+async fn list_webhooks(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    args.finish()?;
+    let hooks = store
+        .read(move |c| webhooks::list(c, &p, &project))
+        .await
+        .map_err(describe)?;
+    let names: Vec<String> = hooks
+        .iter()
+        .map(|h| {
+            format!(
+                "{} {}{}",
+                h.id,
+                h.name,
+                if h.enabled { "" } else { " (off)" }
+            )
+        })
+        .collect();
+    done(
+        format!("{} webhook(s): {}", hooks.len(), names.join(", ")),
+        json!({ "webhooks": hooks.iter().map(js).collect::<Vec<_>>() }),
+    )
+}
+
+async fn get_webhook(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    let hook = store
+        .read(move |c| webhooks::get(c, &p, &project, id))
+        .await
+        .map_err(describe)?;
+    done(format!("Webhook {} {:?}", hook.id, hook.name), js(&hook))
+}
+
+async fn create_webhook(
+    store: &Store,
+    policy: &UrlPolicy,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    let url = args.req_str("url")?;
+    let kinds = take_kinds(&mut args)?.ok_or_else(|| "argument `kinds` is required".to_string())?;
+    let enabled = args.opt_bool("enabled")?;
+    args.finish()?;
+    let policy = policy.clone();
+    write_tool_hiding(store, request, Some("secret"), move |tx| {
+        let hook = webhooks::create(
+            tx,
+            now_millis(),
+            &p,
+            &project,
+            NewWebhook {
+                name,
+                url,
+                kinds,
+                enabled,
+            },
+            &policy,
+        )?;
+        Ok(made(
+            format!(
+                "Created webhook {} {:?}; the secret is shown only now",
+                hook.webhook.id, hook.webhook.name
+            ),
+            js(&hook),
+        ))
+    })
+    .await
+}
+
+async fn update_webhook(
+    store: &Store,
+    policy: &UrlPolicy,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    let name = args.opt_str("name")?;
+    let url = args.opt_str("url")?;
+    let kinds = take_kinds(&mut args)?;
+    args.finish()?;
+    if name.is_none() && url.is_none() && kinds.is_none() {
+        return Err("nothing to change: pass name, url or kinds".into());
+    }
+    let policy = policy.clone();
+    write_tool(store, request, move |tx| {
+        let hook = webhooks::update(
+            tx,
+            now_millis(),
+            &p,
+            &project,
+            id,
+            WebhookPatch { name, url, kinds },
+            &policy,
+        )?;
+        Ok(made(
+            format!("Webhook {} {:?} updated", hook.id, hook.name),
+            js(&hook),
+        ))
+    })
+    .await
+}
+
+async fn set_webhook_enabled(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+    enabled: bool,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let hook = webhooks::set_enabled(tx, now_millis(), &p, &project, id, enabled)?;
+        Ok(made(
+            format!(
+                "Webhook {} {:?} is {}",
+                hook.id,
+                hook.name,
+                if hook.enabled { "on" } else { "off" }
+            ),
+            js(&hook),
+        ))
+    })
+    .await
+}
+
+async fn delete_webhook(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        webhooks::delete(tx, now_millis(), &p, &project, id)?;
+        Ok(made(
+            format!("Deleted webhook {id}"),
+            json!({ "deleted": id }),
+        ))
+    })
+    .await
+}
+
+async fn list_webhook_deliveries(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    let delivery = args.opt_i64("delivery")?;
+    let state = args.opt_str("state")?;
+    let before = args.opt_i64("before")?;
+    let limit = args.opt_i64("limit")?;
+    args.finish()?;
+    if let Some(delivery) = delivery {
+        let detail = store
+            .read(move |c| webhooks::get_delivery(c, &p, &project, id, delivery))
+            .await
+            .map_err(describe)?;
+        return done(
+            format!(
+                "Delivery {delivery} is {} after {} try(ies)",
+                detail.delivery.state, detail.delivery.attempts
+            ),
+            js(&detail),
+        );
+    }
+    let list = store
+        .read(move |c| {
+            webhooks::list_deliveries(c, &p, &project, id, state.as_deref(), before, limit)
+        })
+        .await
+        .map_err(describe)?;
+    let next = list.last().map(|d| d.id);
+    done(
+        format!("{} delivery(ies)", list.len()),
+        json!({ "deliveries": list.iter().map(js).collect::<Vec<_>>(), "next_before": next }),
     )
 }
 

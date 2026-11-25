@@ -148,15 +148,55 @@ a restart or a crash the sender carries on; a request that was in flight at the
 time is made again (see above). `aurora check` and the backups include the
 webhook tables; a backup holds the secrets, so protect it like the data file.
 
+## The page
+
+`/p/<key>/webhooks` (the **Webhooks** link in the project's menu) is for
+people. It lists the project's webhooks with an on/off switch, the subscribed
+kinds, how many deliveries wait and when the last try was; a webhook the server
+switched off says why. On each webhook:
+
+* **Delivery log** shows its deliveries, newest first, each with its state
+  (`pending`, `delivered`, `failed`) and, under **Tries**, every try: time,
+  outcome, HTTP status, duration, and the start of the answer or the error.
+* **Redeliver** (on a delivery that is not waiting) sends it again with the same
+  delivery id.
+* **Ping** sends a `webhook.ping` event, even while the webhook is off.
+* **Edit** changes the name, URL and kinds.
+
+**New webhook** takes a name, the URL, the kinds (one per line) and whether to
+start turned on. The answer to that form shows the signing secret **once**; it
+is not on the list, in any later page, in the request log or in an event. The
+owner uses the forms; members see the page and the log. Agents get `403`. The
+forms are refused from another site, and every form carries a request id, so
+sending one twice changes nothing.
+
+The same things are available to people and extensions through the REST API
+and to people, and extensions with `webhooks.manage`, through the MCP tools
+(`docs/mcp.md`; there is no tool to rotate a secret).
+
 ## Trying it
 
-A receiver that prints what arrives, for a local test (start the server with
-`--webhook-allow-host 127.0.0.1` and use `http://127.0.0.1:9000/` as the URL):
+`webhook_receiver` is a small receiver for this machine. It prints the headers
+and body of each request, checks the signature and the timestamp, notes a
+delivery id it saw before, and answers `200`:
 
-```text
-python -m http.server 9000
-```
+1. Start the server with `--webhook-allow-host 127.0.0.1`, since a webhook may
+   not send to this machine otherwise.
+2. On the Webhooks page, make a webhook with the URL `http://127.0.0.1:9000/`
+   and the kinds `issue.*`. Copy the secret it shows.
+3. Run the receiver with that secret (it reads it from the environment and
+   never prints it):
 
-shows each request as a `501` line in its console (the server only handles
-`GET`, so the delivery is logged as failed and retried: enough to see what is
-sent). Any real receiver answers `200`.
+   ```text
+   AURORA_WEBHOOK_SECRET=whsec_... cargo run --example webhook_receiver
+   ```
+
+   On Windows PowerShell: `$env:AURORA_WEBHOOK_SECRET = "whsec_..."` first, then
+   `cargo run --example webhook_receiver`.
+4. Press **Ping**, or move an issue. The receiver prints `signature: ok` and the
+   page's log shows the delivery as `delivered`.
+
+`--port <n>` changes the port. `--status 500` makes it answer `500`, so the log
+shows failed tries, the waits between them and **Redeliver**. A wrong secret
+prints `signature: REFUSED` and answers `401`. Leave `AURORA_WEBHOOK_SECRET` out
+and nothing is verified.

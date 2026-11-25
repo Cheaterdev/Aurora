@@ -134,6 +134,7 @@ async fn principal_of(
 struct Session<'a> {
     store: &'a Store,
     checks: &'a Checks,
+    policy: &'a aurora_store::webhooks::UrlPolicy,
     principal: Principal,
     /// A registered agent's project allow-list; the tools apply it.
     access: Access,
@@ -150,6 +151,7 @@ enum Handled {
 async fn post_mcp(
     State(store): State<Store>,
     Extension(checks): Extension<Checks>,
+    Extension(policy): Extension<std::sync::Arc<aurora_store::webhooks::UrlPolicy>>,
     guard: Guard,
     headers: HeaderMap,
     body: Body,
@@ -202,6 +204,7 @@ async fn post_mcp(
     let session = Session {
         store: &store,
         checks: &checks,
+        policy: &policy,
         principal,
         access,
     };
@@ -345,6 +348,7 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
     match tools::call(
         session.store,
         session.checks,
+        session.policy,
         &session.principal,
         &session.access,
         name,

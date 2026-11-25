@@ -21,6 +21,8 @@ mod data;
 mod stream;
 pub(crate) mod time;
 mod view;
+mod webhooks;
+mod webhooks_view;
 
 use aurora_store::auth::{self as store_auth, Principal};
 use aurora_store::{Rejection, Store, StoreError};
@@ -81,6 +83,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             get(revision_page),
         )
         .route("/p/{key}/automations", get(automations::page))
+        .route("/p/{key}/webhooks", get(webhooks::page))
         .route("/p/{key}/runs/{id}", get(run_page))
         .route("/p/{key}/runs/{id}/live", get(run_fragment))
         .route("/p/{key}/{number}", get(issue_page))
@@ -97,6 +100,14 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/p/{key}/automations/{id}/toggle",
             post(automations::toggle),
+        )
+        .route("/p/{key}/webhooks/new", post(webhooks::create))
+        .route("/p/{key}/webhooks/{id}/save", post(webhooks::save))
+        .route("/p/{key}/webhooks/{id}/toggle", post(webhooks::toggle))
+        .route("/p/{key}/webhooks/{id}/ping", post(webhooks::ping))
+        .route(
+            "/p/{key}/webhooks/{id}/deliveries/{delivery}/redeliver",
+            post(webhooks::redeliver),
         )
         .route("/agents/{id}/contexts", post(contexts::create))
         .route("/agents/{id}/context-rules", post(contexts::save_rules))

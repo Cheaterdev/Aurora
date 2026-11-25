@@ -34,6 +34,7 @@ impl Raw {
 struct Server {
     addr: std::net::SocketAddr,
     owner: String,
+    store: Store,
     _dir: tempfile::TempDir,
     stop: Option<oneshot::Sender<()>>,
 }
@@ -56,7 +57,7 @@ impl Server {
         let (stop, stopped) = oneshot::channel::<()>();
         tokio::spawn(aurora::serve(
             listener,
-            store,
+            store.clone(),
             async {
                 let _ = stopped.await;
             },
@@ -65,6 +66,7 @@ impl Server {
         Server {
             addr,
             owner,
+            store,
             _dir: dir,
             stop: Some(stop),
         }
@@ -1172,4 +1174,262 @@ async fn automation_tools_manage_rules_with_the_rights_of_the_api() {
         .ok_as(&owner, "list_automations", json!({"project": "TRK"}))
         .await;
     assert_eq!(list["automations"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn webhook_tools_follow_the_rights_of_the_api_and_show_the_secret_once() {
+    use sha2::{Digest, Sha256};
+    let server = Server::start().await;
+    server.project().await;
+    let member = "aur_mcp_member_not_a_secret".to_string();
+    let hash = format!("{:x}", Sha256::digest(member.as_bytes()));
+    server
+        .store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind, role) VALUES (7, 'member', 'human', 'member')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO api_key (user_id, name, prefix, key_hash, scope, created)
+                 VALUES (7, 'tests', 'aur_mcp_', ?1, 'write', 1)",
+                [hash],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let made = server
+        .rest(
+            "POST",
+            "/agents",
+            Some(json!({"name": "bot", "command": "x", "projects": ["TRK"],
+                        "manage_automations": true, "create_key": true})),
+        )
+        .await;
+    let agent = made["key"].as_str().unwrap().to_string();
+    let mut extension_keys = Vec::new();
+    for (name, permissions) in [
+        ("no-hooks", json!(["issues.read"])),
+        ("hooks", json!(["webhooks.manage"])),
+    ] {
+        let made = server
+            .rest(
+                "POST",
+                "/extensions",
+                Some(json!({"name": name, "version": "1.0.0", "api_version": 1,
+                            "permissions": permissions})),
+            )
+            .await;
+        extension_keys.push(made["key"].as_str().unwrap().to_string());
+    }
+    let (without, with) = (extension_keys[0].clone(), extension_keys[1].clone());
+    let owner = server.owner.clone();
+    let hook = |name: &str| {
+        json!({"project": "TRK", "name": name, "url": "https://hooks.example.com/a",
+               "kinds": ["issue.*"]})
+    };
+
+    // The owner makes one; the secret comes once and a repeat does not show it.
+    let mut with_id = hook("deploys");
+    with_id["request_id"] = json!("webhook-create-0001");
+    let made = server
+        .ok_as(&owner, "create_webhook", with_id.clone())
+        .await;
+    let secret = made["secret"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("whsec_"), "{made}");
+    let id = made["id"].as_i64().unwrap();
+    assert_eq!(made["enabled"], true);
+    let again = server.ok_as(&owner, "create_webhook", with_id).await;
+    assert_eq!(again["id"], json!(id));
+    assert_eq!(again["secret"], Value::Null);
+    assert_eq!(again["secret_replayed"], true);
+    assert!(!again.to_string().contains(&secret));
+
+    // Reads never carry the secret.
+    for (tool, arguments) in [
+        ("list_webhooks", json!({"project": "TRK"})),
+        ("get_webhook", json!({"project": "TRK", "id": id})),
+        (
+            "list_webhook_deliveries",
+            json!({"project": "TRK", "id": id}),
+        ),
+    ] {
+        let got = server.ok_as(&owner, tool, arguments).await;
+        assert!(!got.to_string().contains("whsec_"), "{tool}");
+    }
+    let list = server
+        .ok_as(&owner, "list_webhooks", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(list["webhooks"].as_array().unwrap().len(), 1);
+    let log = server
+        .ok_as(
+            &owner,
+            "list_webhook_deliveries",
+            json!({"project": "TRK", "id": id, "state": "failed", "limit": 5}),
+        )
+        .await;
+    assert_eq!(log["deliveries"].as_array().unwrap().len(), 0);
+    let why = server
+        .err_as(
+            &owner,
+            "list_webhook_deliveries",
+            json!({"project": "TRK", "id": id, "delivery": 999}),
+        )
+        .await;
+    assert!(why.contains("not found"), "{why}");
+    let why = server
+        .err_as(
+            &owner,
+            "list_webhook_deliveries",
+            json!({"project": "TRK", "id": id, "state": "nope"}),
+        )
+        .await;
+    assert!(why.starts_with("invalid:"), "{why}");
+
+    // A member reads the webhook and its log, and changes nothing.
+    let seen = server
+        .ok_as(&member, "list_webhooks", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(seen["webhooks"].as_array().unwrap().len(), 1);
+    server
+        .ok_as(&member, "get_webhook", json!({"project": "TRK", "id": id}))
+        .await;
+    server
+        .ok_as(
+            &member,
+            "list_webhook_deliveries",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    for (tool, arguments) in [
+        ("create_webhook", hook("by-member")),
+        (
+            "update_webhook",
+            json!({"project": "TRK", "id": id, "name": "mine"}),
+        ),
+        ("enable_webhook", json!({"project": "TRK", "id": id})),
+        ("disable_webhook", json!({"project": "TRK", "id": id})),
+        ("delete_webhook", json!({"project": "TRK", "id": id})),
+    ] {
+        let why = server.err_as(&member, tool, arguments).await;
+        assert!(why.contains("only the owner"), "{tool}: {why}");
+    }
+
+    // An agent cannot use webhooks at all, not even to read.
+    for (tool, arguments) in [
+        ("list_webhooks", json!({"project": "TRK"})),
+        ("get_webhook", json!({"project": "TRK", "id": id})),
+        (
+            "list_webhook_deliveries",
+            json!({"project": "TRK", "id": id}),
+        ),
+        ("create_webhook", hook("by-agent")),
+        ("delete_webhook", json!({"project": "TRK", "id": id})),
+    ] {
+        let why = server.err_as(&agent, tool, arguments).await;
+        assert!(why.contains("agents cannot use webhooks"), "{tool}: {why}");
+    }
+
+    // An extension sees and may call the tools only with webhooks.manage.
+    let tools_of = |key: String| {
+        let server = &server;
+        async move {
+            let raw = server
+                .mcp_raw(
+                    Some(&key),
+                    &[],
+                    &request(1, "tools/list", json!({})).to_string(),
+                )
+                .await;
+            tool_names(&raw.json())
+        }
+    };
+    assert!(
+        !tools_of(without.clone())
+            .await
+            .iter()
+            .any(|name| name.contains("webhook"))
+    );
+    let why = server
+        .err_as(&without, "list_webhooks", json!({"project": "TRK"}))
+        .await;
+    assert!(why.contains("webhooks.manage"), "{why}");
+    assert!(
+        tools_of(with.clone())
+            .await
+            .iter()
+            .any(|name| name == "list_webhooks")
+    );
+    let seen = server
+        .ok_as(&with, "list_webhooks", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(seen["webhooks"].as_array().unwrap().len(), 1);
+
+    // The owner changes, switches and deletes; bad input is refused with a reason.
+    let renamed = server
+        .ok_as(
+            &owner,
+            "update_webhook",
+            json!({"project": "TRK", "id": id, "name": "releases", "kinds": ["issue.moved"]}),
+        )
+        .await;
+    assert_eq!(renamed["name"], "releases");
+    assert_eq!(renamed["kinds"], json!(["issue.moved"]));
+    let off = server
+        .ok_as(
+            &owner,
+            "disable_webhook",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert_eq!(off["enabled"], false);
+    let on = server
+        .ok_as(
+            &owner,
+            "enable_webhook",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert_eq!(on["enabled"], true);
+    let why = server
+        .err_as(
+            &owner,
+            "update_webhook",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    assert!(why.contains("nothing to change"), "{why}");
+    let mut plain = hook("plain");
+    plain["url"] = json!("http://hooks.example.com/a");
+    let why = server.err_as(&owner, "create_webhook", plain).await;
+    assert!(why.starts_with("invalid:"), "{why}");
+    let mut none = hook("none");
+    none.as_object_mut().unwrap().remove("kinds");
+    let why = server.err_as(&owner, "create_webhook", none).await;
+    assert!(why.contains("kinds"), "{why}");
+    server
+        .ok_as(
+            &owner,
+            "delete_webhook",
+            json!({"project": "TRK", "id": id}),
+        )
+        .await;
+    let list = server
+        .ok_as(&owner, "list_webhooks", json!({"project": "TRK"}))
+        .await;
+    assert_eq!(list["webhooks"].as_array().unwrap().len(), 0);
+    // The one-time secret was never written to the request log.
+    let kept: i64 = server
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM request_log WHERE response_body LIKE '%whsec_%'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
 }

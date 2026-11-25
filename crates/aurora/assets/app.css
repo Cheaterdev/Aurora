@@ -1617,6 +1617,26 @@ a.button.danger {
   align-items: center;
 }
 
+.url-line,
+.wrap-text {
+  overflow-wrap: anywhere;
+}
+
+.secret-box {
+  border: 1px solid var(--success);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin: 0 0 var(--gap);
+  background: var(--surface);
+}
+
+.secret-box .secret {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-family: var(--font-mono);
+}
+
 .json-box {
   width: 100%;
   font-family: var(--font-mono);

@@ -123,6 +123,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                             a href={ "/p/" (project.key) "/initiatives" } { "Initiatives" }
                             a href={ "/p/" (project.key) "/documents" } { "Documents" }
                             a href={ "/p/" (project.key) "/automations" } { "Automations" }
+                            a href={ "/p/" (project.key) "/webhooks" } { "Webhooks" }
                             a href="/?list=1" { "All projects" }
                         }
                     }

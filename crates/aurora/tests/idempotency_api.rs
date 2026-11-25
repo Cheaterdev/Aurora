@@ -1951,6 +1951,33 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             json!({"project": "TRK", "id": w.rules[0]}),
         ),
         (
+            "create_webhook",
+            json!({"project": "TRK", "name": "by-mcp", "url": "https://hooks.example.com/m",
+                   "kinds": ["issue.*"]}),
+            json!({"project": "TRK", "name": "by-mcp-other", "url": "https://hooks.example.com/m",
+                   "kinds": ["issue.*"]}),
+        ),
+        (
+            "update_webhook",
+            json!({"project": "TRK", "id": w.hooks[0], "name": "renamed by mcp"}),
+            json!({"project": "TRK", "id": w.hooks[0], "name": "renamed by mcp, other"}),
+        ),
+        (
+            "enable_webhook",
+            json!({"project": "TRK", "id": w.hooks[1]}),
+            json!({"project": "TRK", "id": w.hooks[2]}),
+        ),
+        (
+            "disable_webhook",
+            json!({"project": "TRK", "id": w.hooks[2]}),
+            json!({"project": "TRK", "id": w.hooks[1]}),
+        ),
+        (
+            "delete_webhook",
+            json!({"project": "TRK", "id": w.hooks[3]}),
+            json!({"project": "TRK", "id": w.hooks[0]}),
+        ),
+        (
             "update_document",
             json!({"project": "TRK", "id": w.docs[0], "title": "MCP retitled"}),
             json!({"project": "TRK", "id": w.docs[0], "title": "MCP retitled, other"}),
@@ -1974,11 +2001,34 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         let second = s.mcp(tool, with_id.clone()).await;
         assert_eq!(second["isError"], false, "{tool}: {second}");
         assert!(replayed(&second), "{tool}: the second call is a replay");
-        assert_eq!(
-            second["structuredContent"], first["structuredContent"],
-            "{tool}"
-        );
-        assert_eq!(second["content"], first["content"], "{tool}");
+        if tool == "create_webhook" {
+            // The secret is shown once: the replay says so and never repeats it.
+            let secret = first["structuredContent"]["secret"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(secret.starts_with("whsec_"), "{tool}: {first}");
+            let mut original = first["structuredContent"].clone();
+            let mut replay = second["structuredContent"].clone();
+            assert_eq!(replay["secret"], Value::Null, "{tool}");
+            assert_eq!(replay["secret_replayed"], true, "{tool}");
+            assert!(!second.to_string().contains(&secret), "{tool}");
+            for data in [&mut original, &mut replay] {
+                if let Some(map) = data.as_object_mut() {
+                    for field in ["secret", "secret_replayed", "message"] {
+                        map.remove(field);
+                    }
+                }
+            }
+            assert_eq!(original, replay, "{tool}");
+            assert_eq!(second["content"][0], first["content"][0], "{tool}");
+        } else {
+            assert_eq!(
+                second["structuredContent"], first["structuredContent"],
+                "{tool}"
+            );
+            assert_eq!(second["content"], first["content"], "{tool}");
+        }
         assert_eq!(s.dump().await, applied, "{tool}: a replay changes nothing");
 
         let mut changed = other;

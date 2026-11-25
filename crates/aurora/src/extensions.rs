@@ -142,6 +142,14 @@ pub(crate) fn tool_verdict(tool: &str) -> Verdict {
         "link_issues" | "unlink_issues" => Verdict::Needs("links.write"),
         "list_documents" | "get_document" => Verdict::Needs("documents.read"),
         "create_document" | "update_document" => Verdict::Needs("documents.write"),
+        "list_webhooks"
+        | "get_webhook"
+        | "create_webhook"
+        | "update_webhook"
+        | "enable_webhook"
+        | "disable_webhook"
+        | "delete_webhook"
+        | "list_webhook_deliveries" => Verdict::Needs("webhooks.manage"),
         _ => Verdict::Refused,
     }
 }

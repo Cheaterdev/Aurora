@@ -67,6 +67,7 @@ Any other client needs the same two things: the URL and the header
   naming the missing permission. `get_current_user` is always allowed. Search,
   agents, contexts, initiatives and the automation tools are not available to
   extensions (they use the automation endpoints with `automations.manage`).
+  The webhook tools need `webhooks.manage`.
 * Prompt templates (the first message of a run) and the preview are REST only;
   no MCP tool reads or changes them, so an agent cannot rewrite its own
   instructions. See "Prompt templates" in `docs/api.md`.
@@ -395,6 +396,55 @@ while it was off.
 
 `project`, optional `rule`, `before` (a firing id, to page back with
 `next_before`) and `limit`. The firing log, newest first.
+
+The webhook tools manage the webhooks of a project (see `docs/webhooks.md`).
+The owner manages them; members may read the webhooks and the delivery log;
+agents cannot use them at all ("not allowed"); an extension needs
+`webhooks.manage`. All of them take `project`; the changing ones take a
+`request_id`. There is no tool to rotate a secret: use the REST API or ask the
+owner.
+
+### `list_webhooks`
+
+`project`. The webhooks with URL, subscribed kinds, on or off, why the server
+switched one off, and the number of deliveries waiting. Secrets are never listed.
+
+### `get_webhook`
+
+`project`, `id`. One webhook.
+
+### `create_webhook`
+
+`project`, `name`, `url`, `kinds` (event kinds or families such as `issue.*`;
+there is no default) and optional `enabled` (default on). The answer carries the
+signing `secret`, **shown once**: a repeat of the call with the same
+`request_id` returns `secret: null` and `secret_replayed: true`, and the request
+log never keeps the secret.
+
+### `update_webhook`
+
+`project`, `id` and any of `name`, `url` and `kinds` (replaces the list).
+
+### `enable_webhook`
+
+`project`, `id`. Turns a webhook on. It sends what happens from then on, not what
+happened while it was off.
+
+### `disable_webhook`
+
+`project`, `id`. Turns a webhook off.
+
+### `delete_webhook`
+
+`project`, `id`. Deletes the webhook and its delivery log.
+
+### `list_webhook_deliveries`
+
+`project`, `id` and optional `state` (`pending`, `delivered` or `failed`),
+`before` (a delivery id, to page back with `next_before`) and `limit`. The
+delivery log, newest first. With `delivery` it returns that one delivery with
+every try (time, outcome, HTTP status, duration, the start of the answer and the
+error).
 
 ### `get_current_user`
 
