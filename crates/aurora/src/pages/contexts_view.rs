@@ -6,6 +6,7 @@ use aurora_store::contexts::{
 use maud::{Markup, html};
 
 use super::contexts::{Action, ConfirmData, EditData, ListData, Row};
+use super::forms::{FieldError, error_summary, field_error, field_of, flash, label_text};
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, cost_text, layout};
 
@@ -30,15 +31,46 @@ fn crumbs(agent_id: i64, agent_name: &str, last: Option<(&str, &str)>) -> Markup
     }
 }
 
-fn messages(notice: Option<&str>, error: Option<&str>) -> Markup {
-    html! {
-        @if let Some(text) = notice {
-            p.field-msg.saved role="status" { (text) }
-        }
-        @if let Some(text) = error {
-            p.form-error role="alert" { (text) }
-        }
-    }
+/// The two fields of a context form and the word a refusal uses for each.
+const CONTEXT_FIELDS: [(&str, &str); 2] =
+    [("ctx-name", "name"), ("ctx-instructions", "instruction")];
+
+/// The notice and refusal at the top of a page. A refusal about a field of the
+/// form whose text came back (`typed`) goes to the error summary and under the
+/// field instead; the field's id is returned.
+fn messages(
+    notice: Option<&str>,
+    error: Option<&str>,
+    typed: bool,
+) -> (Markup, Option<&'static str>) {
+    let bad = error
+        .filter(|_| typed)
+        .and_then(|text| field_of(text, &CONTEXT_FIELDS));
+    let summary = match (bad, error) {
+        (Some(id), Some(text)) => error_summary(&[FieldError {
+            id,
+            label: if id == "ctx-name" {
+                "Name"
+            } else {
+                "Instructions"
+            },
+            message: text,
+        }]),
+        _ => html! {},
+    };
+    let shown = if bad.is_some() { None } else { error };
+    (
+        html! {
+            (summary)
+            (flash(notice, shown))
+        },
+        bad,
+    )
+}
+
+/// The text of the refusal when it belongs under `id`.
+fn under<'a>(bad: Option<&str>, id: &str, error: Option<&'a str>) -> Option<&'a str> {
+    error.filter(|_| bad == Some(id))
 }
 
 fn author_text(name: &str, kind: &str) -> String {
@@ -55,15 +87,17 @@ fn counter(text: &str) -> usize {
 
 /// The instructions box with its counter and live preview. `form_id` ties the
 /// script's preview request to the box.
-fn instructions_box(agent_id: i64, text: &str, preview: &str) -> Markup {
+fn instructions_box(agent_id: i64, text: &str, preview: &str, error: Option<&str>) -> Markup {
     html! {
         div.field {
-            label for="ctx-instructions" { "Instructions" }
+            label for="ctx-instructions" { (label_text("Instructions", false)) }
             // The newline first: a browser drops one at the start of a textarea.
             textarea #ctx-instructions name="instructions" rows="12"
                 maxlength=(MAX_INSTRUCTIONS_CHARS)
                 data-preview-url={ "/agents/" (agent_id) "/contexts/preview" }
-                aria-describedby="ctx-counter" { "\n" (text) }
+                aria-invalid=[error.map(|_| "true")]
+                aria-describedby=(if error.is_some() { "ctx-instructions-error ctx-counter" } else { "ctx-counter" }) { "\n" (text) }
+            (field_error("ctx-instructions", error))
             p.hint #ctx-counter data-max=(MAX_INSTRUCTIONS_CHARS) {
                 span data-count { (counter(text)) }
                 " of " (MAX_INSTRUCTIONS_CHARS) " characters. Told to the agent in the first "
@@ -125,7 +159,7 @@ fn rules_section(data: &ListData) -> Markup {
                 "the issue wins; otherwise the default. A name that does not exist is created "
                 "empty the first time a run needs it."
             }
-            form.agent-form method="post" action={ "/agents/" (agent_id) "/context-rules" } {
+            form.agent-form method="post" action={ "/agents/" (agent_id) "/context-rules" } data-busy="Saving\u{2026}" {
                 input type="hidden" name="request_id" value=(data.request_id);
                 div.table-wrap {
                     table.ctx-table {
@@ -248,6 +282,9 @@ pub fn list(data: &ListData) -> Markup {
     let title = format!("Contexts of {}", agent.name);
     let mut frame = Frame::new(&title, "contexts");
     frame.user = Some(&data.user);
+    let typed = data.rules_draft.is_none()
+        && !(data.draft.name.is_empty() && data.draft.instructions.is_empty());
+    let (top, bad) = messages(data.notice, data.error.as_deref(), typed);
     layout(
         &frame,
         html! {
@@ -257,7 +294,7 @@ pub fn list(data: &ListData) -> Markup {
                     h1 { "Contexts" }
                     span.chip { (agent.context_mode) "-context agent" }
                 }
-                (messages(data.notice, data.error.as_deref()))
+                (top)
                 @if data.rows.is_empty() {
                     p.empty { "This agent has no context yet. Make one below, or let a rule make it on first use." }
                 } @else {
@@ -322,14 +359,22 @@ pub fn list(data: &ListData) -> Markup {
                 }
                 section aria-labelledby="new-context-heading" {
                     h2 #new-context-heading { "New context" }
-                    form.agent-form method="post" action={ "/agents/" (agent.id) "/contexts" } {
+                    form.agent-form method="post" action={ "/agents/" (agent.id) "/contexts" } data-busy="Creating\u{2026}" {
                         input type="hidden" name="request_id" value=(data.request_id);
                         div.field {
-                            label for="ctx-name" { "Name" }
+                            label for="ctx-name" { (label_text("Name", true)) }
                             input #ctx-name name="name" required maxlength=(MAX_NAME_CHARS)
-                                value=(data.draft.name);
+                                value=(data.draft.name)
+                                aria-invalid=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "true")]
+                                aria-describedby=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "ctx-name-error")];
+                            (field_error("ctx-name", under(bad, "ctx-name", data.error.as_deref())))
                         }
-                        (instructions_box(agent.id, &data.draft.instructions, &data.preview))
+                        (instructions_box(
+                            agent.id,
+                            &data.draft.instructions,
+                            &data.preview,
+                            under(bad, "ctx-instructions", data.error.as_deref()),
+                        ))
                         div.row { button.primary type="submit" { "Create context" } }
                     }
                 }
@@ -352,6 +397,7 @@ pub fn edit(data: &EditData) -> Markup {
     };
     let base = format!("/agents/{}/contexts/{}", agent.id, context.id);
     let deletable = archived || (context.last_used.is_none() && data.row.usage.runs == 0);
+    let (top, bad) = messages(data.notice, data.error.as_deref(), data.draft.is_some());
     layout(
         &frame,
         html! {
@@ -362,7 +408,7 @@ pub fn edit(data: &EditData) -> Markup {
                     span.chip { (context.status) }
                     @if context.has_session { span.chip { "has a saved session" } }
                 }
-                (messages(data.notice, data.error.as_deref()))
+                (top)
                 dl.facts {
                     dt { "Author" }
                     dd {
@@ -395,7 +441,7 @@ pub fn edit(data: &EditData) -> Markup {
                             ". Runs are not told these instructions until a person approves them. Read them first:"
                         }
                         pre.ctx-preview { (context.instructions) }
-                        form method="post" action={ (base) "/approve" } {
+                        form method="post" action={ (base) "/approve" } data-busy="Approving\u{2026}" {
                             input type="hidden" name="request_id" value=(data.request_id);
                             input type="hidden" name="version" value=(context.instructions_version);
                             button.primary type="submit" { "Approve these instructions" }
@@ -405,14 +451,22 @@ pub fn edit(data: &EditData) -> Markup {
                 @if archived {
                     p.hint { "An archived context cannot be edited and no rule can pick it." }
                 } @else {
-                    form.agent-form method="post" action={ (base) "/save" } {
+                    form.agent-form method="post" action={ (base) "/save" } data-busy="Saving\u{2026}" {
                         input type="hidden" name="request_id" value=(data.request_id);
                         input type="hidden" name="base_version" value=(context.instructions_version);
                         div.field {
-                            label for="ctx-name" { "Name" }
-                            input #ctx-name name="name" required maxlength=(MAX_NAME_CHARS) value=(name);
+                            label for="ctx-name" { (label_text("Name", true)) }
+                            input #ctx-name name="name" required maxlength=(MAX_NAME_CHARS) value=(name)
+                                aria-invalid=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "true")]
+                                aria-describedby=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "ctx-name-error")];
+                            (field_error("ctx-name", under(bad, "ctx-name", data.error.as_deref())))
                         }
-                        (instructions_box(agent.id, text, &data.preview))
+                        (instructions_box(
+                            agent.id,
+                            text,
+                            &data.preview,
+                            under(bad, "ctx-instructions", data.error.as_deref()),
+                        ))
                         div.row { button.primary type="submit" { "Save" } }
                         p.hint {
                             "Saving new instructions makes version " (context.instructions_version + 1) "."
@@ -485,10 +539,10 @@ pub fn confirm(data: &ConfirmData) -> Markup {
                 h1 { (title) }
                 p { strong { (context.name) } " of " (agent.name) }
                 p { (consequence) }
-                form method="post" action={ (back) "/" (data.action.word()) } {
+                form method="post" action={ (back) "/" (data.action.word()) } data-busy="Working\u{2026}" {
                     input type="hidden" name="request_id" value=(data.request_id);
                     div.row {
-                        button.primary type="submit" name="confirm" value="yes" { (button) }
+                        button.danger type="submit" name="confirm" value="yes" { (button) }
                         a.button href=(back) { "Cancel" }
                     }
                 }

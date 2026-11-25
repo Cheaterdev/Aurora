@@ -30,7 +30,8 @@ use super::data::{
     DocumentsData, HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData,
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
-use super::time::{utc_iso, utc_text};
+use super::forms::{FieldError, error_summary, field_error, label_text};
+use super::time::{utc_iso, utc_text, when_tag};
 use crate::markdown;
 
 const PRIORITIES: [Priority; 4] = [
@@ -115,6 +116,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                     @if frame.user.is_some() {
                         nav.main-nav aria-label="Main" {
                             a href="/dashboard" aria-current=[current(frame.page, &["dashboard"])] { "Dashboard" }
+                            a href="/dashboard#dash-recent-h" aria-current=[current(frame.page, &["run"])] { "Runs" }
                             a href="/dashboards" aria-current=[current(frame.page, &["dashboards"])] { "Dashboards" }
                             a href="/agents" aria-current=[current(frame.page, &["agents", "agent"])] { "Agents" }
                         }
@@ -165,26 +167,53 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
 
 // ---- sign-in, setup, errors ----
 
-pub fn sign_in(next: Option<&str>, error: Option<&str>) -> Markup {
+/// The field a setup refusal is about: a message that speaks of the password
+/// is shown with the password, anything else with the name. The password is
+/// never put back in the page.
+fn account_error_field(error: Option<&str>) -> &'static str {
+    match error {
+        Some(text) if text.to_lowercase().contains("password") => "password",
+        _ => "name",
+    }
+}
+
+/// `bad` is the field the message is shown with.
+fn account_fields(error: Option<&str>, bad: &str, name: &str, new_password: bool) -> Markup {
+    html! {
+        div.field {
+            label for="name" { (label_text("Name", true)) }
+            input #name name="name" autocomplete="username" required autofocus
+                value=(name)
+                aria-invalid=[(error.is_some() && bad == "name").then_some("true")]
+                aria-describedby=[(error.is_some() && bad == "name").then_some("name-error")];
+            (field_error("name", error.filter(|_| bad == "name")))
+        }
+        div.field {
+            label for="password" { (label_text("Password", true)) }
+            input #password name="password" type="password" required
+                autocomplete=(if new_password { "new-password" } else { "current-password" })
+                aria-invalid=[(error.is_some() && bad == "password").then_some("true")]
+                aria-describedby=[(error.is_some() && bad == "password").then_some("password-error")];
+            (field_error("password", error.filter(|_| bad == "password")))
+        }
+    }
+}
+
+pub fn sign_in(next: Option<&str>, error: Option<&str>, name: &str) -> Markup {
     let frame = Frame::new("Sign in", "sign-in");
+    // The server does not say which of the two was wrong, so the message
+    // belongs to the first field.
+    let bad = "name";
     layout(
         &frame,
         html! {
             section.card-form {
                 h1 { "Sign in" }
                 @if let Some(error) = error {
-                    p.form-error role="alert" { (error) }
+                    (error_summary(&[FieldError { id: bad, label: "Sign in", message: error }]))
                 }
-                form method="post" action="/sign-in" {
-                    div.field {
-                        label for="name" { "Name" }
-                        input #name name="name" autocomplete="username" required autofocus;
-                    }
-                    div.field {
-                        label for="password" { "Password" }
-                        input #password name="password" type="password"
-                            autocomplete="current-password" required;
-                    }
+                form method="post" action="/sign-in" data-busy="Signing in\u{2026}" {
+                    (account_fields(error, bad, name, false))
                     @if let Some(next) = next {
                         input type="hidden" name="next" value=(next);
                     }
@@ -195,8 +224,9 @@ pub fn sign_in(next: Option<&str>, error: Option<&str>) -> Markup {
     )
 }
 
-pub fn setup(error: Option<&str>) -> Markup {
+pub fn setup(error: Option<&str>, name: &str) -> Markup {
     let frame = Frame::new("Set up", "setup");
+    let bad = account_error_field(error);
     layout(
         &frame,
         html! {
@@ -204,18 +234,10 @@ pub fn setup(error: Option<&str>) -> Markup {
                 h1 { "Welcome to Aurora" }
                 p { "Create the owner account. You will be signed in afterwards." }
                 @if let Some(error) = error {
-                    p.form-error role="alert" { (error) }
+                    (error_summary(&[FieldError { id: bad, label: "Owner account", message: error }]))
                 }
-                form method="post" action="/setup" {
-                    div.field {
-                        label for="name" { "Name" }
-                        input #name name="name" autocomplete="username" required autofocus;
-                    }
-                    div.field {
-                        label for="password" { "Password" }
-                        input #password name="password" type="password"
-                            autocomplete="new-password" required;
-                    }
+                form method="post" action="/setup" data-busy="Creating\u{2026}" {
+                    (account_fields(error, bad, name, true))
                     button.primary type="submit" { "Create owner" }
                 }
             }
@@ -415,7 +437,10 @@ pub fn home(data: &HomeData) -> Markup {
             section.page {
                 h1 { "Projects" }
                 @if data.projects.is_empty() {
-                    p.empty { "No projects yet. Create the first one below." }
+                    p.empty {
+                        "No projects yet. "
+                        a href="#new-project" { "Create the first one" } "."
+                    }
                 } @else {
                     ul.project-list {
                         @for project in &data.projects {
@@ -429,7 +454,7 @@ pub fn home(data: &HomeData) -> Markup {
                         }
                     }
                 }
-                h2 { "New project" }
+                h2 #new-project { "New project" }
                 form.inline-form data-form="new-project" {
                     div.field {
                         label for="project-key" { "Key" }
@@ -630,9 +655,12 @@ pub fn board_fragment(data: &BoardData) -> Markup {
                         span.count { (cards.len()) }
                     }
                     ol.cards data-column-id=(column.id) {
-                        @for issue in cards {
+                        @for issue in &cards {
                             (card(issue, key, data, &lookup))
                         }
+                    }
+                    @if cards.is_empty() {
+                        p.empty.column-empty { "No issues in " (column.name) "." }
                     }
                     (add_form(column, &data.types))
                 }
@@ -913,7 +941,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                 }
                 div.issue-head {
                     h1 #initiative-title { (initiative.name) }
-                    button type="button" data-action="delete-initiative" { "Delete" }
+                    button.danger type="button" data-action="delete-initiative" { "Delete" }
                 }
                 p.field-msg #page-msg role="alert" {}
                 div.issue-grid {
@@ -957,9 +985,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                         }
                         p.meta {
                             "Created "
-                            time.when datetime=(utc_iso(initiative.created)) data-ts=(initiative.created) {
-                                (utc_text(initiative.created))
-                            }
+                            (when_tag(initiative.created))
                             "."
                         }
                     }
@@ -984,7 +1010,7 @@ fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
                         li {
                             a href={ "/p/" (key) "/documents/" (doc.id) } { (doc.title) }
                             " "
-                            button type="button" data-action="remove-doc-link"
+                            button.danger type="button" data-action="remove-doc-link"
                                 data-document-id=(doc.id) data-link-id=(doc.link_id) {
                                 "Unlink"
                                 span.sr-only { " " (doc.title) }
@@ -1022,9 +1048,7 @@ fn document_tree(data: &DocumentsData) -> Markup {
                             " "
                             span.meta {
                                 "updated "
-                                time.when datetime=(utc_iso(doc.updated)) data-ts=(doc.updated) {
-                                    (utc_text(doc.updated))
-                                }
+                                (when_tag(doc.updated))
                             }
                         }
                     }
@@ -1094,7 +1118,7 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
                                 (issue.title)
                             }
                             " "
-                            button type="button" data-action="remove-doc-link" data-link-id=(issue.link_id) {
+                            button.danger type="button" data-action="remove-doc-link" data-link-id=(issue.link_id) {
                                 "Unlink"
                                 span.sr-only { " " (issue.identifier) }
                             }
@@ -1108,7 +1132,7 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
                                 (initiative.name)
                             }
                             " "
-                            button type="button" data-action="remove-doc-link" data-link-id=(initiative.link_id) {
+                            button.danger type="button" data-action="remove-doc-link" data-link-id=(initiative.link_id) {
                                 "Unlink"
                                 span.sr-only { " " (initiative.name) }
                             }
@@ -1155,7 +1179,7 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
                 @if doc.archived {
                     button type="button" data-action="unarchive-document" { "Restore" }
                 } @else {
-                    button type="button" data-action="archive-document" { "Archive" }
+                    button.danger type="button" data-action="archive-document" { "Archive" }
                 }
                 a.button href={ "/p/" (key) "/documents/" (doc.id) "/history" } {
                     "History (" (doc.revision) ")"
@@ -1163,9 +1187,7 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
             }
             p.meta {
                 "Revision " (doc.revision) ", updated "
-                time.when datetime=(utc_iso(doc.updated)) data-ts=(doc.updated) {
-                    (utc_text(doc.updated))
-                }
+                (when_tag(doc.updated))
                 "."
             }
             p.field-msg #page-msg role="alert" {}
@@ -1377,7 +1399,10 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     button type="button" data-action="copy-key" { "Copy key" }
                 }
                 @if data.agents.is_empty() {
-                    p.empty { "No agents yet." }
+                    p.empty {
+                        "No agents yet. "
+                        @if data.owner { a href="#new-agent" { "Create the first agent" } "." }
+                    }
                 } @else {
                     ul.agent-list {
                         @for agent in &data.agents {
@@ -1397,7 +1422,7 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     }
                 }
                 @if data.owner {
-                    h2 { "New agent" }
+                    h2 #new-agent { "New agent" }
                     form.agent-form data-form="new-agent" {
                         (agent_fields(None, &data.projects))
                         label.check {
@@ -1542,7 +1567,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                                 data-project=(template.project)
                                 data-type-id=(template.issue_type_id.map(|id| id.to_string()).unwrap_or_default())
                                 data-body=(template.body) { "Edit" }
-                            button type="button" data-action="delete-template"
+                            button.danger type="button" data-action="delete-template"
                                 data-template-id=(template.id) { "Delete" }
                         }
                     }
@@ -1689,7 +1714,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                         } @else {
                             button type="button" data-action="enable-agent" { "Enable" }
                         }
-                        button type="button" data-action="delete-agent" { "Delete" }
+                        button.danger type="button" data-action="delete-agent" { "Delete" }
                     }
                     form.agent-form data-form="edit-agent" {
                         (agent_fields(Some(agent), &data.projects))
@@ -1715,7 +1740,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                                         " " span.chip { "revoked" }
                                     } @else {
                                         " "
-                                        button type="button" data-action="revoke-key"
+                                        button.danger type="button" data-action="revoke-key"
                                             data-key-id=(key.id) { "Revoke" }
                                     }
                                 }
@@ -1892,9 +1917,7 @@ pub fn history_page(data: &HistoryData) -> Markup {
                             span.meta {
                                 (revision.title) ", " (revision.chars) " characters, by "
                                 (revision.author.as_deref().unwrap_or("unknown")) " "
-                                time.when datetime=(utc_iso(revision.created)) data-ts=(revision.created) {
-                                    (utc_text(revision.created))
-                                }
+                                (when_tag(revision.created))
                                 @if let Some(note) = &revision.note { " \u{2013} " (note) }
                             }
                         }
@@ -1938,9 +1961,7 @@ pub fn revision_page(data: &RevisionData) -> Markup {
                 p.meta {
                     "Revision " (revision.number) " by "
                     (revision.author.as_deref().unwrap_or("unknown")) " "
-                    time.when datetime=(utc_iso(revision.created)) data-ts=(revision.created) {
-                        (utc_text(revision.created))
-                    }
+                    (when_tag(revision.created))
                     @if let Some(note) = &revision.note { " \u{2013} " (note) }
                 }
                 p.field-msg #page-msg role="alert" {}
@@ -2088,9 +2109,7 @@ fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
                                 " "
                                 (headline)
                                 " "
-                                time.when datetime=(utc_iso(event.created)) data-ts=(event.created) {
-                                    (utc_text(event.created))
-                                }
+                                (when_tag(event.created))
                             }
                             @if !lines.is_empty() {
                                 ul.changes {
@@ -2121,7 +2140,7 @@ fn link_group(title: &str, items: &[LinkedIssue], key: &str, lookup: &Lookup<'_>
                         span.chip data-state=(item.state_type.as_str()) { (lookup.column(item.column_id)) }
                         @if item.archived { " " span.chip.chip-archived { "archived" } }
                         " "
-                        button type="button" data-action="remove-link" data-link-id=(item.link_id) {
+                        button.danger type="button" data-action="remove-link" data-link-id=(item.link_id) {
                             "Remove"
                             span.sr-only { " link to " (item.identifier) }
                         }
@@ -2233,9 +2252,7 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
             div.comment-head {
                 strong { (comment.author.name) }
                 @if comment.author.kind == "agent" { span.chip { "agent" } }
-                time.when datetime=(utc_iso(comment.created)) data-ts=(comment.created) {
-                    (utc_text(comment.created))
-                }
+                (when_tag(comment.created))
                 @if let (Some(edited), false) = (comment.edited, deleted) {
                     span.comment-edited title=(utc_text(edited)) { "edited" }
                 }
@@ -2260,7 +2277,7 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
                             "Edit"
                             span.sr-only { " comment by " (comment.author.name) }
                         }
-                        button type="button" data-action="delete-comment" {
+                        button.danger type="button" data-action="delete-comment" {
                             "Delete"
                             span.sr-only { " comment by " (comment.author.name) }
                         }
@@ -2361,7 +2378,7 @@ fn run_time(label: &str, at: Option<i64>) -> Markup {
         @if let Some(at) = at {
             span.meta {
                 (label) " "
-                time.when datetime=(utc_iso(at)) data-ts=(at) { (utc_text(at)) }
+                (when_tag(at))
             }
         }
     }
@@ -2580,7 +2597,7 @@ fn dash_active(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-active-h" {
             h2 #dash-active-h { "Active runs " span.count { "(" (d.active.len()) ")" } }
             @if d.active.is_empty() {
-                p.empty { "No agent is running right now." }
+                p.empty { "No agent is running right now. Start a run from an issue or an " a href="/agents" { "agent's page" } "." }
             } @else {
                 ul.dash-list {
                     @for run in &d.active {
@@ -2648,7 +2665,7 @@ fn dash_recent(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-recent-h" {
             h2 #dash-recent-h { "Recent finishes and failures" }
             @if d.recent.is_empty() {
-                p.empty { "No run has ended yet." }
+                p.empty { "No run has ended yet. Runs appear here when they finish or fail." }
             } @else {
                 ul.dash-list {
                     @for run in &d.recent {
@@ -3130,7 +3147,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     @if issue.archived {
                         button type="button" data-action="unarchive" { "Restore" }
                     } @else {
-                        button type="button" data-action="archive" { "Archive" }
+                        button.danger type="button" data-action="archive" { "Archive" }
                     }
                 }
                 p.field-msg #page-msg role="alert" {}
@@ -3269,9 +3286,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         p.meta {
                             "Created "
-                            time.when datetime=(utc_iso(issue.created)) data-ts=(issue.created) {
-                                (utc_text(issue.created))
-                            }
+                            (when_tag(issue.created))
                             "."
                         }
                     }

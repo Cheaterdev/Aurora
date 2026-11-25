@@ -5,9 +5,13 @@
 use aurora_store::webhooks::{Attempt, DeliveryDetail, Webhook};
 use maud::{Markup, html};
 
+use super::forms::{FieldError, error_summary, field_error, field_of, flash, label_text};
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::webhooks::{Draft, Log, PageData};
+
+/// The form fields and the word a refusal uses for each, for placing its message.
+const HOOK_FIELDS: [(&str, &str); 3] = [("name", "name"), ("url", "url"), ("kinds", "kind")];
 
 fn state_chip(state: &str) -> Markup {
     let class = match state {
@@ -27,7 +31,7 @@ fn when(now: i64, time: i64) -> Markup {
 /// repeated post changes nothing.
 fn action_form(data: &PageData, action: &str, label: &str, class: &str) -> Markup {
     html! {
-        form.switch-form method="post" action=(action) {
+        form.switch-form method="post" action=(action) data-busy="Working\u{2026}" {
             input type="hidden" name="request_id" value=(data.request_id);
             button class=(class) type="submit" { (label) }
         }
@@ -39,7 +43,7 @@ fn switch(data: &PageData, hook: &Webhook) -> Markup {
     let state = if hook.enabled { "on" } else { "off" };
     let label = format!("Webhook {} is {state}", hook.name);
     html! {
-        form.switch-form method="post" action={ "/p/" (key) "/webhooks/" (hook.id) "/toggle" } {
+        form.switch-form method="post" action={ "/p/" (key) "/webhooks/" (hook.id) "/toggle" } data-busy {
             input type="hidden" name="request_id" value=(data.request_id);
             input type="hidden" name="enabled" value=(if hook.enabled { "no" } else { "yes" });
             button.switch type="submit" role="switch"
@@ -63,7 +67,12 @@ fn hook_form(
     draft: Option<&Draft>,
     hook: Option<&Webhook>,
     button: &str,
+    error: Option<&str>,
 ) -> Markup {
+    let bad = error.and_then(|text| field_of(text, &HOOK_FIELDS));
+    let message_for = |field: &str| error.filter(|_| bad == Some(field));
+    let invalid = |field: &str| message_for(field).map(|_| "true");
+    let described = |field: &str| message_for(field).map(|_| format!("{id}-{field}-error"));
     let name = draft
         .map(|d| d.name.clone())
         .or_else(|| hook.map(|h| h.name.clone()))
@@ -78,22 +87,28 @@ fn hook_form(
         .unwrap_or_default();
     let enabled = draft.is_none_or(|d| d.enabled);
     html! {
-        form.agent-form method="post" action=(action) {
+        form.agent-form method="post" action=(action) data-busy="Saving\u{2026}" {
             input type="hidden" name="request_id" value=(data.request_id);
             div.field {
-                label for={ (id) "-name" } { "Name" }
-                input #{ (id) "-name" } type="text" name="name" value=(name) required maxlength="80";
+                label for={ (id) "-name" } { (label_text("Name", true)) }
+                input #{ (id) "-name" } type="text" name="name" value=(name) required maxlength="80"
+                    aria-invalid=[invalid("name")] aria-describedby=[described("name")];
+                (field_error(&format!("{id}-name"), message_for("name")))
             }
             div.field {
-                label for={ (id) "-url" } { "URL" }
+                label for={ (id) "-url" } { (label_text("URL", true)) }
                 input #{ (id) "-url" } type="url" name="url" value=(url) required maxlength="2048"
-                    placeholder="https://hooks.example.com/aurora" spellcheck="false";
+                    placeholder="https://hooks.example.com/aurora" spellcheck="false"
+                    aria-invalid=[invalid("url")] aria-describedby=[described("url")];
+                (field_error(&format!("{id}-url"), message_for("url")))
             }
             div.field {
-                label for={ (id) "-kinds" } { "Event kinds" }
-                textarea #{ (id) "-kinds" } name="kinds" rows="4" required spellcheck="false" maxlength="4000" {
+                label for={ (id) "-kinds" } { (label_text("Event kinds", true)) }
+                textarea #{ (id) "-kinds" } name="kinds" rows="4" required spellcheck="false" maxlength="4000"
+                    aria-invalid=[invalid("kinds")] aria-describedby=[described("kinds")] {
                     "\n" (kinds)
                 }
+                (field_error(&format!("{id}-kinds"), message_for("kinds")))
                 p.hint {
                     "One per line: an exact kind such as issue.moved, or a family such as issue.* "
                     "or comment.*. Nothing is sent for a kind that is not listed."
@@ -170,6 +185,7 @@ fn hook_card(data: &PageData, hook: &Webhook) -> Markup {
                         drafted,
                         Some(hook),
                         "Save webhook",
+                        drafted.and(data.error.as_deref()),
                     ))
                 }
             }
@@ -312,16 +328,22 @@ pub fn page(data: &PageData) -> Markup {
                         p { code.secret { (fresh.secret) } }
                     }
                 }
-                @if let Some(text) = data.notice {
-                    p.field-msg.saved role="status" { (text) }
-                }
-                @if let Some(text) = &data.error {
-                    p.form-error role="alert" { (text) }
+                @if let (Some(draft), Some(text)) = (&data.draft, &data.error) {
+                    @let form_id = draft.hook.map_or_else(|| "hook-new".to_string(), |hook| format!("hook-{hook}"));
+                    @let field = field_of(text, &HOOK_FIELDS).unwrap_or("name");
+                    @let target = format!("{form_id}-{field}");
+                    (error_summary(&[FieldError { id: &target, label: "Webhook", message: text }]))
+                    (flash(data.notice, None))
+                } @else {
+                    (flash(data.notice, data.error.as_deref()))
                 }
                 section aria-labelledby="hooks-heading" {
                     h2 #hooks-heading { "Webhooks" }
                     @if data.hooks.is_empty() {
-                        p.empty { "No webhooks yet." @if data.manage { " Create one below." } }
+                        p.empty {
+                            "No webhooks yet."
+                            @if data.manage { " " a href="#new-heading" { "Create the first webhook" } "." }
+                        }
                     } @else {
                         ul.rule-list {
                             @for hook in &data.hooks {
@@ -342,6 +364,7 @@ pub fn page(data: &PageData) -> Markup {
                                 new_draft,
                                 None,
                                 "Create webhook",
+                                new_draft.and(data.error.as_deref()),
                             ))
                         }
                     }

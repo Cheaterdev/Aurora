@@ -5,6 +5,7 @@ use aurora_store::automations::{Firing, Rule};
 use maud::{Markup, html};
 
 use super::automations::{Draft, PageData, rule_text};
+use super::forms::{FieldError, error_summary, field_error, flash, label_text};
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, layout};
 
@@ -27,7 +28,7 @@ fn when(now: i64, time: i64) -> Markup {
 fn switch(data: &PageData, rule: &Rule) -> Markup {
     let key = &data.project.key;
     html! {
-        form.switch-form method="post" action={ "/p/" (key) "/automations/" (rule.id) "/toggle" } {
+        form.switch-form method="post" action={ "/p/" (key) "/automations/" (rule.id) "/toggle" } data-busy {
             input type="hidden" name="request_id" value=(data.request_id);
             input type="hidden" name="enabled" value=(if rule.enabled { "no" } else { "yes" });
             button.switch type="submit" role="switch"
@@ -47,16 +48,22 @@ fn json_form(
     id: &str,
     button: &str,
     hint: &str,
+    error: Option<&str>,
 ) -> Markup {
+    let describedby = format!("{id}-error");
     html! {
-        form.agent-form method="post" action=(action) {
+        form.agent-form method="post" action=(action) data-busy="Saving\u{2026}" {
             input type="hidden" name="request_id" value=(data.request_id);
             div.field {
-                label for=(id) { "Rule as JSON" }
+                label for=(id) { (label_text("Rule as JSON", true)) }
                 // The newline first: a browser drops one at the start of a textarea.
-                textarea.json-box #(id) name="json" rows="14" spellcheck="false" maxlength="20000" {
+                textarea.json-box #(id) name="json" rows="14" spellcheck="false" maxlength="20000"
+                    required
+                    aria-invalid=[error.map(|_| "true")]
+                    aria-describedby=[error.map(|_| describedby.as_str())] {
                     "\n" (text)
                 }
+                (field_error(id, error))
                 p.hint { (hint) }
             }
             div.row { button.primary type="submit" { (button) } }
@@ -97,6 +104,7 @@ fn rule_card(data: &PageData, rule: &Rule) -> Markup {
                     &format!("rule-json-{}", rule.id),
                     "Save rule",
                     "Only the fields you keep change: name, trigger, condition and actions.",
+                    drafted.and(data.error.as_deref()),
                 ))
             }
         }
@@ -139,16 +147,17 @@ pub fn page(data: &PageData) -> Markup {
                     "turned on reacts to events from then on; it is not applied to what already "
                     "happened."
                 }
-                @if let Some(text) = data.notice {
-                    p.field-msg.saved role="status" { (text) }
-                }
-                @if let Some(text) = &data.error {
-                    p.form-error role="alert" { (text) }
+                @if let (Some(draft), Some(text)) = (&data.draft, &data.error) {
+                    @let id = draft.rule.map_or_else(|| "rule-json-new".to_string(), |rule| format!("rule-json-{rule}"));
+                    (error_summary(&[FieldError { id: &id, label: "Rule as JSON", message: text }]))
+                    (flash(data.notice, None))
+                } @else {
+                    (flash(data.notice, data.error.as_deref()))
                 }
                 section aria-labelledby="rules-heading" {
                     h2 #rules-heading { "Rules" }
                     @if data.rules.is_empty() {
-                        p.empty { "No rules yet. Create one below." }
+                        p.empty { "No rules yet. " a href="#new-heading" { "Create the first rule" } "." }
                     } @else {
                         ul.rule-list {
                             @for rule in &data.rules {
@@ -169,6 +178,7 @@ pub fn page(data: &PageData) -> Markup {
                             "Create rule",
                             "trigger is an event such as issue.moved or run.finished; condition is {} \
                              or all/any/not over {field, op, value}; actions is a list of up to 5.",
+                            new_draft.and(data.error.as_deref()),
                         ))
                     }
                 }

@@ -20,6 +20,7 @@ mod contexts_view;
 mod dashboards;
 mod dashboards_view;
 mod data;
+mod forms;
 mod stream;
 pub(crate) mod time;
 mod view;
@@ -378,7 +379,7 @@ async fn sign_in_page(
     {
         return Ok(Redirect::to(next.unwrap_or("/")).into_response());
     }
-    Ok(ok(view::sign_in(next, None)))
+    Ok(ok(view::sign_in(next, None, "")))
 }
 
 async fn sign_in_submit(
@@ -391,11 +392,14 @@ async fn sign_in_submit(
         return Ok(forbidden_origin());
     }
     let next = local_path(form.next.as_deref());
+    let typed_name = form.name.clone();
     match auth::open_session_for(&store, &guard, form.name, form.password).await {
         Ok((_, cookie)) => Ok(signed_in(next.unwrap_or("/"), cookie)),
         Err(err) => {
-            let mut response =
-                html_response(err.status(), view::sign_in(next, Some(err.message())));
+            let mut response = html_response(
+                err.status(),
+                view::sign_in(next, Some(err.message()), &typed_name),
+            );
             if let Some(secs) = err.retry_after() {
                 response
                     .headers_mut()
@@ -410,7 +414,7 @@ async fn setup_page(State(store): State<Store>) -> PageResult {
     if store.read(store_auth::owner_exists).await? {
         return Ok(Redirect::to("/sign-in").into_response());
     }
-    Ok(ok(view::setup(None)))
+    Ok(ok(view::setup(None, "")))
 }
 
 async fn setup_submit(
@@ -426,7 +430,7 @@ async fn setup_submit(
     if let Err(err) = auth::create_owner_account(&store, name.clone(), password.clone()).await {
         return Ok(html_response(
             err.status(),
-            view::setup(Some(err.message())),
+            view::setup(Some(err.message()), &name),
         ));
     }
     match auth::open_session_for(&store, &guard, name, password).await {

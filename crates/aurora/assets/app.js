@@ -74,7 +74,7 @@
   function localizeTimes(root) {
     $$('time[data-ts]', root).forEach(function (el) {
       var date = new Date(Number(el.dataset.ts));
-      if (!isNaN(date.getTime())) { el.textContent = date.toLocaleString(); }
+      if (!isNaN(date.getTime())) { el.title = date.toLocaleString(); }
     });
   }
 
@@ -1345,6 +1345,29 @@
     box.addEventListener('input', changed);
     if (name) { name.addEventListener('input', changed); }
   }
+
+  // ---- server-rendered forms ----
+
+  // These forms post and reload without the script. With it, a second submit
+  // while the first is on its way does nothing and the button says so. A
+  // button that carries a name (it is part of what is sent) is only marked,
+  // because a disabled button would not be sent.
+  document.addEventListener('submit', function (event) {
+    var form = event.target;
+    if (!form.hasAttribute || !form.hasAttribute('data-busy')) { return; }
+    if (form.dataset.sending) { event.preventDefault(); return; }
+    form.dataset.sending = '1';
+    $$('button[type="submit"]', form).forEach(function (button) {
+      button.setAttribute('aria-disabled', 'true');
+      if (!button.name) { button.disabled = true; }
+    });
+    if (event.submitter && form.dataset.busy) { event.submitter.textContent = form.dataset.busy; }
+  });
+
+  // Back to a page kept in the browser's cache: the forms are usable again.
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted && $('form[data-sending]')) { location.reload(); }
+  });
 
   // ---- start ----
 

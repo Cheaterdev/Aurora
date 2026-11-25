@@ -26,6 +26,16 @@ pub fn ago(now: i64, then: i64) -> String {
     }
 }
 
+/// A time as `3 hours ago` with the exact UTC time in `title`; the script
+/// replaces the title with the viewer's local time (`data-ts`).
+pub fn when_tag(then: i64) -> maud::Markup {
+    maud::html! {
+        time.when datetime=(utc_iso(then)) title=(utc_text(then)) data-ts=(then) {
+            (ago(aurora_store::now_millis(), then))
+        }
+    }
+}
+
 /// `2026-11-20T14:03:00Z`, for the `datetime` attribute.
 pub fn utc_iso(millis: i64) -> String {
     let secs = millis.div_euclid(1000);

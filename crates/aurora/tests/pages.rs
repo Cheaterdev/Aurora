@@ -703,7 +703,10 @@ async fn issue_page_shows_fields_children_and_activity() {
     assert!(body.contains("moved the issue from Backlog to In Progress"));
     assert!(body.contains("<strong>owner</strong>"));
     assert!(body.contains(r#"<time class="when" datetime=""#));
-    assert!(body.contains(" UTC</time>"));
+    assert!(
+        body.contains(" UTC\" data-ts="),
+        "the exact time is in the title"
+    );
     assert!(
         body.find("moved the issue").unwrap() < body.find("created the issue").unwrap(),
         "newest first"

@@ -1174,3 +1174,39 @@ async fn the_api_deletes_an_unused_context_and_refuses_a_used_unarchived_one() {
     assert_eq!(status, 404);
     w.server.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_table_scrolls_inside_a_wrapper_and_a_refused_form_keeps_what_was_typed() {
+    let w = world().await;
+    let (agent, _) = w.builder;
+    w.make("Docs", "Short.").await;
+    let page = w
+        .server
+        .page(&format!("/agents/{agent}/contexts"))
+        .await
+        .body;
+    assert!(
+        page.contains(r#"<div class="table-wrap"><table"#),
+        "the table sits in a scroll wrapper"
+    );
+    assert!(!page.contains("<th>"), "every header cell has a scope");
+    assert!(page.contains(r#"<th scope="col">"#));
+
+    let id = request_id(&page);
+    let resp = w
+        .server
+        .post(
+            &format!("/agents/{agent}/contexts"),
+            &[
+                ("name", ""),
+                ("instructions", "Keep this text <b>"),
+                ("request_id", &id),
+            ],
+        )
+        .await;
+    assert!(resp.status >= 400, "{}", resp.body);
+    assert!(resp.body.contains("Keep this text &lt;b&gt;"));
+    assert!(resp.body.contains("role=\"alert\""));
+    assert!(resp.body.contains("(required)") && resp.body.contains("(optional)"));
+    w.server.shutdown().await;
+}

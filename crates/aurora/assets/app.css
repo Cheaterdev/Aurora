@@ -18,8 +18,18 @@
   --success: #1b7f3b;
   --focus: #1f6feb;
   --radius: 8px;
-  --radius-small: 5px;
-  --gap: 12px;
+  --radius-small: 8px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --text-small: 0.875rem;
+  --text-base: 1rem;
+  --text-large: 1.1rem;
+  --text-title: 1.5rem;
+  --gap: var(--space-3);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
   --target: 44px;
   --column-width: 300px;
@@ -81,15 +91,15 @@ h3 {
 }
 
 h1 {
-  font-size: 1.5rem;
+  font-size: var(--text-title);
 }
 
 h2 {
-  font-size: 1.1rem;
+  font-size: var(--text-large);
 }
 
 h3 {
-  font-size: 1rem;
+  font-size: var(--text-base);
 }
 
 :focus-visible {
@@ -156,7 +166,8 @@ button.primary:hover {
   filter: brightness(1.08);
 }
 
-button[disabled] {
+button[disabled],
+button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: progress;
 }
@@ -191,7 +202,7 @@ textarea {
 
 label {
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .field {
@@ -211,7 +222,7 @@ label {
 .field-msg {
   margin: 4px 0 0;
   min-height: 1.2em;
-  font-size: 0.85rem;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 
@@ -230,16 +241,123 @@ label {
   border-radius: var(--radius-small);
 }
 
+/* Required and optional markers, per-field errors and the error summary. */
+.req,
+.opt {
+  font-weight: 400;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
+.field-error {
+  background: none;
+  padding: 0;
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-small);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+input[aria-invalid="true"],
+select[aria-invalid="true"],
+textarea[aria-invalid="true"] {
+  border-color: var(--danger);
+  border-width: 2px;
+}
+
+.error-summary {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+
+.error-summary h2 {
+  font-size: var(--text-base);
+  color: var(--danger);
+  margin: 0 0 var(--space-1);
+}
+
+.error-summary ul {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+
+/* One place and one style for the message after a save or a refused change. */
+.flash {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.flash.saved {
+  border-color: var(--success);
+}
+
+.flash.error {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+/* Destructive actions look different from ordinary ones, never by colour alone:
+   the wording says what is lost. */
+button.danger {
+  background: var(--surface);
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+button.danger:hover {
+  background: var(--danger-bg);
+}
+
+/* Long identifiers, URLs and titles wrap instead of widening the page. */
+main {
+  overflow-wrap: anywhere;
+}
+
+.table-scroll,
+.table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 480px) {
+  .row > button,
+  .row > a.button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 .row {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
 .empty,
 .hint {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .notice {
@@ -253,7 +371,7 @@ label {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--space-4);
   min-height: var(--topbar-height);
   padding: 4px 16px;
   background: var(--surface);
@@ -295,7 +413,7 @@ label {
 .key-list li {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
   min-height: var(--target);
 }
@@ -327,7 +445,7 @@ label {
 .check {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: var(--target);
 }
 
@@ -340,7 +458,7 @@ label {
   background: var(--chip-bg);
   border-radius: var(--radius-small);
   padding: 2px 8px;
-  font-size: 0.85rem;
+  font-size: var(--text-small);
 }
 
 .template-list,
@@ -354,7 +472,7 @@ label {
 .var-list li {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
   min-height: var(--target);
 }
@@ -427,7 +545,7 @@ label {
 
 .project-nav {
   display: flex;
-  gap: 16px;
+  gap: var(--space-4);
   flex: 1;
   min-width: 0;
   overflow-x: auto;
@@ -475,14 +593,14 @@ label {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
-  padding: 8px;
+  padding: var(--space-2);
   min-width: 140px;
 }
 
 /* ---- pages ---- */
 
 main {
-  padding: 16px;
+  padding: var(--space-4);
 }
 
 .page,
@@ -507,9 +625,9 @@ main {
 .project-list {
   list-style: none;
   padding: 0;
-  margin: 0 0 24px;
+  margin: 0 0 var(--space-5);
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .project-list a {
@@ -559,10 +677,10 @@ main {
   scroll-snap-align: start;
   background: var(--surface-alt);
   border-radius: var(--radius);
-  padding: 8px;
+  padding: var(--space-2);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   max-height: calc(100vh - 160px);
 }
 
@@ -573,7 +691,7 @@ main {
 .column-head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 4px 4px 0;
 }
 
@@ -592,7 +710,7 @@ main {
 }
 
 .count {
-  font-size: 0.85rem;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 
@@ -602,7 +720,7 @@ main {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: 48px;
   overflow-y: auto;
 }
@@ -691,7 +809,7 @@ main {
 
 .move-to select {
   min-height: var(--target);
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .add-btn {
@@ -703,7 +821,7 @@ main {
 
 .add-form {
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .add-form[hidden] {
@@ -731,7 +849,7 @@ main {
 /* ---- issue ---- */
 
 .crumbs {
-  font-size: 0.9rem;
+  font-size: var(--text-small);
   color: var(--muted);
   margin-bottom: 8px;
 }
@@ -764,21 +882,21 @@ main {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 12px;
+  padding: var(--space-3);
   align-self: start;
 }
 
 .check {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: var(--target);
   font-weight: 400;
 }
 
 .meta {
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: var(--text-small);
 }
 
 .children,
@@ -830,7 +948,7 @@ main {
 
 .changes {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .when {
@@ -843,9 +961,9 @@ main {
 .initiative-list {
   list-style: none;
   padding: 0;
-  margin: 0 0 24px;
+  margin: 0 0 var(--space-5);
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .initiative-item {
@@ -885,7 +1003,7 @@ main {
 }
 
 .progress-text {
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .chip-health[data-health="on_track"] {
@@ -963,7 +1081,7 @@ main {
 .comment-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .comment-form,
@@ -1076,7 +1194,7 @@ a.button {
   overflow-x: auto;
   background: var(--surface-alt);
   border-radius: var(--radius);
-  padding: 12px;
+  padding: var(--space-3);
 }
 
 .markdown pre code {
@@ -1129,7 +1247,7 @@ a.button {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   pointer-events: none;
   z-index: 50;
 }
@@ -1207,7 +1325,7 @@ mark {
 .search-filters .field.check {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex: 0 0 auto;
   min-height: var(--target);
 }
@@ -1219,9 +1337,9 @@ mark {
 .search-results {
   list-style: none;
   padding: 0;
-  margin: 0 0 16px;
+  margin: 0 0 var(--space-4);
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .search-hit {
@@ -1260,7 +1378,7 @@ mark {
 .run-list {
   list-style: none;
   padding: 0;
-  margin: 0 0 16px;
+  margin: 0 0 var(--space-4);
   display: grid;
   gap: 4px;
 }
@@ -1317,11 +1435,11 @@ mark {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 10px 14px;
-  margin: 0 0 16px;
+  margin: 0 0 var(--space-4);
   max-height: 32rem;
   overflow: auto;
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--text-small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1374,7 +1492,7 @@ mark {
 
 .dashboard {
   display: grid;
-  gap: 16px;
+  gap: var(--space-4);
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -1395,7 +1513,7 @@ mark {
 
 .dash-section h2 .count {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--text-small);
   font-weight: 400;
 }
 
@@ -1478,7 +1596,7 @@ mark {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .dash-index .hint {
@@ -1487,7 +1605,7 @@ mark {
 
 .widgets {
   display: grid;
-  gap: 16px;
+  gap: var(--space-4);
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -1534,7 +1652,7 @@ mark {
 .widget-table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .widget-table th,
@@ -1562,7 +1680,7 @@ mark {
   border-collapse: collapse;
   width: 100%;
   min-width: 640px;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .ctx-table th,
@@ -1599,14 +1717,14 @@ mark {
   max-height: 24rem;
   overflow: auto;
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--text-small);
 }
 
 .label-like {
   display: block;
   margin-bottom: 4px;
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .chip-warn {
@@ -1643,7 +1761,7 @@ a.button.danger {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .rule-name {
@@ -1655,7 +1773,7 @@ a.button.danger {
 .rule-meta {
   margin: 6px 0;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--text-small);
 }
 
 .switch-form {
@@ -1665,7 +1783,7 @@ a.button.danger {
 .switch {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: var(--target);
   padding: 0 12px 0 6px;
   border: 1px solid var(--border);
@@ -1725,7 +1843,7 @@ a.button.danger {
 .json-box {
   width: 100%;
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--text-small);
   white-space: pre;
   overflow: auto;
 }
