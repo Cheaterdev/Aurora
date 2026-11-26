@@ -178,6 +178,65 @@ async fn a_loop_with_something_that_answers_a_move_stops() {
 }
 
 #[tokio::test]
+async fn a_loop_through_runs_that_a_delegation_started_stops() {
+    let (_dir, store) = world(0).await;
+    let mut hand = link("hand", "run.finished", json!({"kind": "delegate"}));
+    hand["round_limit"] = json!(2);
+    let first = link("first", "issue.updated", json!({"kind": "delegate"}));
+    define(&store, json!([first, hand]), json!({})).await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    for round in 1..=4 {
+        // What the runner does with the assignment, then someone that is not a
+        // person takes the agent off again so that the next one changes it.
+        store
+            .write(move |tx| {
+                let assigned: i64 = tx.query_row(
+                    "SELECT MAX(id) FROM event WHERE kind = 'issue.updated' AND actor_id = 3
+                       AND id IN (SELECT event_id FROM workflow_firing_event
+                                  WHERE workflow_id = 0)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                tx.execute("UPDATE issue SET assignee_id = NULL", [])?;
+                runs::create_run(
+                    tx,
+                    round * 100 + 1,
+                    None,
+                    runs::NewRun {
+                        agent_id: tx.query_row("SELECT id FROM agent", [], |r| r.get(0))?,
+                        project: "TRK".into(),
+                        number: 1,
+                        reason: runs::RunReason::Assigned,
+                        trigger_event_id: Some(assigned),
+                        message: Some("go".into()),
+                        template_source: None,
+                        template_id: None,
+                        edited: false,
+                        boot_id: "boot".into(),
+                        failed: None,
+                        worktree_root: None,
+                        base_branch: None,
+                        comment_id: None,
+                        limits: None,
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        finish(&store, 1, round * 100 + 2).await;
+        run_engine(&store, round * 100 + 3).await;
+        if number(&store, STOPPED).await > 0 {
+            break;
+        }
+    }
+    let handed = "SELECT COUNT(*) FROM workflow_firing WHERE link_key = 'hand' AND state = 'fired'";
+    assert_eq!(number(&store, handed).await, 2);
+    assert_eq!(number(&store, STOPPED).await, 1);
+}
+
+#[tokio::test]
 async fn two_workflows_cannot_feed_each_other_without_end() {
     let (_dir, store) = world(0).await;
     let comment = json!({"kind": "comment", "text": "and again"});

@@ -138,7 +138,8 @@ Limits are checked when a link is about to act, against the workflow as it is
 then. A run records its round: the links followed to reach it, itself included.
 
 - An event a board action wrote is on that action's path, whichever workflow
-  reads it, so two workflows cannot feed each other without end.
+  reads it, so two workflows cannot feed each other without end. So are the
+  events of a run that such an event started, as a delegation does.
 - Any other event is traced to what caused it: the run of a `run.*` event;
   otherwise, unless a person did it, the run the acting agent had going, the
   card's latest run of the workflow if no person has changed or commented on the

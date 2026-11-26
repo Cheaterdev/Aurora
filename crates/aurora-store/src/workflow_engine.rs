@@ -261,8 +261,22 @@ fn origin_of(
             params![issue_id, event.id],
         )?
     };
+    // A run that a board action's own event started, as a delegation does,
+    // carries no workflow markers.
+    let by_trigger = if event.entity_kind == "run" {
+        way_through(
+            conn,
+            "id = (SELECT w.firing_id FROM run r
+                   JOIN workflow_firing_event w
+                     ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = r.trigger_event_id
+                   WHERE r.id = ?1)",
+            [event.entity_id],
+        )?
+    } else {
+        None
+    };
     // The longer way, so that a missed cause cannot shorten a loop.
-    Ok([by_run, by_write]
+    Ok([by_run, by_write, by_trigger]
         .into_iter()
         .flatten()
         .max_by_key(|o| o.path.len())
