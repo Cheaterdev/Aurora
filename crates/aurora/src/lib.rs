@@ -19,6 +19,7 @@ pub mod import;
 pub mod launch;
 pub mod markdown;
 pub mod mcp;
+mod node_limits;
 pub mod notes;
 pub mod notifications;
 pub mod pages;

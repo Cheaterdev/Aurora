@@ -39,6 +39,9 @@
 //! Humans (owner, member) and agent users without a registry entry are not
 //! restricted: version 1 has no per-project permissions for them.
 //!
+//! The key of a run that a workflow node started is limited further, by the
+//! node's rights and scope (`crate::node_limits`).
+//!
 //! # Extensions
 //!
 //! A key whose user is a registered extension ([`Access::Extension`]) is
@@ -52,8 +55,10 @@ use std::sync::Arc;
 
 use aurora_store::auth::{self, ApiKey, Principal, Role, Scope, User};
 use aurora_store::extensions::{self, Grant};
+use aurora_store::workflow_limits::{self, RunLimits};
 use aurora_store::{Rejection, Store, StoreError, agents, now_millis};
 use axum::Json;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, OriginalUri, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -61,9 +66,11 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::idem;
-use crate::routes::{ApiError, ApiJson, ApiQuery, ApiResult, created, no_content};
+use crate::routes::{
+    ApiError, ApiJson, ApiQuery, ApiResult, MAX_REQUEST_BYTES, created, no_content,
+};
 use crate::shield::{Guard, Shield, Subject, Throttled};
+use crate::{idem, node_limits};
 pub const CSRF_HEADER: &str = "x-requested-with";
 pub const CSRF_VALUE: &str = "aurora";
 
@@ -357,6 +364,78 @@ pub(crate) async fn authenticate(
     Ok((principal, via, access))
 }
 
+/// The limits of the workflow node whose run the presented key was made for.
+pub(crate) async fn node_limits_of(
+    store: &Store,
+    principal: &Principal,
+    headers: &HeaderMap,
+) -> Result<Option<RunLimits>, StoreError> {
+    if principal.role != Role::Agent {
+        return Ok(None);
+    }
+    let Some(key) = headers.get(header::AUTHORIZATION).and_then(bearer_token) else {
+        return Ok(None);
+    };
+    let key = key.to_string();
+    store.read(move |c| workflow_limits::for_key(c, &key)).await
+}
+
+/// The node check of a REST call: the request to pass on, the access narrowed
+/// to the node's projects, and whether the answer must hide other cards.
+async fn within_node(
+    store: &Store,
+    principal: &Principal,
+    limits: &RunLimits,
+    access: &Access,
+    path: &str,
+    req: Request,
+) -> Result<(Request, Access, bool), ApiError> {
+    let own = access.allowed().unwrap_or_default().to_vec();
+    let method = req.method().clone();
+    let (parts, body) = req.into_parts();
+    let (body, json) = if is_safe(&method) {
+        (body, None)
+    } else {
+        let bytes = to_bytes(body, MAX_REQUEST_BYTES).await.map_err(|_| {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the request body is unreadable or too large",
+            )
+        })?;
+        let json = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+        (Body::from(bytes), json)
+    };
+    let decoded = path
+        .split('/')
+        .map(percent_decode)
+        .collect::<Vec<_>>()
+        .join("/");
+    let call = node_limits::rest_call(&method, &decoded, json.as_ref());
+    let what = format!("{method} {path}");
+    let hide = node_limits::check(store, principal, limits, &own, &what, call)
+        .await?
+        .map_err(|message| forbidden(&message))?;
+    let narrowed = Access::Agent(limits.narrow_projects(&own).into());
+    Ok((Request::from_parts(parts, body), narrowed, hide))
+}
+
+/// An answer about one card, without the parts that name others.
+async fn without_other_cards(response: Response) -> Response {
+    if !response.status().is_success() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, usize::MAX).await else {
+        return ApiError::from(StoreError::Panicked).into_response();
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    node_limits::hide_other_cards(&mut value);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from(value.to_string()))
+}
+
 /// The layer on every protected route.
 pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Next) -> Response {
     // A request body is not Sync, so nothing borrowed from `req` may be held across an await.
@@ -369,14 +448,30 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
         .map_or_else(|| req.uri().path(), |original| original.0.path())
         .to_string();
     match authenticate(&store, &guard, &method, &headers).await {
-        Ok((principal, via, access)) => {
+        Ok((principal, via, mut access)) => {
+            let mut hide = false;
+            match node_limits_of(&store, &principal, &headers).await {
+                Ok(None) => {}
+                Ok(Some(limits)) => {
+                    match within_node(&store, &principal, &limits, &access, &path, req).await {
+                        Ok(narrowed) => (req, access, hide) = narrowed,
+                        Err(err) => return err.into_response(),
+                    }
+                }
+                Err(err) => return ApiError::from(err).into_response(),
+            }
             if let Err(err) = check_access(&access, &method, &path) {
                 return err.into_response();
             }
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
             req.extensions_mut().insert(access);
-            next.run(req).await
+            let response = next.run(req).await;
+            if hide {
+                without_other_cards(response).await
+            } else {
+                response
+            }
         }
         Err(err) => err.into_response(),
     }

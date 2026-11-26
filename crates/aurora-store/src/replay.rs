@@ -731,6 +731,11 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             run.3 = "starting".into();
             run.4 = p["branch"].as_str().map(str::to_string);
         }
+        // A refused call changes nothing about the run.
+        "run.access_refused" => {
+            text(&p["reason"])?;
+            entry(&mut s.runs, e.entity_id, "run")?;
+        }
         "run.started" => {
             int(&p["pid"])?;
             entry(&mut s.runs, e.entity_id, "run")?.3 = "running".into();

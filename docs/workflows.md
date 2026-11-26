@@ -107,10 +107,9 @@ the engine is unfinished, and not every loop can be traced to its start (see
   [Board actions](#board-actions).
 - A link with `requires_confirmation` waits for a person: see
   [Confirmation](#confirmation).
-- Not supported yet, and refused with a reason: batching nodes. A node's
-  `rights` limit only [the engine's board actions](#board-actions). They do not
-  yet narrow its run, and its `scope` narrows nothing: what the agent does
-  through the API or MCP has the agent's own rights and sight.
+- Not supported yet, and refused with a reason: batching nodes.
+- A node's `rights` and `scope` limit its run and the engine's actions: see
+  [Rights and scope](#rights-and-scope).
 - Each decision is a `workflow.fired`, `workflow.skipped`, `workflow.refused` or
   `workflow.waiting` event. A stop at a limit is a `workflow.refused` event with
   the state `stopped_limit`.
@@ -144,6 +143,46 @@ buttons. Over the API, with the firing id from the notification (`firing_id`):
   `skipped_stale`. Later events never join a confirmed firing.
 - A waiting firing has no time limit. One whose workflow was turned off or whose
   card changed is only found stale after it is confirmed.
+
+### Rights and scope
+
+The key of a run a node started may do only what the node allows, on every API
+and MCP call. This takes away from the agent's own permissions and never adds to
+them. The node counts as it was when the run was set off **and** as it is now: a
+right removed during the run is gone at once, one added does not count, and when
+the workflow or the node is deleted the run may only ask who it is
+(`GET /api/v1/auth/me`, `get_current_user`).
+
+| Right | Calls it allows |
+|---|---|
+| `read` | Reading projects, cards, comments, documents, search, events and runs. Without it nothing can be read. |
+| `comment` | Adding, editing and deleting comments. A move with a `note` needs it too. |
+| `move` | Moving a card. |
+| `create_cards` | Creating a card. |
+| `delegate` | Changing a card's assignee, and nothing else in the same call. Also needed for a new card with an assignee, and for a comment, note or description that mentions an agent. |
+| `manage_automations`, `manage_workflows`, `manage_contexts` | The calls on automations, workflows and contexts (reading those of automations and workflows included). |
+
+Every other call is refused, whatever the rights: editing a card's title,
+description or labels, links, archiving, writing documents or areas, webhooks,
+keys, agents, projects, dashboards.
+
+- `scope.projects` leaves only those of the agent's projects.
+- With `scope.cards` or `scope.labels` set, the run may read the project's set-up
+  (the project, its columns, issue types and labels) and call on single cards in
+  the scope: read one and its comments, comment, move, delegate. A card must
+  satisfy every list that is set. Lists, search, events, documents, runs and
+  creating cards are refused, and an answer about a card leaves out its links,
+  children, parent and documents. Text of comments and descriptions is shown as
+  written, even where it names other cards.
+- A refused call is `403` (over MCP a tool error starting `403:`) naming the
+  workflow, the node and the missing right or the scope. It is recorded as a
+  `run.access_refused` event on the run, once per run and reason.
+- The engine does not act on a card outside the node's scope, a start included:
+  the firing is `refused`, and the card gets that comment. A node with a card or
+  label scope creates no cards.
+- The limits belong to the key of that run. A run that this run starts itself, by
+  a mention or an assignment (which needs `delegate`), is an ordinary run of the
+  agent it hands to, without this node's limits. Give `delegate` accordingly.
 
 ### Board actions
 

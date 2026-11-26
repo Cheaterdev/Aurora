@@ -46,6 +46,7 @@ use crate::events::{self, Event, EventFilter, Start};
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, emit_as};
 use crate::runs;
+use crate::workflow_limits;
 use crate::workflows::{self, BatchMode, Link, LinkAction, Node, Workflow};
 
 /// The name of the engine's cursor.
@@ -1118,6 +1119,25 @@ fn act(
     if let Some(problem) = workflows::problems_now(tx, &workflow)?.first() {
         return refused(format!("{}: {}", problem.path, problem.message));
     }
+    // The scope holds for starting a run too: the run could not see its card.
+    let creates = matches!(body.link.action, LinkAction::CreateCard { .. });
+    let current = workflow.definition.nodes.iter();
+    for held in std::iter::once(node).chain(current.filter(|n| n.key == node.key)) {
+        let narrow = !held.scope.cards.is_empty() || !held.scope.labels.is_empty();
+        if (creates && narrow)
+            || !workflow_limits::node_covers(tx, held, &due.project, &due.project, card.number)?
+        {
+            return refused(format!(
+                "{} is outside the scope of node \"{}\"",
+                if creates && narrow {
+                    "a new card"
+                } else {
+                    "the card"
+                },
+                node.key
+            ));
+        }
+    }
     if let Some(right) = right_needed(&body.link.action) {
         // The node as it was at the event and as it is now: a right taken away
         // in between is gone, and one added in between does not count yet.
@@ -1228,7 +1248,8 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
     }
 }
 
-fn mentions_agent(conn: &Connection, text: &str) -> Result<bool, StoreError> {
+/// Whether a text mentions an agent, which starts a run of it.
+pub fn mentions_agent(conn: &Connection, text: &str) -> Result<bool, StoreError> {
     let mut stmt = conn.prepare("SELECT u.name FROM agent a JOIN user u ON u.id = a.user_id")?;
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))?

@@ -491,6 +491,250 @@ fn a_kill_in_the_middle_of_a_board_action_loses_and_repeats_nothing() {
     }
 }
 
+/// Projects TRK, OTH and NO, an agent that may use the first two, and the
+/// workflow `chain` whose node, with these rights and scope, starts on a new
+/// card. Returns the agent's own key. The run stays up for a minute.
+fn limited(addr: &str, owner: &str, dir: &Path, rights: Value, scope: Value) -> String {
+    project(addr, owner, &[]);
+    for key in ["OTH", "NO"] {
+        ok(
+            addr,
+            owner,
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"key": key, "name": key})),
+        );
+    }
+    // A command with this name is handed the run's key in a file.
+    let claude = dir.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_agent(), &claude).expect("a copy");
+    let agent = ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "a-bot", "command": claude.display().to_string(),
+                    "args": ["--sleep", "60"], "projects": ["TRK", "OTH"], "create_key": true}),
+        ),
+    );
+    enable(
+        addr,
+        owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 20},
+            "nodes": [{"key": "a", "role": "a", "agent": "a-bot",
+                       "rights": rights, "scope": scope}],
+            "links": [{"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                       "to": "a", "settle_seconds": 0}],
+        }),
+    );
+    agent["key"].as_str().expect("a key").to_string()
+}
+
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_file(&path, name) {
+                return Some(found);
+            }
+        } else if entry.file_name() == name {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// The key of the one run, once it is running.
+fn run_key(db: &Path) -> String {
+    wait_for(db, "SELECT COUNT(*) FROM run WHERE status = 'running'", 1);
+    let dir = db.parent().expect("a folder");
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        let key = find_file(dir, "mcp.json")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|config| {
+                let header = &config["mcpServers"]["aurora"]["headers"]["Authorization"];
+                Some(header.as_str()?.strip_prefix("Bearer ")?.to_string())
+            });
+        if let Some(key) = key {
+            return key;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the run's key never appeared");
+}
+
+fn send(addr: &str, key: &str, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+    let reply = request(addr, key, method, path, body.as_ref(), None).expect("answered");
+    (reply.status, reply.body)
+}
+
+fn tool(addr: &str, key: &str, name: &str, arguments: Value) -> Value {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": name, "arguments": arguments}});
+    ok(addr, key, "POST", "/mcp", Some(call))["result"].clone()
+}
+
+fn refused(addr: &str, key: &str, method: &str, path: &str, body: Option<Value>, why: &str) {
+    let (status, text) = send(addr, key, method, path, body);
+    assert_eq!(status, 403, "{method} {path}: {text}");
+    assert!(text.contains(why), "{method} {path}: {text}");
+}
+
+const REFUSALS: &str = "SELECT COUNT(*) FROM event WHERE kind = 'run.access_refused'";
+
+#[test]
+fn a_read_only_node_cannot_write_even_after_a_kill() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let mut server = start(&db, None);
+    let addr = server.addr.clone();
+    let own = limited(&addr, &owner, dir.path(), json!(["read"]), json!({}));
+    card(&addr, &owner);
+    let key = run_key(&db);
+    let issue = "/api/v1/projects/TRK/issues/1";
+    let comments = "/api/v1/projects/TRK/issues/1/comments";
+    let said = json!({"body": "from the run"});
+    let (status, text) = send(&addr, &key, "GET", issue, None);
+    assert_eq!(status, 200, "{text}");
+
+    let right = |name: &str| format!("does not have the right \\\"{name}\\\"");
+    let writes = |addr: &str| {
+        let to = json!({"column_id": 2});
+        refused(
+            addr,
+            &key,
+            "POST",
+            comments,
+            Some(said.clone()),
+            &right("comment"),
+        );
+        let path = format!("{issue}/move");
+        refused(addr, &key, "POST", &path, Some(to), &right("move"));
+        let new = json!({"title": "two", "column_id": 1});
+        let path = "/api/v1/projects/TRK/issues";
+        refused(addr, &key, "POST", path, Some(new), &right("create_cards"));
+        let hand = json!({"assignee_id": 1});
+        refused(addr, &key, "PATCH", issue, Some(hand), &right("delegate"));
+        let more = json!({"name": "another"});
+        refused(
+            addr,
+            &key,
+            "POST",
+            "/api/v1/keys",
+            Some(more),
+            "no node right",
+        );
+    };
+    writes(&addr);
+    let said_by_tool = tool(
+        &addr,
+        &key,
+        "add_comment",
+        json!({"issue": "TRK-1", "body": "from the run"}),
+    );
+    assert_eq!(said_by_tool["isError"], true, "{said_by_tool}");
+    assert!(
+        said_by_tool.to_string().contains("comment"),
+        "{said_by_tool}"
+    );
+    // Each reason is recorded once, however often it is tried.
+    let recorded = count(&db, REFUSALS);
+    assert_eq!(recorded, 5);
+    writes(&addr);
+    assert_eq!(count(&db, REFUSALS), recorded);
+
+    // Adding the right during the run does not widen it.
+    let one = "/api/v1/projects/TRK/workflows/chain";
+    let stored = ok(&addr, &owner, "GET", one, None);
+    let mut definition = stored["definition"].clone();
+    definition["nodes"][0]["rights"] = json!(["read", "comment"]);
+    let edit = json!({"version": stored["version"], "definition": definition});
+    ok(&addr, &owner, "PUT", one, Some(edit));
+    refused(
+        &addr,
+        &key,
+        "POST",
+        comments,
+        Some(said.clone()),
+        &right("comment"),
+    );
+    // The agent itself may: only the node's run is narrowed.
+    let (status, text) = send(&addr, &own, "POST", comments, Some(said.clone()));
+    assert_eq!(status, 201, "{text}");
+
+    server.kill();
+    drop(server);
+    let again = start(&db, None);
+    let (status, text) = send(&again.addr, &key, "POST", comments, Some(said));
+    assert_eq!(status, 401, "the key died with the run: {text}");
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM comment WHERE body = 'from the run'"
+        ),
+        1
+    );
+    assert_eq!(count(&db, REFUSALS), recorded);
+    drop(again);
+    assert_checks_green(&db, "after the refusals");
+}
+
+#[test]
+fn a_scoped_node_sees_and_acts_on_its_cards_only() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.as_str();
+    let scope = json!({"projects": ["TRK"], "cards": [1]});
+    let own = limited(addr, &owner, dir.path(), json!(["read", "comment"]), scope);
+    card(addr, &owner);
+    let key = run_key(&db);
+    // The engine itself does not act on a card outside the scope.
+    card(addr, &owner);
+    wait_for(
+        &db,
+        "SELECT COUNT(*) FROM workflow_firing
+         WHERE state = 'refused' AND reason LIKE '%outside the scope%'",
+        1,
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1);
+
+    let outside = "outside the node's scope";
+    let wide = "only calls on one card";
+    let two = "/api/v1/projects/TRK/issues/2";
+    refused(addr, &key, "GET", two, None, outside);
+    let said = json!({"body": "noted"});
+    let path = format!("{two}/comments");
+    refused(addr, &key, "POST", &path, Some(said.clone()), outside);
+    refused(addr, &key, "GET", "/api/v1/projects/TRK/issues", None, wide);
+    refused(addr, &key, "GET", "/api/v1/search?q=one", None, wide);
+    refused(addr, &key, "GET", "/api/v1/projects/OTH", None, outside);
+    // Narrowing gives nothing the agent does not have.
+    let (status, text) = send(addr, &key, "GET", "/api/v1/projects/NO", None);
+    assert_eq!(status, 403, "{text}");
+    let (status, text) = send(addr, &own, "GET", "/api/v1/projects/OTH", None);
+    assert_eq!(status, 200, "{text}");
+
+    let one = "/api/v1/projects/TRK/issues/1";
+    let seen = ok(addr, &key, "GET", one, None);
+    assert!(seen.get("links").is_none(), "{seen}");
+    ok(addr, &key, "POST", &format!("{one}/comments"), Some(said));
+    let seen = tool(addr, &key, "get_issue", json!({"issue": "TRK-1"}));
+    assert_eq!(seen["isError"], false, "{seen}");
+    assert!(seen["structuredContent"].get("links").is_none(), "{seen}");
+    let other = tool(addr, &key, "get_issue", json!({"issue": "TRK-2"}));
+    assert_eq!(other["isError"], true, "{other}");
+    drop(server);
+    assert_checks_green(&db, "after the scoped run");
+}
+
 #[test]
 fn a_kill_in_the_middle_of_a_chain_loses_and_repeats_no_run() {
     let dir = tempfile::tempdir().expect("a folder");

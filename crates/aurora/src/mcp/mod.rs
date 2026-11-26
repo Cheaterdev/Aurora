@@ -18,6 +18,7 @@
 mod tools;
 
 use aurora_store::auth::Principal;
+use aurora_store::workflow_limits::RunLimits;
 use aurora_store::{Rejection, Store, StoreError};
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
@@ -27,8 +28,9 @@ use axum::routing::post;
 use axum::{Extension, Router};
 use serde_json::{Value, json};
 
-use crate::auth::{Access, authenticate};
+use crate::auth::{Access, authenticate, node_limits_of};
 use crate::completion::Checks;
+use crate::node_limits;
 use crate::routes::ApiError;
 use crate::shield::Guard;
 
@@ -138,6 +140,10 @@ struct Session<'a> {
     principal: Principal,
     /// A registered agent's project allow-list; the tools apply it.
     access: Access,
+    /// Set for the key of a workflow node's run; `own` are the agent's
+    /// projects before the node narrowed `access`.
+    limits: Option<RunLimits>,
+    own: Vec<String>,
 }
 
 enum Handled {
@@ -201,12 +207,23 @@ async fn post_mcp(
         }
     };
 
+    let limits = match node_limits_of(&store, &principal, &headers).await {
+        Ok(limits) => limits,
+        Err(err) => return ApiError::from(err).into_response(),
+    };
+    let own = access.allowed().unwrap_or_default().to_vec();
+    let access = match &limits {
+        Some(limits) => Access::Agent(limits.narrow_projects(&own).into()),
+        None => access,
+    };
     let session = Session {
         store: &store,
         checks: &checks,
         policy: &policy,
         principal,
         access,
+        limits,
+        own,
     };
     match message {
         Value::Array(items) => {
@@ -345,6 +362,30 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
     {
         return rpc_result(id, tools::error_result(err.message()));
     }
+    let mut hide = false;
+    if let Some(limits) = &session.limits {
+        let call = node_limits::tool_call(name, &arguments);
+        let what = format!("mcp {name}");
+        let checked = node_limits::check(
+            session.store,
+            &session.principal,
+            limits,
+            &session.own,
+            &what,
+            call,
+        )
+        .await;
+        match checked {
+            Ok(Ok(narrow)) => hide = narrow,
+            Ok(Err(message)) => {
+                return rpc_result(id, tools::error_result(&format!("403: {message}")));
+            }
+            Err(err) => {
+                let err = ApiError::from(err);
+                return rpc_result(id, tools::error_result(err.message()));
+            }
+        }
+    }
     match tools::call(
         session.store,
         session.checks,
@@ -356,7 +397,14 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
     )
     .await
     {
-        Some(result) => rpc_result(id, result),
+        Some(mut result) => {
+            if hide && let Some(data) = result.get_mut("structuredContent") {
+                node_limits::hide_other_cards(data);
+                let text = data.to_string();
+                result["content"] = json!([{ "type": "text", "text": text }]);
+            }
+            rpc_result(id, result)
+        }
         None => rpc_error(id, INVALID_PARAMS, format!("Unknown tool: {name}")),
     }
 }

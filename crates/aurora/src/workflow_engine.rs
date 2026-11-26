@@ -9,9 +9,9 @@ use tokio::task::JoinHandle;
 
 use crate::Runner;
 
-/// Turns the engine on. Off unless set to `1`: limits, caps and confirmation
-/// are enforced, but node rights are not, and not every loop can be traced (see
-/// `docs/workflows.md`).
+/// Turns the engine on. Off unless set to `1`: node rights, limits and
+/// confirmation are enforced, but link caps are not, and not every loop can be
+/// traced (see `docs/workflows.md`).
 pub const ENV: &str = "AURORA_WORKFLOW_ENGINE";
 
 /// How long the engine sleeps when there is nothing to do.

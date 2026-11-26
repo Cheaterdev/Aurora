@@ -62,6 +62,11 @@ Any other client needs the same two things: the URL and the header
   `list_projects` and `search` show only allowed projects. If the agent is
   disabled every request is `403` "agent is disabled". Humans and agent users
   without a registry entry are not restricted.
+* The key of a run that a workflow node started is limited further by the
+  node's rights and scope. A refused tool call returns an error result starting
+  `403:` that names the node and what is missing. Tools that change anything no
+  node right covers (links, archiving, documents, areas, notes, webhooks) are
+  refused. See "Rights and scope" in `docs/workflows.md`.
 * A key of an extension (see `docs/extensions.md`) sees only the tools its
   permissions cover (`tools/list`), and calling another returns an error result
   naming the missing permission. `get_current_user` is always allowed. Search,

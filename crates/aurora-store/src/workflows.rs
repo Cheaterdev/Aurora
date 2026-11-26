@@ -981,6 +981,16 @@ fn all(
     ids.into_iter().map(|id| load(conn, project, id)).collect()
 }
 
+/// A workflow of the project by id, on or off; `None` once it is deleted.
+pub(crate) fn by_id(
+    conn: &Connection,
+    project_key: &str,
+    id: i64,
+) -> Result<Option<Workflow>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    Ok(all(conn, &project, false)?.into_iter().find(|w| w.id == id))
+}
+
 pub fn get_workflow(
     conn: &Connection,
     actor: &Principal,
