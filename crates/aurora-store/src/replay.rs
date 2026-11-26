@@ -94,6 +94,9 @@ pub struct Snapshot {
     /// automation id -> (project id, name, enabled, trigger event); the
     /// conditions and actions are not compared
     pub automations: BTreeMap<i64, (i64, String, bool, String)>,
+    /// workflow id -> (project id, name, enabled, version); the nodes and
+    /// links are not compared
+    pub workflows: BTreeMap<i64, (i64, String, bool, i64)>,
     /// webhook id -> (project id, name, enabled); the URL and the secret are
     /// never compared (the log holds the host only)
     pub webhooks: BTreeMap<i64, (i64, String, bool)>,
@@ -293,7 +296,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     // Budget limits are not modelled here.
                     "max_cost_micros" | "max_run_seconds" => {}
                     // Context settings are not modelled here.
-                    "context_mode" | "manage_contexts" | "manage_automations" | "role" => {}
+                    "context_mode" | "manage_contexts" | "manage_automations"
+                    | "manage_workflows" | "role" => {}
                     "projects" => agent.projects = strings(to)?,
                     // Text that may hold a secret: the log only says it changed.
                     "description" | "command" | "args" | "model" | "instructions" | "work_dir" => {
@@ -759,6 +763,28 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         }
         // Firings are history, not state; a rule may have been deleted since.
         "automation.fired" | "automation.refused" | "automation.rate_limited" => {}
+        "workflow.created" => {
+            s.workflows.insert(
+                e.entity_id,
+                (
+                    pid,
+                    text(&p["name"])?,
+                    flag(&p["enabled"])?,
+                    int(&p["version"])?,
+                ),
+            );
+        }
+        "workflow.updated" | "workflow.enabled" | "workflow.disabled" => {
+            let workflow = entry(&mut s.workflows, e.entity_id, "workflow")?;
+            workflow.1 = text(&p["name"])?;
+            workflow.2 = flag(&p["enabled"])?;
+            workflow.3 = int(&p["version"])?;
+        }
+        "workflow.deleted" => {
+            if s.workflows.remove(&e.entity_id).is_none() {
+                return Err("no such workflow at this point of the log".into());
+            }
+        }
         "webhook.created" => {
             s.webhooks
                 .insert(e.entity_id, (pid, text(&p["name"])?, flag(&p["enabled"])?));
@@ -1073,6 +1099,17 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, rule) = row?;
         s.automations.insert(id, rule);
     }
+    let mut stmt = conn.prepare("SELECT id, project_id, name, enabled, version FROM workflow")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+        ))
+    })?;
+    for row in rows {
+        let (id, workflow) = row?;
+        s.workflows.insert(id, workflow);
+    }
     let mut stmt = conn.prepare("SELECT id, project_id, name, enabled FROM webhook")?;
     let rows = stmt.query_map([], |r| {
         Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -1221,6 +1258,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "automation",
         &from_log.automations,
         &from_tables.automations,
+        &mut out,
+    );
+    diff_map(
+        "workflow",
+        &from_log.workflows,
+        &from_tables.workflows,
         &mut out,
     );
     diff_map(

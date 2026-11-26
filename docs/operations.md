@@ -372,6 +372,7 @@ named place in the write path. They are listed in one place,
 | `mid_migration` | inside a migration's transaction, SQL run, version not recorded | old schema intact; the next start backs up and migrates once |
 | `extension_mid_register` | registering an extension: user, key, record, cursor and event written, `COMMIT` not issued | no extension, user, key, cursor or event; registering again applies once |
 | `webhook_mid_step` | webhook consumer: delivery rows written for a batch of events, cursor not moved, `COMMIT` not issued | no delivery rows and the cursor where it was; after the restart each matching event has exactly one delivery |
+| `workflow_mid_write` | saving an agent workflow: row, nodes and links written, event not yet, `COMMIT` not issued | the definition as it was before (none, for a new one); a retry with the same request id applies once |
 | `mid_ack` | consumer ack transaction, cursor updated, not committed | the cursor where it was; the events are delivered again |
 | `backup_mid_copy` | `aurora backup` (or the scheduled one), database and files copied into the `.tmp` folder, manifest not written | no accepted backup: `restore` and `recover` refuse the `.tmp` folder, and the next backup sweeps it |
 | `restore_staged` | `aurora restore` / `recover`, files copied into the staging folder, nothing placed | no database file and no data folder; a second restore works |

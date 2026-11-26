@@ -77,7 +77,7 @@ a key later with `POST /api/v1/keys` and `user_id`.)
 | `work_dir` | An absolute folder the agent always starts in. Gives up the per-run working copy. | none |
 | `model`, `description`, `instructions` | Text for people; `instructions` replaces the built-in first message (see below). | empty |
 | `context_mode` | `multi` (named contexts) or `single` (one lasting context). | `multi` |
-| `manage_contexts`, `manage_automations` | Let the agent's own key change its contexts, or the automation rules of its projects. | off |
+| `manage_contexts`, `manage_automations`, `manage_workflows` | Let the agent's own key change its contexts, or the automation rules or [agent workflows](workflows.md) of its projects. | off |
 | `role` | `worker` or `coordinator`. Set by the owner; it grants nothing the other settings do not. | `worker` |
 
 A project can pin one of its documents as its **coordinator notes** (`PUT

@@ -394,6 +394,12 @@ fn parse_condition(value: &Value) -> Result<Cond, String> {
     Ok(cond)
 }
 
+/// Whether `value` is a condition of the grammar above, for definitions that
+/// reuse it.
+pub(crate) fn check_condition(value: &Value) -> Result<(), String> {
+    parse_condition(value).map(|_| ())
+}
+
 fn parse_node(value: &Value, depth: usize, nodes: &mut usize) -> Result<Cond, String> {
     *nodes += 1;
     if *nodes > MAX_CONDITION_NODES {

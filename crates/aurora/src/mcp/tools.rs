@@ -28,6 +28,7 @@ use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
 use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
+use aurora_store::workflows::{self, Draft, Edit};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -198,6 +199,13 @@ fn link_to_schema() -> Value {
         "type": ["integer", "string"],
         "description": "The other issue: a number in the same project or KEY-n",
     })
+}
+
+fn definition() -> (&'static str, Value) {
+    (
+        "definition",
+        json!({"type": "object", "description": "The workflow: {name, description?, round_limit?, budget, caps?, nodes, links}"}),
+    )
 }
 
 fn read_spec(name: &'static str, description: &'static str, schema: Value) -> Spec {
@@ -933,6 +941,76 @@ fn build_specs() -> Vec<Spec> {
             ),
         ),
         read_spec(
+            "list_workflows",
+            "List the agent workflows of a project with their whole definitions, version and whether each is on. Allowed for people, and for an agent whose registry entry has manage_workflows and which is registered for the project. See docs/workflows.md.",
+            object(vec![project()], &["project"]),
+        ),
+        read_spec(
+            "get_workflow",
+            "One agent workflow of a project, by name.",
+            object(
+                vec![project(), ("name", string("Workflow name"))],
+                &["project", "name"],
+            ),
+        ),
+        read_spec(
+            "validate_workflow",
+            "Check a workflow definition without saving it: every problem with its path, and the definition with its defaults filled in.",
+            object(vec![project(), definition()], &["project", "definition"]),
+        ),
+        write_spec(
+            "create_workflow",
+            "Save a new agent workflow, turned off. `definition` has name, budget, nodes and links (see docs/workflows.md); it is refused with every problem listed.",
+            object(vec![project(), definition()], &["project", "definition"]),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_workflow",
+            "Replace the definition of a workflow. `version` is the version you read; the edit is refused if it changed since. Only a person may edit a workflow that is on.",
+            object(
+                vec![
+                    project(),
+                    ("name", string("Workflow name")),
+                    ("version", integer("The version this edit starts from")),
+                    definition(),
+                ],
+                &["project", "name", "version", "definition"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "enable_workflow",
+            "Turn a workflow on, which authorises its agents. Only a person may do this.",
+            object(
+                vec![project(), ("name", string("Workflow name"))],
+                &["project", "name"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "disable_workflow",
+            "Turn a workflow off. It does nothing while off.",
+            object(
+                vec![project(), ("name", string("Workflow name"))],
+                &["project", "name"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "delete_workflow",
+            "Delete a workflow. Only a person may delete one that is on.",
+            object(
+                vec![project(), ("name", string("Workflow name"))],
+                &["project", "name"],
+            ),
+            true,
+            true,
+        ),
+        read_spec(
             "list_webhooks",
             "List the webhooks of a project (people who own the project, and extensions with webhooks.manage): name, URL, subscribed event kinds, on or off, why it was switched off, waiting deliveries. The secret is never listed. Agents cannot use webhooks. See docs/webhooks.md.",
             object(vec![project()], &["project"]),
@@ -1622,6 +1700,14 @@ async fn run(
         "disable_automation" => set_automation_enabled(store, p, args, key, false).await,
         "delete_automation" => delete_automation(store, p, args, key).await,
         "list_automation_firings" => list_automation_firings(store, args).await,
+        "list_workflows" => list_workflows(store, p, args).await,
+        "get_workflow" => get_workflow(store, p, args).await,
+        "validate_workflow" => validate_workflow(store, p, args).await,
+        "create_workflow" => create_workflow(store, p, args, key).await,
+        "update_workflow" => update_workflow(store, p, args, key).await,
+        "enable_workflow" => set_workflow_enabled(store, p, args, key, true).await,
+        "disable_workflow" => set_workflow_enabled(store, p, args, key, false).await,
+        "delete_workflow" => delete_workflow(store, p, args, key).await,
         "get_context_rules" => get_context_rules(store, p, args).await,
         "set_context_rules" => set_context_rules(store, p, args, key).await,
         "list_contexts" => list_contexts(store, p, args).await,
@@ -3127,6 +3213,148 @@ async fn list_automation_firings(store: &Store, mut args: Args) -> Outcome {
         format!("{} firing(s)", list.len()),
         json!({ "firings": list.iter().map(js).collect::<Vec<_>>(), "next_before": next }),
     )
+}
+
+// ---- agent workflows ----
+
+fn take_definition(args: &mut Args) -> Result<Value, String> {
+    match args.take("definition") {
+        Some(value @ Value::Object(_)) => Ok(value),
+        Some(_) => Err(expected("definition", "an object")),
+        None => Err("argument `definition` is required".into()),
+    }
+}
+
+fn workflow_line(w: &workflows::Workflow) -> String {
+    format!(
+        "{:?} version {} ({})",
+        w.definition.name,
+        w.version,
+        if w.enabled { "on" } else { "off" }
+    )
+}
+
+async fn list_workflows(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    args.finish()?;
+    let list = store
+        .read(move |c| workflows::list_workflows(c, &p, &project))
+        .await
+        .map_err(describe)?;
+    let lines: Vec<String> = list.iter().map(workflow_line).collect();
+    done(
+        format!("{} workflow(s): {}", list.len(), lines.join(", ")),
+        json!({ "workflows": list.iter().map(js).collect::<Vec<_>>() }),
+    )
+}
+
+async fn get_workflow(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    args.finish()?;
+    let workflow = store
+        .read(move |c| workflows::get_workflow(c, &p, &project, &name))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("Workflow {}", workflow_line(&workflow)),
+        js(&workflow),
+    )
+}
+
+async fn validate_workflow(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let definition = take_definition(&mut args)?;
+    args.finish()?;
+    let report = store
+        .read(move |c| workflows::check_draft(c, &p, &project, Draft { definition }))
+        .await
+        .map_err(describe)?;
+    done(format!("{} problem(s)", report.problems.len()), js(&report))
+}
+
+async fn create_workflow(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let definition = take_definition(&mut args)?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let workflow =
+            workflows::create_workflow(tx, now_millis(), &p, &project, Draft { definition })?;
+        Ok(made(
+            format!("Created workflow {}", workflow_line(&workflow)),
+            js(&workflow),
+        ))
+    })
+    .await
+}
+
+async fn update_workflow(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    let version = args.req_i64("version")?;
+    let definition = take_definition(&mut args)?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let edit = Edit {
+            version,
+            definition,
+        };
+        let workflow = workflows::update_workflow(tx, now_millis(), &p, &project, &name, edit)?;
+        Ok(made(
+            format!("Saved workflow {}", workflow_line(&workflow)),
+            js(&workflow),
+        ))
+    })
+    .await
+}
+
+async fn set_workflow_enabled(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+    enabled: bool,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let workflow = workflows::set_enabled(tx, now_millis(), &p, &project, &name, enabled)?;
+        Ok(made(
+            format!("Workflow {}", workflow_line(&workflow)),
+            js(&workflow),
+        ))
+    })
+    .await
+}
+
+async fn delete_workflow(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        workflows::delete_workflow(tx, now_millis(), &p, &project, &name)?;
+        Ok(made(
+            format!("Deleted workflow {name:?}"),
+            json!({ "deleted": name }),
+        ))
+    })
+    .await
 }
 
 // ---- webhooks ----

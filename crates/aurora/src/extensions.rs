@@ -89,6 +89,14 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
             Verdict::Needs("automations.manage")
         }
 
+        ["projects", _, "workflows"] if get || post => Verdict::Needs("workflows.manage"),
+        ["projects", _, "workflows", "validate"] if post => Verdict::Needs("workflows.manage"),
+        ["projects", _, "workflows", _] if get || delete || *method == Method::PUT => {
+            Verdict::Needs("workflows.manage")
+        }
+        // Turning one on is left to a person, so no permission covers it.
+        ["projects", _, "workflows", _, "disable"] if post => Verdict::Needs("workflows.manage"),
+
         ["projects", _, "webhooks"] if get || post => Verdict::Needs("webhooks.manage"),
         ["projects", _, "webhooks", _] if get || patch || delete => {
             Verdict::Needs("webhooks.manage")

@@ -429,7 +429,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 
 ### Automations, webhooks and dashboards
 
-[Automations](#automations), [Webhooks](#webhooks), [Dashboards](#dashboards)
+[Automations](#automations), [Agent workflows](#agent-workflows),
+[Webhooks](#webhooks), [Dashboards](#dashboards)
 
 | Method | Path | Who | Extension |
 |---|---|---|---|
@@ -442,6 +443,14 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/automations/{id}/enable` | Person; an agent with `manage_automations` | automations.manage |
 | POST | `/projects/{key}/automations/{id}/disable` | Person; an agent with `manage_automations` | automations.manage |
 | GET | `/projects/{key}/automation-firings` | Any | automations.manage |
+| GET | `/projects/{key}/workflows` | Person; an agent with `manage_workflows` | workflows.manage |
+| POST | `/projects/{key}/workflows` | Person; an agent with `manage_workflows` | workflows.manage |
+| POST | `/projects/{key}/workflows/validate` | Person; an agent with `manage_workflows` | workflows.manage |
+| GET | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows` | workflows.manage |
+| PUT | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
+| DELETE | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
+| POST | `/projects/{key}/workflows/{name}/enable` | Person | - |
+| POST | `/projects/{key}/workflows/{name}/disable` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/webhooks` | Person (agents: `403`) | webhooks.manage |
 | POST | `/projects/{key}/webhooks` | Owner | webhooks.manage |
 | GET | `/projects/{key}/webhooks/{id}` | Person | webhooks.manage |
@@ -1136,7 +1145,7 @@ The agent registry describes how an agent runs and what it may reach. It
 holds no secrets: an agent's credentials are its keys, which stay in the keys
 endpoints. An agent is `{id, user_id, name, description, on_assign,
 on_mention, enabled, max_concurrent, timeout_seconds, max_run_seconds,
-max_cost_micros, projects, context_mode, manage_contexts, manage_automations, role, created, updated}` plus, for the owner only, `{command, args, model, instructions,
+max_cost_micros, projects, context_mode, manage_contexts, manage_automations, manage_workflows, role, created, updated}` plus, for the owner only, `{command, args, model, instructions,
 work_dir}`. Everyone else gets the first set (the command, arguments,
 instructions and working directory are redacted). `projects` is the sorted
 list of allowed project keys.
@@ -1155,7 +1164,8 @@ characters, `instructions` at most 20000, `work_dir` (absolute path) at most
 coordinator); `manage_contexts` (default false) lets the agent's own keys create
 and edit its contexts (see Agent contexts); `manage_automations` (default false,
 set by the owner) lets it manage the automation rules of the projects on its
-list (see Automations). `role` is `worker` (default) or `coordinator`, set by the
+list (see Automations); `manage_workflows` (default false, set by the owner)
+does the same for agent workflows. `role` is `worker` (default) or `coordinator`, set by the
 owner; it grants nothing the registry does not already allow. An agent with
 contexts cannot be deleted, only disabled.
 
@@ -1170,7 +1180,7 @@ Owner only (`403` otherwise). Body: `name` (creates the agent user in the same
 transaction) or `user_id` (registers an existing agent user, once), `command`,
 and optionally `description`, `args`, `model`, `instructions`, `work_dir`,
 `max_concurrent`, `timeout_seconds`, `max_run_seconds`, `max_cost_micros`,
-`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `manage_automations`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
+`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `manage_automations`, `manage_workflows`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
 the response is `{"agent": {...}, "key": "aur_...", "key_info": {...}}`: a
 `write`-scope key named "agent key", shown once, created in the same
 transaction (`Cache-Control: no-store`). `409` for a taken name or an already
@@ -1729,6 +1739,58 @@ Turns the rule off. `200` with the rule.
 
 Newest first. Query: `rule` (a rule id), `before` (a firing id, to page back),
 `limit` (1-200, default 50).
+
+## Agent workflows
+
+Which agents of a project do what, and in which order. The definition, what is
+refused and who may do what are in `docs/workflows.md`; this section is the
+endpoint reference. A workflow is `{id, project, enabled, version, definition,
+created_by, updated_by, created, updated}`; `{name}` is its name, ignoring case.
+Owners and members may call everything; a registered agent only with
+`manage_workflows` and in its projects (else `403`, also for reading). Changes
+take a request id. The MCP tools are `list_workflows`, `get_workflow`,
+`validate_workflow`, `create_workflow`, `update_workflow`, `enable_workflow`,
+`disable_workflow` and `delete_workflow`.
+
+### `GET /api/v1/projects/{key}/workflows`
+
+The workflows of the project, oldest first.
+
+### `POST /api/v1/projects/{key}/workflows`
+
+Body `{definition}`. `201` with the workflow, off, at version 1. `422` with
+every problem and its path when the definition is not valid; `409` for a name
+already used in the project.
+
+### `POST /api/v1/projects/{key}/workflows/validate`
+
+Body `{definition}`. Saves nothing and takes no request id. `200` with `{valid,
+problems: [{path, message}], definition}`; `definition` has the defaults filled
+in, and is `null` when it could not be read.
+
+### `GET /api/v1/projects/{key}/workflows/{name}`
+
+One workflow; `404` when the project has none of that name.
+
+### `PUT /api/v1/projects/{key}/workflows/{name}`
+
+Body `{version, definition}`: replaces the definition (a new `name` renames it)
+and raises the version. `409` when `version` is not the current one, `422` for
+an invalid definition, `403` for an agent or extension while the workflow is on.
+A definition equal to the saved one changes nothing.
+
+### `DELETE /api/v1/projects/{key}/workflows/{name}`
+
+`204`. `403` for an agent or extension while the workflow is on.
+
+### `POST /api/v1/projects/{key}/workflows/{name}/enable`
+
+A person only. Checks the definition again (`422`) and turns it on. `200` with
+the workflow; nothing changes when it was on.
+
+### `POST /api/v1/projects/{key}/workflows/{name}/disable`
+
+Turns it off. `200` with the workflow.
 
 ## Webhooks
 

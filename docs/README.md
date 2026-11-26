@@ -36,6 +36,7 @@ extension system.
 | [extension-guide.md](extension-guide.md) | Writing an extension, with the sample extension |
 | [webhooks.md](webhooks.md) | Webhooks: deliveries, signatures, retries, the log |
 | [automations.md](automations.md) | Rules that start agents or call tools without code |
+| [workflows.md](workflows.md) | Agent workflows: the stored definition and what is refused |
 | [dashboards.md](dashboards.md) | Declarative dashboards |
 | [import.md](import.md) | `aurora import-plan` and `aurora import`: moving a project in from It's a Plan or a bundle file |
 | [git-extension.md](git-extension.md) | The git integration extension |

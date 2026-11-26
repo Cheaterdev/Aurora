@@ -86,6 +86,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
         "Read, create, change, turn on and off, and delete automation rules, and read their firing log.",
     ),
     (
+        "workflows.manage",
+        "Read, check, create, change, turn off and delete agent workflows. Turning one on is left to a person.",
+    ),
+    (
         "webhooks.manage",
         "Read, create, change, turn on and off, and delete webhooks, rotate their secrets, send test pings, redeliver, and read their delivery log.",
     ),

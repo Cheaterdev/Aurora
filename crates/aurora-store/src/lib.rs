@@ -49,6 +49,7 @@ pub mod runs;
 pub mod search;
 pub mod snapshot;
 pub mod webhooks;
+pub mod workflows;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -1090,6 +1091,8 @@ mod tests_runs;
 mod tests_search;
 #[cfg(test)]
 mod tests_webhooks;
+#[cfg(test)]
+mod tests_workflows;
 
 #[cfg(test)]
 mod tests {

@@ -83,6 +83,7 @@ available to extensions in version 1).
 | `links.write` | add and remove links between issues |
 | `runs.read` | read agent runs (not their transcripts). Delivers run events |
 | `automations.manage` | read, create, change, turn on and off and delete automation rules, and read their firing log (see `docs/automations.md`). Delivers no events |
+| `workflows.manage` | read, check, create, change, turn off and delete agent workflows; turning one on, and changing one that is on, is left to a person (see `docs/workflows.md`). Delivers no events |
 | `webhooks.manage` | read, create, change, turn on and off and delete webhooks, rotate their secrets, send test pings, redeliver, and read their delivery log (see `docs/webhooks.md`). Delivers no events |
 | `dashboards.manage` | read dashboards and their data, check definitions, and create, replace and delete the dashboards the extension itself shipped (see `docs/dashboards.md`). Delivers no events |
 

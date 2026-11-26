@@ -622,6 +622,17 @@ async fn build_world(s: &Server) -> World {
         None,
     )
     .await;
+    // Workflows for the samples: flow-2 starts on, the others off.
+    for n in 0..4 {
+        s.ok(
+            "POST",
+            "/api/v1/projects/TRK/workflows",
+            Some(json!({"definition": workflow(&format!("flow-{n}"), "")})),
+        )
+        .await;
+    }
+    s.ok("POST", "/api/v1/projects/TRK/workflows/flow-2/enable", None)
+        .await;
     let mut hooks = Vec::new();
     for n in 0..6 {
         let made = s
@@ -752,6 +763,18 @@ fn dashboard(name: &str, title: &str) -> Value {
     })
 }
 
+/// A valid workflow of the agent `bot-runs`.
+fn workflow(name: &str, description: &str) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "budget": {"max_runs_per_day": 5},
+        "nodes": [{"key": "build", "role": "Builder", "agent": "bot-runs"}],
+        "links": [{"key": "start", "on": "issue.created",
+                   "action": {"kind": "start_node"}, "to": "build"}],
+    })
+}
+
 fn sample(method: &'static str, template: &'static str, path: &str, status: u16) -> Sample {
     Sample {
         method,
@@ -878,6 +901,44 @@ fn samples(w: &World) -> Vec<Sample> {
             "DELETE",
             "/projects/{key}/automations/{id}",
             &format!("/projects/TRK/automations/{}", w.rules[3]),
+            204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows",
+            "/projects/TRK/workflows",
+            201,
+        )
+        .body(
+            json!({"definition": workflow("flow-new", "")}),
+            json!({"definition": workflow("flow-newer", "")}),
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/workflows/{name}",
+            "/projects/TRK/workflows/flow-0",
+            200,
+        )
+        .body(
+            json!({"version": 1, "definition": workflow("flow-0", "edited")}),
+            json!({"version": 1, "definition": workflow("flow-0", "edited again")}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/{name}/enable",
+            "/projects/TRK/workflows/flow-1/enable",
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/{name}/disable",
+            "/projects/TRK/workflows/flow-2/disable",
+            200,
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/workflows/{name}",
+            "/projects/TRK/workflows/flow-3",
             204,
         ),
         sample("POST", "/dashboards", "/dashboards", 201).body(
@@ -2071,6 +2132,33 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "delete_automation",
             json!({"project": "TRK", "id": w.rules[3]}),
             json!({"project": "TRK", "id": w.rules[0]}),
+        ),
+        (
+            "create_workflow",
+            json!({"project": "TRK", "definition": workflow("by-mcp", "")}),
+            json!({"project": "TRK", "definition": workflow("by-mcp-other", "")}),
+        ),
+        (
+            "update_workflow",
+            json!({"project": "TRK", "name": "flow-0", "version": 1,
+                   "definition": workflow("flow-0", "by mcp")}),
+            json!({"project": "TRK", "name": "flow-0", "version": 1,
+                   "definition": workflow("flow-0", "by mcp, other")}),
+        ),
+        (
+            "enable_workflow",
+            json!({"project": "TRK", "name": "flow-1"}),
+            json!({"project": "TRK", "name": "flow-2"}),
+        ),
+        (
+            "disable_workflow",
+            json!({"project": "TRK", "name": "flow-2"}),
+            json!({"project": "TRK", "name": "flow-1"}),
+        ),
+        (
+            "delete_workflow",
+            json!({"project": "TRK", "name": "flow-3"}),
+            json!({"project": "TRK", "name": "flow-0"}),
         ),
         (
             "create_webhook",

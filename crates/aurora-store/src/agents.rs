@@ -122,6 +122,9 @@ pub struct Agent {
     /// Whether the agent's own keys may manage the automation rules of the
     /// projects it is registered for.
     pub manage_automations: bool,
+    /// Whether the agent's own keys may manage the agent workflows of the
+    /// projects it is registered for.
+    pub manage_workflows: bool,
     /// `worker` (default) or `coordinator`. Selects the prompt layers of a
     /// run (a coordinator also gets its project's notes); it grants nothing
     /// the registry does not.
@@ -157,6 +160,7 @@ pub struct NewAgent {
     pub context_mode: Option<String>,
     pub manage_contexts: Option<bool>,
     pub manage_automations: Option<bool>,
+    pub manage_workflows: Option<bool>,
     pub role: Option<String>,
     /// Project keys. Empty or absent: no project is allowed.
     #[serde(default)]
@@ -188,6 +192,7 @@ pub struct AgentPatch {
     pub context_mode: Option<String>,
     pub manage_contexts: Option<bool>,
     pub manage_automations: Option<bool>,
+    pub manage_workflows: Option<bool>,
     pub role: Option<String>,
     pub projects: Option<Vec<String>>,
 }
@@ -340,7 +345,7 @@ const AGENT_SELECT: &str = "SELECT a.id, a.user_id, u.name, a.description, a.com
         a.model, a.instructions, a.work_dir, a.max_concurrent, a.timeout_seconds,
         a.on_assign, a.on_mention, a.enabled, a.created, a.updated,
         a.max_cost_micros, a.max_run_seconds, a.context_mode, a.manage_contexts,
-        a.manage_automations, a.role
+        a.manage_automations, a.role, a.manage_workflows
      FROM agent a JOIN user u ON u.id = a.user_id";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
@@ -363,6 +368,7 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         context_mode: row.get(18)?,
         manage_contexts: row.get(19)?,
         manage_automations: row.get(20)?,
+        manage_workflows: row.get(22)?,
         role: row.get(21)?,
         created: row.get(14)?,
         updated: row.get(15)?,
@@ -505,6 +511,7 @@ pub fn create_agent(
     let context_mode = clean_context_mode(new.context_mode.as_deref().unwrap_or("multi"))?;
     let manage_contexts = new.manage_contexts.unwrap_or(false);
     let manage_automations = new.manage_automations.unwrap_or(false);
+    let manage_workflows = new.manage_workflows.unwrap_or(false);
     let role = clean_role(new.role.as_deref().unwrap_or("worker"))?;
     let projects = resolve_projects(tx, &new.projects)?;
 
@@ -527,9 +534,10 @@ pub fn create_agent(
         "INSERT INTO agent (user_id, description, command, args, model, instructions, work_dir,
                             max_concurrent, timeout_seconds, on_assign, on_mention, enabled,
                             created, updated, max_cost_micros, max_run_seconds,
-                            context_mode, manage_contexts, manage_automations, role)
+                            context_mode, manage_contexts, manage_automations, role,
+                            manage_workflows)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19)",
+                 ?18, ?19, ?20)",
         params![
             user.id,
             description,
@@ -549,7 +557,8 @@ pub fn create_agent(
             context_mode,
             manage_contexts,
             manage_automations,
-            role
+            role,
+            manage_workflows
         ],
     )
     .map_err(|err| {
@@ -576,6 +585,7 @@ pub fn create_agent(
         "context_mode": context_mode,
         "manage_contexts": manage_contexts,
         "manage_automations": manage_automations,
+        "manage_workflows": manage_workflows,
         "role": role,
     });
     if let Some(map) = created.as_object_mut() {
@@ -773,6 +783,17 @@ pub fn update_agent(
             );
         }
     }
+    if let Some(value) = patch.manage_workflows {
+        next.manage_workflows = value;
+        if value != current.manage_workflows {
+            from_to(
+                &mut changes,
+                "manage_workflows",
+                json!(current.manage_workflows),
+                json!(value),
+            );
+        }
+    }
     if let Some(value) = &patch.role {
         next.role = clean_role(value)?;
         if next.role != current.role {
@@ -805,7 +826,7 @@ pub fn update_agent(
                           timeout_seconds = ?8, on_assign = ?9, on_mention = ?10,
                           enabled = ?11, updated = ?12, max_cost_micros = ?14,
                           max_run_seconds = ?15, context_mode = ?16, manage_contexts = ?17,
-                          manage_automations = ?18, role = ?19
+                          manage_automations = ?18, role = ?19, manage_workflows = ?20
          WHERE id = ?13",
         params![
             next.description,
@@ -826,7 +847,8 @@ pub fn update_agent(
             next.context_mode,
             next.manage_contexts,
             next.manage_automations,
-            next.role
+            next.role,
+            next.manage_workflows
         ],
     )?;
     if let Some(list) = &new_projects {

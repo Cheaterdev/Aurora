@@ -34,7 +34,7 @@ use crate::completion::{self, Checks};
 use crate::gitwork::Git;
 use crate::{
     agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, notes,
-    prompts, runs, webhooks,
+    prompts, runs, webhooks, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -293,6 +293,33 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/automation-firings",
             &["GET"],
             get(automations::list_firings),
+        )
+        .route(
+            "/projects/{key}/workflows",
+            &["GET", "POST"],
+            get(workflows::list).post(workflows::create),
+        )
+        .route(
+            "/projects/{key}/workflows/validate",
+            &["POST"],
+            post(workflows::validate),
+        )
+        .route(
+            "/projects/{key}/workflows/{name}",
+            &["GET", "PUT", "DELETE"],
+            get(workflows::get)
+                .put(workflows::update)
+                .delete(workflows::delete),
+        )
+        .route(
+            "/projects/{key}/workflows/{name}/enable",
+            &["POST"],
+            post(workflows::enable),
+        )
+        .route(
+            "/projects/{key}/workflows/{name}/disable",
+            &["POST"],
+            post(workflows::disable),
         )
         .route(
             "/projects/{key}/webhooks",

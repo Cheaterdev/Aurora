@@ -125,7 +125,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 48 tools. The table lists every one with all its arguments; required
+There are 63 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -182,6 +182,14 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `disable_automation` | **project**, **id**, request_id | no | - |
 | `delete_automation` | **project**, **id**, request_id | no | - |
 | `list_automation_firings` | **project**, rule, before, limit | yes | - |
+| `list_workflows` | **project** | yes | - |
+| `get_workflow` | **project**, **name** | yes | - |
+| `validate_workflow` | **project**, **definition** | yes | - |
+| `create_workflow` | **project**, **definition**, request_id | no | - |
+| `update_workflow` | **project**, **name**, **version**, **definition**, request_id | no | - |
+| `enable_workflow` | **project**, **name**, request_id | no | - |
+| `disable_workflow` | **project**, **name**, request_id | no | - |
+| `delete_workflow` | **project**, **name**, request_id | no | - |
 | `list_webhooks` | **project** | yes | webhooks.manage |
 | `get_webhook` | **project**, **id** | yes | webhooks.manage |
 | `create_webhook` | **project**, **name**, **url**, **kinds**, enabled, request_id | no | webhooks.manage |
@@ -513,6 +521,43 @@ while it was off.
 
 `project`, optional `rule`, `before` (a firing id, to page back with
 `next_before`) and `limit`. The firing log, newest first.
+
+The workflow tools manage agent workflows (see `docs/workflows.md`). People may
+use them all; an agent needs `manage_workflows` and the project on its list, and
+may not turn a workflow on, or edit or delete one that is on.
+
+### `list_workflows`
+
+`project`. `{"workflows": [...]}`, each with its whole definition.
+
+### `get_workflow`
+
+`project`, `name`. One workflow.
+
+### `validate_workflow`
+
+`project`, `definition`. `{valid, problems, definition}`; saves nothing.
+
+### `create_workflow`
+
+`project`, `definition`. Saves a new workflow, off, at version 1.
+
+### `update_workflow`
+
+`project`, `name`, `version` (the one you read), `definition`. Replaces the
+definition and raises the version.
+
+### `enable_workflow`
+
+`project`, `name`. A person only.
+
+### `disable_workflow`
+
+`project`, `name`.
+
+### `delete_workflow`
+
+`project`, `name`.
 
 The webhook tools manage the webhooks of a project (see `docs/webhooks.md`).
 The owner manages them; members may read the webhooks and the delivery log;

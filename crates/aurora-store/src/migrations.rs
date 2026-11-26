@@ -202,6 +202,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "import_source_forget",
         sql: include_str!("../migrations/0038_import_source_forget.sql"),
     },
+    Migration {
+        version: 39,
+        name: "workflows",
+        sql: include_str!("../migrations/0039_workflows.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

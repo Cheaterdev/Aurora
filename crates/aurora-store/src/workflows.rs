@@ -1,0 +1,1438 @@
+//! Agent workflows as saved data: which agents of a project do what, and in
+//! which order. This module stores and checks definitions; it runs nothing.
+//!
+//! A workflow belongs to a project. A **node** is a role bound to an agent
+//! (with an optional context, a first-message layer, narrowed rights, a scope
+//! and optional batching). A **link** is a rule: when an event happens (the
+//! triggers of [`crate::automations`]) and its condition holds (the same
+//! condition grammar), do an action, usually start the run of a node. A link
+//! without `from` listens to any event of the project; a link with `from`
+//! listens to events of that node's work.
+//!
+//! The whole definition ([`Definition`]) is read and written as one document.
+//! `version` rises on every edit and an edit names the version it started
+//! from. A new workflow is disabled; only enabled ones are returned by
+//! [`enabled_workflows`], so a disabled workflow does nothing.
+//!
+//! # What is refused
+//!
+//! [`validate`] returns every problem with its JSON path: an unknown agent, or
+//! one not registered for the project; an unknown or archived context (unless
+//! the node sets `create_context` and the agent can have another one); rights
+//! or a scope wider than the agent's own; a node no chain of links from an
+//! event reaches; a link to or from an unknown node; a cycle without a round
+//! limit (`round_limit` on a link of the cycle, or on the workflow); a missing
+//! budget; duplicate keys and exceeded size caps.
+//!
+//! # Permissions
+//!
+//! Owners and members manage workflows, and extensions with
+//! `workflows.manage`. A registered agent reads and writes them only with
+//! `manage_workflows` and only in its projects. Turning a workflow on
+//! authorises its nodes, so neither an agent nor an extension may do that, nor
+//! edit or delete a workflow that is on.
+//!
+//! # Events
+//!
+//! Entity kind `workflow`, written in the transaction of the change:
+//! `workflow.created`, `.updated`, `.enabled`, `.disabled`, `.deleted`. The
+//! payload names the workflow, its version and its nodes; of a message layer
+//! only the length is logged.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::StoreError;
+use crate::auth::{Principal, Role};
+use crate::automations::{TRIGGERS, check_condition};
+use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
+
+pub const MAX_NAME_CHARS: usize = 80;
+pub const MAX_DESCRIPTION_CHARS: usize = 1000;
+pub const MAX_NODES: usize = 30;
+pub const MAX_LINKS: usize = 60;
+pub const MAX_KEY_CHARS: usize = 40;
+pub const MAX_MESSAGE_CHARS: usize = 8000;
+pub const MAX_DEFINITION_BYTES: usize = 128 * 1024;
+pub const MAX_TEXT_CHARS: usize = 2000;
+pub const MAX_ROUNDS: i64 = 1000;
+const MAX_LIMIT: i64 = 1_000_000_000_000;
+const MAX_CAP: i64 = 10_000;
+const MAX_WINDOW_SECONDS: i64 = 7 * 86_400;
+const MAX_SCOPE: usize = 100;
+
+/// What a node may be allowed to do. The first five come with being a
+/// registered agent of the project; the others need the agent's own flag.
+pub const RIGHTS: &[&str] = &[
+    "read",
+    "comment",
+    "move",
+    "create_cards",
+    "delegate",
+    "manage_contexts",
+    "manage_automations",
+    "manage_workflows",
+];
+
+// ---- the model ----
+
+/// At least one limit must be set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs_per_day: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_micros_per_day: Option<i64>,
+    /// Per workflow run: one pass of work through the links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs_per_workflow_run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_micros_per_workflow_run: Option<i64>,
+}
+
+/// How many cards and links nodes may create.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Caps {
+    pub cards_per_run: i64,
+    pub cards_per_day: i64,
+    pub links_per_run: i64,
+    pub links_per_day: i64,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Caps {
+            cards_per_run: 10,
+            cards_per_day: 50,
+            links_per_run: 20,
+            links_per_day: 100,
+        }
+    }
+}
+
+/// What a node sees. An empty list does not narrow.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NodeScope {
+    pub projects: Vec<String>,
+    pub labels: Vec<i64>,
+    /// Issue numbers of the workflow's project.
+    pub cards: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchMode {
+    #[default]
+    None,
+    Count,
+    Window,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Batch {
+    pub mode: BatchMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_seconds: Option<i64>,
+    /// The link (from this node) a failed item goes back along.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub key: String,
+    /// What the node is for, kept apart from the agent that fills it.
+    pub role: String,
+    /// The agent's name.
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// The context may be missing now and is made on first use.
+    #[serde(default)]
+    pub create_context: bool,
+    #[serde(default)]
+    pub message: String,
+    /// Absent: `read` only.
+    #[serde(default = "read_only")]
+    pub rights: Vec<String>,
+    #[serde(default)]
+    pub scope: NodeScope,
+    #[serde(default)]
+    pub batch: Batch,
+}
+
+fn read_only() -> Vec<String> {
+    vec!["read".into()]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LinkAction {
+    /// Start a run of the node in `to`.
+    StartNode,
+    CreateCard {
+        title: String,
+        column_id: i64,
+        #[serde(default)]
+        description: String,
+    },
+    /// Hand the card to the agent of the node in `to`.
+    Delegate,
+    Comment {
+        text: String,
+    },
+    Move {
+        column_id: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The event kind.
+    pub on: String,
+    #[serde(default = "always")]
+    pub condition: Value,
+    pub action: LinkAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub requires_confirmation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_limit: Option<i64>,
+}
+
+fn always() -> Value {
+    json!({})
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// The round limit of every cycle whose links set none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_limit: Option<i64>,
+    #[serde(default)]
+    pub budget: Budget,
+    #[serde(default)]
+    pub caps: Caps,
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Workflow {
+    pub id: i64,
+    pub project: String,
+    pub enabled: bool,
+    pub version: i64,
+    pub definition: Definition,
+    pub created_by: i64,
+    pub updated_by: i64,
+    pub created: i64,
+    pub updated: i64,
+}
+
+/// The body of a create or a validate call.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub definition: Value,
+}
+
+/// The body of an edit: `version` is the version the edit started from.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub version: i64,
+    pub definition: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    /// Where in the definition, such as `nodes[1].agent`.
+    pub path: String,
+    pub message: String,
+}
+
+/// The answer of a validate call.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Report {
+    pub valid: bool,
+    pub problems: Vec<Problem>,
+    /// The definition with its defaults filled in, when it could be read.
+    pub definition: Option<Definition>,
+}
+
+// ---- validation ----
+
+/// What the project knows about an agent a node names.
+#[derive(Debug, Clone, Default)]
+pub struct KnownAgent {
+    pub projects: Vec<String>,
+    pub single_context: bool,
+    pub manage_contexts: bool,
+    pub manage_automations: bool,
+    pub manage_workflows: bool,
+    /// Lowercased context name to whether it is active.
+    pub contexts: BTreeMap<String, bool>,
+}
+
+/// Everything outside a definition that its validity depends on.
+#[derive(Debug, Clone, Default)]
+pub struct World {
+    pub project: String,
+    /// By lowercased name.
+    pub agents: BTreeMap<String, KnownAgent>,
+    pub columns: BTreeSet<i64>,
+    pub labels: BTreeSet<i64>,
+}
+
+#[derive(Default)]
+struct Problems(Vec<Problem>);
+
+impl Problems {
+    fn add(&mut self, path: impl Into<String>, message: impl Into<String>) {
+        self.0.push(Problem {
+            path: path.into(),
+            message: message.into(),
+        });
+    }
+
+    fn range(&mut self, path: &str, value: Option<i64>, max: i64) {
+        if let Some(value) = value
+            && !(1..=max).contains(&value)
+        {
+            self.add(path, format!("must be 1-{max}"));
+        }
+    }
+
+    fn text(&mut self, path: String, text: &str, min: usize, max: usize) {
+        let len = text.trim().chars().count();
+        if len < min || text.chars().count() > max || text.contains('\0') {
+            self.add(path, format!("must be {min}-{max} characters"));
+        }
+    }
+}
+
+fn good_key(key: &str) -> bool {
+    (1..=MAX_KEY_CHARS).contains(&key.len())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Every problem of a definition, with its path. Empty: it may be saved.
+pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
+    let mut p = Problems::default();
+    let name = def.name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\')
+        || name.eq_ignore_ascii_case("validate")
+        || name == "."
+        || name == ".."
+    {
+        p.add(
+            "name",
+            format!(
+                "must be 1-{MAX_NAME_CHARS} characters without '/', '\\' or control characters, \
+                 and not \"validate\""
+            ),
+        );
+    }
+    p.text(
+        "description".into(),
+        &def.description,
+        0,
+        MAX_DESCRIPTION_CHARS,
+    );
+    p.range("round_limit", def.round_limit, MAX_ROUNDS);
+
+    let b = &def.budget;
+    let limits = [
+        ("budget.max_runs_per_day", b.max_runs_per_day),
+        ("budget.max_cost_micros_per_day", b.max_cost_micros_per_day),
+        (
+            "budget.max_runs_per_workflow_run",
+            b.max_runs_per_workflow_run,
+        ),
+        (
+            "budget.max_cost_micros_per_workflow_run",
+            b.max_cost_micros_per_workflow_run,
+        ),
+    ];
+    if limits.iter().all(|(_, v)| v.is_none()) {
+        p.add(
+            "budget",
+            "a workflow needs a budget: set a limit on runs or cost, per day or per workflow run",
+        );
+    }
+    for (path, value) in limits {
+        p.range(path, value, MAX_LIMIT);
+    }
+    for (path, value) in [
+        ("caps.cards_per_run", def.caps.cards_per_run),
+        ("caps.cards_per_day", def.caps.cards_per_day),
+        ("caps.links_per_run", def.caps.links_per_run),
+        ("caps.links_per_day", def.caps.links_per_day),
+    ] {
+        if !(0..=MAX_CAP).contains(&value) {
+            p.add(path, format!("must be 0-{MAX_CAP}"));
+        }
+    }
+
+    if def.nodes.is_empty() || def.nodes.len() > MAX_NODES {
+        p.add("nodes", format!("a workflow has 1-{MAX_NODES} nodes"));
+    }
+    if def.links.len() > MAX_LINKS {
+        p.add("links", format!("at most {MAX_LINKS} links"));
+    }
+    // The graph checks below are quadratic; never run them on an oversized one.
+    if def.nodes.len() > MAX_NODES || def.links.len() > MAX_LINKS {
+        return p.0;
+    }
+
+    let mut nodes = BTreeSet::new();
+    for (i, node) in def.nodes.iter().enumerate() {
+        let at = format!("nodes[{i}]");
+        if !good_key(&node.key) {
+            p.add(
+                format!("{at}.key"),
+                format!("a key is 1-{MAX_KEY_CHARS} of a-z, 0-9, '-' and '_'"),
+            );
+        }
+        if !nodes.insert(node.key.as_str()) {
+            p.add(
+                format!("{at}.key"),
+                format!("duplicate node key {:?}", node.key),
+            );
+        }
+        check_node(&mut p, &at, node, def, world);
+    }
+
+    let mut links = BTreeSet::new();
+    for (i, link) in def.links.iter().enumerate() {
+        let at = format!("links[{i}]");
+        if !good_key(&link.key) {
+            p.add(
+                format!("{at}.key"),
+                format!("a key is 1-{MAX_KEY_CHARS} of a-z, 0-9, '-' and '_'"),
+            );
+        }
+        if !links.insert(link.key.as_str()) {
+            p.add(
+                format!("{at}.key"),
+                format!("duplicate link key {:?}", link.key),
+            );
+        }
+        for (side, target) in [("from", &link.from), ("to", &link.to)] {
+            if let Some(target) = target
+                && !nodes.contains(target.as_str())
+            {
+                p.add(
+                    format!("{at}.{side}"),
+                    format!("points to unknown node {target:?}"),
+                );
+            }
+        }
+        if !TRIGGERS.contains(&link.on.as_str()) {
+            p.add(
+                format!("{at}.on"),
+                format!(
+                    "unknown event {:?}; the events are {}",
+                    link.on,
+                    TRIGGERS.join(", ")
+                ),
+            );
+        }
+        if let Err(why) = check_condition(&link.condition) {
+            p.add(format!("{at}.condition"), why);
+        }
+        p.range(&format!("{at}.round_limit"), link.round_limit, MAX_ROUNDS);
+        let column = |p: &mut Problems, id: i64| {
+            if !world.columns.contains(&id) {
+                p.add(
+                    format!("{at}.action.column_id"),
+                    format!("column {id} is not a column of project {}", world.project),
+                );
+            }
+        };
+        match &link.action {
+            LinkAction::StartNode | LinkAction::Delegate => {
+                if link.to.is_none() {
+                    p.add(
+                        format!("{at}.to"),
+                        "the link points nowhere: this action needs a node",
+                    );
+                }
+                // Without `from` the run this starts can end and trigger the
+                // link again, a cycle the node graph does not show.
+                if link.from.is_none()
+                    && link.on.starts_with("run.")
+                    && link.round_limit.or(def.round_limit).is_none()
+                {
+                    p.add(
+                        format!("{at}.round_limit"),
+                        "a cycle without a round limit: this link starts a run whenever any run ends",
+                    );
+                }
+            }
+            LinkAction::CreateCard {
+                title,
+                column_id,
+                description,
+            } => {
+                p.text(format!("{at}.action.title"), title, 1, 200);
+                p.text(
+                    format!("{at}.action.description"),
+                    description,
+                    0,
+                    MAX_TEXT_CHARS,
+                );
+                column(&mut p, *column_id);
+            }
+            LinkAction::Comment { text } => {
+                p.text(format!("{at}.action.text"), text, 1, MAX_TEXT_CHARS);
+            }
+            LinkAction::Move { column_id } => column(&mut p, *column_id),
+        }
+    }
+
+    check_graph(&mut p, def);
+    p.0
+}
+
+fn check_node(p: &mut Problems, at: &str, node: &Node, def: &Definition, world: &World) {
+    p.text(format!("{at}.role"), &node.role, 1, MAX_NAME_CHARS);
+    p.text(format!("{at}.message"), &node.message, 0, MAX_MESSAGE_CHARS);
+    if let Err(err) = crate::prompt::check_template("message", &node.message) {
+        p.add(format!("{at}.message"), err.to_string());
+    }
+
+    let batch = &node.batch;
+    p.range(&format!("{at}.batch.count"), batch.count, MAX_CAP);
+    p.range(
+        &format!("{at}.batch.window_seconds"),
+        batch.window_seconds,
+        MAX_WINDOW_SECONDS,
+    );
+    if batch.mode == BatchMode::Count && batch.count.is_none() {
+        p.add(format!("{at}.batch.count"), "count batching needs a count");
+    }
+    if batch.mode == BatchMode::Window && batch.window_seconds.is_none() {
+        p.add(
+            format!("{at}.batch.window_seconds"),
+            "window batching needs window_seconds",
+        );
+    }
+    if let Some(key) = &batch.failed_link
+        && !def
+            .links
+            .iter()
+            .any(|l| &l.key == key && l.from.as_ref() == Some(&node.key))
+    {
+        p.add(
+            format!("{at}.batch.failed_link"),
+            format!("{key:?} is not a link from this node"),
+        );
+    }
+
+    for label in &node.scope.labels {
+        if !world.labels.contains(label) {
+            p.add(
+                format!("{at}.scope.labels"),
+                format!("{label} is not a label of project {}", world.project),
+            );
+        }
+    }
+    if node.scope.labels.len() > MAX_SCOPE
+        || node.scope.projects.len() > MAX_SCOPE
+        || node.scope.cards.len() > MAX_SCOPE
+    {
+        p.add(
+            format!("{at}.scope"),
+            format!("at most {MAX_SCOPE} entries per list"),
+        );
+    }
+    if node.scope.cards.iter().any(|n| *n < 1) {
+        p.add(format!("{at}.scope.cards"), "card numbers start at 1");
+    }
+    if node.rights.iter().collect::<BTreeSet<_>>().len() != node.rights.len() {
+        p.add(format!("{at}.rights"), "a right is listed twice");
+    }
+    for right in &node.rights {
+        if !RIGHTS.contains(&right.as_str()) {
+            p.add(
+                format!("{at}.rights"),
+                format!(
+                    "unknown right {right:?}; the rights are {}",
+                    RIGHTS.join(", ")
+                ),
+            );
+        }
+    }
+
+    let Some(agent) = world.agents.get(&node.agent.to_lowercase()) else {
+        p.add(
+            format!("{at}.agent"),
+            format!("unknown agent {:?}", node.agent),
+        );
+        return;
+    };
+    if !agent.projects.contains(&world.project) {
+        p.add(
+            format!("{at}.agent"),
+            format!(
+                "agent {} is not registered for project {}",
+                node.agent, world.project
+            ),
+        );
+    }
+    for right in &node.rights {
+        let own = match right.as_str() {
+            "manage_contexts" => agent.manage_contexts,
+            "manage_automations" => agent.manage_automations,
+            "manage_workflows" => agent.manage_workflows,
+            _ => true,
+        };
+        if !own {
+            p.add(
+                format!("{at}.rights"),
+                format!("{right} is wider than the rights of agent {}", node.agent),
+            );
+        }
+    }
+    for project in &node.scope.projects {
+        if !agent.projects.contains(project) {
+            p.add(
+                format!("{at}.scope.projects"),
+                format!(
+                    "project {project} is wider than the projects of agent {}",
+                    node.agent
+                ),
+            );
+        }
+    }
+    let Some(context) = &node.context else {
+        return;
+    };
+    p.text(format!("{at}.context"), context, 1, 100);
+    match agent.contexts.get(&context.trim().to_lowercase()) {
+        Some(true) => {}
+        Some(false) => p.add(
+            format!("{at}.context"),
+            format!("context {context:?} is archived"),
+        ),
+        None if !node.create_context => p.add(
+            format!("{at}.context"),
+            format!(
+                "unknown context {context:?} of agent {}; set create_context to have it made \
+                 on first use",
+                node.agent
+            ),
+        ),
+        None if agent.single_context && agent.contexts.values().any(|active| *active) => p.add(
+            format!("{at}.context"),
+            format!(
+                "agent {} keeps a single context and already has another",
+                node.agent
+            ),
+        ),
+        None => {}
+    }
+}
+
+/// Reachability from events, and cycles that no round limit breaks.
+fn check_graph(p: &mut Problems, def: &Definition) {
+    let mut reached: BTreeSet<&str> = def
+        .links
+        .iter()
+        .filter(|l| l.from.is_none())
+        .filter_map(|l| l.to.as_deref())
+        .collect();
+    let mut todo: Vec<&str> = reached.iter().copied().collect();
+    while let Some(at) = todo.pop() {
+        for link in def.links.iter().filter(|l| l.from.as_deref() == Some(at)) {
+            if let Some(to) = link.to.as_deref()
+                && reached.insert(to)
+            {
+                todo.push(to);
+            }
+        }
+    }
+    for (i, node) in def.nodes.iter().enumerate() {
+        if !reached.contains(node.key.as_str()) {
+            p.add(
+                format!("nodes[{i}]"),
+                format!(
+                    "no link reaches node {:?}: no chain of links from an event leads to it",
+                    node.key
+                ),
+            );
+        }
+    }
+    if def.round_limit.is_some() {
+        return;
+    }
+    // Every cycle needs a limited link, so what is left after removing the
+    // limited ones must have no cycle: a link is on one when its target leads
+    // back to its source.
+    let open: Vec<(usize, &str, &str)> = def
+        .links
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.round_limit.is_none())
+        .filter_map(|(i, l)| Some((i, l.from.as_deref()?, l.to.as_deref()?)))
+        .collect();
+    for &(i, from, to) in &open {
+        let mut seen = BTreeSet::from([to]);
+        let mut todo = vec![to];
+        while let Some(at) = todo.pop() {
+            for &(_, a, b) in &open {
+                if a == at && seen.insert(b) {
+                    todo.push(b);
+                }
+            }
+        }
+        if seen.contains(from) {
+            p.add(
+                format!("links[{i}].round_limit"),
+                format!(
+                    "a cycle without a round limit goes through {from:?} and {to:?}; set \
+                     round_limit on a link of it or on the workflow"
+                ),
+            );
+        }
+    }
+}
+
+fn world_of(conn: &Connection, project: &Project) -> Result<World, StoreError> {
+    let mut world = World {
+        project: project.key.clone(),
+        ..World::default()
+    };
+    let mut stmt = conn.prepare("SELECT id FROM \"column\" WHERE project_id = ?1")?;
+    world.columns = stmt
+        .query_map([project.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT id FROM label WHERE project_id = ?1")?;
+    world.labels = stmt
+        .query_map([project.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT id FROM agent ORDER BY id")?;
+    let ids: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut contexts =
+        conn.prepare("SELECT name, status FROM agent_context WHERE agent_id = ?1")?;
+    for id in ids {
+        let agent = crate::agents::agent_config(conn, id)?;
+        let mut known = KnownAgent {
+            projects: agent.projects,
+            single_context: agent.context_mode == "single",
+            manage_contexts: agent.manage_contexts,
+            manage_automations: agent.manage_automations,
+            manage_workflows: agent.manage_workflows,
+            contexts: BTreeMap::new(),
+        };
+        let rows = contexts.query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (name, status) = row?;
+            known
+                .contexts
+                .insert(name.to_lowercase(), status == "active");
+        }
+        world.agents.insert(agent.name.to_lowercase(), known);
+    }
+    Ok(world)
+}
+
+fn examine(conn: &Connection, project: &Project, raw: &Value) -> Result<Report, StoreError> {
+    let refused = |path: &str, message: String| Report {
+        valid: false,
+        problems: vec![Problem {
+            path: path.into(),
+            message,
+        }],
+        definition: None,
+    };
+    if raw.to_string().len() > MAX_DEFINITION_BYTES {
+        return Ok(refused(
+            "",
+            format!("the definition is larger than {MAX_DEFINITION_BYTES} bytes"),
+        ));
+    }
+    let mut def: Definition = match serde_json::from_value(raw.clone()) {
+        Ok(def) => def,
+        Err(err) => return Ok(refused("", err.to_string())),
+    };
+    def.name = def.name.trim().to_string();
+    let problems = validate(&def, &world_of(conn, project)?);
+    Ok(Report {
+        valid: problems.is_empty(),
+        problems,
+        definition: Some(def),
+    })
+}
+
+fn accepted(conn: &Connection, project: &Project, raw: &Value) -> Result<Definition, StoreError> {
+    let report = examine(conn, project, raw)?;
+    match report.definition {
+        Some(def) if report.valid => Ok(def),
+        _ => Err(refusal_of(&report.problems)),
+    }
+}
+
+fn refusal_of(problems: &[Problem]) -> StoreError {
+    let list: Vec<String> = problems
+        .iter()
+        .map(|p| {
+            if p.path.is_empty() {
+                p.message.clone()
+            } else {
+                format!("{}: {}", p.path, p.message)
+            }
+        })
+        .collect();
+    invalid(format!("the workflow is not valid: {}", list.join("; ")))
+}
+
+// ---- permissions ----
+
+fn is_agent(actor: &Principal) -> bool {
+    actor.role == Role::Agent
+}
+
+fn require_manager(
+    conn: &Connection,
+    actor: &Principal,
+    project: &Project,
+) -> Result<(), StoreError> {
+    // An extension's permission is checked where the request enters.
+    if !is_agent(actor) || crate::extensions::extension_of_user(conn, actor.user_id)?.is_some() {
+        return Ok(());
+    }
+    let allowed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent a JOIN agent_project ap ON ap.agent_id = a.id
+                        WHERE a.user_id = ?1 AND a.manage_workflows = 1 AND a.enabled = 1
+                          AND ap.project_id = ?2)",
+        params![actor.user_id, project.id],
+        |r| r.get(0),
+    )?;
+    if allowed {
+        return Ok(());
+    }
+    Err(Rejection::Forbidden(
+        "this agent may not manage workflows: an owner must turn on manage_workflows for it, \
+         and the project must be on its list"
+            .into(),
+    )
+    .into())
+}
+
+fn managed(conn: &Connection, actor: &Principal, key: &str) -> Result<Project, StoreError> {
+    let project = get_project(conn, key)?;
+    require_manager(conn, actor, &project)?;
+    Ok(project)
+}
+
+fn person_only(what: &str) -> StoreError {
+    Rejection::Forbidden(format!(
+        "only a person may {what}: turning a workflow on authorises its agents"
+    ))
+    .into()
+}
+
+// ---- reading ----
+
+fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, StoreError> {
+    Ok(serde_json::from_str(text)?)
+}
+
+fn bodies<T: serde::de::DeserializeOwned>(
+    conn: &Connection,
+    sql: &str,
+    id: i64,
+) -> Result<Vec<T>, StoreError> {
+    let mut stmt = conn.prepare(sql)?;
+    let texts: Vec<String> = stmt
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    texts.iter().map(|text| parsed(text)).collect()
+}
+
+fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, StoreError> {
+    let (mut workflow, budget, caps) = conn.query_row(
+        "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
+                created_by, updated_by, created, updated
+         FROM workflow WHERE id = ?1",
+        [id],
+        |r| {
+            Ok((
+                Workflow {
+                    id,
+                    project: project.key.clone(),
+                    enabled: r.get(1)?,
+                    version: r.get(2)?,
+                    definition: Definition {
+                        name: r.get(0)?,
+                        description: r.get(3)?,
+                        round_limit: r.get(4)?,
+                        budget: Budget::default(),
+                        caps: Caps::default(),
+                        nodes: Vec::new(),
+                        links: Vec::new(),
+                    },
+                    created_by: r.get(7)?,
+                    updated_by: r.get(8)?,
+                    created: r.get(9)?,
+                    updated: r.get(10)?,
+                },
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        },
+    )?;
+    workflow.definition.budget = parsed(&budget)?;
+    workflow.definition.caps = parsed(&caps)?;
+    workflow.definition.nodes = bodies(
+        conn,
+        "SELECT body_json FROM workflow_node WHERE workflow_id = ?1 ORDER BY position",
+        id,
+    )?;
+    workflow.definition.links = bodies(
+        conn,
+        "SELECT body_json FROM workflow_link WHERE workflow_id = ?1 ORDER BY position",
+        id,
+    )?;
+    Ok(workflow)
+}
+
+fn find(conn: &Connection, project: &Project, name: &str) -> Result<Workflow, StoreError> {
+    let id: i64 = conn
+        .query_row(
+            "SELECT id FROM workflow WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE",
+            params![project.id, name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| not_found("workflow"))?;
+    load(conn, project, id)
+}
+
+fn all(
+    conn: &Connection,
+    project: &Project,
+    only_enabled: bool,
+) -> Result<Vec<Workflow>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM workflow WHERE project_id = ?1 AND (?2 = 0 OR enabled = 1) ORDER BY id",
+    )?;
+    let ids: Vec<i64> = stmt
+        .query_map(params![project.id, only_enabled], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    ids.into_iter().map(|id| load(conn, project, id)).collect()
+}
+
+pub fn get_workflow(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+) -> Result<Workflow, StoreError> {
+    let project = managed(conn, actor, project_key)?;
+    find(conn, &project, name)
+}
+
+pub fn list_workflows(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+) -> Result<Vec<Workflow>, StoreError> {
+    let project = managed(conn, actor, project_key)?;
+    all(conn, &project, false)
+}
+
+/// The workflows that may act: the only way for code that runs them to read
+/// them. No permission check; the caller is the server itself.
+pub fn enabled_workflows(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<Vec<Workflow>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    all(conn, &project, true)
+}
+
+/// Checks a definition and changes nothing.
+pub fn check_draft(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+    draft: Draft,
+) -> Result<Report, StoreError> {
+    let project = managed(conn, actor, project_key)?;
+    examine(conn, &project, &draft.definition)
+}
+
+// ---- writing ----
+
+fn free_name(
+    conn: &Connection,
+    project: &Project,
+    name: &str,
+    except: i64,
+) -> Result<(), StoreError> {
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow
+                        WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE AND id != ?3)",
+        params![project.id, name, except],
+        |r| r.get(0),
+    )?;
+    if taken {
+        return Err(conflict(format!(
+            "project {} already has a workflow named {name}",
+            project.key
+        )));
+    }
+    Ok(())
+}
+
+fn write_parts(tx: &Transaction<'_>, id: i64, def: &Definition) -> Result<(), StoreError> {
+    tx.execute("DELETE FROM workflow_node WHERE workflow_id = ?1", [id])?;
+    tx.execute("DELETE FROM workflow_link WHERE workflow_id = ?1", [id])?;
+    for (position, node) in (0_i64..).zip(&def.nodes) {
+        tx.execute(
+            "INSERT INTO workflow_node (workflow_id, position, node_key, agent_name, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id,
+                position,
+                node.key,
+                node.agent,
+                serde_json::to_string(node)?
+            ],
+        )?;
+    }
+    for (position, link) in (0_i64..).zip(&def.links) {
+        tx.execute(
+            "INSERT INTO workflow_link (workflow_id, position, link_key, trigger_kind, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id,
+                position,
+                link.key,
+                link.on,
+                serde_json::to_string(link)?
+            ],
+        )?;
+    }
+    crate::failpoints::hit(crate::failpoints::Point::WorkflowMidWrite);
+    Ok(())
+}
+
+fn emit(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    workflow: &Workflow,
+    kind: &str,
+) -> Result<(), StoreError> {
+    let def = &workflow.definition;
+    let nodes: Vec<Value> = def
+        .nodes
+        .iter()
+        .map(|n| {
+            json!({
+                "key": n.key,
+                "agent": n.agent,
+                "rights": n.rights,
+                "message_chars": n.message.chars().count(),
+            })
+        })
+        .collect();
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        workflow.id,
+        kind,
+        &json!({
+            "name": def.name,
+            "enabled": workflow.enabled,
+            "version": workflow.version,
+            "nodes": nodes,
+            "links": def.links.len(),
+        }),
+    )?;
+    Ok(())
+}
+
+/// Saves a new workflow, disabled, at version 1.
+pub fn create_workflow(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    draft: Draft,
+) -> Result<Workflow, StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    let def = accepted(tx, &project, &draft.definition)?;
+    free_name(tx, &project, &def.name, 0)?;
+    tx.execute(
+        "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
+                               caps_json, created_by, updated_by, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8)",
+        params![
+            project.id,
+            def.name,
+            def.description,
+            def.round_limit,
+            serde_json::to_string(&def.budget)?,
+            serde_json::to_string(&def.caps)?,
+            actor.user_id,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    write_parts(tx, id, &def)?;
+    let workflow = load(tx, &project, id)?;
+    emit(tx, now, actor, &project, &workflow, "workflow.created")?;
+    Ok(workflow)
+}
+
+/// Replaces the definition and raises the version. Refused when `version` is
+/// not the current one; an edit that changes nothing writes nothing.
+pub fn update_workflow(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+    edit: Edit,
+) -> Result<Workflow, StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    let current = find(tx, &project, name)?;
+    if current.enabled && is_agent(actor) {
+        return Err(person_only("edit a workflow that is on"));
+    }
+    if edit.version != current.version {
+        return Err(conflict(format!(
+            "the workflow is at version {}, this edit started from version {}; read it again",
+            current.version, edit.version
+        )));
+    }
+    let def = accepted(tx, &project, &edit.definition)?;
+    if def == current.definition {
+        return Ok(current);
+    }
+    free_name(tx, &project, &def.name, current.id)?;
+    tx.execute(
+        "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
+                             caps_json = ?5, version = version + 1, updated_by = ?6,
+                             updated = ?7
+         WHERE id = ?8",
+        params![
+            def.name,
+            def.description,
+            def.round_limit,
+            serde_json::to_string(&def.budget)?,
+            serde_json::to_string(&def.caps)?,
+            actor.user_id,
+            now,
+            current.id
+        ],
+    )?;
+    write_parts(tx, current.id, &def)?;
+    let workflow = load(tx, &project, current.id)?;
+    emit(tx, now, actor, &project, &workflow, "workflow.updated")?;
+    Ok(workflow)
+}
+
+/// Turns a workflow on or off; the version stays. No change, no event. Turning
+/// it on checks it again: agents and columns may have changed since it was saved.
+pub fn set_enabled(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+    enabled: bool,
+) -> Result<Workflow, StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    if enabled && is_agent(actor) {
+        return Err(person_only("turn a workflow on"));
+    }
+    let current = find(tx, &project, name)?;
+    if current.enabled == enabled {
+        return Ok(current);
+    }
+    if enabled {
+        let problems = validate(&current.definition, &world_of(tx, &project)?);
+        if !problems.is_empty() {
+            return Err(refusal_of(&problems));
+        }
+    }
+    tx.execute(
+        "UPDATE workflow SET enabled = ?1, updated_by = ?2, updated = ?3 WHERE id = ?4",
+        params![enabled, actor.user_id, now, current.id],
+    )?;
+    let workflow = load(tx, &project, current.id)?;
+    let kind = if enabled {
+        "workflow.enabled"
+    } else {
+        "workflow.disabled"
+    };
+    emit(tx, now, actor, &project, &workflow, kind)?;
+    Ok(workflow)
+}
+
+pub fn delete_workflow(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+) -> Result<(), StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    let current = find(tx, &project, name)?;
+    if current.enabled && is_agent(actor) {
+        return Err(person_only("delete a workflow that is on"));
+    }
+    tx.execute("DELETE FROM workflow WHERE id = ?1", [current.id])?;
+    emit(tx, now, actor, &project, &current, "workflow.deleted")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world() -> World {
+        let agent = KnownAgent {
+            projects: vec!["TRK".into()],
+            contexts: BTreeMap::from([("main".into(), true), ("old".into(), false)]),
+            ..KnownAgent::default()
+        };
+        World {
+            project: "TRK".into(),
+            agents: BTreeMap::from([
+                ("bot".into(), agent),
+                ("stranger".into(), KnownAgent::default()),
+            ]),
+            columns: BTreeSet::from([1]),
+            labels: BTreeSet::from([7]),
+        }
+    }
+
+    fn base() -> Value {
+        json!({
+            "name": "build",
+            "budget": {"max_runs_per_day": 5},
+            "nodes": [
+                {"key": "build", "role": "Builder", "agent": "bot", "context": "Main"},
+                {"key": "check", "role": "Validator", "agent": "bot"}
+            ],
+            "links": [
+                {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                 "to": "build"},
+                {"key": "done", "from": "build", "on": "run.finished",
+                 "action": {"kind": "start_node"}, "to": "check"}
+            ]
+        })
+    }
+
+    fn problems(change: impl FnOnce(&mut Value)) -> Vec<String> {
+        let mut raw = base();
+        change(&mut raw);
+        let def: Definition = serde_json::from_value(raw).expect("readable definition");
+        validate(&def, &world())
+            .into_iter()
+            .map(|p| format!("{}: {}", p.path, p.message))
+            .collect()
+    }
+
+    #[track_caller]
+    fn refused(path: &str, part: &str, change: impl FnOnce(&mut Value)) {
+        let found = problems(change);
+        assert!(
+            found
+                .iter()
+                .any(|p| p.starts_with(&format!("{path}: ")) && p.contains(part)),
+            "no problem at {path} with {part:?} in {found:?}"
+        );
+    }
+
+    fn back_link(limit: Option<i64>) -> Value {
+        let mut link = json!({"key": "again", "from": "check", "on": "run.finished",
+                              "action": {"kind": "start_node"}, "to": "build"});
+        if let Some(limit) = limit {
+            link["round_limit"] = json!(limit);
+        }
+        link
+    }
+
+    fn push(raw: &mut Value, link: Value) {
+        if let Some(links) = raw["links"].as_array_mut() {
+            links.push(link);
+        }
+    }
+
+    #[test]
+    fn a_sound_definition_has_no_problem() {
+        assert_eq!(problems(|_| {}), Vec::<String>::new());
+    }
+
+    #[test]
+    fn agents_and_contexts_must_be_known() {
+        refused("nodes[0].agent", "unknown agent", |d| {
+            d["nodes"][0]["agent"] = json!("nobody");
+        });
+        refused("nodes[1].agent", "not registered", |d| {
+            d["nodes"][1]["agent"] = json!("stranger");
+        });
+        refused("nodes[0].context", "unknown context", |d| {
+            d["nodes"][0]["context"] = json!("new");
+        });
+        refused("nodes[0].context", "archived", |d| {
+            d["nodes"][0]["context"] = json!("old");
+        });
+        let created = problems(|d| {
+            d["nodes"][0]["context"] = json!("new");
+            d["nodes"][0]["create_context"] = json!(true);
+        });
+        assert!(created.is_empty(), "{created:?}");
+    }
+
+    #[test]
+    fn rights_and_scope_only_narrow() {
+        refused("nodes[0].rights", "wider", |d| {
+            d["nodes"][0]["rights"] = json!(["read", "manage_workflows"]);
+        });
+        refused("nodes[0].rights", "unknown right", |d| {
+            d["nodes"][0]["rights"] = json!(["admin"]);
+        });
+        refused("nodes[0].scope.projects", "wider", |d| {
+            d["nodes"][0]["scope"] = json!({"projects": ["OTHER"]});
+        });
+        refused("nodes[0].scope.labels", "not a label", |d| {
+            d["nodes"][0]["scope"] = json!({"labels": [8]});
+        });
+    }
+
+    #[test]
+    fn every_node_is_reached_from_an_event() {
+        refused("nodes[1]", "no link reaches", |d| {
+            d["links"][1]["to"] = json!("build");
+            d["links"][1]["round_limit"] = json!(2);
+        });
+        // A link of its own does not make a node reachable.
+        refused("nodes[1]", "no link reaches", |d| {
+            d["links"][1]["from"] = json!("check");
+            d["links"][1]["round_limit"] = json!(2);
+        });
+    }
+
+    #[test]
+    fn links_must_point_somewhere() {
+        refused("links[1].to", "unknown node", |d| {
+            d["links"][1]["to"] = json!("gone");
+        });
+        refused("links[1].from", "unknown node", |d| {
+            d["links"][1]["from"] = json!("gone");
+        });
+        refused("links[0].to", "points nowhere", |d| {
+            d["links"][0]["to"] = Value::Null;
+        });
+        refused("links[0].action.column_id", "not a column", |d| {
+            d["links"][0]["action"] = json!({"kind": "move", "column_id": 2});
+        });
+        refused("links[0].on", "unknown event", |d| {
+            d["links"][0]["on"] = json!("never");
+        });
+        refused("links[0].condition", "field", |d| {
+            d["links"][0]["condition"] = json!({"op": "eq", "value": 1});
+        });
+    }
+
+    #[test]
+    fn a_cycle_needs_a_round_limit() {
+        refused("links[2].round_limit", "cycle", |d| {
+            push(d, back_link(None));
+        });
+        for limited in [
+            problems(|d| push(d, back_link(Some(3)))),
+            problems(|d| {
+                push(d, back_link(None));
+                d["round_limit"] = json!(3);
+            }),
+        ] {
+            assert!(limited.is_empty(), "{limited:?}");
+        }
+        // A limit on one cycle does not cover a second one.
+        refused("links[3].round_limit", "cycle", |d| {
+            push(d, back_link(Some(3)));
+            push(
+                d,
+                json!({"key": "self", "from": "check", "on": "run.finished",
+                       "action": {"kind": "start_node"}, "to": "check"}),
+            );
+        });
+        refused("links[0].round_limit", "cycle", |d| {
+            d["links"][0]["on"] = json!("run.finished");
+        });
+    }
+
+    #[test]
+    fn a_budget_is_required() {
+        refused("budget", "needs a budget", |d| d["budget"] = json!({}));
+        refused("budget.max_runs_per_day", "must be", |d| {
+            d["budget"]["max_runs_per_day"] = json!(0);
+        });
+    }
+
+    #[test]
+    fn keys_and_sizes_are_checked() {
+        refused("nodes[1].key", "duplicate", |d| {
+            d["nodes"][1]["key"] = json!("build");
+        });
+        refused("links[1].key", "duplicate", |d| {
+            d["links"][1]["key"] = json!("start");
+        });
+        refused("nodes[0].message", "characters", |d| {
+            d["nodes"][0]["message"] = json!("x".repeat(MAX_MESSAGE_CHARS + 1));
+        });
+        refused("nodes[0].batch.count", "needs a count", |d| {
+            d["nodes"][0]["batch"] = json!({"mode": "count"});
+        });
+        refused("nodes", "nodes", |d| d["nodes"] = json!([]));
+        refused("nodes[0].rights", "twice", |d| {
+            d["nodes"][0]["rights"] = json!(["read", "read"]);
+        });
+        refused("name", "validate", |d| d["name"] = json!("validate"));
+    }
+}
