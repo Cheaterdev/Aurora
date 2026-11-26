@@ -1,0 +1,195 @@
+//! The workflow engine against the real binary and the fake agent: a chain of
+//! three nodes, and a kill of the server in the middle of it.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+mod common;
+use common::harness::{Server, assert_checks_green, bootstrap, count, request};
+
+const READY: Duration = Duration::from_secs(60);
+const ENGINE: &[(&str, &str)] = &[("AURORA_WORKFLOW_ENGINE", "1")];
+
+fn start(db: &Path, failpoint: Option<&str>) -> Server {
+    let mut server = Server::spawn_with(db, failpoint, ENGINE);
+    server.wait_ready(READY).expect("ready");
+    server
+}
+
+fn ok(addr: &str, key: &str, method: &str, path: &str, body: Option<Value>) -> Value {
+    let reply = request(addr, key, method, path, body.as_ref(), None).expect("answered");
+    assert!(
+        (200..300).contains(&reply.status),
+        "{method} {path}: {} {}",
+        reply.status,
+        reply.body
+    );
+    serde_json::from_str(reply.body.trim()).unwrap_or(Value::Null)
+}
+
+fn fake_agent() -> PathBuf {
+    let bin = PathBuf::from(common::harness::BIN);
+    let name = format!("fake_agent{}", std::env::consts::EXE_SUFFIX);
+    let path = bin.parent().expect("a folder").join("examples").join(name);
+    assert!(
+        path.exists(),
+        "build the examples first: {}",
+        path.display()
+    );
+    path
+}
+
+/// A project, three agents, and an enabled workflow: a new card starts `a`,
+/// whose success starts `b`, whose success starts `c`.
+fn chain(addr: &str, owner: &str) {
+    ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "TRK", "name": "Tracker"})),
+    );
+    ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/projects/TRK/issue-types",
+        Some(json!({"name": "Task"})),
+    );
+    for name in ["a-bot", "b-bot", "c-bot"] {
+        ok(
+            addr,
+            owner,
+            "POST",
+            "/api/v1/agents",
+            Some(
+                json!({"name": name, "command": fake_agent().display().to_string(),
+                        "projects": ["TRK"]}),
+            ),
+        );
+    }
+    let node = |key: &str| {
+        json!({"key": key, "role": key, "agent": format!("{key}-bot"),
+               "message": format!("You are step {key}.")})
+    };
+    let next = |key: &str, from: &str, to: &str| {
+        json!({"key": key, "from": from, "to": to, "on": "run.finished",
+               "condition": {"field": "run_outcome", "op": "eq", "value": "success"},
+               "action": {"kind": "start_node"}, "settle_seconds": 0})
+    };
+    ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/projects/TRK/workflows",
+        Some(json!({"definition": {
+            "name": "chain",
+            "budget": {"max_runs_per_day": 20},
+            "nodes": [node("a"), node("b"), node("c")],
+            "links": [
+                {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                 "to": "a", "settle_seconds": 0},
+                next("then-b", "a", "b"),
+                next("then-c", "b", "c"),
+            ],
+        }})),
+    );
+    ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/projects/TRK/workflows/chain/enable",
+        None,
+    );
+}
+
+fn card(addr: &str, owner: &str) {
+    let columns = ok(addr, owner, "GET", "/api/v1/projects/TRK/columns", None);
+    let column = columns[0]["id"].as_i64().expect("a column");
+    ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/projects/TRK/issues",
+        Some(json!({"title": "one", "column_id": column})),
+    );
+}
+
+fn wait_for(db: &Path, sql: &str, want: i64) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        if count(db, sql) == want {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{sql} never reached {want}, it is {}", count(db, sql));
+}
+
+const SUCCEEDED: &str = "SELECT COUNT(*) FROM run WHERE outcome = 'success'";
+
+/// Three runs, one per node, in order, each with its markers and message.
+fn assert_chain(db: &Path) {
+    assert_eq!(count(db, "SELECT COUNT(*) FROM run"), 3);
+    for (round, node) in [(1, "a"), (2, "b"), (3, "c")] {
+        let sql = format!(
+            "SELECT COUNT(*) FROM run WHERE workflow_node = '{node}' AND workflow_round = {round}
+             AND id = {round} AND message LIKE '%You are step {node}.%'"
+        );
+        assert_eq!(count(db, &sql), 1, "node {node}");
+    }
+    assert_eq!(
+        count(
+            db,
+            "SELECT COUNT(*) FROM workflow_firing WHERE state = 'fired'"
+        ),
+        3
+    );
+}
+
+#[test]
+fn a_three_node_chain_runs_in_order() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    chain(&server.addr, &owner);
+    card(&server.addr, &owner);
+    wait_for(&db, SUCCEEDED, 3);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_chain(&db);
+    drop(server);
+    assert_checks_green(&db, "after the chain");
+}
+
+#[test]
+fn a_kill_in_the_middle_of_a_chain_loses_and_repeats_no_run() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    // Dies while deciding the second link, before the commit.
+    let mut server = start(&db, Some("workflow_mid_fire:2"));
+    chain(&server.addr, &owner);
+    card(&server.addr, &owner);
+    assert!(
+        server.wait_exit(Duration::from_secs(60)).is_some(),
+        "the failpoint never hit"
+    );
+    drop(server);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM workflow_firing WHERE state = 'pending'"
+        ),
+        1
+    );
+    let again = start(&db, None);
+    wait_for(&db, SUCCEEDED, 3);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_chain(&db);
+    drop(again);
+    assert_checks_green(&db, "after the restart");
+}

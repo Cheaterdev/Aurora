@@ -4,8 +4,9 @@ An agent workflow says which agents of a project do what, and in which order.
 It is saved data in the Aurora database (so backups include it), read and
 written as one document over the REST API and MCP.
 
-**Aurora stores and checks workflows; it does not run them yet.** Turning one on
-changes nothing else today.
+**The engine that runs workflows is not finished and is off by default.** Without
+`AURORA_WORKFLOW_ENGINE=1` turning a workflow on changes nothing else. See
+[The engine](#the-engine) for what it does and does not do yet.
 
 It is not the dependency graph, which shows which issues block which.
 
@@ -75,8 +76,37 @@ It is not the dependency graph, which shows which issues block which.
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
+| `settle_seconds` | How long the link waits before it acts (0-86400). | 120 |
 
 The whole definition is at most 128 KiB.
+
+## The engine
+
+Start the server with `AURORA_WORKFLOW_ENGINE=1`. It is off by default because
+**round limits and budgets are not enforced yet**: a loop would not stop by
+itself.
+
+- It reads the event log with its own cursor, and never acts on events written
+  before the workflow was last turned on.
+- A link with `from` matches the end of a run that node started, or something the
+  node's agent did on a card whose latest run of the workflow is that node's.
+- A match waits `settle_seconds`. Further matches of the same link on the same
+  card join it; the due time does not move.
+- When due, the engine looks at the board as it is. Nothing happens, and the
+  reason is recorded, if the workflow is off, the card was archived, moved
+  (closing is a move) or reassigned, the condition no longer holds, or, for a run
+  event, the card has a newer run or a person has closed it (also while the run
+  was going).
+- `start_node` starts the node's agent with the node's context and its `message`
+  (the `workflow.message` template variable; put in front of a template that does
+  not use it). The usual queue, budgets of the agent and area holds apply. A card
+  that already has an active run refuses the start.
+- The run records the workflow, version, node, link and round.
+- Not supported yet, and refused with a reason: actions other than `start_node`,
+  `requires_confirmation`, and batching nodes. A node's `rights` and `scope` do
+  not yet narrow its run: it has the agent's own.
+- Each decision is a `workflow.fired`, `workflow.skipped` or `workflow.refused`
+  event.
 
 ## What is refused
 

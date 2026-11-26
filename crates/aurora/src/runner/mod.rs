@@ -442,6 +442,36 @@ impl aurora_store::automations::RunStarter for Runner {
     }
 }
 
+/// A workflow link starts a run the same way, with the node's workflow markers
+/// written before the first message is rendered.
+impl aurora_store::workflow_engine::NodeStarter for Runner {
+    fn start_node(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        request: &aurora_store::workflow_engine::StartNode<'_>,
+    ) -> Result<Created, StoreError> {
+        self.create_marked(
+            tx,
+            now,
+            &StartRequest {
+                agent_id: request.agent_id,
+                project: request.project.to_string(),
+                number: request.number,
+                reason: RunReason::Manual,
+                trigger_event_id: Some(request.trigger_event_id),
+                comment_id: None,
+                actor: request.actor,
+                message: None,
+                base_branch: None,
+                context_id: None,
+                context_name: request.context_name.map(str::to_string),
+            },
+            Some(&request.mark),
+        )
+    }
+}
+
 impl Runner {
     /// Reconciles runs a crashed server left active, checks the runs
     /// invariant, registers the consumer and starts the dispatcher. Call it
@@ -595,6 +625,16 @@ impl Runner {
         now: i64,
         request: &StartRequest,
     ) -> Result<Created, StoreError> {
+        self.create_marked(tx, now, request, None)
+    }
+
+    fn create_marked(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        request: &StartRequest,
+        mark: Option<&aurora_store::workflow_engine::Mark<'_>>,
+    ) -> Result<Created, StoreError> {
         let edited = request.message.is_some();
         let mut created = runs::create_run_choosing(
             tx,
@@ -619,6 +659,11 @@ impl Runner {
             },
             &request.pick(),
         )?;
+        if let Some(mark) = mark
+            && !created.duplicate
+        {
+            aurora_store::workflow_engine::mark_run(tx, created.run.id, mark)?;
+        }
         // A queued run has no message to render yet: that happens when it
         // starts, so it sees the issue as it is then.
         if created.duplicate || created.run.status != RunStatus::Starting {

@@ -480,6 +480,8 @@ pub fn context_for(
     put("context.name", text(""));
     put("context.resumed", json!(false));
     put("context.instructions", text(""));
+    // A run a workflow node started fills this in.
+    put("workflow.message", text(""));
     put(
         "server.url",
         text(match base {

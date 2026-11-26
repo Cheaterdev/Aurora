@@ -48,6 +48,10 @@ Earlier work in this context exists: you are continuing a saved session. Paths f
 ## Instructions for this context
 {{context.instructions}}
 {{/if}}
+{{#if workflow.message}}
+## Your role in this workflow
+{{workflow.message}}
+{{/if}}
 {{#if coordinator}}
 
 ## You are coordinating this project

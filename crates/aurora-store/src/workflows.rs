@@ -59,6 +59,8 @@ pub const MAX_MESSAGE_CHARS: usize = 8000;
 pub const MAX_DEFINITION_BYTES: usize = 128 * 1024;
 pub const MAX_TEXT_CHARS: usize = 2000;
 pub const MAX_ROUNDS: i64 = 1000;
+pub const DEFAULT_SETTLE_SECONDS: i64 = 120;
+pub const MAX_SETTLE_SECONDS: i64 = 86_400;
 const MAX_LIMIT: i64 = 1_000_000_000_000;
 const MAX_CAP: i64 = 10_000;
 const MAX_WINDOW_SECONDS: i64 = 7 * 86_400;
@@ -213,6 +215,19 @@ pub struct Link {
     pub requires_confirmation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_limit: Option<i64>,
+    /// How long the link waits before it acts, gathering further events for
+    /// the same card. Absent: [`DEFAULT_SETTLE_SECONDS`]; 0: no wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_seconds: Option<i64>,
+}
+
+impl Link {
+    pub fn settle_millis(&self) -> i64 {
+        self.settle_seconds
+            .unwrap_or(DEFAULT_SETTLE_SECONDS)
+            .clamp(0, MAX_SETTLE_SECONDS)
+            * 1000
+    }
 }
 
 fn always() -> Value {
@@ -470,6 +485,15 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
             p.add(format!("{at}.condition"), why);
         }
         p.range(&format!("{at}.round_limit"), link.round_limit, MAX_ROUNDS);
+        if link
+            .settle_seconds
+            .is_some_and(|s| !(0..=MAX_SETTLE_SECONDS).contains(&s))
+        {
+            p.add(
+                format!("{at}.settle_seconds"),
+                format!("must be 0-{MAX_SETTLE_SECONDS}"),
+            );
+        }
         let column = |p: &mut Problems, id: i64| {
             if !world.columns.contains(&id) {
                 p.add(
@@ -986,6 +1010,16 @@ pub fn enabled_workflows(
     all(conn, &project, true)
 }
 
+/// What is wrong with a stored workflow today: agents, contexts and columns can
+/// change after it was saved.
+pub(crate) fn problems_now(
+    conn: &Connection,
+    workflow: &Workflow,
+) -> Result<Vec<Problem>, StoreError> {
+    let project = get_project(conn, &workflow.project)?;
+    Ok(validate(&workflow.definition, &world_of(conn, &project)?))
+}
+
 /// Checks a definition and changes nothing.
 pub fn check_draft(
     conn: &Connection,
@@ -1202,6 +1236,13 @@ pub fn set_enabled(
         "UPDATE workflow SET enabled = ?1, updated_by = ?2, updated = ?3 WHERE id = ?4",
         params![enabled, actor.user_id, now, current.id],
     )?;
+    if enabled {
+        // The engine never replays history to a workflow.
+        tx.execute(
+            "UPDATE workflow SET since_event = ?1 WHERE id = ?2",
+            params![crate::events::latest_event_id(tx)?, current.id],
+        )?;
+    }
     let workflow = load(tx, &project, current.id)?;
     let kind = if enabled {
         "workflow.enabled"

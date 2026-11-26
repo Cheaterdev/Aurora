@@ -491,7 +491,7 @@ async fn migration_adds_the_resume_columns_to_a_populated_version_twenty_four_da
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 40);
+    assert_eq!(store.schema_version(), 41);
     let run = store.read(|c| get_run(c, 8)).await.unwrap().run;
     assert_eq!(
         (run.context_id, run.context_resumed, run.context_note),

@@ -207,6 +207,7 @@ Variables you will use most:
 | `trigger`, `trigger.comment`, `trigger.actor` | Why the run started. |
 | `workdir`, `run.branch` | The working copy. |
 | `context.name`, `context.resumed`, `context.instructions` | The context (see below). |
+| `workflow.message` | The message of the [workflow](workflows.md) node that started the run. |
 
 Save an override for a project and look at the result before any run uses it:
 

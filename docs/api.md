@@ -1330,6 +1330,7 @@ templates, and a test checks that every name is listed here.
 | `context.name` | text | The name of the agent context the run uses; empty when it uses none. |
 | `context.resumed` | boolean | True when the run continues the saved session of its context, so earlier work exists. |
 | `context.instructions` | text | The context's instructions when this run is to be told them (a fresh session, or the first run after they changed, and a person approved them); empty otherwise. |
+| `workflow.message` | text | The message of the [workflow](workflows.md) node that started the run; empty for any other run. |
 | `server.url` | text | The MCP endpoint: absolute with a public URL, otherwise `/mcp`. |
 | `now` | text | The current time, ISO-8601 UTC. |
 

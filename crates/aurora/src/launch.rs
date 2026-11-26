@@ -132,7 +132,18 @@ pub async fn run(
             return Err(err).context("starting webhooks");
         }
     };
-    let timers: Vec<_> = [schedule, drill, retention, automations, webhooks]
+    let engine = if std::env::var(crate::workflow_engine::ENV).is_ok_and(|v| v == "1") {
+        match crate::workflow_engine::spawn(store.clone(), runner.clone()).await {
+            Ok(task) => Some(task),
+            Err(err) => {
+                store.close().await;
+                return Err(err).context("starting the workflow engine");
+            }
+        }
+    } else {
+        None
+    };
+    let timers: Vec<_> = [schedule, drill, retention, automations, webhooks, engine]
         .into_iter()
         .flatten()
         .map(|task| task.abort_handle())

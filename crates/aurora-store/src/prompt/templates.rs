@@ -220,6 +220,9 @@ pub struct ContextLayer {
     pub instructions: Option<String>,
 }
 
+/// Put in front of a template that does not place `workflow.message` itself.
+const NODE_LAYER: &str = "## Your role in this workflow\n{{workflow.message}}\n";
+
 fn layer_vars(layer: &ContextLayer) -> Vec<(String, serde_json::Value)> {
     vec![
         ("context.name".into(), layer.name.clone().into()),
@@ -257,6 +260,19 @@ pub fn render_prompt_with(
     if let Some(layer) = layer {
         context.vars.extend(layer_vars(layer));
     }
+    // The node's message is a template of its own, with the same variables.
+    let node_message = match request.run_id {
+        Some(id) => crate::workflow_engine::node_message(conn, id)?,
+        None => None,
+    };
+    if let Some(message) = &node_message {
+        let parsed = lang::parse(message)
+            .map_err(|err| invalid(format!("the workflow node's message: {err}")))?;
+        let text = lang::render(&parsed, &context.vars).text;
+        context
+            .vars
+            .extend([("workflow.message".to_string(), text.into())]);
+    }
     let (body, source, template_id) = match request.override_template {
         Some(text) => (text.to_string(), TemplateSource::Inline, None),
         None => {
@@ -274,6 +290,14 @@ pub fn render_prompt_with(
     let mut output = lang::render(&template, &context.vars);
     let used = template.variables_used();
     let places_layer = used.iter().any(|name| name.starts_with("context."));
+    // Added first, so that the context layer ends up in front of it.
+    if node_message.is_some() && !used.iter().any(|name| name == "workflow.message") {
+        let block = lang::parse(NODE_LAYER)
+            .map_err(|err| invalid(format!("the built-in workflow layer: {err}")))?;
+        let front = lang::render(&block, &context.vars);
+        output.text = format!("{}\n{}", front.text.trim_end(), output.text);
+        output.truncated |= front.truncated;
+    }
     if layer.is_some() && !places_layer {
         let front = render_layer_block(&context.vars)?;
         if !front.text.trim().is_empty() {

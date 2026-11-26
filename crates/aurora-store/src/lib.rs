@@ -51,6 +51,7 @@ pub mod runs;
 pub mod search;
 pub mod snapshot;
 pub mod webhooks;
+pub mod workflow_engine;
 pub mod workflows;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -1095,6 +1096,8 @@ mod tests_runs;
 mod tests_search;
 #[cfg(test)]
 mod tests_webhooks;
+#[cfg(test)]
+mod tests_workflow_engine;
 #[cfg(test)]
 mod tests_workflows;
 

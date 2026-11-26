@@ -38,6 +38,7 @@ pub mod supervise;
 pub mod tls;
 pub mod transcript;
 pub mod webhooks;
+pub mod workflow_engine;
 pub mod workflows;
 
 use std::any::Any;

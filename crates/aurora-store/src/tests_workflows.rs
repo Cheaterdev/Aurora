@@ -388,7 +388,7 @@ async fn migration_on_a_populated_database_adds_the_tables_and_the_flag_off() {
     .unwrap();
     drop(raw);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 40);
+    assert_eq!(store.schema_version(), 41);
     let agent = store
         .read(|c| crate::agents::agent_config(c, 1))
         .await

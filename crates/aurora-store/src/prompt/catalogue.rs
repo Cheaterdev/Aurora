@@ -411,6 +411,11 @@ pub const VARIABLES: &[Variable] = &[
         "Prefer small commits.",
     ),
     text(
+        "workflow.message",
+        "The message of the workflow node that started the run; empty for any other run.",
+        "Check the build before you hand over.",
+    ),
+    text(
         "server.url",
         "The MCP endpoint of this server: absolute when the server knows its public URL, otherwise /mcp.",
         "http://localhost:8787/mcp",
