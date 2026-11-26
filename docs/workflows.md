@@ -180,9 +180,15 @@ keys, agents, projects, dashboards.
 - The engine does not act on a card outside the node's scope, a start included:
   the firing is `refused`, and the card gets that comment. A node with a card or
   label scope creates no cards.
-- The limits belong to the key of that run. A run that this run starts itself, by
-  a mention or an assignment (which needs `delegate`), is an ordinary run of the
-  agent it hands to, without this node's limits. Give `delegate` accordingly.
+- A run that this run sets off itself, by a mention or an assignment (which needs
+  `delegate`), keeps this node's limits, whichever agent it is, its own
+  included, and hands them on in turn. The node counts as it was when that run
+  was set off, no wider than the run that set it off was then, and as it is now.
+  When the workflow or the node is deleted, such a run may only ask who it is.
+- The limits do not reach further than that: a run started by a workflow link has
+  the limits of the link's node only, and a run that an automation starts in
+  answer to something this run did is not limited by this node. A run a person
+  starts by hand is never limited.
 
 ### Board actions
 

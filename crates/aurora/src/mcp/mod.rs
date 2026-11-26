@@ -18,7 +18,7 @@
 mod tools;
 
 use aurora_store::auth::Principal;
-use aurora_store::workflow_limits::RunLimits;
+use aurora_store::workflow_limits::{self, RunLimits};
 use aurora_store::{Rejection, Store, StoreError};
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
@@ -386,7 +386,7 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
             }
         }
     }
-    match tools::call(
+    let called = tools::call(
         session.store,
         session.checks,
         session.policy,
@@ -394,9 +394,12 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
         &session.access,
         name,
         arguments,
-    )
-    .await
-    {
+    );
+    let called = match &session.limits {
+        Some(limits) => workflow_limits::writing_under(limits, called).await,
+        None => called.await,
+    };
+    match called {
         Some(mut result) => {
             if hide && let Some(data) = result.get_mut("structuredContent") {
                 node_limits::hide_other_cards(data);

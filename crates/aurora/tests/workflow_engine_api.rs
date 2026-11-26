@@ -515,7 +515,8 @@ fn limited(addr: &str, owner: &str, dir: &Path, rights: Value, scope: Value) -> 
         "/api/v1/agents",
         Some(
             json!({"name": "a-bot", "command": claude.display().to_string(),
-                    "args": ["--sleep", "60"], "projects": ["TRK", "OTH"], "create_key": true}),
+                    "args": ["--sleep", "60"], "projects": ["TRK", "OTH"], "create_key": true,
+                    "max_concurrent": 1}),
         ),
     );
     enable(
@@ -733,6 +734,148 @@ fn a_scoped_node_sees_and_acts_on_its_cards_only() {
     assert_eq!(other["isError"], true, "{other}");
     drop(server);
     assert_checks_green(&db, "after the scoped run");
+}
+
+/// The key of the running run of an agent: dead keys answer 401.
+fn live_key(db: &Path, addr: &str, agent: &str) -> String {
+    fn keys(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                keys(&path, found);
+            } else if entry.file_name() == "mcp.json"
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(config) = serde_json::from_str::<Value>(&text)
+                && let Some(header) =
+                    config["mcpServers"]["aurora"]["headers"]["Authorization"].as_str()
+                && let Some(key) = header.strip_prefix("Bearer ")
+            {
+                found.push(key.to_string());
+            }
+        }
+    }
+    let name = format!("\"{agent}\"");
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        let mut found = Vec::new();
+        keys(db.parent().expect("a folder"), &mut found);
+        for key in found {
+            let (status, text) = send(addr, &key, "GET", "/api/v1/auth/me", None);
+            if status == 200 && text.contains(&name) {
+                return key;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("no running run of {agent}");
+}
+
+#[test]
+fn a_run_set_off_by_a_node_run_keeps_its_limits_even_after_a_kill() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let mut server = start(&db, None);
+    let addr = server.addr.clone();
+    let rights = json!(["read", "comment", "delegate"]);
+    let scope = json!({"cards": [1, 2, 3]});
+    limited(&addr, &owner, dir.path(), rights, scope);
+    let claude = dir
+        .path()
+        .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "b-bot", "command": claude.display().to_string(),
+                    "args": ["--sleep", "60"], "projects": ["TRK"]}),
+        ),
+    );
+    card(&addr, &owner);
+    let parent = run_key(&db);
+    // Further cards are to start nothing by themselves.
+    let one = "/api/v1/projects/TRK/workflows/chain";
+    ok(&addr, &owner, "POST", &format!("{one}/disable"), None);
+    for _ in 0..3 {
+        card(&addr, &owner);
+    }
+    // The node hands a card to its own agent, which is busy: the run waits.
+    let own_user = count(&db, "SELECT id FROM user WHERE name = 'a-bot'");
+    let hand = json!({"assignee_id": own_user});
+    let two = "/api/v1/projects/TRK/issues/2";
+    ok(&addr, &parent, "PATCH", two, Some(hand));
+    wait_for(&db, "SELECT COUNT(*) FROM run WHERE status = 'queued'", 1);
+    server.kill();
+    drop(server);
+
+    let again = start(&db, None);
+    let addr = again.addr.as_str();
+    let child = live_key(&db, addr, "a-bot");
+    assert_ne!(child, parent);
+    let right = |name: &str| format!("does not have the right \\\"{name}\\\"");
+    let outside = "outside the node's scope";
+    let move_it = |key: &str, number: i64| {
+        let path = format!("/api/v1/projects/TRK/issues/{number}/move");
+        let to = Some(json!({"column_id": 2}));
+        refused(addr, key, "POST", &path, to, &right("move"));
+    };
+    let beyond = |key: &str| {
+        let four = "/api/v1/projects/TRK/issues/4";
+        refused(addr, key, "GET", four, None, outside);
+        let new = Some(json!({"title": "more", "column_id": 1}));
+        let path = "/api/v1/projects/TRK/issues";
+        refused(addr, key, "POST", path, new, &right("create_cards"));
+        let named = Some(json!({"name": "another"}));
+        refused(addr, key, "POST", "/api/v1/keys", named, "no node right");
+    };
+    move_it(&child, 2);
+    beyond(&child);
+
+    // A second hand-on, by mention this time and over MCP, to another agent.
+    let said = tool(
+        addr,
+        &child,
+        "add_comment",
+        json!({"issue": "TRK-3", "body": "@b-bot your turn"}),
+    );
+    assert_eq!(said["isError"], false, "{said}");
+    let grandchild = live_key(&db, addr, "b-bot");
+    move_it(&grandchild, 3);
+    beyond(&grandchild);
+    let comments = "/api/v1/projects/TRK/issues/3/comments";
+    let noted = json!({"body": "noted"});
+    ok(addr, &grandchild, "POST", comments, Some(noted.clone()));
+
+    // An edit takes away down the chain and never adds.
+    let stored = ok(addr, &owner, "GET", one, None);
+    let mut definition = stored["definition"].clone();
+    definition["nodes"][0]["rights"] = json!(["read", "move", "create_cards"]);
+    definition["nodes"][0]["scope"] = json!({});
+    let edit = json!({"version": stored["version"], "definition": definition});
+    ok(addr, &owner, "PUT", one, Some(edit));
+    for key in [&child, &grandchild] {
+        move_it(key, 2);
+        beyond(key);
+        refused(
+            addr,
+            key,
+            "POST",
+            comments,
+            Some(noted.clone()),
+            &right("comment"),
+        );
+    }
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM run WHERE reason <> 'manual' AND workflow_id IS NULL"
+        ),
+        2
+    );
+    drop(again);
+    assert_checks_green(&db, "after the handed-on runs");
 }
 
 #[test]

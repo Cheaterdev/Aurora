@@ -57,8 +57,9 @@ agent registry (`/api/v1/agents`) may only use the projects on its allow-list:
 
 The key of a run that a workflow node started is limited further: every call
 needs a right of the node and has to be inside its scope, otherwise it is `403`
-naming the node and what is missing. See "Rights and scope" in
-`docs/workflows.md`.
+naming the node and what is missing. A run that such a run sets off by a mention
+or an assignment is limited the same way, and the events a limited run writes say
+so in `payload.set_off_under`. See "Rights and scope" in `docs/workflows.md`.
 
 Humans, and agent users without a registry entry, are not restricted by any
 of this. Deleting the entry lifts the restriction, and an agent user created

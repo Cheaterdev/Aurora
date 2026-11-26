@@ -450,6 +450,7 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
     match authenticate(&store, &guard, &method, &headers).await {
         Ok((principal, via, mut access)) => {
             let mut hide = false;
+            let mut limited = None;
             match node_limits_of(&store, &principal, &headers).await {
                 Ok(None) => {}
                 Ok(Some(limits)) => {
@@ -457,6 +458,7 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
                         Ok(narrowed) => (req, access, hide) = narrowed,
                         Err(err) => return err.into_response(),
                     }
+                    limited = Some(limits);
                 }
                 Err(err) => return ApiError::from(err).into_response(),
             }
@@ -466,7 +468,10 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
             req.extensions_mut().insert(access);
-            let response = next.run(req).await;
+            let response = match &limited {
+                Some(limits) => workflow_limits::writing_under(limits, next.run(req)).await,
+                None => next.run(req).await,
+            };
             if hide {
                 without_other_cards(response).await
             } else {

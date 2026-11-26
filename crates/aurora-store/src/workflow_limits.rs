@@ -6,58 +6,106 @@
 //! an edit during a run can take a right away but never add one. When either
 //! cannot be found (the workflow or node was deleted), the run may do nothing.
 //!
+//! A run set off by a mention or an assignment that a limited run wrote is held
+//! to the same limits, and so on down the chain. They travel on the event
+//! (`set_off_under`), written in the transaction of the change itself, so there
+//! is no moment at which the event exists without them.
+//!
 //! A refused call is recorded as `run.access_refused` on the run, once per run
 //! and reason, so a retrying agent does not fill the log.
 
+use std::future::Future;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::StoreError;
 use crate::auth::sha256_hex;
 use crate::projects::emit_as;
-use crate::workflows::{self, Node};
+use crate::workflows::{self, Node, NodeScope};
 
 pub const REFUSED_EVENT: &str = "run.access_refused";
+
+/// The event payload field that holds the limits of the run that wrote it.
+pub(crate) const CARRIED: &str = "set_off_under";
+
+tokio::task_local! {
+    static CALLER: Value;
+}
+
+/// Runs `call`, made with the key of a limited run, so that the events it
+/// writes carry the limits to any run they set off.
+pub async fn writing_under<F: Future>(limits: &RunLimits, call: F) -> F::Output {
+    CALLER.scope(json!(limits.held), call).await
+}
+
+/// What [`writing_under`] holds for the calling task.
+pub(crate) fn caller() -> Option<Value> {
+    CALLER.try_with(Value::clone).ok()
+}
+
+/// One node's limits at one moment. All that a run holds apply together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Held {
+    workflow_id: i64,
+    /// The workflow's project: the card numbers of a scope are its.
+    home: String,
+    node: String,
+    rights: Vec<String>,
+    scope: NodeScope,
+}
+
+impl Held {
+    fn of(workflow_id: i64, home: &str, node: Node) -> Held {
+        Held {
+            workflow_id,
+            home: home.to_string(),
+            node: node.key,
+            rights: node.rights,
+            scope: node.scope,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunLimits {
     pub run_id: i64,
     pub workflow: String,
     pub node: String,
-    /// The workflow's project: the card numbers of a scope are its.
-    pub project: String,
     project_id: i64,
-    /// The node then and now; `None` allows nothing.
-    nodes: Option<Box<(Node, Node)>>,
+    /// Never empty; an empty list allows nothing.
+    held: Vec<Held>,
 }
 
 impl RunLimits {
     pub fn has(&self, right: &str) -> bool {
-        let holds = |node: &Node| node.rights.iter().any(|r| r == right);
-        self.nodes
-            .as_deref()
-            .is_some_and(|(then, now)| holds(then) && holds(now))
+        !self.held.is_empty()
+            && self
+                .held
+                .iter()
+                .all(|h| h.rights.iter().any(|r| r == right))
     }
 
-    /// The agent's own projects that the node's scope leaves.
+    /// The agent's own projects that every scope leaves.
     pub fn narrow_projects(&self, own: &[String]) -> Vec<String> {
-        let Some((then, now)) = self.nodes.as_deref() else {
+        if self.held.is_empty() {
             return Vec::new();
-        };
+        }
         own.iter()
-            .filter(|key| in_projects(then, key) && in_projects(now, key))
+            .filter(|key| self.held.iter().all(|h| in_projects(&h.scope, key)))
             .cloned()
             .collect()
     }
 
-    /// Whether the scope names cards or labels, so that only single cards in
-    /// it can be shown.
+    /// Whether a scope names cards or labels, so that only single cards in it
+    /// can be shown.
     pub fn narrows_cards(&self) -> bool {
-        self.nodes.as_deref().is_none_or(|(then, now)| {
-            [then, now]
+        self.held.is_empty()
+            || self
+                .held
                 .iter()
-                .any(|n| !n.scope.cards.is_empty() || !n.scope.labels.is_empty())
-        })
+                .any(|h| !h.scope.cards.is_empty() || !h.scope.labels.is_empty())
     }
 
     pub fn covers_card(
@@ -66,28 +114,28 @@ impl RunLimits {
         project: &str,
         number: i64,
     ) -> Result<bool, StoreError> {
-        let Some((then, now)) = self.nodes.as_deref() else {
-            return Ok(false);
-        };
-        Ok(node_covers(conn, then, &self.project, project, number)?
-            && node_covers(conn, now, &self.project, project, number)?)
+        for held in &self.held {
+            if !node_covers(conn, &held.scope, &held.home, project, number)? {
+                return Ok(false);
+            }
+        }
+        Ok(!self.held.is_empty())
     }
 }
 
-fn in_projects(node: &Node, key: &str) -> bool {
-    node.scope.projects.is_empty() || node.scope.projects.iter().any(|p| p == key)
+fn in_projects(scope: &NodeScope, key: &str) -> bool {
+    scope.projects.is_empty() || scope.projects.iter().any(|p| p == key)
 }
 
 /// Whether a card is in a node's scope. `home` is the workflow's project.
 pub(crate) fn node_covers(
     conn: &Connection,
-    node: &Node,
+    scope: &NodeScope,
     home: &str,
     project: &str,
     number: i64,
 ) -> Result<bool, StoreError> {
-    let scope = &node.scope;
-    if !in_projects(node, project) {
+    if !in_projects(scope, project) {
         return Ok(false);
     }
     if !scope.cards.is_empty() && (project != home || !scope.cards.contains(&number)) {
@@ -107,14 +155,29 @@ pub(crate) fn node_covers(
     Ok(labels.iter().any(|label| scope.labels.contains(label)))
 }
 
-/// The limits of the run an API key was made for; `None` for every other key.
+/// The limits of the run an API key was made for; `None` for every other key
+/// and for a run that nothing limits.
 pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreError> {
-    type Found = (i64, i64, String, Option<i64>, i64, String);
+    type Found = (
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        i64,
+        String,
+        Option<String>,
+    );
+    // A `manual` run with a trigger event was started by a workflow link, whose
+    // node says what it may do; whoever wrote that event only set the link off.
     let found: Option<Found> = conn
         .query_row(
-            "SELECT r.id, r.workflow_id, r.workflow_node, r.trigger_event_id, p.id, p.key
-             FROM api_key k JOIN run r ON r.key_id = k.id JOIN project p ON p.id = r.project_id
-             WHERE k.key_hash = ?1 AND r.workflow_id IS NOT NULL",
+            &format!(
+                "SELECT r.id, r.workflow_id, r.workflow_node, r.trigger_event_id, p.id, p.key,
+                        (SELECT json_extract(e.payload_json, '$.{CARRIED}') FROM event e
+                         WHERE e.id = r.trigger_event_id AND r.reason <> 'manual')
+                 FROM api_key k JOIN run r ON r.key_id = k.id JOIN project p ON p.id = r.project_id
+                 WHERE k.key_hash = ?1"
+            ),
             [sha256_hex(key)],
             |r| {
                 Ok((
@@ -124,13 +187,88 @@ pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreE
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((run_id, workflow_id, node, event, project_id, project)) = found else {
+    let Some((run_id, workflow_id, node, event, project_id, project, carried)) = found else {
         return Ok(None);
     };
+    let carried: Option<Vec<Held>> = carried
+        .map(|text| serde_json::from_str(&text))
+        .transpose()?;
+    let own = workflow_id.zip(node);
+    if own.is_none() && carried.is_none() {
+        return Ok(None);
+    }
+    // `None` once anything cannot be found.
+    let mut held = Some(Vec::new());
+    let mut named = None;
+    if let Some((workflow_id, node)) = own {
+        let then = node_when_set_off(conn, workflow_id, run_id, event)?;
+        let (name, now) = node_now(conn, &project, workflow_id, &node)?;
+        named = Some((name, node));
+        held = then.zip(now).map(|(then, now)| {
+            vec![
+                Held::of(workflow_id, &project, then),
+                Held::of(workflow_id, &project, now),
+            ]
+        });
+    }
+    if let Some(carried) = carried {
+        // Empty: the run that wrote the event could do nothing itself.
+        if carried.is_empty() {
+            held = None;
+        }
+        for then in carried {
+            let (name, now) = node_now(conn, &then.home, then.workflow_id, &then.node)?;
+            named.get_or_insert((name, then.node.clone()));
+            match (held.as_mut(), now) {
+                (Some(held), Some(now)) => {
+                    let now = Held::of(then.workflow_id, &then.home, now);
+                    // Without this the list would double with every hand-on.
+                    for one in [then, now] {
+                        if !held.contains(&one) {
+                            held.push(one);
+                        }
+                    }
+                }
+                _ => held = None,
+            }
+        }
+    }
+    let (workflow, node) = named.unwrap_or_default();
+    Ok(Some(RunLimits {
+        run_id,
+        workflow,
+        node,
+        project_id,
+        held: held.unwrap_or_default(),
+    }))
+}
+
+/// The workflow's name and the node as they are now.
+fn node_now(
+    conn: &Connection,
+    project: &str,
+    workflow_id: i64,
+    node: &str,
+) -> Result<(String, Option<Node>), StoreError> {
+    let current = workflows::by_id(conn, project, workflow_id)?;
+    let name = current
+        .as_ref()
+        .map_or_else(String::new, |w| w.definition.name.clone());
+    let now = current.and_then(|w| w.definition.nodes.into_iter().find(|n| n.key == node));
+    Ok((name, now))
+}
+
+fn node_when_set_off(
+    conn: &Connection,
+    workflow_id: i64,
+    run_id: i64,
+    event: Option<i64>,
+) -> Result<Option<Node>, StoreError> {
     let then: Option<Option<String>> = conn
         .query_row(
             "SELECT json_extract(body_json, '$.node') FROM workflow_firing
@@ -142,23 +280,10 @@ pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreE
             |r| r.get(0),
         )
         .optional()?;
-    let then: Option<Node> = then
+    Ok(then
         .flatten()
         .map(|text| serde_json::from_str(&text))
-        .transpose()?;
-    let current = workflows::by_id(conn, &project, workflow_id)?;
-    let workflow = current
-        .as_ref()
-        .map_or_else(String::new, |w| w.definition.name.clone());
-    let now = current.and_then(|w| w.definition.nodes.into_iter().find(|n| n.key == node));
-    Ok(Some(RunLimits {
-        run_id,
-        workflow,
-        node,
-        project,
-        project_id,
-        nodes: then.zip(now).map(Box::new),
-    }))
+        .transpose()?)
 }
 
 /// Writes down that a call of the run was refused.
@@ -216,7 +341,7 @@ mod tests {
                 .unwrap()
         };
         let covers = |node: &Node, project: &str, number| {
-            node_covers(&conn, node, "AA", project, number).unwrap()
+            node_covers(&conn, &node.scope, "AA", project, number).unwrap()
         };
         let labelled = node(json!({"labels": [7]}));
         assert!(covers(&labelled, "AA", 1));

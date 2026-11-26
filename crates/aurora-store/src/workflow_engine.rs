@@ -1125,7 +1125,13 @@ fn act(
     for held in std::iter::once(node).chain(current.filter(|n| n.key == node.key)) {
         let narrow = !held.scope.cards.is_empty() || !held.scope.labels.is_empty();
         if (creates && narrow)
-            || !workflow_limits::node_covers(tx, held, &due.project, &due.project, card.number)?
+            || !workflow_limits::node_covers(
+                tx,
+                &held.scope,
+                &due.project,
+                &due.project,
+                card.number,
+            )?
         {
             return refused(format!(
                 "{} is outside the scope of node \"{}\"",

@@ -342,6 +342,28 @@ impl Drop for ImportedOrigin {
     }
 }
 
+thread_local! {
+    static UNDER: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While this lives, every event appended on this thread carries the limits of
+/// the run whose call is being written (see `workflow_limits`). Hold it only
+/// inside one write job.
+pub(crate) struct UnderLimits;
+
+impl UnderLimits {
+    pub(crate) fn enter(limits: Option<Value>) -> UnderLimits {
+        UNDER.set(limits);
+        UnderLimits
+    }
+}
+
+impl Drop for UnderLimits {
+    fn drop(&mut self) {
+        UNDER.set(None);
+    }
+}
+
 /// Whether an event describes history brought in by an import. Consumers that
 /// act on changes (the runner, automations, webhooks) pass over such events.
 pub(crate) fn is_imported(payload: &Value) -> bool {
@@ -365,6 +387,13 @@ pub(crate) fn emit_as(
     {
         fields.insert("origin".into(), json!("imported"));
     }
+    UNDER.with_borrow(|under| {
+        if let Some(limits) = under
+            && let Some(fields) = payload.as_object_mut()
+        {
+            fields.insert(crate::workflow_limits::CARRIED.into(), limits.clone());
+        }
+    });
     conn.execute(
         "INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id, kind, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

@@ -483,8 +483,11 @@ impl Store {
             .cloned()
             .ok_or(StoreError::Closed)?;
         let (reply, response) = oneshot::channel();
+        // Read on the calling task; the job runs on the writer thread.
+        let caller = workflow_limits::caller();
         let job: WriteJob = Box::new(move |conn| {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let _under = projects::UnderLimits::enter(caller);
                 let tx = conn.transaction()?;
                 let value = f(&tx)?;
                 if failpoints {
