@@ -39,8 +39,10 @@
   --mark: #ffe9a0;
 }
 
+/* `data-theme` on the root is the person's choice: `auto` follows the system,
+   `light`, `dark` and `aurora` do not. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --mark: #5c4a00;
     --bg: #14171b;
     --surface: #1d2127;
@@ -59,6 +61,28 @@
     --chip-bg: #2d333b;
     --drop: #243a5e;
   }
+}
+
+/* The same dark values for a chosen dark theme; a test keeps the two equal. */
+:root[data-theme="dark"],
+:root[data-theme="aurora"] {
+  --mark: #5c4a00;
+  --bg: #14171b;
+  --surface: #1d2127;
+  --surface-alt: #262b32;
+  --text: #e6e8eb;
+  --muted: #9aa3ad;
+  --border: #363c45;
+  --control-border: #7d8590;
+  --accent: #4c8dff;
+  --accent-text: #0b1220;
+  --danger: #ff8a80;
+  --danger-bg: #3a1f1f;
+  --success: #5fd07f;
+  --focus: #7ab0ff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --chip-bg: #2d333b;
+  --drop: #243a5e;
 }
 
 *,
@@ -188,7 +212,8 @@ input[type="color"] {
   width: 64px;
 }
 
-input[type="checkbox"] {
+input[type="checkbox"],
+input[type="radio"] {
   width: 22px;
   min-height: 22px;
   height: 22px;
@@ -595,6 +620,29 @@ main {
   box-shadow: var(--shadow);
   padding: var(--space-2);
   min-width: 140px;
+}
+
+.user-menu .menu a {
+  display: flex;
+  align-items: center;
+  min-height: var(--target);
+  padding: 0 var(--space-4);
+}
+
+.theme-choices {
+  border: 0;
+  padding: 0;
+  margin: 0 0 var(--space-4);
+  max-width: 560px;
+}
+
+.theme-choices legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.theme-choice .hint {
+  margin: 0 0 var(--space-2) 30px;
 }
 
 /* ---- pages ---- */
@@ -1878,13 +1926,22 @@ a.button.danger {
 }
 
 @media (prefers-color-scheme: dark) {
-  .graph-page {
+  :root:not([data-theme="light"]) .graph-page {
     --g-todo: #2b3038;
     --g-started: #4a3e12;
     --g-done: #1d4029;
     --g-canceled: #25292f;
     --g-line: #98a1ac;
   }
+}
+
+:root[data-theme="dark"] .graph-page,
+:root[data-theme="aurora"] .graph-page {
+  --g-todo: #2b3038;
+  --g-started: #4a3e12;
+  --g-done: #1d4029;
+  --g-canceled: #25292f;
+  --g-line: #98a1ac;
 }
 
 .graph-summary {
@@ -1979,3 +2036,86 @@ a.button.danger {
 .gnode .gword { fill: var(--muted); font-size: 12px; }
 .gnode.gs-done .gtitle,
 .gnode.gs-canceled .gtitle { fill: var(--muted); }
+
+/* ---- aurora theme ---- */
+
+/* The dark theme with a green, cyan and violet accent. The gradient only
+   decorates: no text sits on it. One element moves, by `transform` alone, so
+   an already painted layer is shifted without layout or repaint, and `steps()`
+   limits that to ten changes a second. */
+:root[data-theme="aurora"] {
+  --aurora-1: #4ade80;
+  --aurora-2: #22d3ee;
+  --aurora-3: #a78bfa;
+  --focus: #22d3ee;
+}
+
+:root[data-theme="aurora"] .aurora-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 3px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Twice the width and two equal halves, so the end of a cycle looks like its
+   start. */
+:root[data-theme="aurora"] .aurora-line::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 200%;
+  background: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3), var(--aurora-2), var(--aurora-1), var(--aurora-2), var(--aurora-3), var(--aurora-2), var(--aurora-1));
+  animation: aurora-drift 60s steps(600) infinite;
+}
+
+@keyframes aurora-drift {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+:root[data-theme="aurora"] button.primary:hover {
+  box-shadow: 0 0 0 2px var(--aurora-3);
+}
+
+:root[data-theme="aurora"] .progress-bar {
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--surface-alt);
+  border: 1px solid var(--control-border);
+}
+
+:root[data-theme="aurora"] .progress-bar::-webkit-progress-bar {
+  background: var(--surface-alt);
+}
+
+:root[data-theme="aurora"] .progress-bar::-webkit-progress-value {
+  background: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3));
+}
+
+:root[data-theme="aurora"] .progress-bar::-moz-progress-bar {
+  background: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3));
+}
+
+/* The mark of an agent at work. */
+:root[data-theme="aurora"] .chip-run[data-status="running"] {
+  border-bottom: 2px solid var(--aurora-2);
+  border-image: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3)) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="aurora"] .aurora-line::before {
+    animation: none;
+  }
+}
+
+/* ---- end aurora theme ---- */

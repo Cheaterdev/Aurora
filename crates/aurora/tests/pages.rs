@@ -2357,7 +2357,10 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         let resp = get(server.addr, path, Some(&cookie)).await;
         assert_eq!(resp.status, 200, "{path}");
         let body = &resp.body;
-        assert!(body.contains("<html lang=\"en\">"), "{path}: lang");
+        assert!(
+            body.contains("<html lang=\"en\" data-theme=\"auto\">"),
+            "{path}: lang"
+        );
         assert!(body.contains("name=\"viewport\""), "{path}: viewport");
         assert!(body.contains("href=\"#main\""), "{path}: skip link");
         assert!(body.contains("<header") && body.contains("<nav") && body.contains("<main"));

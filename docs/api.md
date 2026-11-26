@@ -2279,6 +2279,8 @@ session that made the change. Kinds: `project.*`, `column.*`, `issue_type.*`,
 `initiative.*`, `document.*`, `key.*`, `user.created`,
 `user.password_reset` (made by the command line, so no actor; the payload has
 the name and the number of sessions ended, never the password),
+`user.preference_changed` (no project; a person changed their theme on the
+Appearance page; the payload has `theme`),
 `agent.created|updated|deleted` (no project; the payload never carries the
 command, arguments, instructions or working directory),
 `extension.registered|updated|disabled|enabled|deleted` (no project; never a

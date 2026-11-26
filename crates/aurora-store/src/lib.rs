@@ -38,6 +38,7 @@ pub mod notes;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;
+pub mod preferences;
 pub mod projects;
 pub mod prompt;
 pub mod replay;
@@ -1072,6 +1073,8 @@ mod tests_issues;
 mod tests_links;
 #[cfg(test)]
 mod tests_notes;
+#[cfg(test)]
+mod tests_preferences;
 #[cfg(test)]
 mod tests_prompt;
 #[cfg(test)]

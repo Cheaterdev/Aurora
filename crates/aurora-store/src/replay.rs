@@ -256,8 +256,13 @@ pub fn visible(comments: &mut BTreeMap<i64, CommentSnap>) {
 fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
     let p = &e.payload;
     match e.kind.as_str() {
-        // Users and keys are not modelled here.
-        "user.created" | "user.password_reset" | "key.created" | "key.rotated" | "key.revoked" => {}
+        // Users, their preferences and keys are not modelled here.
+        "user.created"
+        | "user.password_reset"
+        | "user.preference_changed"
+        | "key.created"
+        | "key.rotated"
+        | "key.revoked" => {}
         // Backup outcomes (see `snapshot::record_event`) change no modelled state.
         "backup.failed" | "backup.drill_passed" | "backup.drill_failed" => {}
         "agent.created" => {

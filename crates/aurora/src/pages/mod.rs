@@ -12,6 +12,7 @@
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
 //! owner), except fragment requests from the script, which get a 401.
 
+mod appearance;
 mod area_map;
 mod assets;
 mod automations;
@@ -24,13 +25,14 @@ mod data;
 mod forms;
 mod graph;
 mod stream;
+mod theme;
 pub(crate) mod time;
 mod view;
 mod webhooks;
 mod webhooks_view;
 
 use aurora_store::auth::{self as store_auth, Principal};
-use aurora_store::{Rejection, Store, StoreError};
+use aurora_store::{Rejection, Store, StoreError, preferences};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
@@ -58,6 +60,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
     let pages = Router::new()
         .route("/", get(home))
         .route("/search", get(search_page))
+        .route("/appearance", get(appearance::page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
         .route("/dashboards", get(dashboards::list_page))
@@ -104,6 +107,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             require_page_auth,
         ));
     let forms = Router::new()
+        .route("/appearance", post(appearance::save))
         .route("/p/{key}/automations/new", post(automations::create))
         .route("/p/{key}/automations/{id}/save", post(automations::save))
         .route(
@@ -140,6 +144,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .merge(forms)
         .merge(events)
         .layer(Extension(live))
+        .layer(middleware::from_fn(theme::cookie_layer))
         .layer(middleware::map_response(security_headers))
 }
 
@@ -310,9 +315,18 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
             )
         }
         Ok((principal, via, _)) => {
+            let user_id = principal.user_id;
+            // A look is no reason to refuse a page.
+            let chosen = store
+                .read(move |c| preferences::theme(c, user_id))
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "theme could not be read");
+                    Default::default()
+                });
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
-            next.run(req).await
+            theme::with(chosen, next.run(req)).await
         }
         Err(err)
             if matches!(

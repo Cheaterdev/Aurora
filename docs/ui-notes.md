@@ -6,7 +6,7 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Area | Finding | Result |
 | --- | --- | --- |
 | Tokens | Colours, radii, gap, shadow and target size were custom properties; spacing and type were one-off values. | Spacing `--space-1..6` (4, 8, 12, 16, 24, 32), type `--text-small/base/large/title` and one radius (`--radius` and `--radius-small` are both 8px) are tokens, used for headings, the common paddings, margins, gaps and the small and base text. Odd one-off values (for example 0.72rem chips, 2px and 6px paddings) are left, because each is tuned to its element. Asserted in `tests/ui_polish.rs`. |
-| Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Accent darkened; new `--control-border` token for buttons and fields. `tests/contrast.rs` checks every text, accent, danger, success, focus and control-border pair in light and dark. |
+| Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Accent darkened; new `--control-border` token for buttons and fields. `tests/contrast.rs` checks every text, accent, danger, success, focus and control-border pair in light, dark and aurora. |
 | Focus | One global `:focus-visible` outline of 3px in `--focus`. | Kept; contrast of `--focus` against surface and background is tested. |
 | Skip link, landmarks, `lang`, viewport | Present on every page through one layout. | Kept; asserted in `tests/pages.rs`. |
 | Navigation | The current section was not marked. | `aria-current="page"` on the main and project nav, with bold underline (not colour alone). Asserted. |
@@ -24,3 +24,32 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Labels | Not checked. | Every input, select and textarea on the main pages has a label (`for`, wrapping, or `aria-label`); asserted by reading the HTML. Every button has text or `aria-label`; there is no icon-only button today. |
 | Tables | Header cells | `th scope` everywhere; asserted. |
 | Reduced motion | The only transition was already inside `prefers-reduced-motion: no-preference`. | A `reduce` block also stops smooth scrolling and any animation or transition. Asserted. |
+
+## Themes
+
+Each person chooses a theme on **Appearance** (`/appearance`, in the menu under
+their name): `auto` (the default, follows the system), `light`, `dark` or
+`aurora`. The server writes the choice as `data-theme` on the `html` element, so
+nothing flashes on load. Signed-out pages use the `aurora_theme` cookie, which
+saving the form sets in that browser, else `auto`.
+
+`aurora` is the dark theme with a green, cyan and violet accent. Text uses the
+dark theme's colours and never sits on the gradient. The gradient is on the line
+under the top bar, progress bars and the chip of a running agent run; the focus
+ring is the cyan of the gradient and a hovered primary button gets a violet ring
+(an outline cannot take a gradient). `tests/contrast.rs` checks the usual pairs
+and the accent along the whole gradient.
+
+Cost when idle, checked by reading the code and by `tests/themes.rs`; processor
+use in a browser has not been measured:
+
+- No script is involved: no timer, no frame callback, no canvas.
+- One element moves, the 3px line, and only its `transform` changes. That needs
+  no layout and no repaint.
+- `steps(600)` over 60 seconds makes it change ten times a second, not on every
+  frame.
+- No `will-change` is set.
+- Browsers stop CSS animations in hidden tabs. The line is part of the sticky
+  top bar, so it is on screen whenever the page is.
+- With `prefers-reduced-motion: reduce` the animation is removed and the
+  gradient stands still.

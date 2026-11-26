@@ -1,6 +1,6 @@
-//! Contrast of the colour tokens in `assets/app.css`, light and dark. The
-//! values are parsed from the stylesheet, so a token change that drops a pair
-//! below its threshold fails here.
+//! Contrast of the colour tokens in `assets/app.css`: light, dark (from the
+//! system or chosen) and aurora. The values are parsed from the stylesheet, so
+//! a token change that drops a pair below its threshold fails here.
 
 use std::collections::HashMap;
 
@@ -97,12 +97,92 @@ fn light_tokens_meet_contrast() {
     check("light", &tokens(block_after(CSS, ":root {")));
 }
 
+/// The tokens of the first rule after `from` whose selector list holds
+/// `selector`.
+fn rule_after(from: &str, selector: &str) -> HashMap<String, String> {
+    let at = CSS.find(from).expect("section present");
+    let at = at + CSS[at..].find(selector).expect("selector present");
+    tokens(block_after(&CSS[at..], "{"))
+}
+
+fn light() -> HashMap<String, String> {
+    tokens(block_after(CSS, ":root {"))
+}
+
+fn system_dark() -> HashMap<String, String> {
+    rule_after(
+        "@media (prefers-color-scheme: dark)",
+        ":root:not([data-theme=\"light\"])",
+    )
+}
+
+fn chosen_dark() -> HashMap<String, String> {
+    rule_after(":root[data-theme=\"dark\"],", ":root[data-theme=\"dark\"],")
+}
+
+fn aurora() -> HashMap<String, String> {
+    let mut merged = light();
+    merged.extend(chosen_dark());
+    merged.extend(rule_after(
+        "/* ---- aurora theme ---- */",
+        ":root[data-theme=\"aurora\"] {",
+    ));
+    merged
+}
+
 #[test]
 fn dark_tokens_meet_contrast() {
-    let mut merged = tokens(block_after(CSS, ":root {"));
-    let media = CSS
-        .find("@media (prefers-color-scheme: dark)")
-        .expect("dark block present");
-    merged.extend(tokens(block_after(&CSS[media..], ":root {")));
+    let mut merged = light();
+    merged.extend(system_dark());
     check("dark", &merged);
+}
+
+#[test]
+fn the_chosen_dark_theme_has_the_values_of_the_system_one() {
+    assert_eq!(chosen_dark(), system_dark());
+    let graph_system = rule_after(
+        "/* Dependency graph",
+        ":root:not([data-theme=\"light\"]) .graph-page",
+    );
+    let graph_chosen = rule_after(
+        ":root[data-theme=\"dark\"] .graph-page",
+        ":root[data-theme=\"dark\"] .graph-page",
+    );
+    assert!(!graph_system.is_empty());
+    assert_eq!(graph_chosen, graph_system);
+}
+
+#[test]
+fn aurora_tokens_meet_the_same_pairs() {
+    check("aurora", &aurora());
+}
+
+/// The accent colours edge bars, rings and borders (3:1), over every surface
+/// they can meet, at both ends of each step of the gradient and in between. No
+/// text sits on the gradient.
+#[test]
+fn the_aurora_accent_stands_out_along_the_whole_gradient() {
+    let tokens = aurora();
+    let colour = |name: &str| rgb(&tokens[name]);
+    for (from, to) in [("aurora-1", "aurora-2"), ("aurora-2", "aurora-3")] {
+        for step in 0..=20 {
+            let at = f64::from(step) / 20.0;
+            let (a, b) = (colour(from), colour(to));
+            let mixed: String = (0..3)
+                .map(|i| {
+                    format!(
+                        "{:02x}",
+                        ((a[i] + (b[i] - a[i]) * at) * 255.0).round() as u8
+                    )
+                })
+                .collect();
+            for background in ["bg", "surface", "surface-alt"] {
+                let got = ratio(&mixed, &tokens[background]);
+                assert!(
+                    got >= 3.0,
+                    "{from} to {to} at {at} (#{mixed}) on {background} is {got:.2}"
+                );
+            }
+        }
+    }
 }

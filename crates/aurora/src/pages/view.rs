@@ -17,6 +17,7 @@ use aurora_store::events::Event;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView, Progress};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
+use aurora_store::preferences::Theme;
 use aurora_store::projects::{Column, IssueType, Label, Project};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
 use aurora_store::runs::{Run, RunStatus, UsageTotals, WorktreeState};
@@ -31,6 +32,7 @@ use super::data::{
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{FieldError, error_summary, field_error, label_text};
+use super::theme;
 use super::time::{utc_iso, utc_text, when_tag};
 use crate::markdown;
 
@@ -52,7 +54,7 @@ const STATUSES: [InitiativeStatus; 5] = [
 pub struct Frame<'a> {
     pub title: &'a str,
     /// `board`, `issue`, `run`, `dashboard`, `initiatives`, `initiative`, `documents`, `document`, `history`,
-    /// `revision`, `home`, `sign-in` or `setup`; the script picks its behaviour from it.
+    /// `revision`, `home`, `appearance`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
     pub project: Option<&'a Project>,
@@ -90,13 +92,14 @@ fn current(page: &str, section: &[&str]) -> Option<&'static str> {
 }
 
 pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
+    let chosen = theme::current();
     html! {
         (DOCTYPE)
-        html lang="en" {
+        html lang="en" data-theme=(chosen.as_str()) {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="color-scheme" content="light dark";
+                meta name="color-scheme" content=(theme::color_scheme(chosen));
                 title { (frame.title) " \u{2013} Aurora" }
                 link rel="icon" type="image/svg+xml" href=(assets::icon_url());
                 link rel="stylesheet" href=(assets::css_url());
@@ -157,9 +160,14 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                         details.user-menu {
                             summary { (user.name) }
                             div.menu {
+                                a href="/appearance"
+                                    aria-current=[current(frame.page, &["appearance"])] { "Appearance" }
                                 button type="button" data-action="sign-out" { "Sign out" }
                             }
                         }
+                    }
+                    @if chosen == Theme::Aurora {
+                        div.aurora-line aria-hidden="true" {}
                     }
                 }
                 main #main { (content) }
