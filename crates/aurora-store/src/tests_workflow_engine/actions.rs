@@ -26,6 +26,11 @@ fn link(key: &str, on: &str, action: Value) -> Value {
            "action": action, "to": "build"})
 }
 
+/// Every right a board action can need.
+fn acting() -> Value {
+    json!(["read", "comment", "move", "create_cards", "delegate"])
+}
+
 /// Lets the engine read past what exists, then replaces the links and caps of
 /// the workflow of [`world`].
 async fn define(store: &Store, links: Value, caps: Value) {
@@ -37,7 +42,8 @@ async fn define(store: &Store, links: Value, caps: Value) {
                 "name": "build",
                 "budget": {"max_runs_per_day": 50},
                 "caps": caps,
-                "nodes": [{"key": "build", "role": "Builder", "agent": "bot"}],
+                "nodes": [{"key": "build", "role": "Builder", "agent": "bot",
+                           "rights": acting()}],
                 "links": links,
             });
             let edit = workflows::Edit {
@@ -107,6 +113,70 @@ async fn each_board_action_is_done_by_the_nodes_agent() {
                 .await
                 .unwrap();
             assert_eq!(marks, (Some((Some("build".into()), "build".into())), None));
+        }
+    }
+}
+
+/// Replaces the rights of the workflow's node.
+async fn set_rights(store: &Store, at: i64, rights: Value) {
+    store
+        .write(move |tx| {
+            let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
+            let mut definition = serde_json::to_value(&current.definition)?;
+            definition["nodes"][0]["rights"] = rights.clone();
+            let edit = workflows::Edit {
+                version: current.version,
+                definition,
+            };
+            workflows::update_workflow(tx, at, &owner(), "TRK", "build", edit)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_board_action_needs_the_nodes_right_at_the_event_and_when_it_is_due() {
+    for kind in ["comment", "create_card", "delegate", "move"] {
+        for (at_event, when_due) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (_dir, store) = world(0).await;
+            let started = column(&store, "started").await;
+            let (right, action) = match kind {
+                "comment" => ("comment", json!({"kind": kind, "text": "noted"})),
+                "create_card" => (
+                    "create_cards",
+                    json!({"kind": kind, "title": "follow up", "column_id": started}),
+                ),
+                "move" => ("move", json!({"kind": kind, "column_id": started})),
+                _ => ("delegate", json!({"kind": kind})),
+            };
+            // Every right but the one this action needs.
+            let mut without = acting();
+            without
+                .as_array_mut()
+                .expect("a list")
+                .retain(|r| r != right);
+            let rights = |held: bool| if held { acting() } else { without.clone() };
+            let mut act = link("act", "issue.updated", action);
+            act["settle_seconds"] = json!(60);
+            define(&store, json!([act]), json!({})).await;
+            set_rights(&store, 21, rights(at_event)).await;
+            retitle(&store, "two").await;
+            run_engine(&store, 100).await;
+            set_rights(&store, 101, rights(when_due)).await;
+            run_engine(&store, 100_000).await;
+            let case = format!("{kind} {at_event} {when_due}");
+            let done = "SELECT COUNT(*) FROM event WHERE actor_id = 3";
+            if at_event && when_due {
+                assert_eq!(state(&store).await.0, "fired", "{case}");
+                assert!(number(&store, done).await > 0, "{case}");
+            } else {
+                let why = format!("node \"build\" does not have the right \"{right}\"");
+                assert_eq!(state(&store).await, ("refused".into(), why), "{case}");
+                assert_eq!(number(&store, done).await, 0, "{case}");
+                // The card says why.
+                assert_eq!(number(&store, ALL_COMMENTS).await, 1, "{case}");
+            }
         }
     }
 }
@@ -397,7 +467,7 @@ async fn a_refused_board_action_comments_although_a_run_start_was_refused_alike(
                 "name": "build",
                 "budget": {"max_runs_per_day": 50},
                 "nodes": [{"key": "build", "role": "Builder", "agent": "bot",
-                           "batch": {"mode": "count", "count": 2}}],
+                           "rights": acting(), "batch": {"mode": "count", "count": 2}}],
                 "links": [start, hand],
             });
             let edit = workflows::Edit {
@@ -433,7 +503,8 @@ async fn two_workflows_cannot_feed_each_other_without_end() {
             let definition = json!({
                 "name": "echo",
                 "budget": {"max_runs_per_day": 5},
-                "nodes": [{"key": "build", "role": "Builder", "agent": "bot"}],
+                "nodes": [{"key": "build", "role": "Builder", "agent": "bot",
+                           "rights": acting()}],
                 "links": [talk],
             });
             workflows::create_workflow(tx, 21, &owner(), "TRK", Draft { definition })?;

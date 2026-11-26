@@ -1118,6 +1118,18 @@ fn act(
     if let Some(problem) = workflows::problems_now(tx, &workflow)?.first() {
         return refused(format!("{}: {}", problem.path, problem.message));
     }
+    if let Some(right) = right_needed(&body.link.action) {
+        // The node as it was at the event and as it is now: a right taken away
+        // in between is gone, and one added in between does not count yet.
+        let holds = |n: &Node| n.rights.iter().any(|r| r == right);
+        let current = workflow.definition.nodes.iter();
+        if !holds(node) || !current.filter(|n| n.key == node.key).any(holds) {
+            return refused(format!(
+                "node \"{}\" does not have the right \"{right}\"",
+                node.key
+            ));
+        }
+    }
     let agent: Option<(i64, i64, bool)> = tx
         .query_row(
             "SELECT a.id, u.id, a.enabled = 1 AND u.disabled = 0
@@ -1202,6 +1214,18 @@ fn act(
         ));
     }
     Ok(Ok(Done::Started(Box::new(created))))
+}
+
+/// The node right a link's action needs. Starting a node's run is what the
+/// workflow itself does, not something a node does to the board.
+fn right_needed(action: &LinkAction) -> Option<&'static str> {
+    match action {
+        LinkAction::StartNode => None,
+        LinkAction::Delegate => Some("delegate"),
+        LinkAction::CreateCard { .. } => Some("create_cards"),
+        LinkAction::Comment { .. } => Some("comment"),
+        LinkAction::Move { .. } => Some("move"),
+    }
 }
 
 fn mentions_agent(conn: &Connection, text: &str) -> Result<bool, StoreError> {

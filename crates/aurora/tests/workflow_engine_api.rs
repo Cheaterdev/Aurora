@@ -436,7 +436,8 @@ fn a_kill_in_the_middle_of_a_board_action_loses_and_repeats_nothing() {
             json!({
                 "name": "chain",
                 "budget": {"max_runs_per_day": 20},
-                "nodes": [{"key": "a", "role": "a", "agent": "a-bot"}],
+                "nodes": [{"key": "a", "role": "a", "agent": "a-bot",
+                           "rights": ["read", "comment", "move", "create_cards", "delegate"]}],
                 "links": [{"key": "act", "on": "issue.created", "action": action, "to": "a",
                            "round_limit": 1, "settle_seconds": 0}],
             }),

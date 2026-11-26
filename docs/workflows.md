@@ -108,8 +108,9 @@ the engine is unfinished, and not every loop can be traced to its start (see
 - A link with `requires_confirmation` waits for a person: see
   [Confirmation](#confirmation).
 - Not supported yet, and refused with a reason: batching nodes. A node's
-  `rights` and `scope` do not yet narrow its run or its board actions: both have
-  the agent's own.
+  `rights` limit only [the engine's board actions](#board-actions). They do not
+  yet narrow its run, and its `scope` narrows nothing: what the agent does
+  through the API or MCP has the agent's own rights and sight.
 - Each decision is a `workflow.fired`, `workflow.skipped`, `workflow.refused` or
   `workflow.waiting` event. A stop at a limit is a `workflow.refused` event with
   the state `stopped_limit`.
@@ -146,6 +147,11 @@ buttons. Over the API, with the firing id from the notification (`firing_id`):
 
 ### Board actions
 
+- The node needs the right for the action: `create_cards` for `create_card`,
+  `delegate`, `comment` or `move`. It must hold it both when the event is matched
+  and when the firing is due; otherwise the firing is `refused`, naming the node
+  and the right, and the card gets that comment. A node without `rights` has only
+  `read`, so it takes no board action. `start_node` needs none.
 - `create_card` makes a card in `column_id` with the link's title and
   description, as written, and the type of the card whose event matched. The new
   card shows "Created by workflow X, node Y" on its page.
