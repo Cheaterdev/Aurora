@@ -10,14 +10,21 @@
 //! transaction. Events are hints, not commands.
 //!
 //! So far only `start_node` acts. Other actions, links that need confirmation
-//! and batching nodes are refused with a reason. Round limits and budgets are
-//! not enforced yet.
+//! and batching nodes are refused with a reason.
+//!
+//! # Limits
+//!
+//! A firing carries its [`Origin`]: the links followed to cause its newest
+//! event. A due firing that would pass a round limit or a budget ends as
+//! `stopped_limit`, and the card gets one comment per limit. Only that path
+//! stops.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::StoreError;
+use crate::comments::{self, NewComment};
 use crate::events::{self, Event, EventFilter, Start};
 use crate::projects::{Rejection, emit_as};
 use crate::runs;
@@ -25,6 +32,13 @@ use crate::workflows::{self, BatchMode, Link, LinkAction, Node, Workflow};
 
 /// The name of the engine's cursor.
 pub const CONSUMER: &str = "workflow-engine";
+
+/// How often a link without any limit of its own or of the workflow may be
+/// followed on one path, unless another link allows more: not every loop
+/// through card events is a cycle the definition check can see.
+pub const DEFAULT_ROUNDS: i64 = 10;
+
+const DAY_MILLIS: i64 = 86_400_000;
 
 /// What the engine asks of the runner: start the agent of a node on a card.
 pub struct StartNode<'a> {
@@ -78,6 +92,234 @@ struct Body {
     link: Link,
     /// The target node; links without one are refused when due.
     node: Option<Node>,
+    #[serde(default)]
+    origin: Origin,
+    /// The comment that told a person this firing hit a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment_id: Option<i64>,
+}
+
+/// The way through the links that led to a firing.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Origin {
+    /// The first firing of this workflow run; absent when this one is it.
+    root: Option<i64>,
+    /// The links followed before this one, oldest first.
+    path: Vec<String>,
+}
+
+/// The run of the workflow that caused `event`, if one did. A person's action
+/// starts afresh; anything else is traced to a run as widely as possible,
+/// because a missed cause is a loop without an end.
+fn causing_run(
+    conn: &Connection,
+    workflow_id: i64,
+    event: &Event,
+    issue_id: i64,
+) -> Result<Option<i64>, StoreError> {
+    if event.entity_kind == "run" {
+        let own: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM run WHERE id = ?1 AND workflow_id = ?2",
+                params![event.entity_id, workflow_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if own.is_some() {
+            return Ok(own);
+        }
+    }
+    if let Some(actor) = event.actor {
+        let person: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM user WHERE id = ?1 AND kind = 'human')",
+            [actor],
+            |r| r.get(0),
+        )?;
+        if person {
+            return Ok(None);
+        }
+        // The agent may be acting on another card, or on one it just made.
+        let active: Option<i64> = conn
+            .query_row(
+                "SELECT r.id FROM run r JOIN agent a ON a.id = r.agent_id
+                 WHERE r.workflow_id = ?1 AND a.user_id = ?2 AND r.created <= ?3
+                   AND (r.finished IS NULL OR r.finished >= ?3)
+                 ORDER BY r.issue_id = ?4 DESC, r.id DESC LIMIT 1",
+                params![workflow_id, actor, event.created, issue_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if active.is_some() {
+            return Ok(active);
+        }
+    }
+    // The card's latest run of the workflow, unless a person has acted on the
+    // card since it was created.
+    Ok(conn
+        .query_row(
+            "SELECT r.id FROM run r
+             WHERE r.workflow_id = ?1 AND r.issue_id = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM event e JOIN user u ON u.id = e.actor_id
+                 WHERE u.kind = 'human' AND e.entity_kind = 'issue' AND e.entity_id = ?2
+                   AND e.id <= ?3
+                   AND e.id > COALESCE((SELECT MIN(c.id) FROM event c
+                        WHERE c.entity_kind = 'run' AND c.entity_id = r.id), 0))
+             ORDER BY r.id DESC LIMIT 1",
+            params![workflow_id, issue_id, event.id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn origin_of(
+    conn: &Connection,
+    workflow_id: i64,
+    event: &Event,
+    issue_id: i64,
+) -> Result<Origin, StoreError> {
+    let Some(run_id) = causing_run(conn, workflow_id, event, issue_id)? else {
+        return Ok(Origin::default());
+    };
+    let parent: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT id, link_key, body_json FROM workflow_firing
+             WHERE run_id = ?1 AND workflow_id = ?2",
+            params![run_id, workflow_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, link, body)) = parent else {
+        return Ok(Origin::default());
+    };
+    let mut origin = serde_json::from_str::<Body>(&body)?.origin;
+    origin.root.get_or_insert(id);
+    origin.path.push(link);
+    Ok(origin)
+}
+
+/// The limit that following `link` now would pass, in words. The words name
+/// the limit and not the amount spent: one comment per card and wording.
+fn limit_reached(
+    conn: &Connection,
+    now: i64,
+    workflow: &Workflow,
+    link_key: &str,
+    matched: &Link,
+    origin: &Origin,
+) -> Result<Option<String>, StoreError> {
+    let definition = &workflow.definition;
+    // The limits as they are now, so that a person can raise them.
+    let own = definition
+        .links
+        .iter()
+        .find(|l| l.key == link_key)
+        .unwrap_or(matched)
+        .round_limit;
+    let rounds = own.or(definition.round_limit).unwrap_or_else(|| {
+        definition
+            .links
+            .iter()
+            .filter_map(|l| l.round_limit)
+            .fold(DEFAULT_ROUNDS, i64::max)
+    });
+    let followed = origin.path.iter().filter(|k| *k == link_key).count();
+    if i64::try_from(followed).unwrap_or(i64::MAX) >= rounds {
+        return Ok(Some(format!(
+            "round limit of link \"{link_key}\" reached ({rounds})"
+        )));
+    }
+    let budget = &definition.budget;
+    let spent = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64)> {
+        Ok((row.get(0)?, row.get(1)?))
+    };
+    let (day_runs, day_cost) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(cost_micros), 0) FROM run
+         WHERE workflow_id = ?1 AND created > ?2",
+        params![workflow.id, now.saturating_sub(DAY_MILLIS)],
+        spent,
+    )?;
+    let (pass_runs, pass_cost) = match origin.root {
+        Some(root) => conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(r.cost_micros), 0)
+             FROM workflow_firing f JOIN run r ON r.id = f.run_id
+             WHERE f.workflow_id = ?1
+               AND (f.id = ?2 OR json_extract(f.body_json, '$.origin.root') = ?2)",
+            params![workflow.id, root],
+            spent,
+        )?,
+        None => (0, 0),
+    };
+    let budgets = [
+        ("max_runs_per_day", budget.max_runs_per_day, day_runs),
+        (
+            "max_cost_micros_per_day",
+            budget.max_cost_micros_per_day,
+            day_cost,
+        ),
+        (
+            "max_runs_per_workflow_run",
+            budget.max_runs_per_workflow_run,
+            pass_runs,
+        ),
+        (
+            "max_cost_micros_per_workflow_run",
+            budget.max_cost_micros_per_workflow_run,
+            pass_cost,
+        ),
+    ];
+    Ok(budgets.into_iter().find_map(|(name, max, used)| {
+        let max = max?;
+        (used >= max).then(|| format!("budget {name} reached ({max})"))
+    }))
+}
+
+/// Tells people on the card that a path stopped, once per card and limit.
+fn report_limit(tx: &Transaction<'_>, now: i64, due: &Due, reason: &str) -> Result<(), StoreError> {
+    let told: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_firing
+                        WHERE workflow_id = ?1 AND issue_id = ?2 AND state = 'stopped_limit'
+                          AND reason = ?3 AND id <> ?4)",
+        params![due.workflow_id, due.issue_id, reason, due.id],
+        |r| r.get(0),
+    )?;
+    if told {
+        return Ok(());
+    }
+    let (number, workflow): (i64, String) = tx.query_row(
+        "SELECT i.number, f.workflow_name FROM workflow_firing f
+         JOIN issue i ON i.id = f.issue_id WHERE f.id = ?1",
+        [due.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let assignee: Option<String> = tx
+        .query_row(
+            "SELECT u.name FROM issue i JOIN user u ON u.id = i.assignee_id
+             WHERE i.id = ?1 AND u.kind = 'human'",
+            [due.issue_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mention = assignee.map(|n| format!("@{n} ")).unwrap_or_default();
+    let body = format!(
+        "{mention}Waiting for a person: workflow \"{workflow}\" stopped at link \"{}\": {reason}. \
+         Raise the limit in the workflow or take the card over.",
+        due.link_key
+    );
+    let actor = crate::automations::actor_principal(tx, now)?;
+    let comment = comments::add_comment(
+        tx,
+        now,
+        &actor,
+        &due.project,
+        number,
+        NewComment { body, parent: None },
+    )?;
+    tx.execute(
+        "UPDATE workflow_firing SET body_json = json_set(body_json, '$.comment_id', ?1)
+         WHERE id = ?2",
+        params![comment.id, due.id],
+    )?;
+    Ok(())
 }
 
 pub fn mark_run(tx: &Transaction<'_>, run_id: i64, mark: &Mark<'_>) -> Result<(), StoreError> {
@@ -227,6 +469,19 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     if event.kind.starts_with("workflow.") || crate::projects::is_imported(&event.payload) {
         return Ok(());
     }
+    // The engine's own limit comments must not set links off again.
+    if let Some(comment) = event.payload["comment_id"].as_i64() {
+        let own: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM workflow_firing
+                            WHERE project_id = ?1 AND state = 'stopped_limit'
+                              AND json_extract(body_json, '$.comment_id') = ?2)",
+            [project_id, comment],
+            |r| r.get(0),
+        )?;
+        if own {
+            return Ok(());
+        }
+    }
     let Some(issue_id) = issue_of(tx, event)? else {
         return Ok(());
     };
@@ -295,26 +550,36 @@ fn record(
         .as_ref()
         .and_then(|to| workflow.definition.nodes.iter().find(|n| &n.key == to))
         .cloned();
-    let body = serde_json::to_string(&Body {
+    let mut body = Body {
         link: link.clone(),
         node,
-    })?;
+        origin: origin_of(tx, workflow.id, event, issue_id)?,
+        comment_id: None,
+    };
     let settle = link.settle_millis();
-    let waiting: Option<i64> = if settle == 0 {
+    let waiting: Option<(i64, String)> = if settle == 0 {
         None
     } else {
         tx.query_row(
-            "SELECT id FROM workflow_firing
+            "SELECT id, body_json FROM workflow_firing
              WHERE workflow_id = ?1 AND link_key = ?2 AND issue_id = ?3 AND state = 'pending'
              ORDER BY id LIMIT 1",
             params![workflow.id, link.key, issue_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
     };
+    // Joined events keep the longest way: a later one cannot shorten a loop.
+    if let Some((_, earlier)) = &waiting {
+        let earlier = serde_json::from_str::<Body>(earlier)?.origin;
+        if earlier.path.len() > body.origin.path.len() {
+            body.origin = earlier;
+        }
+    }
+    let body = serde_json::to_string(&body)?;
     let firing = match waiting {
         // The due time stays: a busy card cannot put its action off for ever.
-        Some(id) => {
+        Some((id, _)) => {
             tx.execute(
                 "UPDATE workflow_firing
                  SET latest_event_id = ?1, events = events + 1, column_id = ?2,
@@ -383,6 +648,8 @@ enum No {
     /// The board or the workflow moved on.
     Stale(String),
     Refused(String),
+    /// A round limit or a budget: a person decides what happens next.
+    Limit(String),
 }
 
 fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
@@ -425,6 +692,7 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         Ok(Ok(created)) => ("fired", String::new(), Some(created)),
         Ok(Err(No::Stale(why))) => ("skipped_stale", why, None),
         Ok(Err(No::Refused(why))) => ("refused", why, None),
+        Ok(Err(No::Limit(why))) => ("stopped_limit", why, None),
         Err(StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why))) => {
             ("refused", why, None)
         }
@@ -437,6 +705,9 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
          WHERE id = ?5",
         params![state, reason, run_id, now, due.id],
     )?;
+    if state == "stopped_limit" {
+        report_limit(tx, now, &due, &reason)?;
+    }
     let kind = match state {
         "fired" => "workflow.fired",
         "skipped_stale" => "workflow.skipped",
@@ -528,7 +799,6 @@ fn act(
     if closed_by_a_person(tx, due.issue_id, closed_after)? {
         return stale("a person closed the card");
     }
-    let mut round = 1;
     if event.entity_kind == "run" {
         let newer: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2)",
@@ -538,15 +808,6 @@ fn act(
         if newer {
             return stale("a newer run exists on the card");
         }
-        let previous: Option<i64> = tx
-            .query_row(
-                "SELECT workflow_round FROM run WHERE id = ?1 AND workflow_id = ?2",
-                params![event.entity_id, workflow.id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        round = previous.map_or(1, |n| n.saturating_add(1));
     }
     if body.link.requires_confirmation {
         return refused("links that need confirmation are not supported yet".into());
@@ -574,6 +835,11 @@ fn act(
     let Some(agent_id) = agent_id else {
         return refused(format!("unknown agent {:?}", node.agent));
     };
+    if let Some(limit) = limit_reached(tx, now, &workflow, &due.link_key, &body.link, &body.origin)?
+    {
+        return Ok(Err(No::Limit(limit)));
+    }
+    let round = i64::try_from(body.origin.path.len()).map_or(i64::MAX, |n| n.saturating_add(1));
     let created = starter.start_node(
         tx,
         now,

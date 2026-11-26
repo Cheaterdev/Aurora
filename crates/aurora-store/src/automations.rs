@@ -1356,7 +1356,7 @@ pub fn register_consumer(tx: &Transaction<'_>, now: i64) -> Result<(), StoreErro
     events::register_consumer(tx, now, CONSUMER, Start::Latest).map(|_| ())
 }
 
-fn actor_principal(tx: &Transaction<'_>, now: i64) -> Result<Principal, StoreError> {
+pub(crate) fn actor_principal(tx: &Transaction<'_>, now: i64) -> Result<Principal, StoreError> {
     let found: Option<i64> = tx
         .query_row(
             "SELECT user_id FROM automation_actor WHERE id = 1",

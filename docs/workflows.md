@@ -82,9 +82,9 @@ The whole definition is at most 128 KiB.
 
 ## The engine
 
-Start the server with `AURORA_WORKFLOW_ENGINE=1`. It is off by default because
-**round limits and budgets are not enforced yet**: a loop would not stop by
-itself.
+Start the server with `AURORA_WORKFLOW_ENGINE=1`. It is still off by default:
+the engine is unfinished, and not every loop can be traced to its start (see
+[Limits](#limits)).
 
 - It reads the event log with its own cursor, and never acts on events written
   before the workflow was last turned on.
@@ -106,7 +106,32 @@ itself.
   `requires_confirmation`, and batching nodes. A node's `rights` and `scope` do
   not yet narrow its run: it has the agent's own.
 - Each decision is a `workflow.fired`, `workflow.skipped` or `workflow.refused`
-  event.
+  event. A stop at a limit is a `workflow.refused` event with the state
+  `stopped_limit`.
+
+### Limits
+
+Limits are checked when a link is about to act, against the workflow as it is
+then. A run records its round: the links followed to reach it, itself included.
+
+- An event is traced to the workflow run that caused it: the run of a `run.*`
+  event; otherwise, unless a person did it, the run the acting agent had going,
+  or the card's latest run of the workflow if no person has changed or commented
+  on the card since that run was created. What a person does starts afresh.
+- A link is followed at most `round_limit` times (its own, else the workflow's)
+  on one such path. With neither, the limit is the largest of 10 and any
+  `round_limit` in the workflow.
+- `max_runs_per_day` and `max_cost_micros_per_day` count the workflow's runs
+  created in the last 24 hours; the `per_workflow_run` limits count the runs
+  that grew out of the same first match. Costs are what agents have reported so
+  far, so a run still going, or one that reports none, adds nothing.
+- At a limit only that path stops: the firing is `stopped_limit`, and the card
+  gets one comment per limit, written by the automation user and mentioning a
+  person assigned to the card. The comment sets off no link. Raise the limit to
+  allow later matches; the stopped firing is not retried.
+- **Not traced:** work that leaves the card and the agent's run, such as an
+  automation that makes a new card, starts a new path. Only the daily budgets
+  stop a loop of that kind.
 
 ## What is refused
 

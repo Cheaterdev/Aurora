@@ -9,8 +9,8 @@ use tokio::task::JoinHandle;
 
 use crate::Runner;
 
-/// Turns the engine on. Off unless set to `1`: round limits and budgets are not
-/// enforced yet, so a loop of agents would not stop by itself.
+/// Turns the engine on. Off unless set to `1`: round limits and budgets are
+/// enforced, but not every loop can be traced yet (see `docs/workflows.md`).
 pub const ENV: &str = "AURORA_WORKFLOW_ENGINE";
 
 /// How long the engine sleeps when there is nothing to do.

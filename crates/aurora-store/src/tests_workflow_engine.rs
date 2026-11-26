@@ -367,6 +367,223 @@ async fn a_run_ending_on_a_card_a_person_closed_starts_nothing() {
     assert!(reason.contains("a person closed"), "{reason}");
 }
 
+/// Replaces the workflow of [`world`] with one that starts `build` when a card
+/// changes, plus `extra` as a second link.
+async fn rebuild(store: &Store, budget: serde_json::Value, extra: serde_json::Value) {
+    store
+        .write(move |tx| {
+            let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
+            let definition = json!({
+                "name": "build",
+                "budget": budget,
+                "nodes": [{"key": "build", "role": "Builder", "agent": "bot"}],
+                "links": [{"key": "changed", "on": "issue.updated", "settle_seconds": 0,
+                           "action": {"kind": "start_node"}, "to": "build"}, extra]
+            });
+            workflows::update_workflow(
+                tx,
+                20,
+                &owner(),
+                "TRK",
+                "build",
+                workflows::Edit {
+                    version: current.version,
+                    definition,
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn again(on: &str) -> serde_json::Value {
+    json!({"key": "again", "from": "build", "on": on, "settle_seconds": 0, "round_limit": 2,
+           "action": {"kind": "start_node"}, "to": "build"})
+}
+
+/// Ends the newest run of card `number` at `at`.
+async fn finish(store: &Store, number: i64, at: i64) {
+    store
+        .write(move |tx| {
+            let run: i64 = tx.query_row(
+                "SELECT MAX(r.id) FROM run r JOIN issue i ON i.id = r.issue_id
+                 WHERE i.number = ?1",
+                [number],
+                |r| r.get(0),
+            )?;
+            runs::finish_run(
+                tx,
+                at,
+                None,
+                run,
+                runs::Outcome::new(runs::RunStatus::Succeeded),
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The agent comments on card 1.
+async fn agent_comments(store: &Store, at: i64) {
+    store
+        .write(move |tx| {
+            let agent = Principal {
+                user_id: 3,
+                role: Role::Agent,
+                scope: Scope::Write,
+            };
+            let new = crate::comments::NewComment {
+                body: "done".into(),
+                parent: None,
+            };
+            crate::comments::add_comment(tx, at, &agent, "TRK", 1, new)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn second_card(store: &Store) {
+    store
+        .write(|tx| {
+            let new = NewIssue {
+                title: "two".into(),
+                ..NewIssue::default()
+            };
+            issues::create_issue(tx, 30, "TRK", new)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn retitle_second(store: &Store, title: &'static str) {
+    store
+        .write(move |tx| {
+            let patch = crate::issues::IssuePatch {
+                title: Some(title.into()),
+                ..Default::default()
+            };
+            issues::update_issue(tx, 40, "TRK", 2, patch)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+const STOPPED: &str = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'";
+const COMMENTS: &str = "SELECT COUNT(*) FROM comment WHERE body LIKE '%Waiting for a person%'";
+
+#[tokio::test]
+async fn a_loop_through_run_ends_stops_at_its_round_limit() {
+    let (_dir, store) = world(0).await;
+    rebuild(
+        &store,
+        json!({"max_runs_per_day": 50}),
+        again("run.finished"),
+    )
+    .await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    for round in 1..=3 {
+        finish(&store, 1, round * 100 + 1).await;
+        run_engine(&store, (round + 1) * 100).await;
+    }
+    // The first run and two rounds of the loop.
+    assert_eq!(number(&store, RUNS).await, 3);
+    assert_eq!(
+        number(&store, "SELECT MAX(workflow_round) FROM run").await,
+        3
+    );
+    assert_eq!(number(&store, STOPPED).await, 1);
+    assert_eq!(number(&store, COMMENTS).await, 1);
+}
+
+#[tokio::test]
+async fn a_loop_through_card_events_stops_and_comments_once() {
+    let (_dir, store) = world(0).await;
+    // No `from`: the engine's own comment would match too if it were read.
+    let mut link = again("comment.created");
+    link.as_object_mut().unwrap().remove("from");
+    rebuild(&store, json!({"max_runs_per_day": 50}), link).await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    for round in 1..=3 {
+        agent_comments(&store, round * 100 + 1).await;
+        finish(&store, 1, round * 100 + 2).await;
+        run_engine(&store, (round + 1) * 100).await;
+    }
+    assert_eq!(number(&store, RUNS).await, 3);
+    assert_eq!(number(&store, STOPPED).await, 1);
+    // After the run ended, the agent's next comment is still on the same path.
+    agent_comments(&store, 501).await;
+    run_engine(&store, 600).await;
+    assert_eq!(number(&store, RUNS).await, 3);
+    assert_eq!(number(&store, STOPPED).await, 2);
+    assert_eq!(number(&store, COMMENTS).await, 1);
+    assert_eq!(number(&store, FIRINGS).await, 5);
+    // A person's action starts afresh.
+    retitle(&store, "three").await;
+    run_engine(&store, 700).await;
+    assert_eq!(number(&store, RUNS).await, 4);
+}
+
+#[tokio::test]
+async fn a_workflow_run_budget_stops_one_card_and_not_another() {
+    let (_dir, store) = world(0).await;
+    second_card(&store).await;
+    rebuild(
+        &store,
+        json!({"max_runs_per_workflow_run": 1}),
+        again("run.finished"),
+    )
+    .await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    finish(&store, 1, 101).await;
+    run_engine(&store, 200).await;
+    assert_eq!(number(&store, RUNS).await, 1);
+    assert_eq!(number(&store, STOPPED).await, 1);
+    retitle_second(&store, "other").await;
+    run_engine(&store, 300).await;
+    assert_eq!(number(&store, RUNS).await, 2);
+    assert_eq!(number(&store, COMMENTS).await, 1);
+}
+
+#[tokio::test]
+async fn daily_budgets_stop_new_runs_with_one_comment_a_card() {
+    for budget in [
+        json!({"max_runs_per_day": 1}),
+        json!({"max_cost_micros_per_day": 500}),
+    ] {
+        let (_dir, store) = world(0).await;
+        second_card(&store).await;
+        rebuild(&store, budget, again("run.finished")).await;
+        retitle(&store, "two").await;
+        run_engine(&store, 100).await;
+        store
+            .write(|tx| {
+                tx.execute("UPDATE run SET cost_micros = 500", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        retitle_second(&store, "other").await;
+        run_engine(&store, 200).await;
+        retitle_second(&store, "again").await;
+        run_engine(&store, 300).await;
+        assert_eq!(number(&store, RUNS).await, 1);
+        assert_eq!(number(&store, STOPPED).await, 2);
+        assert_eq!(number(&store, COMMENTS).await, 1);
+        // A day later the runs no longer count.
+        retitle_second(&store, "tomorrow").await;
+        run_engine(&store, 90_000_000).await;
+        assert_eq!(number(&store, RUNS).await, 2);
+    }
+}
+
 #[tokio::test]
 async fn a_workflow_turned_off_during_the_settle_time_does_not_act() {
     let (_dir, store) = world(120).await;
