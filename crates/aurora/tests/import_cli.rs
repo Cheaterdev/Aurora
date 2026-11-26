@@ -1,7 +1,9 @@
 //! `aurora import` as a person runs it: the binary, a data file and a bundle.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use aurora_store::{Store, default_backup_dir, marker_path};
 
@@ -132,6 +134,128 @@ async fn bad_input_changes_nothing() {
     );
     assert!(!marker_path(&w.db).exists());
     assert_eq!(aurora(&w.db, &["--verify", bundle]).status.code(), Some(2));
+}
+
+const MANY: i64 = 400;
+
+/// The sample's project with enough issues that an import takes a while.
+fn large_bundle() -> String {
+    let mut bundle: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+    let issues: Vec<_> = (1..=MANY)
+        .map(|n| {
+            serde_json::json!({
+                "id": format!("i{n}"), "number": n, "title": format!("Issue {n}"),
+                "type": "t1", "column": "c1", "created": 1000, "updated": 1000
+            })
+        })
+        .collect();
+    let comments: Vec<_> = (1..=MANY)
+        .map(|n| {
+            serde_json::json!({
+                "id": format!("m{n}"), "issue": n, "author": "Someone", "body": "Noted.",
+                "created": 1000
+            })
+        })
+        .collect();
+    bundle["issues"] = issues.into();
+    bundle["comments"] = comments.into();
+    bundle["links"] = serde_json::json!([{ "kind": "blocks", "from": 1, "to": MANY }]);
+    bundle["documents"] = serde_json::json!([]);
+    bundle["attachments"] = serde_json::json!([]);
+    bundle.to_string()
+}
+
+fn import_command(w: &World) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aurora"));
+    for (name, _) in std::env::vars() {
+        if name.starts_with("AURORA_") {
+            command.env_remove(name);
+        }
+    }
+    command.arg("import").arg(&w.bundle).arg("--db").arg(&w.db);
+    command
+}
+
+/// Starts the file once and closes it, which is the documented way out of a
+/// crash, and returns whether the project is there. Anything between "not at
+/// all" and "all of it" fails.
+async fn recover(w: &World) -> bool {
+    let store = Store::open(&w.db).unwrap();
+    let found: (i64, i64, i64, i64) = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT (SELECT COUNT(*) FROM project), (SELECT COUNT(*) FROM issue),
+                        (SELECT COUNT(*) FROM comment), (SELECT COUNT(*) FROM import_source)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    store.close().await;
+    if found == (0, 0, 0, 0) {
+        return false;
+    }
+    assert_eq!((found.0, found.1, found.2), (1, MANY, MANY));
+    assert!(found.3 > 2 * MANY, "{found:?}");
+    true
+}
+
+fn retry_completes(w: &World, was_there: bool) {
+    let retry = import_command(w).arg("--no-backup").output().unwrap();
+    assert!(retry.status.success(), "{}", text(&retry));
+    let created = format!("{:14} {:>8}", "issue", if was_there { 0 } else { MANY });
+    assert!(text(&retry).contains(&created), "{}", text(&retry));
+    let bundle = w.bundle.to_str().unwrap();
+    let verified = aurora(&w.db, &["--verify", bundle]);
+    assert_eq!(verified.status.code(), Some(0), "{}", text(&verified));
+    let (report, code) = aurora::check::execute(&w.db, false);
+    assert_eq!(code, 0, "{report}");
+}
+
+#[tokio::test]
+async fn an_import_killed_at_the_commit_is_all_or_nothing() {
+    for (point, there) in [("before_commit", false), ("after_commit", true)] {
+        let w = world().await;
+        std::fs::write(&w.bundle, large_bundle()).unwrap();
+        let killed = import_command(&w)
+            .env("AURORA_TEST_FAILPOINT", point)
+            .output()
+            .unwrap();
+        assert!(!killed.status.success(), "{point}: {}", text(&killed));
+        assert!(!text(&killed).contains("Imported project"), "{point}");
+        assert!(marker_path(&w.db).exists(), "{point}");
+        assert_eq!(recover(&w).await, there, "{point}");
+        retry_completes(&w, there);
+    }
+}
+
+#[tokio::test]
+async fn an_import_killed_from_outside_is_all_or_nothing() {
+    let mut cut_short = 0;
+    for delay in [0, 30, 120, 400] {
+        let w = world().await;
+        std::fs::write(&w.bundle, large_bundle()).unwrap();
+        let mut child = import_command(&w)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // The backup line comes just before the import's transaction.
+        let mut line = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(line.contains("Backup written to"), "{line:?}");
+        std::thread::sleep(Duration::from_millis(delay));
+        // Fails only if the import has already finished.
+        let _ = child.kill();
+        child.wait().unwrap();
+        let there = recover(&w).await;
+        cut_short += usize::from(!there);
+        retry_completes(&w, there);
+    }
+    assert!(cut_short > 0, "no kill landed before the commit");
 }
 
 #[test]

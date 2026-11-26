@@ -45,7 +45,7 @@ async fn populated_version_seventeen_database_gets_the_containment_columns_and_a
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 37);
+    assert_eq!(store.schema_version(), 38);
     let backup = store.open_report().backup.clone().expect("backup taken");
     let old = Connection::open(&backup).unwrap();
     let has_reaped: i64 = old

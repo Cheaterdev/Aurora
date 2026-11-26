@@ -10,7 +10,10 @@ use crate::events::{self, Event, EventFilter};
 use crate::import::{self, Bundle, Count, Options, Report};
 use crate::migrations::MIGRATIONS;
 use crate::webhooks::{self, NewWebhook, UrlPolicy};
-use crate::{OpenOptions, Store, StoreError, agents, automations, invariants, snapshot};
+use crate::{
+    OpenOptions, Store, StoreError, agents, automations, initiatives, invariants, projects,
+    snapshot,
+};
 
 pub(crate) const SAMPLE: &str = include_str!("import/sample.json");
 
@@ -446,6 +449,54 @@ async fn imported_events_trigger_no_agent_automation_or_webhook() {
     store.close().await;
 }
 
+#[tokio::test]
+async fn a_reused_id_is_not_taken_for_the_deleted_import() {
+    let (_dir, store) = world().await;
+    run(&store, 10_000, sample(), mapped()).await.unwrap();
+    let label = "SELECT id FROM label WHERE name = 'urgent-fix'";
+    let initiative = "SELECT id FROM initiative WHERE name = 'First release'";
+    let (old_label, old_initiative) = (
+        number(&store, label).await,
+        number(&store, initiative).await,
+    );
+    store
+        .write(move |tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            projects::delete_label(tx, 11_000, &owner, "DEMO", old_label)?;
+            initiatives::delete_initiative(tx, 11_000, &owner, "DEMO", old_initiative)?;
+            projects::create_label(tx, 11_001, &owner, "DEMO", "unrelated", "#000000")?;
+            let new = initiatives::NewInitiative {
+                name: "Other work".into(),
+                description: None,
+                status: None,
+                target_date: None,
+            };
+            initiatives::create_initiative(tx, 11_001, &owner, "DEMO", new)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // The new rows took the ids of the deleted ones.
+    let reused = "SELECT id FROM label WHERE name = 'unrelated'";
+    assert_eq!(number(&store, reused).await, old_label);
+    let reused = "SELECT id FROM initiative WHERE name = 'Other work'";
+    assert_eq!(number(&store, reused).await, old_initiative);
+
+    let report = run(&store, 20_000, sample(), mapped()).await.unwrap();
+    assert_eq!(report.counts["label"], count(1, 0, 1));
+    assert_eq!(report.counts["initiative"], count(1, 0, 0));
+    assert_ne!(number(&store, label).await, old_label);
+    assert_ne!(number(&store, initiative).await, old_initiative);
+    let untouched = "SELECT COUNT(*) FROM initiative WHERE name = 'Other work'";
+    assert_eq!(number(&store, untouched).await, 1);
+    assert_sound(&store).await;
+    store.close().await;
+}
+
 #[test]
 fn bad_bundles_are_refused_with_the_reason() {
     let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
@@ -490,7 +541,7 @@ async fn a_populated_database_migrates_and_backups_count_the_sources() {
     old.close().await;
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 37);
+    assert_eq!(store.schema_version(), 38);
     run(&store, 10_000, sample(), Options::default())
         .await
         .unwrap();
