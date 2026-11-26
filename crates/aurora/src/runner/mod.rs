@@ -1085,19 +1085,27 @@ impl Runner {
                 ));
             }
         };
+        let evidence = found.evidence();
         if found.has_changes {
             return Some(
                 WorktreeEnd::kept(true, found.changed_files, found.ahead, None)
-                    .with_files(found.files, false),
+                    .with_files(found.files, false)
+                    .with_evidence(evidence),
             );
         }
         if !self.is_planned_path(run_id, &target) {
-            return Some(WorktreeEnd::kept(
-                false,
-                0,
-                0,
-                Some("the working copy is not under this server's data folder; left alone".into()),
-            ));
+            return Some(
+                WorktreeEnd::kept(
+                    false,
+                    0,
+                    0,
+                    Some(
+                        "the working copy is not under this server's data folder; left alone"
+                            .into(),
+                    ),
+                )
+                .with_evidence(evidence),
+            );
         }
         match self
             .inner
@@ -1110,16 +1118,19 @@ impl Runner {
             )
             .await
         {
-            Ok(()) => Some(WorktreeEnd::removed()),
+            Ok(()) => Some(WorktreeEnd::removed().with_evidence(evidence)),
             Err(why) => {
                 tracing::warn!(run = run_id, %why, "could not remove the working copy; keeping it");
                 let why = crate::gitwork::scrub(&why, &target.repo);
-                Some(WorktreeEnd::kept(
-                    false,
-                    0,
-                    0,
-                    Some(format!("could not remove the working copy: {why}")),
-                ))
+                Some(
+                    WorktreeEnd::kept(
+                        false,
+                        0,
+                        0,
+                        Some(format!("could not remove the working copy: {why}")),
+                    )
+                    .with_evidence(evidence),
+                )
             }
         }
     }
@@ -1620,6 +1631,9 @@ impl Runner {
             End::Lost(why) => Outcome::new(RunStatus::Failed).error(why.clone()),
         };
         outcome.usage = feed.finish();
+        let report = feed.final_report();
+        outcome.question = report.question;
+        outcome.refused = report.refused;
         outcome.exit_code = code.map(i64::from);
         outcome.output_tail = output_tail;
         outcome.truncated = truncated;

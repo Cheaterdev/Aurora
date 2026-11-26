@@ -1468,6 +1468,33 @@ mark {
   color: var(--danger);
 }
 
+/* The words say the outcome; colour and outline only repeat it. */
+.chip-outcome[data-outcome="success"] {
+  color: var(--success);
+}
+
+.chip-outcome[data-outcome="failed"],
+.chip-outcome[data-outcome="interrupted"] {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.chip-outcome[data-outcome="needs_person"],
+.chip-outcome[data-outcome="limit_reached"],
+.chip-outcome[data-outcome="uncommitted"] {
+  border: 1px solid currentColor;
+  font-weight: 600;
+}
+
+.chip-outcome[data-outcome="canceled"],
+.chip-outcome[data-outcome="stopped_by_budget"] {
+  border: 1px dashed currentColor;
+}
+
+.run-outcome {
+  overflow-wrap: anywhere;
+}
+
 /* A queued run waits for a slot: dashed, so it never reads as a live run. */
 .chip-run[data-status="queued"] {
   border: 1px dashed currentColor;

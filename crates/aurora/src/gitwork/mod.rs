@@ -29,6 +29,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use aurora_store::outcome::RepoEvidence;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::OwnedMutexGuard;
@@ -73,6 +74,41 @@ pub struct Inspection {
     /// Every file that differs from the base: uncommitted, untracked and
     /// committed, sorted, without repeats, `/` separated.
     pub files: Vec<String>,
+    /// The commit checked out.
+    pub head: String,
+    /// `head` is not the base commit.
+    pub moved: bool,
+    /// The subject line of `head`, when there are commits beyond the base.
+    pub subject: Option<String>,
+    /// The paths that are changed or new and not committed.
+    pub uncommitted: Vec<String>,
+    /// How many of `changed_files` git does not track.
+    pub untracked: i64,
+}
+
+impl Inspection {
+    pub fn evidence(&self) -> RepoEvidence {
+        let committed = self.ahead > 0;
+        RepoEvidence {
+            head: self.head.clone(),
+            head_moved: self.moved,
+            commit_count: self.ahead,
+            last_commit: committed.then(|| self.head.clone()),
+            last_subject: self.subject.clone(),
+            uncommitted: self.uncommitted.clone(),
+            uncommitted_count: self.changed_files,
+            uncommitted_cut: false,
+            untracked_count: self.untracked,
+        }
+    }
+}
+
+/// Untracked entries of `git status --porcelain=v1 -z` output.
+fn count_untracked(raw: &[u8]) -> i64 {
+    raw.split(|byte| *byte == 0)
+        .filter(|part| part.starts_with(b"?? "))
+        .map(|_| 1)
+        .sum()
 }
 
 struct Output {
@@ -551,7 +587,19 @@ impl Git {
             .await?
             .text();
         let moved = head != base;
-        let mut files = status_paths(&status.stdout);
+        let mut uncommitted = status_paths(&status.stdout);
+        uncommitted.sort();
+        uncommitted.dedup();
+        // A failure here only loses the subject line, not the inspection.
+        let subject = if ahead > 0 {
+            self.ok(argv!["-C", path, "log", "-1", "--format=%s", "HEAD"])
+                .await
+                .ok()
+                .map(|out| out.text())
+        } else {
+            None
+        };
+        let mut files = uncommitted.clone();
         if ahead > 0 || moved {
             // A failure here only loses the file list, not the inspection.
             if let Ok(diff) = self
@@ -582,6 +630,11 @@ impl Git {
             ahead,
             has_changes: changed_files > 0 || ahead > 0 || moved,
             files,
+            head,
+            moved,
+            subject,
+            uncommitted,
+            untracked: count_untracked(&status.stdout),
         })
     }
 

@@ -165,6 +165,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_initiatives` | **project**, status | yes | - |
 | `list_agents` | none | yes | - |
 | `get_usage` | from, to | yes | - |
+| `list_runs` | issue, project, outcome, limit, offset | yes | - |
+| `get_run` | **id** | yes | - |
 | `get_current_user` | none | yes | always allowed |
 | `list_contexts` | agent, archived | yes | - |
 | `create_context` | **name**, instructions, agent, request_id | no | - |
@@ -428,6 +430,18 @@ project, per agent and per day, each with `runs`, tokens, `duration_ms`
 (working time from start to end, queued time excluded), the reported cost and
 `limit_hits`, the runs the model provider's usage limit ended. A restricted key
 sees only its allowed projects.
+
+### `list_runs`
+
+Optional `issue` (`KEY-n`), `project`, `outcome`, `limit` and `offset`. Read
+only. Runs newest first with the same fields as `GET /api/v1/runs`, among them
+`outcome`, `outcome_reason` and `outcome_detail` (see "How a run ends" in
+[agents.md](agents.md)). Never the first message or the output. An agent's key
+sees no working copy folder, note or process information.
+
+### `get_run`
+
+`id`. Read only. One run, as in `list_runs`.
 
 ### `list_contexts`
 

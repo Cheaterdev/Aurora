@@ -8,6 +8,7 @@
 use std::sync::{Arc, Mutex};
 
 use aurora_store::auth::{Principal, Role};
+use aurora_store::outcome::RunOutcome;
 use aurora_store::runs::{self, Created, Outcome, Run, RunFilter, RunReason, RunStatus};
 use aurora_store::{Rejection, Store, StoreError, agents, now_millis, projects};
 use axum::extract::{Path, State};
@@ -52,6 +53,7 @@ pub(crate) struct ListQuery {
     agent: Option<i64>,
     status: Option<String>,
     has_changes: Option<bool>,
+    outcome: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
 }
@@ -77,7 +79,7 @@ fn parse_issue(text: &str) -> Result<(String, i64), ApiError> {
 /// An agent's key never learns where on this machine things are: no working
 /// copy folder and no note (a note may quote git), and nothing about what
 /// start-up did to a process (`reaped` names a pid).
-fn agent_view(run: &Run) -> Value {
+pub(crate) fn agent_view(run: &Run) -> Value {
     let mut value = serde_json::to_value(run).unwrap_or(Value::Null);
     if let Some(map) = value.as_object_mut() {
         map.remove("worktree_path");
@@ -204,10 +206,20 @@ pub(crate) async fn list_runs(
             )
         })?),
     };
+    let outcome = match query.outcome.as_deref() {
+        None | Some("") => None,
+        Some(text) => Some(RunOutcome::parse(text).ok_or_else(|| {
+            invalid(format!(
+                "outcome must be one of {}",
+                RunOutcome::ALL.map(RunOutcome::as_str).join(", ")
+            ))
+        })?),
+    };
     let filter = RunFilter {
         issue,
         agent_id: query.agent,
         status,
+        outcome,
         allowed_projects: access.allowed().map(<[String]>::to_vec),
         has_changes: query.has_changes,
         limit: query.limit,

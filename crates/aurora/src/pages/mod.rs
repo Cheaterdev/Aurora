@@ -24,6 +24,7 @@ mod dashboards_view;
 mod data;
 mod forms;
 mod graph;
+mod notifications;
 mod stream;
 mod theme;
 pub(crate) mod time;
@@ -61,6 +62,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/", get(home))
         .route("/search", get(search_page))
         .route("/appearance", get(appearance::page))
+        .route("/notifications", get(notifications::page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
         .route("/dashboards", get(dashboards::list_page))
@@ -108,6 +110,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         ));
     let forms = Router::new()
         .route("/appearance", post(appearance::save))
+        .route("/notifications", post(notifications::mark_read))
         .route("/p/{key}/automations/new", post(automations::create))
         .route("/p/{key}/automations/{id}/save", post(automations::save))
         .route(
@@ -324,9 +327,16 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
                     tracing::warn!(error = %err, "theme could not be read");
                     Default::default()
                 });
+            let unread = store
+                .read(move |c| aurora_store::notifications::unread_count(c, user_id))
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "notifications could not be counted");
+                    0
+                });
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
-            theme::with(chosen, next.run(req)).await
+            notifications::with(unread, theme::with(chosen, next.run(req))).await
         }
         Err(err)
             if matches!(

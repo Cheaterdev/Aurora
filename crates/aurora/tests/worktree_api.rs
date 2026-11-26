@@ -389,6 +389,261 @@ fn tail(run: &Value) -> String {
     run["output_tail"].as_str().unwrap_or_default().to_string()
 }
 
+// ---- outcomes and evidence ----
+
+/// The payload of the one `run.finished` event.
+fn finished_payload(server: &Server) -> Value {
+    let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+    let text: String = conn
+        .query_row(
+            "SELECT payload_json FROM event WHERE kind = 'run.finished'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn assert_consistent(server: &Server) {
+    let report = aurora_store::invariants::check_file(&server.db).unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn a_commit_and_uncommitted_changes_are_both_reported() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(1, Some(&repo)).await;
+    let args = ["--touch", "a.txt", "--commit", "--touch", "left.txt"];
+    let (_, user, _) = server.agent(&args, json!({})).await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+
+    assert_eq!(run["outcome"], "success", "{run}");
+    let detail = &run["outcome_detail"];
+    assert_eq!(detail["uncommitted"], true, "{run}");
+    assert_eq!(detail["repo"]["before"]["head"], run["base_commit"]);
+    let after = &detail["repo"]["after"];
+    assert_eq!(after["head_moved"], true);
+    assert_eq!(after["commit_count"], 1);
+    assert_eq!(after["last_subject"], "fake agent");
+    assert_eq!(after["uncommitted"], json!(["left.txt"]));
+    assert_eq!(after["untracked_count"], 1);
+
+    let payload = finished_payload(&server);
+    assert_eq!(payload["outcome"], "success");
+    assert_eq!(payload["evidence"]["head_moved"], true);
+    assert_eq!(payload["evidence"]["commit"], after["last_commit"]);
+    assert_eq!(payload["evidence"]["uncommitted_count"], 1);
+    assert!(!payload.to_string().contains("left.txt"), "{payload}");
+
+    let page = server
+        .page(&format!("/p/AA/runs/{}", run["id"]), &server.owner)
+        .await;
+    for text in [
+        "Finished with uncommitted changes",
+        "(the head moved)",
+        "left.txt",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    let issue = server.page("/p/AA/1/runs", &server.owner).await;
+    assert!(issue.body.contains("data-outcome=\"uncommitted\""));
+    let notified = server.owner("GET", "/notifications", None).await;
+    assert_eq!(notified["unread"], 0, "success tells nobody");
+    assert_consistent(&server);
+}
+
+#[tokio::test]
+async fn a_question_makes_the_run_need_a_person_and_notifies() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(1, Some(&repo)).await;
+    let args = ["--say", "NEEDS_PERSON: Which database should it use?"];
+    let (_, user, key) = server.agent(&args, json!({})).await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+    let id = run["id"].as_i64().unwrap();
+
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["outcome"], "needs_person", "{run}");
+    assert_eq!(run["outcome_reason"], "the agent asked for a decision");
+    assert_eq!(
+        run["outcome_detail"]["question"],
+        "Which database should it use?"
+    );
+    assert_eq!(run["outcome_detail"]["uncommitted"], false);
+    assert!(!finished_payload(&server).to_string().contains("database"));
+
+    let found = server
+        .owner("GET", "/runs?outcome=needs_person", None)
+        .await;
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    let none = server.owner("GET", "/runs?outcome=success", None).await;
+    assert!(none.as_array().unwrap().is_empty());
+    let bad = server
+        .api("GET", "/runs?outcome=done", Some(&server.owner), None)
+        .await;
+    assert_eq!(bad.status, 422);
+
+    for who in [server.owner.as_str(), MEMBER_KEY] {
+        let mine = server.api("GET", "/notifications", Some(who), None).await;
+        let mine = mine.json();
+        assert_eq!(mine["unread"], 1, "{mine}");
+        assert_eq!(mine["notifications"][0]["run_id"], id);
+        assert_eq!(mine["notifications"][0]["outcome"], "needs_person");
+    }
+    let agents = server.api("GET", "/notifications", Some(&key), None).await;
+    assert_eq!(agents.json()["unread"], 0);
+
+    let page = server
+        .page(&format!("/p/AA/runs/{id}"), &server.owner)
+        .await;
+    for text in [
+        "Needs a person",
+        "Which database should it use?",
+        "answer on the card and start the run again",
+        "1 unread",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    let listed = server.page("/notifications", &server.owner).await;
+    assert!(listed.body.contains("Mark all as read"), "{}", listed.body);
+
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params":
+        {"name": "list_runs", "arguments": {"outcome": "needs_person"}}});
+    let reply = server
+        .raw(
+            "POST",
+            "/mcp",
+            Some(&key),
+            "Accept: application/json, text/event-stream\r\n",
+            &call.to_string(),
+        )
+        .await;
+    assert!(
+        reply.body.contains("outcome_detail") && !reply.body.contains("worktree_path"),
+        "{}",
+        reply.body
+    );
+
+    let marked = server
+        .owner("POST", "/notifications/read", Some(json!({"up_to": 100})))
+        .await;
+    assert_eq!(marked["marked"], 1);
+    let after = server.owner("GET", "/notifications", None).await;
+    assert_eq!(after["unread"], 0);
+    assert_consistent(&server);
+}
+
+#[tokio::test]
+async fn a_refused_action_makes_the_run_need_a_person() {
+    let server = Server::start().await;
+    server.project(1, None).await;
+    let line = r#"{"type":"result","result":"Done.","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"curl -H token http://example.com"}}]}"#;
+    let (_, user, _) = server.agent(&["--say", line], json!({})).await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+
+    assert_eq!(run["outcome"], "needs_person", "{run}");
+    assert_eq!(
+        run["outcome_detail"],
+        json!({"refused": [{"tool": "Bash", "target": "curl"}]})
+    );
+    assert_eq!(finished_payload(&server)["evidence"]["refused_count"], 1);
+    assert_consistent(&server);
+}
+
+#[tokio::test]
+async fn a_failing_process_is_failed_even_when_it_asks() {
+    let server = Server::start().await;
+    server.project(1, None).await;
+    let args = ["--say", "NEEDS_PERSON: help?", "--exit", "3"];
+    let (_, user, _) = server.agent(&args, json!({})).await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+
+    assert_eq!(run["outcome"], "failed", "{run}");
+    assert_eq!(run["outcome_reason"], "the process exited with code 3");
+    let notified = server.owner("GET", "/notifications", None).await;
+    assert_eq!(notified["unread"], 0);
+    assert_consistent(&server);
+}
+
+#[tokio::test]
+async fn a_usage_limit_ends_limit_reached_with_its_reset_time() {
+    let server = Server::start().await;
+    server.project(1, None).await;
+    let line =
+        r#"{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1760000000"}"#;
+    let (_, user, _) = server
+        .agent(&["--say", line, "--exit", "1"], json!({}))
+        .await;
+    server.assign(1, user).await;
+    let run = server.one_finished().await;
+
+    assert_eq!(run["outcome"], "limit_reached", "{run}");
+    assert_eq!(
+        run["outcome_detail"]["reset_at"], 1_760_000_000_000_i64,
+        "{run}"
+    );
+    let notified = server.owner("GET", "/notifications", None).await;
+    assert_eq!(notified["notifications"][0]["outcome"], "limit_reached");
+    assert_consistent(&server);
+}
+
+#[tokio::test]
+async fn a_budget_stop_and_a_cancel_have_their_own_outcomes() {
+    let server = Server::start().await;
+    server.project(2, None).await;
+    let (agent, user, _) = server
+        .agent(&["--sleep", "30"], json!({"max_run_seconds": 1}))
+        .await;
+    server.assign(1, user).await;
+    let stopped = server.one_finished().await;
+    assert_eq!(stopped["outcome"], "stopped_by_budget", "{stopped}");
+    assert_eq!(stopped["outcome_detail"]["budget"]["limit"], "duration");
+
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_run_seconds": null})),
+        )
+        .await;
+    server.assign(2, user).await;
+    let started = Instant::now();
+    let id = loop {
+        let runs = server.runs().await;
+        if runs.len() == 2 && runs[0]["status"] == "running" {
+            break runs[0]["id"].as_i64().unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "never running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    server
+        .owner("POST", &format!("/runs/{id}/cancel"), None)
+        .await;
+    let runs = server.finished(2).await;
+    assert_eq!(runs[1]["outcome"], "canceled", "{}", runs[1]);
+    let notified = server.owner("GET", "/notifications", None).await;
+    assert_eq!(notified["unread"], 0);
+    assert_consistent(&server);
+}
+
+#[tokio::test]
+async fn stopping_the_server_leaves_the_run_interrupted() {
+    let mut server = Server::start().await;
+    server.project(1, None).await;
+    let (_, user, _) = server.agent(&["--sleep", "30"], json!({})).await;
+    server.assign(1, user).await;
+    server.running().await;
+    server.shutdown().await;
+
+    assert_eq!(finished_payload(&server)["outcome"], "interrupted");
+    assert_consistent(&server);
+}
+
 // ---- the happy paths ----
 
 #[tokio::test]

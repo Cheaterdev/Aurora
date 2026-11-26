@@ -57,7 +57,7 @@ substring test for text. Values are numbers, text up to 200 characters, `true`,
 | `assignee_id` | a user id, `null` when unassigned |
 | `type_id`, `priority` (`null` when none), `title`, `labels` (list of ids) | the issue now |
 | `actor_id` | the user who caused the event |
-| `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's status (`succeeded`, `failed`, `interrupted` or `canceled`; a run stopped by the provider's usage limit is `canceled`) |
+| `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's outcome (`success`, `failed`, `interrupted`, `canceled`, `stopped_by_budget`, `needs_person` or `limit_reached`). The older word `succeeded` is accepted for `success`; `canceled` no longer includes budget stops and usage limits, which have their own names |
 | `payload.<name>[.<name>...]` | a field of the event's payload, up to 5 names (see the event payloads in `docs/api.md`) |
 
 The issue fields are read when the rule is evaluated, not when the event

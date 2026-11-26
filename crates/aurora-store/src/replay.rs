@@ -43,6 +43,8 @@ use serde_json::Value;
 
 use crate::StoreError;
 use crate::events::Event;
+use crate::outcome::RunOutcome;
+use crate::runs::RunStatus;
 
 type Res<T> = Result<T, String>;
 
@@ -80,6 +82,8 @@ pub struct Snapshot {
     /// run id -> run (agent, project, issue number, status, branch of its
     /// working copy)
     pub runs: BTreeMap<i64, (i64, i64, i64, String, Option<String>)>,
+    /// run id -> how it ended; only finished runs
+    pub run_outcomes: BTreeMap<i64, String>,
     /// project id -> (has a repository path, has a base branch); only projects
     /// that have either. The values themselves are never in the log.
     pub repos: BTreeMap<i64, (bool, bool)>,
@@ -732,7 +736,25 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             entry(&mut s.runs, e.entity_id, "run")?.3 = "running".into();
         }
         "run.finished" => {
-            entry(&mut s.runs, e.entity_id, "run")?.3 = text(&p["status"])?;
+            let status = text(&p["status"])?;
+            // An event written before runs had an outcome is classified the way
+            // the migration classified its row.
+            let outcome = match p["outcome"].as_str() {
+                Some(outcome) => Some(outcome.to_string()),
+                None => RunStatus::parse(&status).and_then(|status| {
+                    RunOutcome::classify(
+                        status,
+                        !p["limit_hit"].is_null(),
+                        !p["budget_stop"].is_null(),
+                        false,
+                    )
+                    .map(|o| o.as_str().to_string())
+                }),
+            };
+            if let Some(outcome) = outcome {
+                s.run_outcomes.entry(e.entity_id).or_insert(outcome);
+            }
+            entry(&mut s.runs, e.entity_id, "run")?.3 = status;
         }
         "automation.created" => {
             s.automations.insert(
@@ -1075,6 +1097,12 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, run) = row?;
         s.runs.insert(id, run);
     }
+    let mut stmt = conn.prepare("SELECT id, outcome FROM run WHERE outcome IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (id, outcome) = row?;
+        s.run_outcomes.insert(id, outcome);
+    }
     let mut stmt =
         conn.prepare("SELECT id, agent_id, name, status, instructions_version FROM agent_context")?;
     let rows = stmt.query_map([], |r| {
@@ -1248,6 +1276,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         &mut out,
     );
     diff_map("run", &from_log.runs, &from_tables.runs, &mut out);
+    diff_map(
+        "run outcome",
+        &from_log.run_outcomes,
+        &from_tables.run_outcomes,
+        &mut out,
+    );
     diff_map(
         "context",
         &from_log.contexts,

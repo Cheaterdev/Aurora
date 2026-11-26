@@ -139,6 +139,8 @@ use crate::auth::{self, Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::contexts;
 use crate::issues::{self, MoveTarget};
+use crate::notifications;
+use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
 
 /// The last this many bytes of output are kept.
@@ -313,6 +315,8 @@ pub struct WorktreeEnd {
     pub files: Vec<String>,
     /// `files` was cut at its cap.
     pub files_cut: bool,
+    /// The state of the repository, when git could say.
+    pub evidence: Option<RepoEvidence>,
 }
 
 /// Counts of changed files and commits are bounded.
@@ -330,6 +334,7 @@ impl WorktreeEnd {
             note: Some(note.into()),
             files: Vec::new(),
             files_cut: false,
+            evidence: None,
         }
     }
 
@@ -343,6 +348,7 @@ impl WorktreeEnd {
             note: None,
             files: Vec::new(),
             files_cut: false,
+            evidence: None,
         }
     }
 
@@ -362,7 +368,13 @@ impl WorktreeEnd {
             note,
             files: Vec::new(),
             files_cut: false,
+            evidence: None,
         }
+    }
+
+    pub fn with_evidence(mut self, evidence: RepoEvidence) -> WorktreeEnd {
+        self.evidence = Some(evidence);
+        self
     }
 
     /// Adds the list of changed files (cut to [`areas::MAX_CHANGED_PATHS`]).
@@ -482,6 +494,13 @@ pub struct Run {
     pub changed_paths: Option<Vec<String>>,
     /// `changed_paths` was cut at its cap.
     pub changed_paths_cut: bool,
+    /// How the run ended (see [`crate::outcome`]); `None` until it has.
+    pub outcome: Option<RunOutcome>,
+    /// A short fixed label saying why.
+    pub outcome_reason: Option<String>,
+    /// The evidence: `question`, `refused`, `reset_at`, `budget`,
+    /// `uncommitted` and `repo`, each only when there is something to say.
+    pub outcome_detail: Option<serde_json::Value>,
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -508,7 +527,8 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
         COALESCE(cx.name, 'deleted context ' || r.context_deleted_name),
-        r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut
+        r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut,
+        r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -573,6 +593,17 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
                 .get::<_, Option<String>>(49)?
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
             changed_paths_cut: row.get(50)?,
+            outcome: row.get(51)?,
+            outcome_reason: row.get(52)?,
+            outcome_detail: outcome::detail(
+                row.get::<_, Option<String>>(53)?.as_deref(),
+                row.get::<_, Option<String>>(54)?.as_deref(),
+                (
+                    row.get::<_, Option<String>>(22)?.as_deref(),
+                    row.get::<_, Option<String>>(21)?.as_deref(),
+                ),
+                row.get::<_, Option<String>>(20)?.as_deref(),
+            ),
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -973,6 +1004,12 @@ pub fn create_run_choosing(
         }),
     )?;
     if let Some(error) = &error {
+        // This run never goes through `finish_run`.
+        let reason = "the run could not be started";
+        tx.execute(
+            "UPDATE run SET outcome = ?1, outcome_reason = ?2 WHERE id = ?3",
+            params![RunOutcome::Failed, reason, id],
+        )?;
         emit_as(
             tx,
             now,
@@ -981,7 +1018,13 @@ pub fn create_run_choosing(
             "run",
             id,
             "run.finished",
-            &json!({ "status": "failed", "exit_code": null, "error": error }),
+            &json!({
+                "status": "failed",
+                "exit_code": null,
+                "error": error,
+                "outcome": RunOutcome::Failed,
+                "outcome_reason": reason,
+            }),
         )?;
     }
     if let Some(problem) = &choice.problem {
@@ -1797,6 +1840,10 @@ pub struct Outcome {
     /// What the transcript file held when the runner finished it; `None` when
     /// there is none (or, for a cancel, it is recorded later).
     pub transcript: Option<TranscriptEnd>,
+    /// The question the agent ended with, asking for a person.
+    pub question: Option<String>,
+    /// Actions the agent's final report says it was refused.
+    pub refused: Vec<Refused>,
 }
 
 /// The state of a finished transcript file.
@@ -1827,6 +1874,8 @@ impl Outcome {
             truncated: false,
             worktree: None,
             transcript: None,
+            question: None,
+            refused: Vec::new(),
         }
     }
 
@@ -1962,6 +2011,59 @@ pub fn finish_run(
     if let (Some(hit), Some(map)) = (outcome.limit_hit, payload.as_object_mut()) {
         map.insert("limit_hit".into(), json!({ "reset_at": hit.reset_at }));
     }
+    let report = report_of(&outcome);
+    if let Some(ending) = RunOutcome::classify(
+        outcome.status,
+        outcome.limit_hit.is_some(),
+        outcome.budget_stop.is_some(),
+        report.question.is_some() || !report.refused.is_empty(),
+    ) {
+        let reason = outcome_reason(ending, &outcome, &report);
+        let mut detail = serde_json::Map::new();
+        if let Some(question) = &report.question {
+            detail.insert("question".into(), json!(question));
+        }
+        if !report.refused.is_empty() {
+            detail.insert("refused".into(), json!(report.refused));
+        }
+        if let Some(hit) = outcome.limit_hit {
+            detail.insert("reset_at".into(), json!(hit.reset_at));
+        }
+        if let Some(stop) = outcome.budget_stop {
+            detail.insert(
+                "budget".into(),
+                json!({ "limit": stop.limit, "max": stop.max, "observed": stop.observed }),
+            );
+        }
+        tx.execute(
+            "UPDATE run SET outcome = ?1, outcome_reason = ?2, outcome_detail = ?3 WHERE id = ?4",
+            params![
+                ending,
+                reason,
+                (!detail.is_empty()).then(|| serde_json::Value::Object(detail).to_string()),
+                run_id
+            ],
+        )?;
+        if let Some(map) = payload.as_object_mut() {
+            // Counts and a commit id only: paths and the agent's words stay on
+            // the run.
+            let repo = worktree.as_ref().and_then(|end| end.evidence.as_ref());
+            map.insert("outcome".into(), json!(ending));
+            map.insert("outcome_reason".into(), json!(reason));
+            map.insert(
+                "evidence".into(),
+                json!({
+                    "head_moved": repo.map(|r| r.head_moved),
+                    "commit": repo.and_then(|r| r.last_commit.as_deref()),
+                    "uncommitted_count": repo.map(|r| r.uncommitted_count),
+                    "refused_count": report.refused.len(),
+                }),
+            );
+        }
+        if ending.notifies() {
+            notifications::add_for_run(tx, now, run_id, ending)?;
+        }
+    }
     emit_as(
         tx,
         now,
@@ -1999,6 +2101,59 @@ pub fn finish_run(
     Ok(true)
 }
 
+/// What the agent said at its end, within the caps and without keys.
+struct Report {
+    question: Option<String>,
+    refused: Vec<Refused>,
+}
+
+fn report_of(outcome: &Outcome) -> Report {
+    let tidy = |text: &str, max: usize| clip(&redact_keys(&text.replace('\0', "")), max);
+    Report {
+        question: outcome
+            .question
+            .as_deref()
+            .map(|q| tidy(q.trim(), outcome::MAX_QUESTION_CHARS))
+            .filter(|q| !q.is_empty()),
+        refused: outcome
+            .refused
+            .iter()
+            .take(outcome::MAX_REFUSED)
+            .map(|r| Refused {
+                tool: tidy(&r.tool, outcome::MAX_REFUSED_CHARS),
+                target: tidy(&r.target, outcome::MAX_REFUSED_CHARS),
+            })
+            .collect(),
+    }
+}
+
+/// A label built only from what the runner itself knows.
+fn outcome_reason(ending: RunOutcome, outcome: &Outcome, report: &Report) -> String {
+    let text = match ending {
+        RunOutcome::Success => "the process ended successfully",
+        RunOutcome::Failed => match (outcome.error.as_deref(), outcome.exit_code) {
+            (Some(error), _) if error.starts_with("timed out") => "the run timed out",
+            (_, Some(code)) => return format!("the process exited with code {code}"),
+            _ => "the run could not be completed",
+        },
+        RunOutcome::Interrupted => "the server stopped or restarted during the run",
+        RunOutcome::Canceled => "the run was canceled",
+        RunOutcome::StoppedByBudget => match outcome.budget_stop.map(|stop| stop.limit) {
+            Some(BudgetLimit::Duration) => "the time budget was reached",
+            _ => "the cost budget was reached",
+        },
+        RunOutcome::NeedsPerson => match (&report.question, report.refused.len()) {
+            (Some(_), 0) => "the agent asked for a decision",
+            (Some(_), n) => {
+                return format!("the agent asked for a decision and was refused {n} action(s)");
+            }
+            (None, n) => return format!("the agent was refused {n} action(s)"),
+        },
+        RunOutcome::LimitReached => "the provider's usage limit was reached",
+    };
+    text.to_string()
+}
+
 /// Stores what was found in a working copy that is still `created`. `false`
 /// (nothing changed) for any other state, so a repeat or a late settle never
 /// overwrites a result.
@@ -2011,10 +2166,14 @@ fn apply_worktree_end(
         return Err(invalid("a working copy cannot be settled as created"));
     }
     let note = end.note.as_deref().map(|n| clip(n, MAX_NOTE_CHARS));
+    let evidence = end
+        .evidence
+        .clone()
+        .map(|repo| json!(outcome::bounded(repo)).to_string());
     let changed = tx.execute(
         "UPDATE run SET worktree_state = ?1, has_changes = ?2, changed_files = ?3,
                         ahead = ?4, worktree_note = ?5, changed_paths = ?7,
-                        changed_paths_cut = ?8
+                        changed_paths_cut = ?8, repo_evidence = ?9
          WHERE id = ?6 AND worktree_state = 'created'",
         params![
             end.state,
@@ -2028,7 +2187,8 @@ fn apply_worktree_end(
             } else {
                 areas::encode_paths(&end.files)
             },
-            end.files_cut
+            end.files_cut,
+            evidence
         ],
     )?;
     Ok(changed > 0)
@@ -2350,6 +2510,7 @@ pub struct RunFilter {
     pub allowed_projects: Option<Vec<String>>,
     /// `Some(true)`: only runs that left changes in their working copy.
     pub has_changes: Option<bool>,
+    pub outcome: Option<RunOutcome>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -2370,6 +2531,10 @@ pub fn list_runs(conn: &Connection, filter: &RunFilter) -> Result<Vec<Run>, Stor
     if let Some(status) = filter.status {
         conditions.push("r.status = ?".into());
         values.push(status.as_str().to_string().into());
+    }
+    if let Some(outcome) = filter.outcome {
+        conditions.push("r.outcome = ?".into());
+        values.push(outcome.as_str().to_string().into());
     }
     if let Some(changes) = filter.has_changes {
         conditions.push("r.has_changes = ?".into());

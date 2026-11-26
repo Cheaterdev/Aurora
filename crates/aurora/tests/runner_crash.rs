@@ -130,7 +130,8 @@ fn case(point: &str) {
     wait_for(
         point,
         &db,
-        "SELECT COUNT(*) FROM run WHERE status = 'interrupted' AND error = 'server restarted'",
+        "SELECT COUNT(*) FROM run WHERE status = 'interrupted' AND error = 'server restarted'
+         AND outcome = 'interrupted'",
         1,
     );
     // The unacknowledged assignment event is delivered again and must not

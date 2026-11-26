@@ -20,6 +20,7 @@ pub mod launch;
 pub mod markdown;
 pub mod mcp;
 pub mod notes;
+pub mod notifications;
 pub mod pages;
 pub mod passwd;
 pub mod prompts;

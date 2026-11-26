@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+pub mod report;
+
 /// An error this soon after the start of a resumed run, with no session
 /// reported, counts as a resume that did not work.
 pub const QUICK_FAILURE: Duration = Duration::from_secs(20);

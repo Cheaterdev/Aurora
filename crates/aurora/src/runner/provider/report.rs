@@ -1,0 +1,151 @@
+//! What an agent's final output says about needing a person: the line it was
+//! told to end with, and the actions it reports it was refused.
+//!
+//! * The marker: when the last non-empty line of the final answer starts with
+//!   [`MARKER`], the rest of that line is the agent's question. The final answer
+//!   is the `result` text of a `{"type":"result"}` line when the agent streams
+//!   JSON, and otherwise the standard output itself.
+//! * Refused actions: the `permission_denials` list of a Claude result line
+//!   (`[{"tool_name":"Bash","tool_input":{"command":"..."}}]`). Only the tool
+//!   and a short target are kept: the program of a command, the file name of a
+//!   path, the host of an address; never arguments or contents.
+
+use aurora_store::outcome::{MAX_REFUSED, MAX_REFUSED_CHARS, Refused};
+use serde_json::{Map, Value};
+
+pub const MARKER: &str = "NEEDS_PERSON:";
+
+/// Longer than the store's cap, which cuts it for good.
+const MAX_QUESTION_BYTES: usize = 2000;
+
+/// The question in `line`, when the line is the marker with a sentence.
+pub fn question_in(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix(MARKER)?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut end = rest.len().min(MAX_QUESTION_BYTES);
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(rest[..end].to_string())
+}
+
+/// What a result line says: the question its text ends with, and what was
+/// refused.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FinalReport {
+    pub question: Option<String>,
+    pub refused: Vec<Refused>,
+}
+
+pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
+    if object.get("type").and_then(Value::as_str) != Some("result") {
+        return None;
+    }
+    let question = object
+        .get("result")
+        .and_then(Value::as_str)
+        .and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()))
+        .and_then(question_in);
+    let refused = object
+        .get("permission_denials")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(denial).take(MAX_REFUSED).collect())
+        .unwrap_or_default();
+    Some(FinalReport { question, refused })
+}
+
+fn short(text: &str) -> String {
+    text.chars().take(MAX_REFUSED_CHARS).collect()
+}
+
+fn denial(entry: &Value) -> Option<Refused> {
+    let tool = entry.get("tool_name").and_then(Value::as_str)?;
+    let input = entry.get("tool_input");
+    let text = |name: &str| input.and_then(|i| i.get(name)).and_then(Value::as_str);
+    let file_name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+    let target = if let Some(command) = text("command") {
+        // A leading `NAME=value` may carry a secret.
+        command
+            .split_whitespace()
+            .find(|word| !word.contains('='))
+            .map(file_name)
+    } else if let Some(path) = text("file_path").or_else(|| text("notebook_path")) {
+        Some(file_name(path))
+    } else {
+        text("url").and_then(|url| {
+            let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+            let authority = rest.split(['/', '?', '#']).next()?;
+            Some(authority.rsplit('@').next()?.to_string())
+        })
+    };
+    Some(Refused {
+        tool: short(tool),
+        target: short(&target.unwrap_or_default()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(line: &str) -> Option<FinalReport> {
+        match serde_json::from_str::<Value>(line).unwrap() {
+            Value::Object(object) => claude_final(&object),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_marker_needs_a_sentence_at_the_start_of_the_line() {
+        assert_eq!(
+            question_in("  NEEDS_PERSON: which database? "),
+            Some("which database?".to_string())
+        );
+        assert_eq!(question_in("NEEDS_PERSON:"), None);
+        assert_eq!(question_in("end with `NEEDS_PERSON: <sentence>`"), None);
+    }
+
+    #[test]
+    fn only_the_last_line_of_the_result_text_asks() {
+        let asks = report(r#"{"type":"result","result":"Done.\nNEEDS_PERSON: A or B?\n"}"#);
+        assert_eq!(asks.unwrap().question.as_deref(), Some("A or B?"));
+        let quotes = report(r#"{"type":"result","result":"NEEDS_PERSON: x\nNot needed."}"#);
+        assert_eq!(quotes.unwrap(), FinalReport::default());
+        assert_eq!(report(r#"{"type":"assistant"}"#), None);
+    }
+
+    #[test]
+    fn refused_actions_keep_only_a_short_target() {
+        let line = r#"{"type":"result","permission_denials":[
+            {"tool_name":"Bash","tool_input":{"command":"TOKEN=abc /usr/bin/curl -H secret"}},
+            {"tool_name":"Write","tool_input":{"file_path":"C:\\private\\notes.txt","content":"s"}},
+            {"tool_name":"WebFetch","tool_input":{"url":"https://u:pw@example.com/x?key=1"}},
+            {"tool_name":"Task"},{"nothing":1}]}"#;
+        let found = report(&line.replace('\n', " ")).unwrap().refused;
+        let said: Vec<_> = found
+            .iter()
+            .map(|r| (r.tool.as_str(), r.target.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Bash", "curl"),
+                ("Write", "notes.txt"),
+                ("WebFetch", "example.com"),
+                ("Task", "")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_list_is_cut() {
+        let entry = r#"{"tool_name":"Bash"}"#;
+        let line = format!(
+            r#"{{"type":"result","permission_denials":[{}]}}"#,
+            vec![entry; 40].join(",")
+        );
+        assert_eq!(report(&line).unwrap().refused.len(), MAX_REFUSED);
+    }
+}

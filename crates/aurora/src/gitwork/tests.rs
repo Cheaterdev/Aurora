@@ -241,6 +241,11 @@ async fn a_worktree_is_made_inspected_and_removed() {
             ahead: 0,
             has_changes: false,
             files: Vec::new(),
+            head: base.commit.clone(),
+            moved: false,
+            subject: None,
+            uncommitted: Vec::new(),
+            untracked: 0,
         }
     );
     git()

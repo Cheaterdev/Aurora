@@ -320,6 +320,34 @@ work to that agent until the reset time.
 
 Lowering a limit never stops a run that is already going.
 
+## How a run ends
+
+Every finished run has one `outcome`: `success`, `failed`, `interrupted`,
+`canceled`, `stopped_by_budget`, `needs_person` or `limit_reached`, with a
+short `outcome_reason` and the evidence in `outcome_detail` (fields and the
+matching of rules: "Run outcomes" in [api.md](api.md),
+[automations.md](automations.md)).
+
+**Asking for a person.** The built-in first message ends with: "If you need a
+person's decision, end with a line `NEEDS_PERSON: <one sentence>`." A template
+of your own should say the same. The line counts only as the last non-empty
+line of the final answer: of the `result` text when the program streams JSON,
+of the standard output otherwise.
+
+**Refused actions.** The `permission_denials` list of a Claude `stream-json`
+result line is recorded as tool and short target (a command's program, a file's
+name, an address's host), at most 20.
+
+A run that exits with code 0 and either of these is `needs_person`.
+
+**The repository.** For a run with a working copy, `outcome_detail.repo` says
+where it started, whether the head moved, the commits made and what is still
+uncommitted. A `success` with uncommitted changes stays `success`, has
+`uncommitted: true` and is shown as "Finished with uncommitted changes".
+
+**Notifications.** A run that ends `needs_person` or `limit_reached` notifies
+every owner and member (the **Notifications** page).
+
 ## Contexts
 
 A context keeps an agent program's own session (its working memory) from one

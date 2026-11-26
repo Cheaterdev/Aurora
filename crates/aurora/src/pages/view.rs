@@ -17,6 +17,7 @@ use aurora_store::events::Event;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView, Progress};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
+use aurora_store::outcome::RunOutcome;
 use aurora_store::preferences::Theme;
 use aurora_store::projects::{Column, IssueType, Label, Project};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
@@ -32,6 +33,7 @@ use super::data::{
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{FieldError, error_summary, field_error, label_text};
+use super::notifications;
 use super::theme;
 use super::time::{utc_iso, utc_text, when_tag};
 use crate::markdown;
@@ -122,6 +124,14 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                             a href="/dashboard#dash-recent-h" aria-current=[current(frame.page, &["run"])] { "Runs" }
                             a href="/dashboards" aria-current=[current(frame.page, &["dashboards"])] { "Dashboards" }
                             a href="/agents" aria-current=[current(frame.page, &["agents", "agent"])] { "Agents" }
+                            a.notifications-link href="/notifications"
+                                aria-current=[current(frame.page, &["notifications"])] {
+                                "Notifications"
+                                @let unread = notifications::unread();
+                                @if unread > 0 {
+                                    " " span.chip.unread-count { (unread) " unread" }
+                                }
+                            }
                         }
                     }
                     @if let Some(project) = frame.project {
@@ -2518,6 +2528,110 @@ fn run_chip(run: &Run) -> Markup {
     }
 }
 
+/// A run that ended well but left work outside a commit.
+fn left_uncommitted(run: &Run) -> bool {
+    run.outcome_detail
+        .as_ref()
+        .is_some_and(|d| d["uncommitted"] == true)
+}
+
+/// How a finished run ended, in words.
+fn outcome_chip(run: &Run) -> Markup {
+    html! {
+        @if let Some(outcome) = run.outcome {
+            span.chip.chip-outcome data-outcome=(outcome.as_str()) { (outcome.label()) }
+            @if left_uncommitted(run) {
+                " "
+                span.chip.chip-outcome data-outcome="uncommitted" {
+                    "Finished with uncommitted changes"
+                }
+            }
+        }
+    }
+}
+
+/// What a finished run left behind.
+fn outcome_evidence(run: &Run) -> Markup {
+    let Some(outcome) = run.outcome else {
+        return html! {};
+    };
+    let none = serde_json::Value::Null;
+    let detail = run.outcome_detail.as_ref().unwrap_or(&none);
+    let repo = &detail["repo"];
+    let after = &repo["after"];
+    let sha = |value: &serde_json::Value| value.as_str().map(|s| short_sha(s).to_string());
+    let paths = after["uncommitted"].as_array();
+    let count = after["uncommitted_count"].as_i64().unwrap_or(0);
+    html! {
+        section #run-outcome.run-outcome aria-labelledby="run-outcome-h" {
+            h2 #run-outcome-h { "Outcome" }
+            p { (outcome_chip(run)) " " (run.outcome_reason.as_deref().unwrap_or_default()) }
+            @if let Some(question) = detail["question"].as_str() {
+                p.outcome-question { "The agent asks: " strong { (question) } }
+            }
+            @if let Some(refused) = detail["refused"].as_array() {
+                h3 { "Refused actions" }
+                ul.areas-outside {
+                    @for action in refused {
+                        li {
+                            code { (action["tool"].as_str().unwrap_or_default()) }
+                            " " (action["target"].as_str().unwrap_or_default())
+                        }
+                    }
+                }
+            }
+            @if outcome == RunOutcome::NeedsPerson {
+                p.hint { "Next step: answer on the card and start the run again." }
+            }
+            @if outcome == RunOutcome::LimitReached {
+                p.hint {
+                    "Next step: start the run again after the limit resets"
+                    @if let Some(reset) = run.limit_reset_at { " " (run_time("", Some(reset))) }
+                    "."
+                }
+            }
+            @if repo.is_object() {
+                h3 { "Repository" }
+                dl.facts {
+                    dt { "Before" }
+                    dd {
+                        code { (sha(&repo["before"]["head"]).unwrap_or_default()) }
+                        @if let Some(branch) = repo["before"]["branch"].as_str() { " on " code { (branch) } }
+                    }
+                    dt { "After" }
+                    dd {
+                        code { (sha(&after["head"]).unwrap_or_default()) }
+                        @if after["head_moved"] == true { " (the head moved)" }
+                        @else { " (the head did not move)" }
+                    }
+                    @if let Some(commit) = sha(&after["last_commit"]) {
+                        dt { "Commits made" }
+                        dd {
+                            (after["commit_count"].as_i64().unwrap_or(0)) ", the last "
+                            code { (commit) }
+                            @if let Some(subject) = after["last_subject"].as_str() { " " (subject) }
+                        }
+                    }
+                    dt { "Not committed" }
+                    dd {
+                        @if count == 0 { "nothing" }
+                        @else {
+                            (count) " changed paths, "
+                            (after["untracked_count"].as_i64().unwrap_or(0)) " of them untracked"
+                        }
+                    }
+                }
+                @if let Some(paths) = paths.filter(|p| !p.is_empty()) {
+                    ul.areas-outside {
+                        @for path in paths { li { code { (path.as_str().unwrap_or_default()) } } }
+                    }
+                    @if after["uncommitted_cut"] == true { p.hint { "The list was cut." } }
+                }
+            }
+        }
+    }
+}
+
 /// What became of the run's working copy, in words (never colour alone).
 fn worktree_text(run: &Run) -> &'static str {
     match run.worktree_state {
@@ -2659,6 +2773,13 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
                             a.run-link href={ "/p/" (key) "/runs/" (run.id) } { "Run " (run.id) }
                             " "
                             (run_chip(run))
+                            " "
+                            (outcome_chip(run))
+                            @if let Some(reason) = run.outcome_reason.as_ref().filter(|_| {
+                                run.outcome != Some(RunOutcome::Success)
+                            }) {
+                                " " span.meta.outcome-reason { (reason) }
+                            }
                             " "
                             span { (run.agent) }
                             " "
@@ -3108,6 +3229,7 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                     "so it did not finish. The process may have changed things before that."
                 }
             }
+            (outcome_evidence(run))
             dl.facts {
                 dt { "Agent" }
                 dd { a href={ "/agents/" (run.agent_id) } { (run.agent) } }

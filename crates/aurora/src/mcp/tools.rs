@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 
 use aurora_store::agents;
-use aurora_store::auth::{self, Principal};
+use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
@@ -22,6 +22,7 @@ use aurora_store::failpoints::{self, Point};
 use aurora_store::initiatives::{self, InitiativeStatus};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
+use aurora_store::outcome::RunOutcome;
 use aurora_store::projects::{self, StateType};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::runs;
@@ -831,6 +832,25 @@ fn build_specs() -> Vec<Spec> {
                 ],
                 &[],
             ),
+        ),
+        read_spec(
+            "list_runs",
+            "Agent runs, newest first, each with how it ended: `outcome` (success, failed, interrupted, canceled, stopped_by_budget, needs_person, limit_reached; null while it is not finished), `outcome_reason` and `outcome_detail` (the question the agent asked, refused actions, the limit's reset time, and for a working copy the repository state before and after, with `uncommitted`). Never the first message or the output.",
+            object(
+                vec![
+                    ("issue", string("Only runs of this issue, KEY-n")),
+                    ("project", string("Only runs of this project")),
+                    ("outcome", string("Only runs that ended this way")),
+                    ("limit", integer("Default 50, at most 200")),
+                    ("offset", integer("How many to skip")),
+                ],
+                &[],
+            ),
+        ),
+        read_spec(
+            "get_run",
+            "One agent run with its outcome and evidence, as in list_runs.",
+            object(vec![("id", integer("Run id"))], &["id"]),
         ),
         read_spec(
             "list_automations",
@@ -1692,6 +1712,8 @@ async fn run(
         "list_projects" => list_projects(store, access, args).await,
         "list_agents" => list_agents(store, p, access, args).await,
         "get_usage" => get_usage(store, access, args).await,
+        "list_runs" => list_runs(store, p, access, args).await,
+        "get_run" => get_run(store, p, access, args).await,
         "list_automations" => list_automations(store, args).await,
         "get_automation" => get_automation(store, args).await,
         "create_automation" => create_automation(store, p, args, key).await,
@@ -1797,6 +1819,84 @@ async fn get_usage(store: &Store, access: &Access, mut args: Args) -> Outcome {
         ),
         js(&report),
     )
+}
+
+/// A run as the API shows it to the same caller.
+fn run_view(p: Principal, run: &runs::Run) -> Value {
+    if p.role == Role::Agent {
+        crate::runs::agent_view(run)
+    } else {
+        js(run)
+    }
+}
+
+fn run_line(run: &runs::Run) -> String {
+    format!(
+        "run {} of {}: {}",
+        run.id,
+        run.issue,
+        run.outcome.map_or(run.status.as_str(), RunOutcome::as_str)
+    )
+}
+
+async fn list_runs(store: &Store, p: Principal, access: &Access, mut args: Args) -> Outcome {
+    let issue = match args.opt_str("issue")? {
+        Some(text) => Some(
+            text.trim()
+                .rsplit_once('-')
+                .and_then(|(key, n)| Some((key.to_string(), n.parse::<i64>().ok()?)))
+                .ok_or("issue must look like KEY-12")?,
+        ),
+        None => None,
+    };
+    let project = args.opt_str("project")?;
+    let outcome = match args.opt_str("outcome")? {
+        Some(text) => Some(RunOutcome::parse(&text).ok_or_else(|| {
+            format!(
+                "outcome must be one of {}",
+                RunOutcome::ALL.map(RunOutcome::as_str).join(", ")
+            )
+        })?),
+        None => None,
+    };
+    let (limit, offset) = page_args(&mut args)?;
+    args.finish()?;
+    let mut allowed = access.allowed().map(<[String]>::to_vec);
+    if let Some(project) = project {
+        // `guard` has already refused a project the caller may not name.
+        allowed = Some(vec![project]);
+    }
+    let filter = runs::RunFilter {
+        issue,
+        outcome,
+        allowed_projects: allowed,
+        limit,
+        offset,
+        ..runs::RunFilter::default()
+    };
+    let list = store
+        .read(move |c| runs::list_runs(c, &filter))
+        .await
+        .map_err(describe)?;
+    let lines: Vec<String> = list.iter().map(run_line).collect();
+    done(
+        format!("{} run(s): {}", list.len(), lines.join("; ")),
+        json!({ "runs": list.iter().map(|run| run_view(p, run)).collect::<Vec<_>>() }),
+    )
+}
+
+async fn get_run(store: &Store, p: Principal, access: &Access, mut args: Args) -> Outcome {
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    let run = store
+        .read(move |c| runs::get_run(c, id))
+        .await
+        .map_err(describe)?
+        .run;
+    access
+        .check_project(&run.project)
+        .map_err(|err| err.message().to_string())?;
+    done(run_line(&run), run_view(p, &run))
 }
 
 async fn list_projects(store: &Store, access: &Access, args: Args) -> Outcome {

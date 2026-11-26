@@ -199,6 +199,12 @@ pub const INVARIANTS: &[Invariant] = &[
         run: runs_queue,
     },
     Invariant {
+        name: "runs.outcomes",
+        proves: "a finished run has an outcome that agrees with its status, its limit hit and its budget stop; a queued or active run has none; a notification belongs to a run whose outcome calls for it",
+        needs_current_schema: true,
+        run: runs_outcomes,
+    },
+    Invariant {
         name: "runs.reconciled",
         proves: "a run that start-up reconciliation interrupted (\"server restarted\") and whose process identity was recorded says what became of the process; only an interrupted run has such a note; an active run has no leftover-process note",
         needs_current_schema: true,
@@ -716,6 +722,28 @@ fn runs_queue(conn: &Connection) -> Result<Finding, StoreError> {
     )?;
     let queued = count(conn, "SELECT COUNT(*) FROM run WHERE status = 'queued'")?;
     Finding::of(format!("{queued} queued"), violations)
+}
+
+fn runs_outcomes(conn: &Connection) -> Result<Finding, StoreError> {
+    let violations = lines(
+        conn,
+        "SELECT 'run ' || id || ' is ' || status || ' but has outcome ' || COALESCE(outcome, 'none')
+         FROM run WHERE NOT CASE
+             WHEN status IN ('queued', 'starting', 'running') THEN outcome IS NULL
+             WHEN status = 'succeeded' THEN COALESCE(outcome IN ('success', 'needs_person'), 0)
+             WHEN status IN ('failed', 'interrupted') THEN outcome IS status
+             WHEN limit_hit = 1 THEN outcome IS 'limit_reached'
+             WHEN budget_stop IS NOT NULL THEN outcome IS 'stopped_by_budget'
+             ELSE outcome IS 'canceled'
+         END
+         UNION ALL
+         SELECT 'notification ' || n.id || ' is about a run that does not call for it'
+         FROM notification n JOIN run r ON r.id = n.run_id
+         WHERE r.outcome IS NOT n.kind",
+        |r| r.get(0),
+    )?;
+    let finished = count(conn, "SELECT COUNT(*) FROM run WHERE outcome IS NOT NULL")?;
+    Finding::of(format!("{finished} runs with an outcome"), violations)
 }
 
 /// Start-up reconciliation. A row from before migration 0018 has no

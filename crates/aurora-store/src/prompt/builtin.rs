@@ -192,4 +192,6 @@ Before you start, check whether they really prevent the work. If they do, say so
 6. If something is unclear or too big for one session, say so in a comment on this issue instead of guessing.
 7. If the result is something to look at or try by hand, a person confirms it: say exactly what to look at and leave the card for confirmation.
 8. When you have finished, stop.
+
+If you need a person's decision, end with a line `NEEDS_PERSON: <one sentence>`.
 "#;

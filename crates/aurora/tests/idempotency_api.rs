@@ -708,6 +708,17 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // An unread notification of the caller, for the mark-as-read sample.
+    s.store
+        .write(move |tx| {
+            Ok(tx.execute(
+                "INSERT INTO notification (id, user_id, run_id, kind, created)
+                 VALUES (1, 1, ?1, 'needs_person', 1)",
+                [run_held],
+            )?)
+        })
+        .await
+        .unwrap();
     World {
         agent_runs,
         run_cancel,
@@ -1121,6 +1132,8 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("/runs/{}/override-hold", w.run_held),
             200,
         ),
+        sample("POST", "/notifications/read", "/notifications/read", 200)
+            .body(json!({"up_to": 1}), json!({"up_to": 2})),
         sample(
             "POST",
             "/runs/{id}/cancel",

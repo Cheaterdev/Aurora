@@ -1052,7 +1052,7 @@ async fn migration_on_a_populated_database_adds_the_tables_and_changes_nothing_e
     .unwrap();
     drop(raw);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 39);
+    assert_eq!(store.schema_version(), 40);
     let count: i64 = store
         .read(|c| {
             Ok(c.query_row(

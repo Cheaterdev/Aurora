@@ -397,6 +397,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | Method | Path | Who | Extension |
 |---|---|---|---|
 | POST | `/agents/{id}/runs` | Person | - |
+| GET | `/notifications` | Any (their own) | - |
+| POST | `/notifications/read` | Any (their own) | - |
 | GET | `/runs` | Any (an agent: its projects) | runs.read |
 | GET | `/runs/{id}` | Any (an agent gets less) | runs.read |
 | POST | `/runs/{id}/cancel` | Person | - |
@@ -2133,6 +2135,50 @@ the transcript size are settled moments later, without another event, and the
 run then says `removed` or `kept`. The cancel request waits for that (see
 below), so the run it returns is normally the settled one.
 
+### Run outcomes
+
+A finished run also has `outcome`, `outcome_reason` (a short fixed label) and
+`outcome_detail`; all three are null while it is queued or active. The outcome
+is written once, by the transaction that ends the run. The names are stable:
+
+| outcome | status | meaning |
+|---|---|---|
+| `success` | `succeeded` | exit code 0 and nothing asked |
+| `needs_person` | `succeeded` | exit code 0, but the agent asked a question or was refused an action |
+| `failed` | `failed` | the process failed, timed out or could not be started |
+| `interrupted` | `interrupted` | the server stopped or crashed |
+| `canceled` | `canceled` | canceled |
+| `stopped_by_budget` | `canceled` | a cost or time budget stopped it |
+| `limit_reached` | `canceled` | the model provider's usage limit |
+
+Runs that ended before outcomes existed were classified from their status,
+`limit_hit` and `budget_stop`; none of them is `needs_person`.
+
+`outcome_detail` holds only what applies: `question`; `refused` (at most 20
+`{tool, target}`); `reset_at`; `budget` (`{limit, max, observed}`); and for a
+run whose working copy was inspected, `uncommitted` (true when changes were
+left outside a commit) and `repo`: `before` (`head`, `branch`) and `after`
+(`head`, `branch`, `head_moved`, `commit_count`, `last_commit`,
+`last_subject`, `uncommitted` (at most 200 paths), `uncommitted_count`,
+`uncommitted_cut`, `untracked_count`). For a run a person canceled, `repo` is
+added a moment after the run ends.
+
+`run.finished` carries `outcome`, `outcome_reason` and `evidence`
+(`head_moved`, `commit`, `uncommitted_count`, `refused_count`; the first three
+null when the working copy was not inspected), never paths or the agent's words.
+
+### `GET /api/v1/notifications`
+
+The caller's own notifications: `{"unread": n, "notifications": [{id, run_id,
+issue, outcome, reason, created, read_at}]}`, newest first, at most 100. One is
+made for every enabled owner and member when a run ends `needs_person` or
+`limit_reached`; agents get none.
+
+### `POST /api/v1/notifications/read`
+
+Body `{"up_to": id}`: marks the caller's unread notifications up to that id as
+read and answers `{"marked": n}`. It takes a request id.
+
 ### `POST /api/v1/agents/{id}/runs`
 
 Owner or member (an agent's key gets `403`). Body `{"issue": "KEY-12",
@@ -2153,7 +2199,8 @@ repeat returns the recorded response and starts no second process.
 ### `GET /api/v1/runs`
 
 Query: `issue` (`KEY-12`), `agent` (id), `status` (`queued`, `starting`,
-`running`, `succeeded`, `failed`, `interrupted` or `canceled`), `has_changes` (`true` lists
+`running`, `succeeded`, `failed`, `interrupted` or `canceled`), `outcome` (a
+name from the outcome table below; `422` for another), `has_changes` (`true` lists
 runs whose working copy has changes, `false` the others), `limit` (default 50,
 max 200), `offset`. Newest first, as an array of runs (no message or output). Only
 runs of projects the key may use are listed; asking for another project's issue

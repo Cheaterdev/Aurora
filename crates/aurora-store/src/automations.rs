@@ -50,7 +50,7 @@
 //! | `assignee_id` | user id, `null` when unassigned |
 //! | `type_id`, `priority` (`null` when none), `title`, `labels` (list of ids) | the issue now |
 //! | `actor_id` | the user who caused the event |
-//! | `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's status (`succeeded`, `failed`, `interrupted`, `canceled`) |
+//! | `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's outcome (`success`, `failed`, `interrupted`, `canceled`, `stopped_by_budget`, `needs_person`, `limit_reached`; `succeeded` is accepted for `success`) |
 //! | `payload.<name>[.<name>...]` | a field of the event's payload (at most 5 names) |
 //!
 //! A field that does not exist for this event (`to_column_id` on a comment,
@@ -490,11 +490,21 @@ fn parse_node(value: &Value, depth: usize, nodes: &mut usize) -> Result<Cond, St
         }
         _ => {}
     }
-    Ok(Cond::Leaf {
-        field,
-        op,
-        value: value.clone(),
-    })
+    let value = match field {
+        Field::RunOutcome => current_outcome_words(value),
+        _ => value.clone(),
+    };
+    Ok(Cond::Leaf { field, op, value })
+}
+
+/// `run_outcome` used to compare run statuses; `succeeded` is still accepted
+/// and means `success` (the other old words are outcome names too).
+fn current_outcome_words(value: &Value) -> Value {
+    match value {
+        Value::String(word) if word == "succeeded" => json!("success"),
+        Value::Array(items) => Value::Array(items.iter().map(current_outcome_words).collect()),
+        other => other.clone(),
+    }
 }
 
 /// What a condition is evaluated against.
@@ -600,7 +610,7 @@ fn state_of_column(conn: &Connection, id: i64) -> Result<Option<String>, StoreEr
 fn run_facts(conn: &Connection, run_id: i64) -> Result<Option<(i64, RunFacts)>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT r.issue_id, r.agent_id, u.name, r.status
+            "SELECT r.issue_id, r.agent_id, u.name, COALESCE(r.outcome, r.status)
              FROM run r JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
              WHERE r.id = ?1",
             [run_id],

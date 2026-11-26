@@ -23,6 +23,7 @@ use tokio::sync::watch;
 
 use super::limit;
 use super::provider::Provider;
+use super::provider::report::{self, FinalReport};
 
 /// A longer line is not a report; it is skipped to its end.
 const MAX_LINE: usize = 1 << 20;
@@ -42,6 +43,11 @@ pub struct Scanner {
     /// Lines read so far, and the latest one that reported a usage limit.
     lines: u64,
     limit: Option<(u64, limit::Seen)>,
+    /// The question of the latest non-empty line, for an agent that prints
+    /// plain text.
+    asked: Option<String>,
+    /// The latest result line of an agent that streams JSON.
+    last_report: Option<FinalReport>,
 }
 
 /// A usage-limit line only explains a run's end when it is among the last
@@ -110,13 +116,23 @@ impl Scanner {
         {
             self.session = Some(session);
         }
+        if !text.is_empty() {
+            self.asked = report::question_in(text);
+        }
         // Cheap test first: most lines are not reports.
-        if !text.starts_with('{') || !(text.contains("usage") || text.contains("cost")) {
+        let may_report = ["usage", "cost", "result"]
+            .iter()
+            .any(|word| text.contains(word))
+            || text.contains("permission_denials");
+        if !text.starts_with('{') || !may_report {
             return;
         }
         let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text) else {
             return;
         };
+        if let Some(found) = report::claude_final(&object) {
+            self.last_report = Some(found);
+        }
         let is_result = object.get("type").and_then(Value::as_str) == Some("result");
         let cost = object
             .get("total_cost_usd")
@@ -260,6 +276,26 @@ impl Feed {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         scanner.finish();
         scanner.limit_hit()
+    }
+
+    /// What the agent ended with, once the output has ended: the question it
+    /// asks a person and the actions it was refused.
+    pub fn final_report(&self) -> FinalReport {
+        let mut scanner = self
+            .scanner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        scanner.finish();
+        match &scanner.last_report {
+            Some(found) => FinalReport {
+                question: found.question.clone(),
+                refused: found.refused.clone(),
+            },
+            None => FinalReport {
+                question: scanner.asked.clone(),
+                refused: Vec::new(),
+            },
+        }
     }
 
     /// Resolves with the reported cost once it is above `max`; never

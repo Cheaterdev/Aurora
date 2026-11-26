@@ -232,6 +232,12 @@ fn api_tables() -> (Table, Table) {
             &["GET"],
             get(crate::housekeeping::get_report),
         )
+        .route("/notifications", &["GET"], get(crate::notifications::list))
+        .route(
+            "/notifications/read",
+            &["POST"],
+            post(crate::notifications::mark_read),
+        )
         .route("/runs", &["GET"], get(runs::list_runs))
         .route("/runs/{id}", &["GET"], get(runs::get_run))
         .route("/runs/{id}/cancel", &["POST"], post(runs::cancel_run))
