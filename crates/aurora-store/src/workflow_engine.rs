@@ -34,6 +34,8 @@
 //! workflow 0 and the empty link key (neither can be a real one), which is how
 //! a later event is traced back to it.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1536,6 +1538,31 @@ pub fn limit_markers(
         "p.key = ?1 AND i.number = ?2 AND f.marker = 'open'",
         params![project_key, number],
     )
+}
+
+/// What the marked cards of a project wait for ("workflow <name>: <limit>"),
+/// by issue number: for lists, which need no more than that.
+pub fn marked_cards(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<HashMap<i64, Vec<String>>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT i.number, f.workflow_name, f.reason
+         FROM workflow_firing f
+         JOIN issue i ON i.id = f.issue_id
+         JOIN project p ON p.id = f.project_id
+         WHERE p.key = ?1 AND f.marker = 'open' ORDER BY f.id",
+    )?;
+    let mut cards: HashMap<i64, Vec<String>> = HashMap::new();
+    let mut rows = stmt.query([project_key])?;
+    while let Some(row) = rows.next()? {
+        let (workflow, reason): (String, String) = (row.get(1)?, row.get(2)?);
+        cards
+            .entry(row.get(0)?)
+            .or_default()
+            .push(format!("workflow {workflow}: {reason}"));
+    }
+    Ok(cards)
 }
 
 /// A person takes down the marker of a limit stop. The firing stays stopped.

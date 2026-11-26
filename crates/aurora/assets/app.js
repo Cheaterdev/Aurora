@@ -1347,7 +1347,8 @@
       if (data.entity_kind === 'initiative' && String(data.entity_id) === body.dataset.initiativeId) {
         if (data.kind === 'initiative.deleted') { location.href = initiativesPath(); return; }
         scheduleInitiativeRefresh();
-      } else if (data.entity_kind === 'issue') {
+      } else if (data.entity_kind === 'issue' || data.entity_kind === 'workflow') {
+        // A workflow event can raise or take down a card's waiting marker.
         scheduleInitiativeRefresh();
       }
     } else if (page === 'documents') {

@@ -257,7 +257,10 @@ then. A run records its round: the links followed to reach it, itself included.
 
 A stop at a limit leaves a marker on the card, "Waiting for a person: <limit>",
 and gives every enabled owner and member a notification (kind `workflow_limit`,
-with the `firing_id`). While a card has a marker for a workflow and limit,
+with the `firing_id`). The card also shows a "Waiting for a person" chip on its
+page, on the board and in an initiative's list of issues; search results do not.
+The chip on the board and in the list names each workflow and limit in its
+tooltip and for screen readers. While a card has a marker for a workflow and limit,
 further stops for the same two add neither a marker nor a notification.
 
 The marker stays until one of these:

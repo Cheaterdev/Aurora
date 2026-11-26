@@ -667,6 +667,35 @@ async fn a_waiting_link_has_named_buttons_for_people_and_only_this_site_may_post
 #[tokio::test]
 async fn a_limit_marker_shows_on_the_card_and_only_this_site_may_dismiss_it() {
     let (server, number) = full().await;
+    let (status, other) = server
+        .api("POST", "/projects/WEB/issues", json!({"title": "Second"}))
+        .await;
+    assert_eq!(status, 201, "{other}");
+    let (_, initiatives) = server
+        .api("GET", "/projects/WEB/initiatives", Value::Null)
+        .await;
+    let initiative = initiatives[0]["id"].as_i64().unwrap();
+    for card in [number, other["number"].as_i64().unwrap()] {
+        let (status, body) = server
+            .api(
+                "PATCH",
+                &format!("/projects/WEB/issues/{card}"),
+                json!({"initiative": initiative}),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let lists = [
+        "/p/WEB".to_string(),
+        "/p/WEB/board".to_string(),
+        format!("/p/WEB/initiatives/{initiative}"),
+        format!("/p/WEB/initiatives/{initiative}/progress"),
+    ];
+    for list in &lists {
+        let resp = server.page(list).await;
+        assert_eq!(resp.status, 200, "{list}");
+        assert!(!resp.body.contains("Waiting for a person"), "{list}");
+    }
     server
         .store
         .write(move |tx| {
@@ -684,6 +713,22 @@ async fn a_limit_marker_shows_on_the_card_and_only_this_site_may_dismiss_it() {
         })
         .await
         .unwrap();
+    // One chip in each list, on the stopped card only, saying what it waits for.
+    let why = "workflow build: budget max_runs_per_day reached (1)";
+    let chip = format!(
+        "<span class=\"chip chip-blocked\" title=\"{why}\">Waiting for a person\
+         <span class=\"sr-only\">: {why}</span></span>"
+    );
+    for list in &lists {
+        let body = server.page(list).await.body;
+        assert_eq!(body.matches(&chip).count(), 1, "{list}: {body}");
+        assert_eq!(body.matches("Waiting for a person").count(), 1, "{list}");
+        // The chip is in the stopped card's item: after its identifier and
+        // before the other card's.
+        let at = |text: &str| body.find(text).unwrap();
+        let (own, next) = (at(">WEB-1</span>"), at(">WEB-2</span>"));
+        assert!(own < at(&chip) && at(&chip) < next, "{list}: {body}");
+    }
     let path = format!("/p/WEB/{number}");
     let page = server.page(&path).await;
     assert_eq!(page.status, 200);
@@ -758,6 +803,10 @@ async fn a_limit_marker_shows_on_the_card_and_only_this_site_may_dismiss_it() {
             .contains("Dismissed. The stopped link is not retried.")
     );
     assert!(!after.body.contains("Waiting for a person"));
+    for list in &lists {
+        let body = server.page(list).await.body;
+        assert!(!body.contains("Waiting for a person"), "{list}");
+    }
     server.shutdown().await;
 }
 

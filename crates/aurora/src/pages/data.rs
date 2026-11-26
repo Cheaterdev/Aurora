@@ -38,6 +38,8 @@ pub struct BoardData {
     pub initiatives: Vec<Initiative>,
     /// Open blockers of the blocked issues, by issue id.
     pub blockers: HashMap<i64, Vec<Blocker>>,
+    /// What the cards stopped at a workflow limit wait for, by issue number.
+    pub limit_stops: HashMap<i64, Vec<String>>,
     /// The pinned coordinator notes, if any.
     pub notes: aurora_store::notes::NotesInfo,
     /// The documents that can be pinned (not archived), flat.
@@ -164,6 +166,8 @@ pub struct InitiativeData {
     pub project: Project,
     pub detail: InitiativeDetail,
     pub columns: Vec<Column>,
+    /// As on the board.
+    pub limit_stops: HashMap<i64, Vec<String>>,
     pub last_event: i64,
 }
 
@@ -415,6 +419,7 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         users: auth::list_users(conn)?,
         initiatives: project_initiatives(conn, key)?,
         blockers: links::open_blockers(conn, key)?,
+        limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
         documents: documents::list_documents(conn, key, false)?,
         last_event,
@@ -454,6 +459,7 @@ pub fn load_initiative(
             None,
         )?,
         columns: projects::list_columns(conn, key)?,
+        limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
         last_event,
     })
 }

@@ -599,6 +599,20 @@ fn blocker_names(blockers: &[Blocker]) -> String {
         .join(", ")
 }
 
+/// The chip of a card in a list that a workflow limit stopped. The card's page
+/// has the Dismiss button.
+fn waiting_chip(stops: Option<&Vec<String>>) -> Markup {
+    html! {
+        @if let Some(stops) = stops {
+            @let why = stops.join("; ");
+            span.chip.chip-blocked title=(why) {
+                "Waiting for a person"
+                span.sr-only { ": " (why) }
+            }
+        }
+    }
+}
+
 fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Markup {
     let blockers = data
         .blockers
@@ -620,6 +634,7 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                         span.sr-only { " by " (blocker_names(blockers)) }
                     }
                 }
+                (waiting_chip(data.limit_stops.get(&issue.number)))
                 span.chip.chip-type { (lookup.type_name(issue.type_id)) }
                 @if let Some(priority) = issue.priority {
                     span.chip.chip-priority data-priority=(priority.as_str()) {
@@ -976,6 +991,8 @@ pub fn initiative_progress_fragment(data: &InitiativeData) -> Markup {
                             span.chip data-state=(issue.state_type.as_str()) {
                                 (columns.get(&issue.column_id).copied().unwrap_or("column"))
                             }
+                            " "
+                            (waiting_chip(data.limit_stops.get(&issue.number)))
                         }
                     }
                 }
