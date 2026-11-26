@@ -60,6 +60,7 @@ async fn send(
 struct Server {
     addr: SocketAddr,
     cookie: String,
+    store: Store,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<anyhow::Result<()>>>,
     _dir: tempfile::TempDir,
@@ -73,6 +74,7 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
+        let kept = store.clone();
         let task = tokio::spawn(aurora::serve(
             listener,
             store,
@@ -84,6 +86,7 @@ impl Server {
         Server {
             addr,
             cookie: String::new(),
+            store: kept,
             stop: Some(stop),
             task: Some(task),
             _dir: dir,
@@ -111,6 +114,49 @@ impl Server {
         send(self.addr, "GET", path, &[("Cookie", &self.cookie)], "")
             .await
             .0
+    }
+
+    /// Nothing creates a member yet, so one is seeded with a live session.
+    /// Returns the cookie.
+    async fn member_cookie(&self) -> String {
+        let token = self
+            .store
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO user (name, kind, role) VALUES ('mia', 'human', 'member')",
+                    [],
+                )?;
+                let member = tx.last_insert_rowid();
+                Ok(aurora_store::auth::open_session(tx, aurora_store::now_millis(), member)?.token)
+            })
+            .await
+            .unwrap();
+        format!("aurora_session={token}")
+    }
+
+    async fn page_as(&self, cookie: &str, path: &str) -> Resp {
+        send(self.addr, "GET", path, &[("Cookie", cookie)], "")
+            .await
+            .0
+    }
+
+    async fn api_as(&self, cookie: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let (resp, _) = send(
+            self.addr,
+            method,
+            &format!("/api/v1{path}"),
+            &[
+                ("Cookie", cookie),
+                ("X-Requested-With", "aurora"),
+                ("Content-Type", "application/json"),
+            ],
+            &body.to_string(),
+        )
+        .await;
+        (
+            resp.status,
+            serde_json::from_str(&resp.body).unwrap_or(Value::Null),
+        )
     }
 
     async fn anonymous(&self, path: &str) -> Resp {
@@ -657,4 +703,227 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
     }
     assert!(css.contains("button.danger"));
     assert!(css.contains(":focus-visible"));
+}
+
+// ---- coordinator notes and the agent role ----
+
+fn tag_with_id<'a>(all: &'a [Tag], name: &str, id: &str) -> Option<&'a Tag> {
+    all.iter()
+        .find(|t| !t.closing && t.name == name && t.attr("id") == Some(id))
+}
+
+fn forms(html: &str) -> Vec<String> {
+    tags(html)
+        .iter()
+        .filter(|t| !t.closing && t.name == "form")
+        .filter_map(|t| t.attr("data-form").map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_notes_box_names_its_controls_and_shows_them_only_to_an_owner() {
+    let (server, _) = full().await;
+    let member = server.member_cookie().await;
+
+    // Nothing pinned: the empty state says so and an owner can pin.
+    let html = server.page("/p/WEB").await.body;
+    let all = tags(&html);
+    let heading = tag_with_id(&all, "h2", "notes-heading").expect("the heading");
+    assert_eq!(text_after(&html, heading, &all), "Coordinator notes");
+    assert!(html.contains("No coordinator notes pinned yet."));
+    let label = all
+        .iter()
+        .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("notes-document"))
+        .expect("the select has a label");
+    assert_eq!(text_after(&html, label, &all), "Document to pin");
+    assert!(tag_with_id(&all, "select", "notes-document").is_some());
+    let owner_forms = forms(&html);
+    assert!(
+        owner_forms.contains(&"pin-notes".to_string()),
+        "{owner_forms:?}"
+    );
+    assert!(!owner_forms.contains(&"unpin-notes".to_string()));
+
+    // A member sees the box and the sentence, but no control.
+    let html = server.page_as(&member, "/p/WEB").await.body;
+    assert!(html.contains("Coordinator notes"));
+    assert!(html.contains("No coordinator notes pinned yet."));
+    let seen = forms(&html);
+    assert!(
+        !seen.iter().any(|f| f.ends_with("-notes")),
+        "a member sees no notes control: {seen:?}"
+    );
+    assert!(!html.contains("notes-document"));
+
+    // Pinned: the owner gets Unpin, the member the link only.
+    let (status, _) = server
+        .api("PUT", "/projects/WEB/notes", json!({"document_id": 1}))
+        .await;
+    assert_eq!(status, 200);
+    let html = server.page("/p/WEB").await.body;
+    let all = tags(&html);
+    let owner_forms = forms(&html);
+    assert!(
+        owner_forms.contains(&"unpin-notes".to_string()),
+        "{owner_forms:?}"
+    );
+    assert!(owner_forms.contains(&"pin-notes".to_string()));
+    let unpin = all
+        .iter()
+        .find(|t| !t.closing && t.name == "form" && t.attr("data-form") == Some("unpin-notes"))
+        .expect("the unpin form");
+    assert!(text_after(&html, unpin, &all).starts_with("Unpin"));
+    assert!(!html.contains("No coordinator notes pinned yet."));
+    let html = server.page_as(&member, "/p/WEB").await.body;
+    assert!(html.contains("/p/WEB/documents/1"));
+    assert!(!forms(&html).iter().any(|f| f.ends_with("-notes")));
+
+    // A member and an agent key cannot pin or unpin through the API either.
+    let (status, _) = server
+        .api_as(
+            &member,
+            "PUT",
+            "/projects/WEB/notes",
+            json!({"document_id": 1}),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _) = server
+        .api_as(&member, "DELETE", "/projects/WEB/notes", Value::Null)
+        .await;
+    assert_eq!(status, 403);
+    let (status, agent) = server
+        .api(
+            "POST",
+            "/agents",
+            json!({"name": "keyed", "command": "x", "projects": ["WEB"], "create_key": true}),
+        )
+        .await;
+    assert_eq!(status, 201, "{agent}");
+    let header = format!("Bearer {}", agent["key"].as_str().expect("a key"));
+    for (method, body) in [("PUT", "{\"document_id\":1}"), ("DELETE", "")] {
+        let (resp, _) = send(
+            server.addr,
+            method,
+            "/api/v1/projects/WEB/notes",
+            &[
+                ("Authorization", &header),
+                ("Content-Type", "application/json"),
+            ],
+            body,
+        )
+        .await;
+        assert_eq!(resp.status, 403, "{method}: {}", resp.body);
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_agent_form_sets_and_shows_the_role_and_only_an_owner_can_change_it() {
+    let (server, _) = full().await;
+    let member = server.member_cookie().await;
+
+    // The new-agent form offers both roles, worker first and selected.
+    let html = server.page("/agents").await.body;
+    let all = tags(&html);
+    let label = all
+        .iter()
+        .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("a-role"))
+        .expect("the role select has a label");
+    assert_eq!(text_after(&html, label, &all), "Role");
+    assert!(tag_with_id(&all, "select", "a-role").is_some());
+    let options: Vec<&Tag> = all
+        .iter()
+        .filter(|t| {
+            !t.closing
+                && t.name == "option"
+                && t.attr("value")
+                    .is_some_and(|v| v == "worker" || v == "coordinator")
+        })
+        .collect();
+    assert_eq!(options.len(), 2);
+    assert!(options[0].has("selected") && !options[1].has("selected"));
+
+    // Create with the role, as the form does, and read it back everywhere.
+    let (status, made) = server
+        .api(
+            "POST",
+            "/agents",
+            json!({"name": "chief", "command": "x", "projects": ["WEB"], "role": "coordinator"}),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let id = made["id"]
+        .as_i64()
+        .or(made["agent"]["id"].as_i64())
+        .expect("an id");
+    let html = server.page(&format!("/agents/{id}")).await.body;
+    let all = tags(&html);
+    assert!(
+        all.iter().any(|t| {
+            !t.closing
+                && t.name == "option"
+                && t.attr("value") == Some("coordinator")
+                && t.has("selected")
+        }),
+        "the edit form shows coordinator"
+    );
+
+    // Edit it back and forth.
+    let (status, patched) = server
+        .api("PATCH", &format!("/agents/{id}"), json!({"role": "worker"}))
+        .await;
+    assert_eq!(status, 200, "{patched}");
+    let html = server.page(&format!("/agents/{id}")).await.body;
+    let all = tags(&html);
+    let worker = all
+        .iter()
+        .find(|t| !t.closing && t.name == "option" && t.attr("value") == Some("worker"))
+        .expect("the worker option");
+    assert!(worker.has("selected"));
+    let (status, _) = server
+        .api(
+            "PATCH",
+            &format!("/agents/{id}"),
+            json!({"role": "coordinator"}),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    // A member reads the role as a fact, has no select, and cannot set it.
+    let html = server.page_as(&member, &format!("/agents/{id}")).await.body;
+    assert!(!html.contains("a-role"), "no role select for a member");
+    let all = tags(&html);
+    let dt = all
+        .iter()
+        .find(|t| !t.closing && t.name == "dt" && text_after(&html, t, &all) == "Role")
+        .expect("the Role fact");
+    let dd = all
+        .iter()
+        .find(|t| !t.closing && t.name == "dd" && t.at > dt.at)
+        .expect("its value");
+    assert_eq!(text_after(&html, dd, &all), "coordinator");
+    let (status, _) = server
+        .api_as(
+            &member,
+            "PATCH",
+            &format!("/agents/{id}"),
+            json!({"role": "worker"}),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _) = server
+        .api_as(
+            &member,
+            "POST",
+            "/agents",
+            json!({"name": "sneak", "command": "x", "role": "coordinator"}),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (_, still) = server
+        .api("GET", &format!("/agents/{id}"), Value::Null)
+        .await;
+    assert_eq!(still["role"], "coordinator");
+    server.shutdown().await;
 }
