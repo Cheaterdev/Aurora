@@ -9,23 +9,31 @@
 //! starts, the run's workflow markers and the firing's new state are again one
 //! transaction. Events are hints, not commands.
 //!
-//! So far only `start_node` acts. Other actions, links that need confirmation
-//! and batching nodes are refused with a reason.
+//! `start_node` starts a run. The other actions change the board as the agent
+//! of the link's node (`to`, else `from`), so the rules for agents apply to
+//! them. Links that need confirmation and batching nodes are refused.
 //!
 //! # Limits
 //!
 //! A firing carries its [`Origin`]: the links followed to cause its newest
 //! event. A due firing that would pass a round limit or a budget ends as
 //! `stopped_limit`, and the card gets one comment per limit. Only that path
-//! stops.
+//! stops. A refused board action also gets one comment per card and reason.
+//!
+//! The events a firing writes are recorded in `workflow_firing_event` under
+//! workflow 0 and the empty link key (neither can be a real one), which is how
+//! a later event is traced back to it.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::StoreError;
+use crate::auth::{Principal, Role, Scope};
 use crate::comments::{self, NewComment};
+use crate::completion::{self, Plan, Refusal};
 use crate::events::{self, Event, EventFilter, Start};
+use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, emit_as};
 use crate::runs;
 use crate::workflows::{self, BatchMode, Link, LinkAction, Node, Workflow};
@@ -90,13 +98,16 @@ pub struct Step {
 #[derive(Debug, Serialize, Deserialize)]
 struct Body {
     link: Link,
-    /// The target node; links without one are refused when due.
+    /// The node the link acts for: its target, else its source.
     node: Option<Node>,
     #[serde(default)]
     origin: Origin,
-    /// The comment that told a person this firing hit a limit.
+    /// The comment that told a person this firing hit a limit or was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     comment_id: Option<i64>,
+    /// The id of the card this firing created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_issue: Option<i64>,
 }
 
 /// The way through the links that led to a firing.
@@ -104,8 +115,14 @@ struct Body {
 struct Origin {
     /// The first firing of this workflow run; absent when this one is it.
     root: Option<i64>,
-    /// The links followed before this one, oldest first.
+    /// The links followed before this one, oldest first, each written by
+    /// [`step_key`]. It crosses workflows, so two cannot feed each other
+    /// without end.
     path: Vec<String>,
+}
+
+fn step_key(workflow_id: i64, link_key: &str) -> String {
+    format!("{workflow_id}/{link_key}")
 }
 
 /// The run of the workflow that caused `event`, if one did. A person's action
@@ -130,12 +147,7 @@ fn causing_run(
         }
     }
     if let Some(actor) = event.actor {
-        let person: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM user WHERE id = ?1 AND kind = 'human')",
-            [actor],
-            |r| r.get(0),
-        )?;
-        if person {
+        if is_person(conn, actor)? {
             return Ok(None);
         }
         // The agent may be acting on another card, or on one it just made.
@@ -171,30 +183,90 @@ fn causing_run(
         .optional()?)
 }
 
+fn is_person(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM user WHERE id = ?1 AND kind = 'human')",
+        [user_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The way to the firing found by `filter`, that firing's link included.
+fn way_through(
+    conn: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Option<Origin>, StoreError> {
+    let parent: Option<(i64, i64, String, String)> = conn
+        .query_row(
+            &format!(
+                "SELECT id, workflow_id, link_key, body_json FROM workflow_firing WHERE {filter}"
+            ),
+            args,
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, workflow_id, link, body)) = parent else {
+        return Ok(None);
+    };
+    let mut origin = serde_json::from_str::<Body>(&body)?.origin;
+    origin.root.get_or_insert(id);
+    origin.path.push(step_key(workflow_id, &link));
+    Ok(Some(origin))
+}
+
 fn origin_of(
     conn: &Connection,
     workflow_id: i64,
     event: &Event,
     issue_id: i64,
 ) -> Result<Origin, StoreError> {
-    let Some(run_id) = causing_run(conn, workflow_id, event, issue_id)? else {
-        return Ok(Origin::default());
-    };
-    let parent: Option<(i64, String, String)> = conn
-        .query_row(
-            "SELECT id, link_key, body_json FROM workflow_firing
-             WHERE run_id = ?1 AND workflow_id = ?2",
+    let written = way_through(
+        conn,
+        "id = (SELECT firing_id FROM workflow_firing_event
+               WHERE workflow_id = 0 AND link_key = '' AND event_id = ?1)",
+        [event.id],
+    )?;
+    if let Some(origin) = written {
+        return Ok(origin);
+    }
+    let by_run = match causing_run(conn, workflow_id, event, issue_id)? {
+        Some(run_id) => way_through(
+            conn,
+            "run_id = ?1 AND workflow_id = ?2",
             params![run_id, workflow_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let Some((id, link, body)) = parent else {
-        return Ok(Origin::default());
+        )?,
+        None => None,
     };
-    let mut origin = serde_json::from_str::<Body>(&body)?.origin;
-    origin.root.get_or_insert(id);
-    origin.path.push(link);
-    Ok(origin)
+    let person = match event.actor {
+        Some(actor) => is_person(conn, actor)?,
+        None => false,
+    };
+    // Something else (an automation, say) may be answering what a board action
+    // did to this card.
+    let by_write = if person || event.entity_kind == "run" {
+        None
+    } else {
+        way_through(
+            conn,
+            "id = (SELECT w.firing_id FROM event e
+                   JOIN workflow_firing_event w
+                     ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = e.id
+                   WHERE e.entity_kind = 'issue' AND e.entity_id = ?1 AND e.id <= ?2
+                     AND NOT EXISTS (
+                         SELECT 1 FROM event h JOIN user u ON u.id = h.actor_id
+                         WHERE u.kind = 'human' AND h.entity_kind = 'issue'
+                           AND h.entity_id = ?1 AND h.id > e.id AND h.id <= ?2)
+                   ORDER BY e.id DESC LIMIT 1)",
+            params![issue_id, event.id],
+        )?
+    };
+    // The longer way, so that a missed cause cannot shorten a loop.
+    Ok([by_run, by_write]
+        .into_iter()
+        .flatten()
+        .max_by_key(|o| o.path.len())
+        .unwrap_or_default())
 }
 
 /// The limit that following `link` now would pass, in words. The words name
@@ -206,6 +278,7 @@ fn limit_reached(
     link_key: &str,
     matched: &Link,
     origin: &Origin,
+    starts_run: bool,
 ) -> Result<Option<String>, StoreError> {
     let definition = &workflow.definition;
     // The limits as they are now, so that a person can raise them.
@@ -222,11 +295,15 @@ fn limit_reached(
             .filter_map(|l| l.round_limit)
             .fold(DEFAULT_ROUNDS, i64::max)
     });
-    let followed = origin.path.iter().filter(|k| *k == link_key).count();
+    let this = step_key(workflow.id, link_key);
+    let followed = origin.path.iter().filter(|k| **k == this).count();
     if i64::try_from(followed).unwrap_or(i64::MAX) >= rounds {
         return Ok(Some(format!(
             "round limit of link \"{link_key}\" reached ({rounds})"
         )));
+    }
+    if !starts_run {
+        return Ok(None);
     }
     let budget = &definition.budget;
     let spent = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64)> {
@@ -273,13 +350,19 @@ fn limit_reached(
     }))
 }
 
-/// Tells people on the card that a path stopped, once per card and limit.
-fn report_limit(tx: &Transaction<'_>, now: i64, due: &Due, reason: &str) -> Result<(), StoreError> {
+/// Tells people on the card that a link did not act, once per card and reason.
+fn report(
+    tx: &Transaction<'_>,
+    now: i64,
+    due: &Due,
+    state: &str,
+    reason: &str,
+) -> Result<(), StoreError> {
     let told: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM workflow_firing
-                        WHERE workflow_id = ?1 AND issue_id = ?2 AND state = 'stopped_limit'
-                          AND reason = ?3 AND id <> ?4)",
-        params![due.workflow_id, due.issue_id, reason, due.id],
+                        WHERE workflow_id = ?1 AND issue_id = ?2 AND state = ?3
+                          AND reason = ?4 AND id <> ?5)",
+        params![due.workflow_id, due.issue_id, state, reason, due.id],
         |r| r.get(0),
     )?;
     if told {
@@ -300,11 +383,18 @@ fn report_limit(tx: &Transaction<'_>, now: i64, due: &Due, reason: &str) -> Resu
         )
         .optional()?;
     let mention = assignee.map(|n| format!("@{n} ")).unwrap_or_default();
-    let body = format!(
-        "{mention}Waiting for a person: workflow \"{workflow}\" stopped at link \"{}\": {reason}. \
-         Raise the limit in the workflow or take the card over.",
-        due.link_key
-    );
+    let link = &due.link_key;
+    let body = if state == "stopped_limit" {
+        format!(
+            "{mention}Waiting for a person: workflow \"{workflow}\" stopped at link \"{link}\": \
+             {reason}. Raise the limit in the workflow or take the card over."
+        )
+    } else {
+        format!(
+            "{mention}Workflow \"{workflow}\" was refused at link \"{link}\": {reason}. \
+             It will not try this again by itself."
+        )
+    };
     let actor = crate::automations::actor_principal(tx, now)?;
     let comment = comments::add_comment(
         tx,
@@ -469,11 +559,11 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     if event.kind.starts_with("workflow.") || crate::projects::is_imported(&event.payload) {
         return Ok(());
     }
-    // The engine's own limit comments must not set links off again.
+    // The engine's own notes about limits and refusals must not set links off.
     if let Some(comment) = event.payload["comment_id"].as_i64() {
         let own: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM workflow_firing
-                            WHERE project_id = ?1 AND state = 'stopped_limit'
+                            WHERE project_id = ?1 AND state IN ('stopped_limit', 'refused')
                               AND json_extract(body_json, '$.comment_id') = ?2)",
             [project_id, comment],
             |r| r.get(0),
@@ -548,13 +638,15 @@ fn record(
     let node = link
         .to
         .as_ref()
-        .and_then(|to| workflow.definition.nodes.iter().find(|n| &n.key == to))
+        .or(link.from.as_ref())
+        .and_then(|key| workflow.definition.nodes.iter().find(|n| &n.key == key))
         .cloned();
     let mut body = Body {
         link: link.clone(),
         node,
         origin: origin_of(tx, workflow.id, event, issue_id)?,
         comment_id: None,
+        created_issue: None,
     };
     let settle = link.settle_millis();
     let waiting: Option<(i64, String)> = if settle == 0 {
@@ -652,6 +744,17 @@ enum No {
     Limit(String),
 }
 
+/// What a firing wrote.
+enum Done {
+    Started(Box<runs::Created>),
+    Board {
+        created_issue: Option<i64>,
+    },
+    /// A move refused because a person has to confirm the card: the card is
+    /// marked ready for them, and that is kept.
+    AskedPerson(String),
+}
+
 fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
     let due = tx
         .query_row(
@@ -681,23 +784,41 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     let Some(due) = due else {
         return Ok(Step::default());
     };
+    let before = events::latest_event_id(tx)?;
     tx.execute_batch("SAVEPOINT workflow_fire")?;
     let decision = act(tx, now, starter, &due);
-    // Whatever did not end in a run leaves nothing behind but the record.
+    // Whatever did not act leaves nothing behind but the record.
     if !matches!(decision, Ok(Ok(_))) {
         tx.execute_batch("ROLLBACK TO workflow_fire")?;
     }
     tx.execute_batch("RELEASE workflow_fire")?;
-    let (state, reason, started) = match decision {
-        Ok(Ok(created)) => ("fired", String::new(), Some(created)),
-        Ok(Err(No::Stale(why))) => ("skipped_stale", why, None),
-        Ok(Err(No::Refused(why))) => ("refused", why, None),
-        Ok(Err(No::Limit(why))) => ("stopped_limit", why, None),
-        Err(StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why))) => {
-            ("refused", why, None)
+    let mut started = None;
+    let mut created_issue = None;
+    // The confirmation refusal brings its own comment.
+    let mut told = false;
+    let (state, reason) = match decision {
+        Ok(Ok(Done::Started(created))) => {
+            started = Some(*created);
+            ("fired", String::new())
         }
-        Err(StoreError::Rejected(why)) => ("refused", why.to_string(), None),
-        Err(err) => ("failed", err.to_string(), None),
+        Ok(Ok(Done::Board {
+            created_issue: made,
+        })) => {
+            created_issue = made;
+            ("fired", String::new())
+        }
+        Ok(Ok(Done::AskedPerson(why))) => {
+            told = true;
+            ("refused", why)
+        }
+        Ok(Err(No::Stale(why))) => ("skipped_stale", why),
+        Ok(Err(No::Refused(why))) => ("refused", why),
+        Ok(Err(No::Limit(why))) => ("stopped_limit", why),
+        Err(StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why))) => {
+            ("refused", why)
+        }
+        Err(StoreError::Rejected(why)) => ("refused", why.to_string()),
+        Err(err) => ("failed", err.to_string()),
     };
     let run_id = started.as_ref().map(|c| c.run.id);
     tx.execute(
@@ -705,9 +826,24 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
          WHERE id = ?5",
         params![state, reason, run_id, now, due.id],
     )?;
-    if state == "stopped_limit" {
-        report_limit(tx, now, &due, &reason)?;
+    if let Some(issue) = created_issue {
+        tx.execute(
+            "UPDATE workflow_firing SET body_json = json_set(body_json, '$.created_issue', ?1)
+             WHERE id = ?2",
+            params![issue, due.id],
+        )?;
     }
+    // An unreadable body is already `failed`; failing here would retry it for ever.
+    let board = serde_json::from_str::<Body>(&due.body)
+        .is_ok_and(|b| b.link.action != LinkAction::StartNode);
+    if state == "stopped_limit" || (state == "refused" && board && !told) {
+        report(tx, now, &due, state, &reason)?;
+    }
+    tx.execute(
+        "INSERT INTO workflow_firing_event (workflow_id, link_key, event_id, firing_id)
+         SELECT 0, '', id, ?1 FROM event WHERE id > ?2",
+        params![due.id, before],
+    )?;
     let kind = match state {
         "fired" => "workflow.fired",
         "skipped_stale" => "workflow.skipped",
@@ -759,7 +895,7 @@ fn act(
     now: i64,
     starter: &dyn NodeStarter,
     due: &Due,
-) -> Result<Result<runs::Created, No>, StoreError> {
+) -> Result<Result<Done, No>, StoreError> {
     let stale = |why: &str| Ok(Err(No::Stale(why.to_string())));
     let refused = |why: String| Ok(Err(No::Refused(why)));
     let body: Body = serde_json::from_str(&due.body)?;
@@ -812,34 +948,69 @@ fn act(
     if body.link.requires_confirmation {
         return refused("links that need confirmation are not supported yet".into());
     }
-    if body.link.action != LinkAction::StartNode {
-        return refused("only the start_node action is supported yet".into());
-    }
     let Some(node) = &body.node else {
-        return refused("the link names no node".into());
+        return refused("the link names no node to act as".into());
     };
-    if node.batch.mode != BatchMode::None {
+    let starts_run = matches!(
+        body.link.action,
+        LinkAction::StartNode | LinkAction::Delegate
+    );
+    if starts_run && node.batch.mode != BatchMode::None {
         return refused("batching not supported yet".into());
     }
     if let Some(problem) = workflows::problems_now(tx, &workflow)?.first() {
         return refused(format!("{}: {}", problem.path, problem.message));
     }
-    let agent_id: Option<i64> = tx
+    let agent: Option<(i64, i64, bool)> = tx
         .query_row(
-            "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
+            "SELECT a.id, u.id, a.enabled = 1 AND u.disabled = 0
+             FROM agent a JOIN user u ON u.id = a.user_id
              WHERE u.name = ?1 COLLATE NOCASE",
             [&node.agent],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some(agent_id) = agent_id else {
+    let Some((agent_id, agent_user, agent_on)) = agent else {
         return refused(format!("unknown agent {:?}", node.agent));
     };
-    if let Some(limit) = limit_reached(tx, now, &workflow, &due.link_key, &body.link, &body.origin)?
-    {
+    if let Some(limit) = limit_reached(
+        tx,
+        now,
+        &workflow,
+        &due.link_key,
+        &body.link,
+        &body.origin,
+        starts_run,
+    )? {
         return Ok(Err(No::Limit(limit)));
     }
-    let round = i64::try_from(body.origin.path.len()).map_or(i64::MAX, |n| n.saturating_add(1));
+    if body.link.action != LinkAction::StartNode {
+        // The runner checks this itself when it starts a run.
+        if !agent_on {
+            return refused(format!("agent {} is disabled", node.agent));
+        }
+        let actor = Principal {
+            user_id: agent_user,
+            role: Role::Agent,
+            scope: Scope::Write,
+        };
+        return board_action(
+            tx,
+            now,
+            &BoardAction {
+                actor,
+                workflow: &workflow,
+                node,
+                body: &body,
+                due,
+                number: card.number,
+                run_id: (event.entity_kind == "run").then_some(event.entity_id),
+            },
+        );
+    }
+    let own = format!("{}/", workflow.id);
+    let followed = body.origin.path.iter().filter(|k| k.starts_with(&own));
+    let round = i64::try_from(followed.count()).map_or(i64::MAX, |n| n.saturating_add(1));
     let created = starter.start_node(
         tx,
         now,
@@ -866,5 +1037,195 @@ fn act(
             node.agent
         ));
     }
-    Ok(Ok(created))
+    Ok(Ok(Done::Started(Box::new(created))))
+}
+
+struct BoardAction<'a> {
+    actor: Principal,
+    workflow: &'a Workflow,
+    node: &'a Node,
+    body: &'a Body,
+    due: &'a Due,
+    number: i64,
+    /// The run whose event set the link off.
+    run_id: Option<i64>,
+}
+
+/// `create_card`, `delegate`, `comment` or `move`, with the same functions and
+/// therefore the same rules as an agent's own request.
+fn board_action(
+    tx: &Transaction<'_>,
+    now: i64,
+    action: &BoardAction<'_>,
+) -> Result<Result<Done, No>, StoreError> {
+    let BoardAction {
+        actor,
+        workflow,
+        node,
+        body,
+        due,
+        number,
+        run_id,
+    } = action;
+    let (project, number) = (due.project.as_str(), *number);
+    let mut created_issue = None;
+    match &body.link.action {
+        LinkAction::StartNode => {
+            return Ok(Err(No::Refused("not a board action".into())));
+        }
+        LinkAction::CreateCard {
+            title,
+            column_id,
+            description,
+        } => {
+            if let Some(cap) = cap_reached(tx, now, workflow, &body.origin)? {
+                return Ok(Err(No::Refused(cap)));
+            }
+            let type_id: i64 = tx.query_row(
+                "SELECT type_id FROM issue WHERE id = ?1",
+                [due.issue_id],
+                |r| r.get(0),
+            )?;
+            let made = issues::create_issue(
+                tx,
+                now,
+                actor,
+                project,
+                NewIssue {
+                    title: title.clone(),
+                    description: Some(description.clone()),
+                    type_id: Some(type_id),
+                    column_id: Some(*column_id),
+                    ..NewIssue::default()
+                },
+            )?;
+            let id: i64 = tx.query_row(
+                "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+                params![due.project_id, made.issue.number],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "UPDATE issue SET workflow_id = ?1, workflow_node = ?2, workflow_run_id = ?3
+                 WHERE id = ?4",
+                params![workflow.id, node.key, run_id, id],
+            )?;
+            created_issue = Some(id);
+        }
+        LinkAction::Delegate => {
+            issues::update_issue(
+                tx,
+                now,
+                actor,
+                project,
+                number,
+                IssuePatch {
+                    assignee_id: Some(Some(actor.user_id)),
+                    ..IssuePatch::default()
+                },
+            )?;
+        }
+        LinkAction::Comment { text } => {
+            comments::add_comment(
+                tx,
+                now,
+                actor,
+                project,
+                number,
+                NewComment {
+                    body: text.clone(),
+                    parent: None,
+                },
+            )?;
+        }
+        LinkAction::Move { column_id } => {
+            let target = MoveTarget {
+                column_id: *column_id,
+                ..MoveTarget::default()
+            };
+            let (plan, _) = completion::plan_move(tx, actor, project, number, *column_id)?;
+            if let Plan::Refuse(refusal @ Refusal::Confirmation { .. }) = plan {
+                let asked: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM issue_confirmation
+                                    WHERE issue_id = ?1 AND state = 'ready')",
+                    [due.issue_id],
+                    |r| r.get(0),
+                )?;
+                // Records the refusal and marks the card, as for an agent.
+                if !asked {
+                    let note = format!(
+                        "Workflow \"{}\" tried to complete this card at link \"{}\". Look at the \
+                         work on the card.",
+                        workflow.definition.name, body.link.key
+                    );
+                    completion::settle_move(
+                        tx,
+                        now,
+                        actor,
+                        project,
+                        number,
+                        target,
+                        None,
+                        Some(&note),
+                    )?;
+                }
+                return Ok(Ok(Done::AskedPerson(refusal.message())));
+            }
+            issues::move_issue(tx, now, actor, project, number, target)?;
+        }
+    }
+    Ok(Ok(Done::Board { created_issue }))
+}
+
+/// The creation cap one more card would pass, in words. A "run" here is one
+/// pass of work through the links; a day is the last 24 hours.
+fn cap_reached(
+    conn: &Connection,
+    now: i64,
+    workflow: &Workflow,
+    origin: &Origin,
+) -> Result<Option<String>, StoreError> {
+    let caps = &workflow.definition.caps;
+    let in_pass: i64 = match origin.root {
+        Some(root) => conn.query_row(
+            "SELECT COUNT(*) FROM workflow_firing
+             WHERE workflow_id = ?1
+               AND (id = ?2 OR json_extract(body_json, '$.origin.root') = ?2)
+               AND json_extract(body_json, '$.created_issue') IS NOT NULL",
+            params![workflow.id, root],
+            |r| r.get(0),
+        )?,
+        None => 0,
+    };
+    let in_day: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM issue WHERE workflow_id = ?1 AND created > ?2",
+        params![workflow.id, now.saturating_sub(DAY_MILLIS)],
+        |r| r.get(0),
+    )?;
+    Ok([
+        ("cards_per_run", caps.cards_per_run, in_pass),
+        ("cards_per_day", caps.cards_per_day, in_day),
+    ]
+    .into_iter()
+    .find_map(|(name, max, used)| {
+        (used >= max).then(|| format!("creation cap {name} reached ({max})"))
+    }))
+}
+
+/// The workflow and node that created an issue. The name is absent once the
+/// workflow is deleted.
+pub fn created_by(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<Option<(Option<String>, String)>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT w.name, i.workflow_node FROM issue i
+             JOIN project p ON p.id = i.project_id
+             LEFT JOIN workflow w ON w.id = i.workflow_id
+             WHERE p.key = ?1 AND i.number = ?2 AND i.workflow_node IS NOT NULL",
+            params![project_key, number],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }

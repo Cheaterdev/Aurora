@@ -12,6 +12,8 @@ use crate::workflow_engine::{self as engine, NodeStarter, StartNode};
 use crate::workflows::{self, Draft};
 use crate::{Store, StoreError, runs};
 
+mod actions;
+
 fn owner() -> Principal {
     Principal {
         user_id: 1,
@@ -550,6 +552,35 @@ async fn a_workflow_run_budget_stops_one_card_and_not_another() {
     run_engine(&store, 300).await;
     assert_eq!(number(&store, RUNS).await, 2);
     assert_eq!(number(&store, COMMENTS).await, 1);
+}
+
+#[tokio::test]
+async fn a_workflow_run_cost_budget_stops_the_path_that_spent_it() {
+    let (_dir, store) = world(0).await;
+    rebuild(
+        &store,
+        json!({"max_cost_micros_per_workflow_run": 500}),
+        again("run.finished"),
+    )
+    .await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    finish(&store, 1, 101).await;
+    // After the end, which records the cost the run itself reported (none).
+    store
+        .write(|tx| {
+            tx.execute("UPDATE run SET cost_micros = 500", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 200).await;
+    assert_eq!(number(&store, RUNS).await, 1);
+    assert_eq!(number(&store, STOPPED).await, 1);
+    // A person's change starts a new path, which has spent nothing.
+    retitle(&store, "three").await;
+    run_engine(&store, 300).await;
+    assert_eq!(number(&store, RUNS).await, 2);
 }
 
 #[tokio::test]

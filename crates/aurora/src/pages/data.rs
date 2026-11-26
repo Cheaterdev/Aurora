@@ -61,6 +61,8 @@ pub struct IssueData {
     pub runs: Vec<Run>,
     pub usage: UsageTotals,
     pub areas: aurora_store::areas::IssueAreaCheck,
+    /// The workflow (if it still exists) and node that created the card.
+    pub created_by_workflow: Option<(Option<String>, String)>,
     pub last_event: i64,
 }
 
@@ -477,6 +479,7 @@ pub fn load_issue(
         runs: issue_runs(conn, key, number)?,
         usage: runs::issue_usage(conn, key, number)?,
         areas: aurora_store::areas::check_issue(conn, key, number)?,
+        created_by_workflow: aurora_store::workflow_engine::created_by(conn, key, number)?,
         last_event,
     })
 }

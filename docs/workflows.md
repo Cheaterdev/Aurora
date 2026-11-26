@@ -102,25 +102,53 @@ the engine is unfinished, and not every loop can be traced to its start (see
   not use it). The usual queue, budgets of the agent and area holds apply. A card
   that already has an active run refuses the start.
 - The run records the workflow, version, node, link and round.
-- Not supported yet, and refused with a reason: actions other than `start_node`,
-  `requires_confirmation`, and batching nodes. A node's `rights` and `scope` do
-  not yet narrow its run: it has the agent's own.
+- The other actions change the board as the agent of the link's node (`to`, else
+  `from`; a link with neither is refused), with the rules for agents: see
+  [Board actions](#board-actions).
+- Not supported yet, and refused with a reason: `requires_confirmation` and
+  batching nodes. A node's `rights` and `scope` do not yet narrow its run or its
+  board actions: both have the agent's own.
 - Each decision is a `workflow.fired`, `workflow.skipped` or `workflow.refused`
   event. A stop at a limit is a `workflow.refused` event with the state
   `stopped_limit`.
+
+### Board actions
+
+- `create_card` makes a card in `column_id` with the link's title and
+  description, as written, and the type of the card whose event matched. The new
+  card shows "Created by workflow X, node Y" on its page.
+- `delegate` assigns the card to the node's agent, which starts it the way any
+  assignment does. That run is not marked as the workflow's and its run budgets
+  do not count it, though a reached budget stops the delegation itself.
+- `comment` adds the link's text. A mention in it works as usual.
+- `move` moves the card to the end of `column_id`. The completion policy applies;
+  a card that needs a person's confirmation is marked ready for them.
+- A refused action is `refused` with the reason and is not retried. The card gets
+  one comment per reason (for a confirmation, the usual refusal comment, once
+  while the card waits). Later events are decided again.
+- A board action that changes the card's column or assignee makes other firings
+  still waiting on that card stale.
+- `caps.cards_per_run` limits the cards created on one path that grew out of the
+  same first match, `caps.cards_per_day` those of the workflow in the last 24
+  hours. The link caps are not enforced yet.
 
 ### Limits
 
 Limits are checked when a link is about to act, against the workflow as it is
 then. A run records its round: the links followed to reach it, itself included.
 
-- An event is traced to the workflow run that caused it: the run of a `run.*`
-  event; otherwise, unless a person did it, the run the acting agent had going,
-  or the card's latest run of the workflow if no person has changed or commented
-  on the card since that run was created. What a person does starts afresh.
+- An event a board action wrote is on that action's path, whichever workflow
+  reads it, so two workflows cannot feed each other without end.
+- Any other event is traced to what caused it: the run of a `run.*` event;
+  otherwise, unless a person did it, the run the acting agent had going, the
+  card's latest run of the workflow if no person has changed or commented on the
+  card since that run was created, or the latest board action on the card with no
+  person's change or comment after it (the longer path of the last two). What a
+  person does starts afresh.
 - A link is followed at most `round_limit` times (its own, else the workflow's)
   on one such path. With neither, the limit is the largest of 10 and any
-  `round_limit` in the workflow.
+  `round_limit` in the workflow. Board actions have round limits but no run
+  budgets, except `delegate`.
 - `max_runs_per_day` and `max_cost_micros_per_day` count the workflow's runs
   created in the last 24 hours; the `per_workflow_run` limits count the runs
   that grew out of the same first match. Costs are what agents have reported so
@@ -130,8 +158,8 @@ then. A run records its round: the links followed to reach it, itself included.
   person assigned to the card. The comment sets off no link. Raise the limit to
   allow later matches; the stopped firing is not retried.
 - **Not traced:** work that leaves the card and the agent's run, such as an
-  automation that makes a new card, starts a new path. Only the daily budgets
-  stop a loop of that kind.
+  automation that makes a new card, starts a new path. Only the daily budgets and
+  caps stop a loop of that kind.
 
 ## What is refused
 

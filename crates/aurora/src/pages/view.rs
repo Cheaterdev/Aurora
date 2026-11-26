@@ -3529,6 +3529,15 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (activity_list(&data.activity, &lookup))
                     }
                     aside.issue-side aria-label="Fields" {
+                        @if let Some((workflow, node)) = &data.created_by_workflow {
+                            p.meta #created-by {
+                                @if let Some(name) = workflow {
+                                    "Created by workflow " (name) ", node " (node)
+                                } @else {
+                                    "Created by a deleted workflow, node " (node)
+                                }
+                            }
+                        }
                         p.meta #touches {
                             strong { "Touches: " }
                             @if data.areas.areas.is_empty() {

@@ -44,6 +44,39 @@ fn fake_agent() -> PathBuf {
 /// A project, three agents, and an enabled workflow: a new card starts `a`,
 /// whose success starts `b`, whose success starts `c`.
 fn chain(addr: &str, owner: &str) {
+    project(addr, owner, &["a-bot", "b-bot", "c-bot"]);
+    let node = |key: &str| {
+        json!({"key": key, "role": key, "agent": format!("{key}-bot"),
+               "message": format!("You are step {key}.")})
+    };
+    // The first node also asks for a context that does not exist yet.
+    let mut first = node("a");
+    first["context"] = json!("steps");
+    first["create_context"] = json!(true);
+    let next = |key: &str, from: &str, to: &str| {
+        json!({"key": key, "from": from, "to": to, "on": "run.finished",
+               "condition": {"field": "run_outcome", "op": "eq", "value": "success"},
+               "action": {"kind": "start_node"}, "settle_seconds": 0})
+    };
+    enable(
+        addr,
+        owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 20},
+            "nodes": [first, node("b"), node("c")],
+            "links": [
+                {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                 "to": "a", "settle_seconds": 0},
+                next("then-b", "a", "b"),
+                next("then-c", "b", "c"),
+            ],
+        }),
+    );
+}
+
+/// Project TRK with its agents, all the fake one.
+fn project(addr: &str, owner: &str, agents: &[&str]) {
     ok(
         addr,
         owner,
@@ -58,7 +91,7 @@ fn chain(addr: &str, owner: &str) {
         "/api/v1/projects/TRK/issue-types",
         Some(json!({"name": "Task"})),
     );
-    for name in ["a-bot", "b-bot", "c-bot"] {
+    for name in agents {
         ok(
             addr,
             owner,
@@ -70,35 +103,16 @@ fn chain(addr: &str, owner: &str) {
             ),
         );
     }
-    let node = |key: &str| {
-        json!({"key": key, "role": key, "agent": format!("{key}-bot"),
-               "message": format!("You are step {key}.")})
-    };
-    // The first node also asks for a context that does not exist yet.
-    let mut first = node("a");
-    first["context"] = json!("steps");
-    first["create_context"] = json!(true);
-    let next = |key: &str, from: &str, to: &str| {
-        json!({"key": key, "from": from, "to": to, "on": "run.finished",
-               "condition": {"field": "run_outcome", "op": "eq", "value": "success"},
-               "action": {"kind": "start_node"}, "settle_seconds": 0})
-    };
+}
+
+/// Stores the workflow `chain` and turns it on.
+fn enable(addr: &str, owner: &str, definition: Value) {
     ok(
         addr,
         owner,
         "POST",
         "/api/v1/projects/TRK/workflows",
-        Some(json!({"definition": {
-            "name": "chain",
-            "budget": {"max_runs_per_day": 20},
-            "nodes": [first, node("b"), node("c")],
-            "links": [
-                {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
-                 "to": "a", "settle_seconds": 0},
-                next("then-b", "a", "b"),
-                next("then-c", "b", "c"),
-            ],
-        }})),
+        Some(json!({"definition": definition})),
     );
     ok(
         addr,
@@ -174,6 +188,83 @@ fn a_three_node_chain_runs_in_order() {
     assert_chain(&db);
     drop(server);
     assert_checks_green(&db, "after the chain");
+}
+
+#[test]
+fn a_kill_in_the_middle_of_a_board_action_loses_and_repeats_nothing() {
+    for kind in ["create_card", "comment", "move", "delegate"] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let db = dir.path().join("test.db");
+        let owner = bootstrap(&db);
+        let mut server = start(&db, Some("workflow_mid_fire:1"));
+        let addr = server.addr.clone();
+        project(&addr, &owner, &["a-bot"]);
+        let columns = ok(&addr, &owner, "GET", "/api/v1/projects/TRK/columns", None);
+        let target = columns[1]["id"].as_i64().expect("a second column");
+        let action = match kind {
+            "create_card" => json!({"kind": kind, "title": "next", "column_id": target}),
+            "comment" => json!({"kind": kind, "text": "noted"}),
+            "move" => json!({"kind": kind, "column_id": target}),
+            _ => json!({"kind": kind}),
+        };
+        enable(
+            &addr,
+            &owner,
+            json!({
+                "name": "chain",
+                "budget": {"max_runs_per_day": 20},
+                "nodes": [{"key": "a", "role": "a", "agent": "a-bot"}],
+                "links": [{"key": "act", "on": "issue.created", "action": action, "to": "a",
+                           "round_limit": 1, "settle_seconds": 0}],
+            }),
+        );
+        card(&addr, &owner);
+        assert!(
+            server.wait_exit(Duration::from_secs(60)).is_some(),
+            "{kind}: the failpoint never hit"
+        );
+        drop(server);
+        let effect = match kind {
+            "create_card" => "SELECT COUNT(*) FROM issue WHERE workflow_node = 'a'".to_string(),
+            "comment" => "SELECT COUNT(*) FROM comment WHERE body = 'noted'".to_string(),
+            "move" => "SELECT COUNT(*) FROM event WHERE kind = 'issue.moved'".to_string(),
+            _ => "SELECT COUNT(*) FROM issue WHERE assignee_id IS NOT NULL".to_string(),
+        };
+        assert_eq!(count(&db, &effect), 0, "{kind}: half an action was kept");
+
+        let again = start(&db, None);
+        wait_for(&db, &effect, 1);
+        if kind == "create_card" {
+            // The new card sets the link off once more, which the limit stops.
+            wait_for(
+                &db,
+                "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'",
+                1,
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(count(&db, &effect), 1, "{kind}");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM workflow_firing WHERE state = 'fired'"
+            ),
+            1,
+            "{kind}"
+        );
+        if kind == "create_card" {
+            let page =
+                request(&again.addr, &owner, "GET", "/p/TRK/2", None, None).expect("answered");
+            assert_eq!(page.status, 200, "{}", page.body);
+            assert!(
+                page.body.contains("Created by workflow chain, node a"),
+                "{}",
+                page.body
+            );
+        }
+        drop(again);
+        assert_checks_green(&db, kind);
+    }
 }
 
 #[test]
