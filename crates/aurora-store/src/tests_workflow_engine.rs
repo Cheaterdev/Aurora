@@ -214,11 +214,8 @@ async fn events_within_the_settle_time_make_one_action() {
     );
 }
 
-#[tokio::test]
-async fn a_card_closed_during_the_settle_time_is_skipped() {
-    let (_dir, store) = world(120).await;
-    retitle(&store, "two").await;
-    run_engine(&store, 1_000).await;
+/// The owner moves card 1 to the completed column.
+async fn close(store: &Store) {
     store
         .write(|tx| {
             let done: i64 = tx.query_row(
@@ -241,6 +238,56 @@ async fn a_card_closed_during_the_settle_time_is_skipped() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_card_closed_before_the_engine_read_the_event_is_skipped() {
+    let (_dir, store) = world(0).await;
+    retitle(&store, "two").await;
+    close(&store).await;
+    run_engine(&store, 200_000).await;
+    assert_eq!(number(&store, RUNS).await, 0);
+    let (state, reason) = state(&store).await;
+    assert_eq!(state, "skipped_stale");
+    assert!(reason.contains("a person closed"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_run_records_the_version_its_link_was_matched_in() {
+    let (_dir, store) = world(120).await;
+    retitle(&store, "two").await;
+    run_engine(&store, 1_000).await;
+    store
+        .write(|tx| {
+            let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
+            let mut definition = serde_json::to_value(&current.definition)?;
+            definition["description"] = json!("edited");
+            workflows::update_workflow(
+                tx,
+                2_000,
+                &owner(),
+                "TRK",
+                "build",
+                workflows::Edit {
+                    version: current.version,
+                    definition,
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 200_000).await;
+    assert_eq!(number(&store, "SELECT version FROM workflow").await, 2);
+    assert_eq!(number(&store, "SELECT workflow_version FROM run").await, 1);
+}
+
+#[tokio::test]
+async fn a_card_closed_during_the_settle_time_is_skipped() {
+    let (_dir, store) = world(120).await;
+    retitle(&store, "two").await;
+    run_engine(&store, 1_000).await;
+    close(&store).await;
     run_engine(&store, 200_000).await;
     assert_eq!(number(&store, RUNS).await, 0);
     let (state, reason) = state(&store).await;

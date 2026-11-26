@@ -366,6 +366,8 @@ fn record(
 struct Due {
     id: i64,
     workflow_id: i64,
+    /// The version `body` was taken from.
+    version: i64,
     link_key: String,
     project_id: i64,
     project: String,
@@ -387,7 +389,8 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     let due = tx
         .query_row(
             "SELECT f.id, f.workflow_id, f.link_key, f.project_id, p.key, f.issue_id,
-                    f.latest_event_id, f.column_id, f.assignee_id, f.body_json
+                    f.latest_event_id, f.column_id, f.assignee_id, f.body_json,
+                    f.workflow_version
              FROM workflow_firing f JOIN project p ON p.id = f.project_id
              WHERE f.state = 'pending' AND f.due <= ?1 ORDER BY f.due, f.id LIMIT 1",
             [now],
@@ -403,6 +406,7 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                     column_id: r.get(7)?,
                     assignee: r.get(8)?,
                     body: r.get(9)?,
+                    version: r.get(10)?,
                 })
             },
         )
@@ -462,17 +466,19 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     })
 }
 
-/// The card is in a completed or canceled column and a person moved it last.
-fn closed_by_a_person(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
+/// The card is in a completed or canceled column and its last move was by a
+/// person, in an event newer than `after`.
+fn closed_by_a_person(conn: &Connection, issue_id: i64, after: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM issue i JOIN \"column\" c ON c.id = i.column_id
              WHERE i.id = ?1 AND c.state_type IN ('completed', 'canceled')
-               AND (SELECT u.kind FROM event e JOIN user u ON u.id = e.actor_id
+               AND (SELECT u.kind = 'human' AND e.id > ?2
+                    FROM event e JOIN user u ON u.id = e.actor_id
                     WHERE e.entity_kind = 'issue' AND e.entity_id = i.id
                       AND e.kind = 'issue.moved'
-                    ORDER BY e.id DESC LIMIT 1) = 'human')",
-        [issue_id],
+                    ORDER BY e.id DESC LIMIT 1))",
+        params![issue_id, after],
         |r| r.get(0),
     )?)
 }
@@ -511,13 +517,19 @@ fn act(
     if !crate::automations::condition_holds(tx, &body.link.condition, event)? {
         return stale("the link's condition no longer holds");
     }
+    // The card may have been closed before the engine read the event (after a
+    // restart, say), and a card closed while a run was still going is unchanged
+    // since the run ended: the comparison above sees neither.
+    let closed_after = if event.entity_kind == "run" {
+        0
+    } else {
+        event.id
+    };
+    if closed_by_a_person(tx, due.issue_id, closed_after)? {
+        return stale("a person closed the card");
+    }
     let mut round = 1;
     if event.entity_kind == "run" {
-        // A card closed while the run was still going is unchanged since the
-        // event, yet nobody wants more work on it.
-        if closed_by_a_person(tx, due.issue_id)? {
-            return stale("a person closed the card");
-        }
         let newer: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2)",
             params![due.issue_id, event.entity_id],
@@ -574,7 +586,7 @@ fn act(
             context_name: node.context.as_deref(),
             mark: Mark {
                 workflow_id: workflow.id,
-                version: workflow.version,
+                version: due.version,
                 node: &node.key,
                 link: &due.link_key,
                 round,

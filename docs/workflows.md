@@ -94,9 +94,9 @@ itself.
   card join it; the due time does not move.
 - When due, the engine looks at the board as it is. Nothing happens, and the
   reason is recorded, if the workflow is off, the card was archived, moved
-  (closing is a move) or reassigned, the condition no longer holds, or, for a run
-  event, the card has a newer run or a person has closed it (also while the run
-  was going).
+  (closing is a move) or reassigned, the condition no longer holds, a person has
+  closed the card since the newest matched event, or, for a run event, the card
+  has a newer run or a person has closed it (also while the run was going).
 - `start_node` starts the node's agent with the node's context and its `message`
   (the `workflow.message` template variable; put in front of a template that does
   not use it). The usual queue, budgets of the agent and area holds apply. A card

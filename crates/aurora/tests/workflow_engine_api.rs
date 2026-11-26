@@ -74,6 +74,10 @@ fn chain(addr: &str, owner: &str) {
         json!({"key": key, "role": key, "agent": format!("{key}-bot"),
                "message": format!("You are step {key}.")})
     };
+    // The first node also asks for a context that does not exist yet.
+    let mut first = node("a");
+    first["context"] = json!("steps");
+    first["create_context"] = json!(true);
     let next = |key: &str, from: &str, to: &str| {
         json!({"key": key, "from": from, "to": to, "on": "run.finished",
                "condition": {"field": "run_outcome", "op": "eq", "value": "success"},
@@ -87,7 +91,7 @@ fn chain(addr: &str, owner: &str) {
         Some(json!({"definition": {
             "name": "chain",
             "budget": {"max_runs_per_day": 20},
-            "nodes": [node("a"), node("b"), node("c")],
+            "nodes": [first, node("b"), node("c")],
             "links": [
                 {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
                  "to": "a", "settle_seconds": 0},
@@ -140,6 +144,14 @@ fn assert_chain(db: &Path) {
         );
         assert_eq!(count(db, &sql), 1, "node {node}");
     }
+    assert_eq!(
+        count(
+            db,
+            "SELECT COUNT(*) FROM run r JOIN agent_context c ON c.id = r.context_id
+             WHERE r.workflow_node = 'a' AND c.name = 'steps'"
+        ),
+        1
+    );
     assert_eq!(
         count(
             db,
