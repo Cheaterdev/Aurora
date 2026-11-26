@@ -119,7 +119,8 @@ starts (`AURORA_URL`, `AURORA_API_KEY`, `AURORA_RUN_ID`, `AURORA_ISSUE`,
 ## Subcommands
 
 `aurora` with no subcommand runs the server. Exit code 0 means success and 1
-means failure for every subcommand, except `check`, which has its own codes.
+means failure for every subcommand, except `check` and `import --verify`, which
+have their own codes.
 A bad flag prints the usage and exits with 1. `--help` or `-h` after any
 subcommand prints the usage and exits with 0.
 
@@ -132,13 +133,15 @@ subcommand prints the usage and exits with 0.
 | `aurora recover` | `--db <path>`, `--from <folder>`, `--force` | Restore the newest backup that still verifies, and say how old the restored state is. | 0; 1 |
 | `aurora compact` | `--db <path>`, `--allow-unsafe-location` | Rewrite the database without free pages. Server stopped; needs free disk about the size of the database. | 0; 1 |
 | `aurora reset-password <user>` | `--db <path>`, `--password-stdin`, `--allow-unsafe-location` | Set a new password and end the user's sessions. Server stopped. Asks twice, or reads one line from standard input. | 0; 1 |
+| `aurora import <bundle.json>` | `--db <path>`, `--map-users <file>`, `--dry-run`, `--into-existing`, `--no-backup`, `--backup-dir <path>`, `--allow-unsafe-location` | Load a project from an import bundle, after a backup, all or nothing. Server stopped. See [import.md](import.md). | 0; 1 |
+| `aurora import --verify <bundle.json>` | `--db <path>` | Compare the bundle's issues, links, comments and documents with the database. Server stopped. | 0 they match; 2 they differ; 1 the comparison could not be made |
 | `aurora service install` | `--name <name>` (default `aurora`), `--now`, `--user <account>` (systemd), and the server options | Install the server as a Windows service or a systemd unit. Run as administrator or root. | 0; 1 |
 | `aurora service uninstall` | `--name <name>` | Stop and remove the service. | 0; 1 |
 
 `AURORA_DB` is read by every subcommand, `AURORA_BACKUP_DIR` is the default of
-`backup --to` and `recover --from`, and `AURORA_ALLOW_UNSAFE_LOCATION` is read
-by `compact` and `reset-password`, so one set of variables serves the server
-and the tools.
+`backup --to`, `recover --from` and `import --backup-dir`, and
+`AURORA_ALLOW_UNSAFE_LOCATION` is read by `compact`, `reset-password` and
+`import`, so one set of variables serves the server and the tools.
 Details and examples for backup, restore and recover, reset-password, compact
 and service are in [operations.md](operations.md).
 

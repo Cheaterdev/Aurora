@@ -1002,7 +1002,10 @@ pub fn step(tx: &Transaction<'_>, now: i64) -> Result<bool, StoreError> {
         };
         let mut created = 0;
         for event in &batch {
-            if event.project_id == Some(project_id) && matches(&kinds, &event.kind) {
+            // Imported history is not news; the one `import.finished` event is.
+            let imported =
+                event.kind != "import.finished" && crate::projects::is_imported(&event.payload);
+            if !imported && event.project_id == Some(project_id) && matches(&kinds, &event.kind) {
                 created += tx.execute(
                     "INSERT OR IGNORE INTO webhook_delivery
                         (webhook_id, event_id, kind, state, round_started, next_attempt, created)

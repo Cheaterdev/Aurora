@@ -343,7 +343,7 @@ pub fn owner_exists(conn: &Connection) -> Result<bool, StoreError> {
     )?)
 }
 
-fn insert_user(
+pub(crate) fn insert_user(
     tx: &Transaction<'_>,
     now: i64,
     actor: Option<i64>,

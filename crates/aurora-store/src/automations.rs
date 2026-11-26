@@ -1499,7 +1499,7 @@ fn process_with(
     let Some(project_id) = event.project_id else {
         return Ok(());
     };
-    if event.kind.starts_with("automation.") {
+    if event.kind.starts_with("automation.") || crate::projects::is_imported(&event.payload) {
         return Ok(());
     }
     let ids: Vec<i64> = {

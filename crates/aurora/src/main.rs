@@ -44,6 +44,7 @@ async fn dispatch(command: Command) -> ExitCode {
         Command::Run(config) => config,
         Command::Check(check) => return aurora::check::run(&check),
         Command::Compact(compact) => return aurora::compact::run(&compact).await,
+        Command::Import(import) => return aurora::import::run(&import).await,
         Command::ResetPassword(reset) => return aurora::passwd::run(&reset).await,
         Command::Backup(backup) => return aurora::backups::run_backup(&backup),
         Command::Restore(restore) => return aurora::backups::run_restore(&restore),

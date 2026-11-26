@@ -121,6 +121,14 @@ Flags override environment variables.
   server holds the file and needs free disk space about the size of the
   database (see docs/operations.md).
 
+       aurora import <bundle.json> [--db <path>] [--map-users <file.json>]
+                     [--dry-run] [--into-existing] [--no-backup] [--backup-dir <path>]
+       aurora import --verify <bundle.json> [--db <path>]
+
+  Loads a project from an import bundle (see docs/import.md), or with --verify
+  compares the bundle with the database (exit code 2: they differ). Run it with
+  the server stopped. An import takes a backup first and is all or nothing.
+
        aurora reset-password <user> [--db <path>] [--password-stdin]
 
   Sets a new password for a user straight in the data file and ends all of that
@@ -377,6 +385,7 @@ pub enum Command {
     Check(CheckConfig),
     ResetPassword(ResetConfig),
     Compact(CompactConfig),
+    Import(crate::import::ImportConfig),
     Backup(BackupConfig),
     Restore(RestoreConfig),
     Recover(RecoverConfig),
@@ -676,6 +685,10 @@ impl Config {
         if args.peek().is_some_and(|first| first == "compact") {
             args.next();
             return parse_compact(args, env);
+        }
+        if args.peek().is_some_and(|first| first == "import") {
+            args.next();
+            return crate::import::parse(args, env);
         }
         if args.peek().is_some_and(|first| first == "reset-password") {
             args.next();
@@ -1073,6 +1086,7 @@ mod tests {
             Command::Check(_) => bail!("check"),
             Command::ResetPassword(_) => bail!("reset-password"),
             Command::Compact(_) => bail!("compact"),
+            Command::Import(_) => bail!("import"),
             Command::Backup(_) => bail!("backup"),
             Command::Restore(_) => bail!("restore"),
             Command::Recover(_) => bail!("recover"),

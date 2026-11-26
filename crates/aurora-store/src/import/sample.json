@@ -1,0 +1,44 @@
+{
+  "format": "aurora-import",
+  "version": 1,
+  "source": "sample-tracker",
+  "project": { "key": "DEMO", "name": "Demo project", "description": "Invented sample data" },
+  "columns": [
+    { "id": "c1", "name": "Ideas", "state_type": "backlog" },
+    { "id": "c2", "name": "Doing", "state_type": "started", "wip_limit": 3 },
+    { "id": "c3", "name": "Shipped", "state_type": "completed" }
+  ],
+  "types": [
+    { "id": "t1", "name": "Feature" },
+    { "id": "t2", "name": "Bug" }
+  ],
+  "labels": [
+    { "id": "l1", "name": "small", "color": "#22c55e", "group": "size" },
+    { "id": "l2", "name": "urgent-fix" }
+  ],
+  "initiatives": [
+    { "id": "n1", "name": "First release", "description": "Ship it", "status": "active", "target_date": "2030-01-31", "created": 1000, "updated": 2000 }
+  ],
+  "issues": [
+    { "id": "i12", "number": 12, "title": "Child before its parent", "type": "t2", "column": "c3", "parent": 40, "assignee": "grace@example.com", "created": 1100, "updated": 2100, "archived": true },
+    { "id": "i3", "number": 3, "title": "Draw the map", "description": "With **legend**.", "type": "t1", "column": "c1", "labels": ["l1", "l2"], "assignee": "Ada Source", "priority": "high", "initiative": "n1", "due_date": "2030-01-01", "estimate_points": 3.0, "created": 1200, "updated": 2200 },
+    { "id": "i40", "number": 40, "title": "Print the map", "type": "t1", "column": "c2", "created": 1300, "updated": 2300 }
+  ],
+  "links": [
+    { "kind": "blocks", "from": 3, "to": 40 },
+    { "kind": "relates", "from": 40, "to": 12 }
+  ],
+  "comments": [
+    { "id": "m2", "issue": 3, "author": "Ada Source", "body": "Agreed.", "created": 1500, "reply_to": "m1" },
+    { "id": "m1", "issue": 3, "author": "Linus Source", "body": "Can @owner look?", "created": 1400 },
+    { "id": "m3", "issue": 3, "author": "Linus Source", "body": "A reply to a reply.", "created": 1600, "reply_to": "m2" },
+    { "id": "m4", "issue": 12, "author": "Linus Source", "body": "Done.", "created": 1700 }
+  ],
+  "documents": [
+    { "id": "d2", "title": "Legend", "markdown": "Symbols.", "parent": "d1", "created": 1800, "updated": 2800 },
+    { "id": "d1", "title": "Map plan", "markdown": "# Plan", "created": 1900, "updated": 2900, "issues": [3, 40], "initiatives": ["n1"] }
+  ],
+  "attachments": [
+    { "issue": 3, "name": "sketch.png", "size": 2048, "url": "https://files.example.com/sketch.png" }
+  ]
+}

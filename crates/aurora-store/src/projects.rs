@@ -321,6 +321,33 @@ pub(crate) fn emit(
     )
 }
 
+thread_local! {
+    static IMPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While this lives, every event appended on this thread carries
+/// `"origin": "imported"`. Hold it only inside one write job.
+pub(crate) struct ImportedOrigin;
+
+impl ImportedOrigin {
+    pub(crate) fn enter() -> ImportedOrigin {
+        IMPORTING.set(true);
+        ImportedOrigin
+    }
+}
+
+impl Drop for ImportedOrigin {
+    fn drop(&mut self) {
+        IMPORTING.set(false);
+    }
+}
+
+/// Whether an event describes history brought in by an import. Consumers that
+/// act on changes (the runner, automations, webhooks) pass over such events.
+pub(crate) fn is_imported(payload: &Value) -> bool {
+    payload["origin"] == "imported"
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_as(
     conn: &Connection,
@@ -332,6 +359,12 @@ pub(crate) fn emit_as(
     kind: &str,
     payload: &Value,
 ) -> Result<(), StoreError> {
+    let mut payload = payload.clone();
+    if IMPORTING.get()
+        && let Some(fields) = payload.as_object_mut()
+    {
+        fields.insert("origin".into(), json!("imported"));
+    }
     conn.execute(
         "INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id, kind, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

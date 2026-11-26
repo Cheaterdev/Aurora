@@ -955,6 +955,9 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
         return Ok(Vec::new());
     };
     let payload = &event.payload;
+    if crate::projects::is_imported(payload) {
+        return Ok(Vec::new());
+    }
     let (user_id, reason, comment_id) = match event.kind.as_str() {
         "issue.created" => (
             payload["assignee_id"].as_i64(),

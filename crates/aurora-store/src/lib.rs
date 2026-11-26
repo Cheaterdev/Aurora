@@ -27,6 +27,7 @@ pub mod extensions;
 pub mod failpoints;
 pub mod fsio;
 pub mod graph;
+pub mod import;
 pub mod initiatives;
 mod integrity;
 pub mod invariants;
@@ -1063,6 +1064,8 @@ mod tests_events;
 mod tests_extensions;
 #[cfg(test)]
 mod tests_graph;
+#[cfg(test)]
+mod tests_import;
 #[cfg(test)]
 mod tests_initiatives;
 #[cfg(test)]

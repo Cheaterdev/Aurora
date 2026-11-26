@@ -491,6 +491,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                 }
             }
         }
+        // Counts only; the imported objects have their own events.
+        "import.finished" => {}
         "project.notes_pinned" => {
             s.notes.insert(pid, int(&p["document_id"])?);
         }

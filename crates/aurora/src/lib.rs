@@ -15,6 +15,7 @@ pub mod extensions;
 pub mod gitwork;
 pub mod housekeeping;
 pub mod idem;
+pub mod import;
 pub mod launch;
 pub mod markdown;
 pub mod mcp;
