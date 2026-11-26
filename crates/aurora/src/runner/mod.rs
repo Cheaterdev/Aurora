@@ -100,7 +100,7 @@ use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 pub(crate) use capture::{SharedTail, Sink, Tail, pump};
 
 /// The name of the dispatcher's consumer cursor.
-pub const CONSUMER: &str = "runner";
+pub const CONSUMER: &str = runs::CONSUMER;
 const BATCH: i64 = 100;
 const FINISH_ATTEMPTS: u32 = 5;
 const READER_GRACE: Duration = Duration::from_secs(2);

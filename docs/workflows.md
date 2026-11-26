@@ -118,9 +118,13 @@ the engine is unfinished, and not every loop can be traced to its start (see
   description, as written, and the type of the card whose event matched. The new
   card shows "Created by workflow X, node Y" on its page.
 - `delegate` assigns the card to the node's agent, which starts it the way any
-  assignment does. That run is not marked as the workflow's and its run budgets
-  do not count it, though a reached budget stops the delegation itself.
+  assignment does, with the ordinary first message.
 - `comment` adds the link's text. A mention in it works as usual.
+- A run started by what a board action wrote (by the delegation, a mention, or
+  an automation answering it) is the workflow's run: it records the workflow,
+  version, node, link and round, budgets count it, and what its agent does is on
+  the same path. A link with `from` matches the end of such a run only if the
+  node's agent ran it.
 - `move` moves the card to the end of `column_id`. The completion policy applies;
   a card that needs a person's confirmation is marked ready for them.
 - A refused action is `refused` with the reason and is not retried. The card gets
@@ -138,18 +142,19 @@ Limits are checked when a link is about to act, against the workflow as it is
 then. A run records its round: the links followed to reach it, itself included.
 
 - An event a board action wrote is on that action's path, whichever workflow
-  reads it, so two workflows cannot feed each other without end. So are the
-  events of a run that such an event started, as a delegation does.
+  reads it, so two workflows cannot feed each other without end.
 - Any other event is traced to what caused it: the run of a `run.*` event;
-  otherwise, unless a person did it, the run the acting agent had going, the
-  card's latest run of the workflow if no person has changed or commented on the
-  card since that run was created, or the latest board action on the card with no
-  person's change or comment after it (the longer path of the last two). What a
-  person does starts afresh.
+  otherwise, unless a person did it, the runs the acting agent had going (the one
+  on this card, else any of them, so a card it just made is on the path too), or,
+  with none, the card's latest workflow run if no person has changed or commented
+  on the card since that run was created; and the latest board action on the card
+  with no person's change or comment after it. The longest of these paths counts,
+  whichever workflow it started in. What a person does starts afresh.
 - A link is followed at most `round_limit` times (its own, else the workflow's)
   on one such path. With neither, the limit is the largest of 10 and any
   `round_limit` in the workflow. Board actions have round limits but no run
-  budgets, except `delegate`.
+  budgets, except those that start a run: `delegate`, and a `comment` that
+  mentions an agent. A run still to be started counts already.
 - `max_runs_per_day` and `max_cost_micros_per_day` count the workflow's runs
   created in the last 24 hours; the `per_workflow_run` limits count the runs
   that grew out of the same first match. Costs are what agents have reported so
@@ -158,9 +163,11 @@ then. A run records its round: the links followed to reach it, itself included.
   gets one comment per limit, written by the automation user and mentioning a
   person assigned to the card. The comment sets off no link. Raise the limit to
   allow later matches; the stopped firing is not retried.
-- **Not traced:** work that leaves the card and the agent's run, such as an
-  automation that makes a new card, starts a new path. Only the daily budgets and
-  caps stop a loop of that kind.
+- **Not traced:** work that leaves the card and has no workflow run behind it,
+  such as an automation answering a board action by making a new card, starts a
+  new path, so no round limit stops a loop of that kind. A daily budget stops it
+  only where it starts the workflow's runs, and a creation cap only where the
+  workflow itself creates the cards: cards an agent creates are not counted.
 
 ## What is refused
 

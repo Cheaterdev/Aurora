@@ -143,6 +143,9 @@ use crate::notifications;
 use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
 
+/// The name of the cursor of the consumer that starts the runs events ask for.
+pub const CONSUMER: &str = "runner";
+
 /// The last this many bytes of output are kept.
 pub const OUTPUT_TAIL_BYTES: usize = 64 * 1024;
 /// A first message may be this long when a person edits it.
@@ -851,6 +854,7 @@ pub fn create_run_choosing(
         )));
     };
     let identifier = format!("{}-{}", new.project, new.number);
+    let trigger = new.trigger_event_id;
     if new.failed.is_none()
         && let Some(message) = &new.message
     {
@@ -963,6 +967,9 @@ pub fn create_run_choosing(
         })
     })?;
     let id = tx.last_insert_rowid();
+    if let Some(event) = trigger {
+        crate::workflow_engine::inherit_mark(tx, id, event)?;
+    }
 
     let mut secret = None;
     let mut branch = None;

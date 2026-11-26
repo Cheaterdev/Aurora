@@ -125,62 +125,79 @@ fn step_key(workflow_id: i64, link_key: &str) -> String {
     format!("{workflow_id}/{link_key}")
 }
 
-/// The run of the workflow that caused `event`, if one did. A person's action
-/// starts afresh; anything else is traced to a run as widely as possible,
-/// because a missed cause is a loop without an end.
-fn causing_run(
-    conn: &Connection,
-    workflow_id: i64,
-    event: &Event,
-    issue_id: i64,
-) -> Result<Option<i64>, StoreError> {
+/// The workflow runs that may have caused `event`. A person's action starts
+/// afresh; anything else is traced to runs of any workflow as widely as
+/// possible, because a missed cause is a loop without an end.
+fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i64>, StoreError> {
     if event.entity_kind == "run" {
         let own: Option<i64> = conn
             .query_row(
-                "SELECT id FROM run WHERE id = ?1 AND workflow_id = ?2",
-                params![event.entity_id, workflow_id],
+                "SELECT id FROM run WHERE id = ?1 AND workflow_id IS NOT NULL",
+                [event.entity_id],
                 |r| r.get(0),
             )
             .optional()?;
-        if own.is_some() {
-            return Ok(own);
+        if let Some(run) = own {
+            return Ok(vec![run]);
         }
     }
     if let Some(actor) = event.actor {
         if is_person(conn, actor)? {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        // The agent may be acting on another card, or on one it just made.
-        let active: Option<i64> = conn
-            .query_row(
-                "SELECT r.id FROM run r JOIN agent a ON a.id = r.agent_id
-                 WHERE r.workflow_id = ?1 AND a.user_id = ?2 AND r.created <= ?3
-                   AND (r.finished IS NULL OR r.finished >= ?3)
-                 ORDER BY r.issue_id = ?4 DESC, r.id DESC LIMIT 1",
-                params![workflow_id, actor, event.created, issue_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if active.is_some() {
-            return Ok(active);
+        // The agent's runs on this card; without one it is acting on another
+        // card, or on one it just made, and any of its runs may be the cause.
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.issue_id = ?3 FROM run r JOIN agent a ON a.id = r.agent_id
+             WHERE r.workflow_id IS NOT NULL AND a.user_id = ?1 AND r.created <= ?2
+               AND (r.finished IS NULL OR r.finished >= ?2)
+             ORDER BY r.issue_id = ?3 DESC, r.id DESC LIMIT 20",
+        )?;
+        let active = stmt
+            .query_map(params![actor, event.created, issue_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(&(first, here)) = active.first() {
+            return Ok(if here {
+                vec![first]
+            } else {
+                active.into_iter().map(|(run, _)| run).collect()
+            });
         }
     }
-    // The card's latest run of the workflow, unless a person has acted on the
-    // card since it was created.
-    Ok(conn
+    // The card's latest workflow run, unless a person has acted on the card
+    // since it was created.
+    let latest: Option<i64> = conn
         .query_row(
             "SELECT r.id FROM run r
-             WHERE r.workflow_id = ?1 AND r.issue_id = ?2 AND NOT EXISTS (
+             WHERE r.workflow_id IS NOT NULL AND r.issue_id = ?1 AND NOT EXISTS (
                  SELECT 1 FROM event e JOIN user u ON u.id = e.actor_id
-                 WHERE u.kind = 'human' AND e.entity_kind = 'issue' AND e.entity_id = ?2
-                   AND e.id <= ?3
+                 WHERE u.kind = 'human' AND e.entity_kind = 'issue' AND e.entity_id = ?1
+                   AND e.id <= ?2
                    AND e.id > COALESCE((SELECT MIN(c.id) FROM event c
                         WHERE c.entity_kind = 'run' AND c.entity_id = r.id), 0))
              ORDER BY r.id DESC LIMIT 1",
-            params![workflow_id, issue_id, event.id],
+            params![issue_id, event.id],
             |r| r.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(latest.into_iter().collect())
+}
+
+/// The way to run `run_id`: through the firing that started it, else the one
+/// that wrote the event which did (a delegation, say).
+fn way_to_run(conn: &Connection, run_id: i64) -> Result<Option<Origin>, StoreError> {
+    way_through(
+        conn,
+        "id = COALESCE(
+             (SELECT id FROM workflow_firing WHERE run_id = ?1),
+             (SELECT w.firing_id FROM run r
+              JOIN workflow_firing_event w
+                ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = r.trigger_event_id
+              WHERE r.id = ?1))",
+        [run_id],
+    )
 }
 
 fn is_person(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
@@ -215,12 +232,7 @@ fn way_through(
     Ok(Some(origin))
 }
 
-fn origin_of(
-    conn: &Connection,
-    workflow_id: i64,
-    event: &Event,
-    issue_id: i64,
-) -> Result<Origin, StoreError> {
+fn origin_of(conn: &Connection, event: &Event, issue_id: i64) -> Result<Origin, StoreError> {
     let written = way_through(
         conn,
         "id = (SELECT firing_id FROM workflow_firing_event
@@ -230,14 +242,10 @@ fn origin_of(
     if let Some(origin) = written {
         return Ok(origin);
     }
-    let by_run = match causing_run(conn, workflow_id, event, issue_id)? {
-        Some(run_id) => way_through(
-            conn,
-            "run_id = ?1 AND workflow_id = ?2",
-            params![run_id, workflow_id],
-        )?,
-        None => None,
-    };
+    let mut ways = Vec::new();
+    for run_id in causing_runs(conn, event, issue_id)? {
+        ways.extend(way_to_run(conn, run_id)?);
+    }
     let person = match event.actor {
         Some(actor) => is_person(conn, actor)?,
         None => false,
@@ -261,26 +269,60 @@ fn origin_of(
             params![issue_id, event.id],
         )?
     };
-    // A run that a board action's own event started, as a delegation does,
-    // carries no workflow markers.
-    let by_trigger = if event.entity_kind == "run" {
-        way_through(
-            conn,
-            "id = (SELECT w.firing_id FROM run r
-                   JOIN workflow_firing_event w
-                     ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = r.trigger_event_id
-                   WHERE r.id = ?1)",
-            [event.entity_id],
-        )?
-    } else {
-        None
-    };
-    // The longer way, so that a missed cause cannot shorten a loop.
-    Ok([by_run, by_write, by_trigger]
+    // The longest way, so that a missed cause cannot shorten a loop.
+    ways.extend(by_write);
+    Ok(ways
         .into_iter()
-        .flatten()
         .max_by_key(|o| o.path.len())
         .unwrap_or_default())
+}
+
+/// The round of a run reached over `origin`: the links of the workflow followed
+/// to get there, the last one included.
+fn round_of(workflow_id: i64, origin: &Origin) -> i64 {
+    let own = format!("{workflow_id}/");
+    let followed = origin.path.iter().filter(|k| k.starts_with(&own));
+    i64::try_from(followed.count()).map_or(i64::MAX, |n| n.saturating_add(1))
+}
+
+/// Makes a run started by what a firing wrote (a delegation, a mention in a
+/// comment) a run of that workflow, so that its limits count it and what it
+/// does is on the firing's path. Its first message stays the ordinary one.
+pub(crate) fn inherit_mark(
+    tx: &Transaction<'_>,
+    run_id: i64,
+    trigger_event_id: i64,
+) -> Result<(), StoreError> {
+    let firing: Option<(i64, i64, String, String)> = tx
+        .query_row(
+            "SELECT f.workflow_id, f.workflow_version, f.link_key, f.body_json
+             FROM workflow_firing_event w JOIN workflow_firing f ON f.id = w.firing_id
+             WHERE w.workflow_id = 0 AND w.link_key = '' AND w.event_id = ?1",
+            [trigger_event_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((workflow_id, version, link, body)) = firing else {
+        return Ok(());
+    };
+    let body: Body = serde_json::from_str(&body)?;
+    let Some(node) = &body.node else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE run SET workflow_id = ?1, workflow_version = ?2, workflow_node = ?3,
+                        workflow_link = ?4, workflow_round = ?5
+         WHERE id = ?6",
+        params![
+            workflow_id,
+            version,
+            node.key,
+            link,
+            round_of(workflow_id, &body.origin),
+            run_id
+        ],
+    )?;
+    Ok(())
 }
 
 /// The limit that following `link` now would pass, in words. The words name
@@ -331,15 +373,44 @@ fn limit_reached(
     )?;
     let (pass_runs, pass_cost) = match origin.root {
         Some(root) => conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(r.cost_micros), 0)
-             FROM workflow_firing f JOIN run r ON r.id = f.run_id
-             WHERE f.workflow_id = ?1
-               AND (f.id = ?2 OR json_extract(f.body_json, '$.origin.root') = ?2)",
+            "SELECT COUNT(*), COALESCE(SUM(cost_micros), 0) FROM run
+             WHERE workflow_id = ?1 AND id IN (
+                 SELECT run_id FROM workflow_firing
+                 WHERE (id = ?2 OR json_extract(body_json, '$.origin.root') = ?2)
+                   AND run_id IS NOT NULL
+                 UNION
+                 SELECT r.id FROM workflow_firing f
+                 JOIN workflow_firing_event w
+                   ON w.firing_id = f.id AND w.workflow_id = 0 AND w.link_key = ''
+                 JOIN run r ON r.trigger_event_id = w.event_id
+                 WHERE f.id = ?2 OR json_extract(f.body_json, '$.origin.root') = ?2)",
             params![workflow.id, root],
             spent,
         )?,
         None => (0, 0),
     };
+    // What the runner has yet to read: without these, links acting in quick
+    // succession would all be under the budget.
+    let (day_coming, pass_coming): (i64, i64) = conn.query_row(
+        "SELECT COUNT(DISTINCT f.id),
+                COUNT(DISTINCT CASE WHEN f.id = ?2
+                    OR json_extract(f.body_json, '$.origin.root') = ?2 THEN f.id END)
+         FROM event e
+         JOIN workflow_firing_event w
+           ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = e.id
+         JOIN workflow_firing f ON f.id = w.firing_id
+         WHERE e.id > (SELECT last_event_id FROM consumer_cursor WHERE name = ?3)
+           AND f.workflow_id = ?1 AND f.state = 'fired'
+           AND ((e.kind = 'mention.created'
+                 AND json_extract(e.payload_json, '$.user_kind') = 'agent')
+                OR (e.kind = 'issue.updated'
+                    AND json_extract(f.body_json, '$.link.action.kind') = 'delegate'))
+           AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
+        params![workflow.id, origin.root, runs::CONSUMER],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let day_runs = day_runs.saturating_add(day_coming);
+    let pass_runs = pass_runs.saturating_add(pass_coming);
     let budgets = [
         ("max_runs_per_day", budget.max_runs_per_day, day_runs),
         (
@@ -372,10 +443,13 @@ fn report(
     state: &str,
     reason: &str,
 ) -> Result<(), StoreError> {
+    // Only a firing that did comment counts: a refused run start records the
+    // same reason without telling anyone.
     let told: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM workflow_firing
                         WHERE workflow_id = ?1 AND issue_id = ?2 AND state = ?3
-                          AND reason = ?4 AND id <> ?5)",
+                          AND reason = ?4 AND id <> ?5
+                          AND json_extract(body_json, '$.comment_id') IS NOT NULL)",
         params![due.workflow_id, due.issue_id, state, reason, due.id],
         |r| r.get(0),
     )?;
@@ -544,15 +618,21 @@ fn comes_from(
     event: &Event,
     issue_id: i64,
 ) -> Result<bool, StoreError> {
+    let node = workflow.definition.nodes.iter().find(|n| n.key == from);
     if event.entity_kind == "run" {
+        // A node's comment may wake another agent: that run carries the node's
+        // markers for the limits, but is not the node's work.
         return Ok(conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM run
-                            WHERE id = ?1 AND workflow_id = ?2 AND workflow_node = ?3)",
-            params![event.entity_id, workflow.id, from],
+            "SELECT EXISTS (SELECT 1 FROM run r
+                 JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+                 WHERE r.id = ?1 AND r.workflow_id = ?2 AND r.workflow_node = ?3
+                   AND (u.name = ?4 COLLATE NOCASE
+                        OR EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)))",
+            params![event.entity_id, workflow.id, from, node.map(|n| &n.agent)],
             |r| r.get(0),
         )?);
     }
-    let Some(node) = workflow.definition.nodes.iter().find(|n| n.key == from) else {
+    let Some(node) = node else {
         return Ok(false);
     };
     let latest: Option<(String, i64)> = conn
@@ -658,7 +738,7 @@ fn record(
     let mut body = Body {
         link: link.clone(),
         node,
-        origin: origin_of(tx, workflow.id, event, issue_id)?,
+        origin: origin_of(tx, event, issue_id)?,
         comment_id: None,
         created_issue: None,
     };
@@ -987,6 +1067,11 @@ fn act(
     let Some((agent_id, agent_user, agent_on)) = agent else {
         return refused(format!("unknown agent {:?}", node.agent));
     };
+    // A comment that mentions an agent starts a run too.
+    let wakes_agent = match &body.link.action {
+        LinkAction::Comment { text } => mentions_agent(tx, text)?,
+        _ => false,
+    };
     if let Some(limit) = limit_reached(
         tx,
         now,
@@ -994,7 +1079,7 @@ fn act(
         &due.link_key,
         &body.link,
         &body.origin,
-        starts_run,
+        starts_run || wakes_agent,
     )? {
         return Ok(Err(No::Limit(limit)));
     }
@@ -1022,9 +1107,7 @@ fn act(
             },
         );
     }
-    let own = format!("{}/", workflow.id);
-    let followed = body.origin.path.iter().filter(|k| k.starts_with(&own));
-    let round = i64::try_from(followed.count()).map_or(i64::MAX, |n| n.saturating_add(1));
+    let round = round_of(workflow.id, &body.origin);
     let created = starter.start_node(
         tx,
         now,
@@ -1052,6 +1135,15 @@ fn act(
         ));
     }
     Ok(Ok(Done::Started(Box::new(created))))
+}
+
+fn mentions_agent(conn: &Connection, text: &str) -> Result<bool, StoreError> {
+    let mut stmt = conn.prepare("SELECT u.name FROM agent a JOIN user u ON u.id = a.user_id")?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    Ok(!comments::mention_ranges(text, &names).is_empty())
 }
 
 struct BoardAction<'a> {

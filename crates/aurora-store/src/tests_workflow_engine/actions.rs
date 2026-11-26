@@ -236,6 +236,191 @@ async fn a_loop_through_runs_that_a_delegation_started_stops() {
     assert_eq!(number(&store, STOPPED).await, 1);
 }
 
+/// What the runner does with the assignments it has read at `at`: one run
+/// each, then its cursor moves past them.
+async fn start_delegated(store: &Store, at: i64) {
+    store
+        .write(move |tx| {
+            let mut stmt = tx.prepare(
+                "SELECT e.id, i.number FROM event e JOIN issue i ON i.id = e.entity_id
+                 WHERE e.kind = 'issue.updated' AND e.actor_id = 3
+                   AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
+            )?;
+            let waiting = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let agent_id = tx.query_row("SELECT id FROM agent", [], |r| r.get(0))?;
+            for (event, number) in waiting {
+                runs::create_run(
+                    tx,
+                    at,
+                    None,
+                    runs::NewRun {
+                        agent_id,
+                        project: "TRK".into(),
+                        number,
+                        reason: runs::RunReason::Assigned,
+                        trigger_event_id: Some(event),
+                        message: Some("go".into()),
+                        template_source: None,
+                        template_id: None,
+                        edited: false,
+                        boot_id: "boot".into(),
+                        failed: None,
+                        worktree_root: None,
+                        base_branch: None,
+                        comment_id: None,
+                        limits: None,
+                    },
+                )?;
+            }
+            let latest = crate::events::latest_event_id(tx)?;
+            crate::events::ack_background(tx, at, runs::CONSUMER, latest)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn watch_as_the_runner(store: &Store) {
+    store
+        .write(|tx| {
+            crate::events::register_consumer(tx, 25, runs::CONSUMER, crate::events::Start::Latest)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The agent of the newest run makes a card.
+async fn agent_makes_a_card(store: &Store, at: i64) {
+    store
+        .write(move |tx| {
+            let agent = Principal {
+                user_id: 3,
+                role: Role::Agent,
+                scope: Scope::Write,
+            };
+            let new = NewIssue {
+                title: "more".into(),
+                ..NewIssue::default()
+            };
+            crate::issues::create_issue(tx, at, &agent, "TRK", new)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_loop_of_delegated_agents_making_cards_stops_at_its_round_limit() {
+    let (_dir, store) = world(0).await;
+    let mut hand = link("hand", "issue.created", json!({"kind": "delegate"}));
+    hand["round_limit"] = json!(2);
+    define(&store, json!([hand]), json!({})).await;
+    watch_as_the_runner(&store).await;
+    second_card(&store).await;
+    for round in 1..=5 {
+        let at = round * 100;
+        run_engine(&store, at).await;
+        start_delegated(&store, at + 1).await;
+        if number(&store, STOPPED).await > 0 {
+            break;
+        }
+        agent_makes_a_card(&store, at + 2).await;
+        // The run ends before the next one starts, as with one agent.
+        let newest = "SELECT MAX(number) FROM issue i JOIN run r ON r.issue_id = i.id";
+        let card = number(&store, newest).await;
+        finish(&store, card, at + 3).await;
+    }
+    assert_eq!(number(&store, RUNS).await, 2);
+    let marked = "SELECT COUNT(*) FROM run WHERE workflow_node = 'build'
+                    AND workflow_link = 'hand' AND workflow_version = 2
+                    AND workflow_id = (SELECT id FROM workflow)";
+    assert_eq!(number(&store, marked).await, 2);
+    assert_eq!(
+        number(&store, "SELECT MAX(workflow_round) FROM run").await,
+        2
+    );
+    assert_eq!(number(&store, STOPPED).await, 1);
+    assert_eq!(number(&store, COMMENTS).await, 1);
+}
+
+#[tokio::test]
+async fn delegations_count_against_run_budgets_even_before_their_runs_start() {
+    for budget in ["max_runs_per_day", "max_runs_per_workflow_run"] {
+        let (_dir, store) = world(0).await;
+        let hand = link("hand", "issue.created", json!({"kind": "delegate"}));
+        define(&store, json!([hand]), json!({})).await;
+        store
+            .write(move |tx| {
+                let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
+                let mut definition = serde_json::to_value(&current.definition)?;
+                definition["budget"] = json!({ budget: 1 });
+                let edit = workflows::Edit {
+                    version: current.version,
+                    definition,
+                };
+                workflows::update_workflow(tx, 21, &owner(), "TRK", "build", edit)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        watch_as_the_runner(&store).await;
+        second_card(&store).await;
+        run_engine(&store, 100).await;
+        if budget == "max_runs_per_workflow_run" {
+            // The same path: the agent makes a card before its run is recorded
+            // as ended.
+            start_delegated(&store, 101).await;
+            agent_makes_a_card(&store, 102).await;
+        } else {
+            // Another card, while the first delegation still has no run.
+            second_card(&store).await;
+        }
+        run_engine(&store, 200).await;
+        assert_eq!(number(&store, FIRED).await, 1, "{budget}");
+        assert_eq!(number(&store, STOPPED).await, 1, "{budget}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_board_action_comments_although_a_run_start_was_refused_alike() {
+    let (_dir, store) = world(0).await;
+    run_engine(&store, 10).await;
+    store
+        .write(|tx| {
+            let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
+            let start = link("start", "issue.updated", json!({"kind": "start_node"}));
+            let hand = link("hand", "issue.updated", json!({"kind": "delegate"}));
+            let definition = json!({
+                "name": "build",
+                "budget": {"max_runs_per_day": 50},
+                "nodes": [{"key": "build", "role": "Builder", "agent": "bot",
+                           "batch": {"mode": "count", "count": 2}}],
+                "links": [start, hand],
+            });
+            let edit = workflows::Edit {
+                version: current.version,
+                definition,
+            };
+            workflows::update_workflow(tx, 20, &owner(), "TRK", "build", edit)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    assert_eq!(
+        reasons(&store).await,
+        ["batching not supported yet", "batching not supported yet"]
+    );
+    assert_eq!(number(&store, ALL_COMMENTS).await, 1);
+    retitle(&store, "three").await;
+    run_engine(&store, 200).await;
+    assert_eq!(number(&store, ALL_COMMENTS).await, 1);
+}
+
 #[tokio::test]
 async fn two_workflows_cannot_feed_each_other_without_end() {
     let (_dir, store) = world(0).await;
