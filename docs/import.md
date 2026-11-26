@@ -1,12 +1,90 @@
 # Importing a project
 
 `aurora import` loads one project from an **import bundle**: a single JSON file.
+`aurora import-plan` writes such a file from an It's a Plan server.
 
 ```text
 aurora import <bundle.json> [--db <path>] [--map-users <file.json>] [--dry-run]
                             [--into-existing] [--no-backup] [--backup-dir <path>]
 aurora import --verify <bundle.json> [--db <path>]
 ```
+
+## Reading a project from It's a Plan
+
+`aurora import-plan` reads one project from an It's a Plan server over its REST
+API and writes the bundle. It sends only `GET` requests and changes nothing
+there.
+
+```text
+aurora import-plan --url <base> --token-env <VAR> --project <KEY> --out <bundle.json>
+                   [--allow-http] [--import-now <flags of aurora import>]
+```
+
+- `--url` is the address of the **API**, which is not always the address of the
+  web page: `curl <base>/projects` with the key must answer with JSON. A path
+  prefix such as `https://tracker.example.com/api` is kept.
+- `--token-env` names the environment variable that holds your API key (create
+  one in the account settings there). The key is sent as `x-api-key`, and is not
+  stored, logged or printed. If the project's own text contains it, it is
+  removed from the bundle.
+- `--project` is the project key, or `team.KEY` if several teams use the key.
+- Plain `http` is refused for any other machine than this one unless
+  `--allow-http` is given.
+- The bundle holds the project's whole text: keep it as private as the project.
+
+### The whole procedure
+
+```powershell
+# PowerShell. In a POSIX shell: read -rs TRACKER_KEY; export TRACKER_KEY
+$secret = Read-Host "API key" -AsSecureString
+$env:TRACKER_KEY = [Net.NetworkCredential]::new('', $secret).Password
+
+# 1. Read. The Aurora server may keep running.
+aurora import-plan --url <base> --token-env TRACKER_KEY --project <KEY> --out bundle.json
+
+# 2. Stop the Aurora server, then see what an import would do.
+aurora import bundle.json --db <path> --map-users users.json --dry-run
+
+# 3. Import (takes a backup first).
+aurora import bundle.json --db <path> --map-users users.json
+
+# 4. Compare. Exit code 0: the counts match.
+aurora import --verify bundle.json --db <path>
+```
+
+Afterwards remove the key from the shell (`Remove-Item Env:TRACKER_KEY`, or
+`unset TRACKER_KEY`). Write `users.json` (see below) before the first real import: an object that has
+not changed is skipped by later runs, so a mapping added afterwards does not
+reach it. The dry run lists every name that still needs one. Leave
+`--map-users` out if you want none. Avoid editing the old project while it is
+being read, since an issue changed at that moment can be missed. `--import-now`
+joins steps 1 and 3 and takes the same flags (`--db`, `--map-users`,
+`--dry-run`, ...); the server must then be stopped from the start.
+
+### What the reading reports
+
+- A table of each kind **read** from the server and **written** to the bundle.
+  Compare "read" with what the old project shows; `--verify` only compares the
+  bundle with Aurora.
+- **Not imported**, with counts: project description, column WIP limits, label
+  groups, start and due dates, estimates, logged time, cycle memberships,
+  delegates, checklists, custom field values, watchers, reactions, initiative
+  owners, priorities and start dates, private documents (Aurora would show them
+  to everyone), archived documents, attachment files (only name, size and
+  address are kept, and images in texts keep pointing at the old server), links
+  to other projects, and what is never read (document history and comments,
+  initiative comments and files, issue history, roles, saved views, dashboards,
+  note boards, automations, webhooks, agents).
+- **Changed to fit**: texts longer than Aurora allows are cut and end in
+  `[cut by the importer]` (titles in `…`); issues and documents nested deeper
+  than eight levels move up; repeated names get a number; a link of another kind
+  than `blocks` or `relates` becomes `relates`; an unknown initiative status
+  becomes `planned`.
+
+A rate-limit answer (`429` with `Retry-After`) is waited out, up to two minutes
+at a time; a large project can therefore take a while, since every issue needs
+three requests. Any other failure stops the run, names the request and writes
+no bundle. One answer may be at most 16 MiB and all together 256 MiB.
 
 ## Running an import
 

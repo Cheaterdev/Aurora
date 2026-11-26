@@ -3,6 +3,8 @@
 //! marker, so it refuses while a server holds the file. An import takes a
 //! backup first and runs in one transaction.
 
+pub mod plan;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;

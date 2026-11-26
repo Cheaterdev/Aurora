@@ -72,9 +72,9 @@ fn failed(error: impl Into<String>) -> Failure {
     Failure::Failed(error.into())
 }
 
-/// The TLS settings for https receivers: the Mozilla root list, the `ring`
+/// The TLS settings for outbound https: the Mozilla root list, the `ring`
 /// provider. Built once; a build error is reported on each try that needs it.
-fn tls_config() -> Result<&'static Arc<ClientConfig>, Failure> {
+pub(crate) fn tls_config() -> Result<&'static Arc<ClientConfig>, String> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
@@ -89,7 +89,7 @@ fn tls_config() -> Result<&'static Arc<ClientConfig>, Failure> {
                 .map_err(|err| err.to_string())
         })
         .as_ref()
-        .map_err(|err| failed(format!("TLS is not available: {err}")))
+        .map_err(|err| format!("TLS is not available: {err}"))
 }
 
 struct AbortOnDrop(JoinHandle<()>);
@@ -158,7 +158,7 @@ impl Client {
         if url.https {
             let name = ServerName::try_from(url.host.clone())
                 .map_err(|_| failed("the host is not a valid TLS server name"))?;
-            let tls = TlsConnector::from(tls_config()?.clone())
+            let tls = TlsConnector::from(tls_config().map_err(failed)?.clone())
                 .connect(name, tcp)
                 .await
                 .map_err(|err| failed(format!("TLS handshake failed: {err}")))?;

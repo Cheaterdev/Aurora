@@ -129,6 +129,14 @@ Flags override environment variables.
   compares the bundle with the database (exit code 2: they differ). Run it with
   the server stopped. An import takes a backup first and is all or nothing.
 
+       aurora import-plan --url <base> --token-env <VAR> --project <KEY>
+                     --out <bundle.json> [--allow-http] [--import-now <import flags>]
+
+  Reads one project from an It's a Plan server (GET requests only) and writes an
+  import bundle. The API key is read from the environment variable <VAR>. With
+  --import-now the bundle is then imported, taking the flags of `aurora import`
+  (see docs/import.md).
+
        aurora reset-password <user> [--db <path>] [--password-stdin]
 
   Sets a new password for a user straight in the data file and ends all of that
@@ -386,6 +394,7 @@ pub enum Command {
     ResetPassword(ResetConfig),
     Compact(CompactConfig),
     Import(crate::import::ImportConfig),
+    ImportPlan(crate::import::plan::PlanConfig),
     Backup(BackupConfig),
     Restore(RestoreConfig),
     Recover(RecoverConfig),
@@ -689,6 +698,10 @@ impl Config {
         if args.peek().is_some_and(|first| first == "import") {
             args.next();
             return crate::import::parse(args, env);
+        }
+        if args.peek().is_some_and(|first| first == "import-plan") {
+            args.next();
+            return crate::import::plan::parse(args, env);
         }
         if args.peek().is_some_and(|first| first == "reset-password") {
             args.next();
@@ -1087,6 +1100,7 @@ mod tests {
             Command::ResetPassword(_) => bail!("reset-password"),
             Command::Compact(_) => bail!("compact"),
             Command::Import(_) => bail!("import"),
+            Command::ImportPlan(_) => bail!("import-plan"),
             Command::Backup(_) => bail!("backup"),
             Command::Restore(_) => bail!("restore"),
             Command::Recover(_) => bail!("recover"),
