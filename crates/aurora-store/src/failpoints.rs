@@ -26,6 +26,7 @@
 //! | `webhook_mid_step`             | webhook consumer: delivery rows written for a batch of events, cursor not yet moved, `COMMIT` not yet issued | no delivery rows and the cursor where it was; after the restart each matching event has exactly one delivery |
 //! | `workflow_mid_write`           | saving a workflow: its row, nodes and links written, event not yet, `COMMIT` not yet issued | the definition as it was before (none, for a new one); a retry with the same request id applies once |
 //! | `workflow_mid_fire`            | the workflow engine decided a due firing: run row, markers, firing state and event written, `COMMIT` not yet issued | the firing is still `pending`, no run; after the restart it is decided once |
+//! | `workflow_mid_answer`          | confirming or rejecting a waiting firing: its state and event written, `COMMIT` not yet issued | the firing is still `waiting`; a retry with the same request id applies once |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -71,10 +72,11 @@ pub enum Point {
     WebhookMidStep,
     WorkflowMidWrite,
     WorkflowMidFire,
+    WorkflowMidAnswer,
 }
 
 impl Point {
-    pub const ALL: [Point; 21] = [
+    pub const ALL: [Point; 22] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -96,6 +98,7 @@ impl Point {
         Point::WebhookMidStep,
         Point::WorkflowMidWrite,
         Point::WorkflowMidFire,
+        Point::WorkflowMidAnswer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -121,6 +124,7 @@ impl Point {
             Point::WebhookMidStep => "webhook_mid_step",
             Point::WorkflowMidWrite => "workflow_mid_write",
             Point::WorkflowMidFire => "workflow_mid_fire",
+            Point::WorkflowMidAnswer => "workflow_mid_answer",
         }
     }
 

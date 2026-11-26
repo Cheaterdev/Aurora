@@ -42,7 +42,7 @@ fn view(user: &User, list: &[Notification]) -> Markup {
         html! {
             section.page {
                 h1 { "Notifications" }
-                p.hint { "Runs that are waiting for a person." }
+                p.hint { "Runs and workflow links that are waiting for a person." }
                 @if list.is_empty() {
                     p.empty { "No notifications yet." }
                 } @else {
@@ -57,13 +57,21 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                         @for n in list {
                             li {
                                 @if n.read_at.is_none() { strong { "New " } }
-                                span.chip.chip-outcome data-outcome=(n.outcome.as_str()) {
-                                    (n.outcome.label())
+                                @if let Some(outcome) = n.outcome {
+                                    span.chip.chip-outcome data-outcome=(outcome.as_str()) {
+                                        (outcome.label())
+                                    }
+                                } @else {
+                                    span.chip { "Confirmation" }
                                 }
                                 " "
-                                @if let Some((key, _)) = n.issue.rsplit_once('-') {
-                                    a.run-link href={ "/p/" (key) "/runs/" (n.run_id) } {
-                                        "Run " (n.run_id) " of " (n.issue)
+                                @if let Some((key, number)) = n.issue.rsplit_once('-') {
+                                    @if let Some(run) = n.run_id {
+                                        a.run-link href={ "/p/" (key) "/runs/" (run) } {
+                                            "Run " (run) " of " (n.issue)
+                                        }
+                                    } @else {
+                                        a href={ "/p/" (key) "/" (number) } { (n.issue) }
                                     }
                                 }
                                 " "

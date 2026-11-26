@@ -190,6 +190,149 @@ fn a_three_node_chain_runs_in_order() {
     assert_checks_green(&db, "after the chain");
 }
 
+/// A new card asks a person before it starts `a`.
+fn gated(addr: &str, owner: &str) {
+    project(addr, owner, &["a-bot"]);
+    enable(
+        addr,
+        owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 20},
+            "nodes": [{"key": "a", "role": "a", "agent": "a-bot"}],
+            "links": [{"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                       "to": "a", "requires_confirmation": true, "settle_seconds": 0}],
+        }),
+    );
+}
+
+const WAITING: &str = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'waiting'";
+const FIRING: &str = "SELECT COALESCE(MAX(id), 0) FROM workflow_firing";
+
+#[test]
+fn only_a_person_confirms_and_a_repeated_request_changes_nothing() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.as_str();
+    gated(addr, &owner);
+    let agent = ok(
+        addr,
+        &owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "other-bot", "command": "agent", "projects": ["TRK"],
+                    "create_key": true}),
+        ),
+    );
+    let extension = ok(
+        addr,
+        &owner,
+        "POST",
+        "/api/v1/extensions",
+        Some(
+            json!({"name": "helper", "version": "1.0.0", "api_version": 1,
+                    "permissions": ["workflows.manage", "issues.write"]}),
+        ),
+    );
+    ok(
+        addr,
+        &owner,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "OTH", "name": "Other"})),
+    );
+    card(addr, &owner);
+    wait_for(&db, WAITING, 1);
+    let id = count(&db, FIRING);
+    let path = |project: &str, answer: &str| {
+        format!("/api/v1/projects/{project}/workflows/firings/{id}/{answer}")
+    };
+    let post = |key: &str, path: &str, request_id: &str| {
+        request(addr, key, "POST", path, None, Some(request_id)).expect("answered")
+    };
+    for (who, key) in [("agent", &agent["key"]), ("extension", &extension["key"])] {
+        let key = key.as_str().expect("a key");
+        for answer in ["confirm", "reject"] {
+            let reply = post(key, &path("TRK", answer), &format!("{who}-{answer}-0001"));
+            assert_eq!(reply.status, 403, "{who} {answer}: {}", reply.body);
+        }
+    }
+    let elsewhere = post(&owner, &path("OTH", "confirm"), "elsewhere-0001");
+    assert_eq!(elsewhere.status, 404, "{}", elsewhere.body);
+    assert_eq!(count(&db, WAITING), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 0);
+
+    let first = post(&owner, &path("TRK", "confirm"), "confirm-0001");
+    assert_eq!(first.status, 200, "{}", first.body);
+    let again = post(&owner, &path("TRK", "confirm"), "confirm-0001");
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert!(again.replayed());
+    let other = post(&owner, &path("TRK", "reject"), "reject-0001");
+    assert_eq!(other.status, 409, "{}", other.body);
+    wait_for(&db, SUCCEEDED, 1);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM event WHERE kind = 'workflow.confirmed'"
+        ),
+        1
+    );
+    drop(server);
+    assert_checks_green(&db, "after the confirmation");
+}
+
+#[test]
+fn a_kill_in_the_middle_of_a_confirmation_loses_and_repeats_nothing() {
+    // While the answer is being written, then while the confirmed link acts
+    // (the first decision of the engine is the question itself).
+    for failpoint in ["workflow_mid_answer:1", "workflow_mid_fire:2"] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let db = dir.path().join("test.db");
+        let owner = bootstrap(&db);
+        let mut server = start(&db, Some(failpoint));
+        gated(&server.addr, &owner);
+        card(&server.addr, &owner);
+        wait_for(&db, WAITING, 1);
+        let path = format!(
+            "/api/v1/projects/TRK/workflows/firings/{}/confirm",
+            count(&db, FIRING)
+        );
+        let confirm = |addr: &str| request(addr, &owner, "POST", &path, None, Some("confirm-0001"));
+        // The server may die before it has answered.
+        let _ = confirm(&server.addr);
+        assert!(
+            server.wait_exit(Duration::from_secs(60)).is_some(),
+            "{failpoint}: the failpoint never hit"
+        );
+        drop(server);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 0, "{failpoint}");
+        let answered = i64::from(failpoint != "workflow_mid_answer:1");
+        assert_eq!(count(&db, WAITING), 1 - answered, "{failpoint}");
+
+        let again = start(&db, None);
+        let reply = confirm(&again.addr).expect("answered");
+        assert_eq!(reply.status, 200, "{failpoint}: {}", reply.body);
+        wait_for(&db, SUCCEEDED, 1);
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1, "{failpoint}");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM event WHERE kind = 'workflow.confirmed'"
+            ),
+            1,
+            "{failpoint}"
+        );
+        drop(again);
+        assert_checks_green(&db, failpoint);
+    }
+}
+
 #[test]
 fn a_kill_in_the_middle_of_a_board_action_loses_and_repeats_nothing() {
     for kind in ["create_card", "comment", "move", "delegate"] {

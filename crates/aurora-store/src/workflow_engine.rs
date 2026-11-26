@@ -11,7 +11,15 @@
 //!
 //! `start_node` starts a run. The other actions change the board as the agent
 //! of the link's node (`to`, else `from`), so the rules for agents apply to
-//! them. Links that need confirmation and batching nodes are refused.
+//! them. Batching nodes are refused.
+//!
+//! # Confirmation
+//!
+//! A due firing of a link that needs confirmation becomes `waiting` instead of
+//! acting, and owners and members are notified. [`confirm`] only makes it
+//! pending again: the engine then looks at the board as for any due firing, so
+//! the decision and the action are two transactions and neither can happen
+//! twice. [`reject`] ends it.
 //!
 //! # Limits
 //!
@@ -108,6 +116,9 @@ struct Body {
     /// The id of the card this firing created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created_issue: Option<i64>,
+    /// The person who confirmed this firing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed_by: Option<i64>,
 }
 
 /// The way through the links that led to a firing.
@@ -741,6 +752,7 @@ fn record(
         origin: origin_of(tx, event, issue_id)?,
         comment_id: None,
         created_issue: None,
+        confirmed_by: None,
     };
     let settle = link.settle_millis();
     let waiting: Option<(i64, String)> = if settle == 0 {
@@ -749,6 +761,8 @@ fn record(
         tx.query_row(
             "SELECT id, body_json FROM workflow_firing
              WHERE workflow_id = ?1 AND link_key = ?2 AND issue_id = ?3 AND state = 'pending'
+               -- What a person confirmed is not changed by later events.
+               AND json_extract(body_json, '$.confirmed_by') IS NULL
              ORDER BY id LIMIT 1",
             params![workflow.id, link.key, issue_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -836,6 +850,8 @@ enum No {
     Refused(String),
     /// A round limit or a budget: a person decides what happens next.
     Limit(String),
+    /// The link needs a person's confirmation first.
+    Ask,
 }
 
 /// What a firing wrote.
@@ -908,6 +924,7 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         Ok(Err(No::Stale(why))) => ("skipped_stale", why),
         Ok(Err(No::Refused(why))) => ("refused", why),
         Ok(Err(No::Limit(why))) => ("stopped_limit", why),
+        Ok(Err(No::Ask)) => ("waiting", String::new()),
         Err(StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why))) => {
             ("refused", why)
         }
@@ -915,11 +932,23 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         Err(err) => ("failed", err.to_string()),
     };
     let run_id = started.as_ref().map(|c| c.run.id);
+    let decided = (state != "waiting").then_some(now);
     tx.execute(
         "UPDATE workflow_firing SET state = ?1, reason = ?2, run_id = ?3, decided = ?4
          WHERE id = ?5",
-        params![state, reason, run_id, now, due.id],
+        params![state, reason, run_id, decided, due.id],
     )?;
+    if state == "waiting" {
+        // One question per link and card: the newest.
+        tx.execute(
+            "UPDATE workflow_firing
+             SET state = 'skipped_stale', reason = 'a newer event asks again', decided = ?1
+             WHERE workflow_id = ?2 AND link_key = ?3 AND issue_id = ?4 AND state = 'waiting'
+               AND id <> ?5",
+            params![now, due.workflow_id, due.link_key, due.issue_id, due.id],
+        )?;
+        crate::notifications::add_for_firing(tx, now, due.id)?;
+    }
     if let Some(issue) = created_issue {
         tx.execute(
             "UPDATE workflow_firing SET body_json = json_set(body_json, '$.created_issue', ?1)
@@ -941,6 +970,7 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     let kind = match state {
         "fired" => "workflow.fired",
         "skipped_stale" => "workflow.skipped",
+        "waiting" => "workflow.waiting",
         _ => "workflow.refused",
     };
     emit_as(
@@ -1039,9 +1069,6 @@ fn act(
             return stale("a newer run exists on the card");
         }
     }
-    if body.link.requires_confirmation {
-        return refused("links that need confirmation are not supported yet".into());
-    }
     let Some(node) = &body.node else {
         return refused("the link names no node to act as".into());
     };
@@ -1082,6 +1109,10 @@ fn act(
         starts_run || wakes_agent,
     )? {
         return Ok(Err(No::Limit(limit)));
+    }
+    // Last of the checks: nobody is asked about what would not happen anyway.
+    if body.link.requires_confirmation && body.confirmed_by.is_none() {
+        return Ok(Err(No::Ask));
     }
     if body.link.action != LinkAction::StartNode {
         // The runner checks this itself when it starts a run.
@@ -1315,6 +1346,188 @@ fn cap_reached(
     .find_map(|(name, max, used)| {
         (used >= max).then(|| format!("creation cap {name} reached ({max})"))
     }))
+}
+
+/// A firing as the person deciding it sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Firing {
+    pub id: i64,
+    pub workflow: String,
+    pub link: String,
+    /// `KEY-n`.
+    pub issue: String,
+    /// What the link does, in words.
+    pub action: String,
+    pub state: String,
+    pub reason: String,
+}
+
+const FIRINGS: &str = "SELECT f.id, f.workflow_name, f.link_key, p.key || '-' || i.number,
+        f.body_json, f.state, f.reason
+ FROM workflow_firing f JOIN issue i ON i.id = f.issue_id JOIN project p ON p.id = f.project_id";
+
+fn firings(
+    conn: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Firing>, StoreError> {
+    let mut stmt = conn.prepare(&format!("{FIRINGS} WHERE {filter} ORDER BY f.id"))?;
+    let rows = stmt
+        .query_map(args, |r| {
+            Ok((
+                Firing {
+                    id: r.get(0)?,
+                    workflow: r.get(1)?,
+                    link: r.get(2)?,
+                    issue: r.get(3)?,
+                    action: String::new(),
+                    state: r.get(5)?,
+                    reason: r.get(6)?,
+                },
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(mut firing, body)| {
+            firing.action = describe(conn, &serde_json::from_str(&body)?)?;
+            Ok(firing)
+        })
+        .collect()
+}
+
+fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
+    let (node, agent) = body
+        .node
+        .as_ref()
+        .map_or(("none", "none"), |n| (n.key.as_str(), n.agent.as_str()));
+    let column = |id: i64| -> Result<String, StoreError> {
+        Ok(conn
+            .query_row("SELECT name FROM \"column\" WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or_else(|| "a deleted column".to_string()))
+    };
+    Ok(match &body.link.action {
+        LinkAction::StartNode => format!("start a run of agent {agent} (node {node})"),
+        LinkAction::Delegate => format!("delegate this card to agent {agent} (node {node})"),
+        LinkAction::CreateCard {
+            title, column_id, ..
+        } => format!(
+            "create the card \"{title}\" in {} as agent {agent}",
+            column(*column_id)?
+        ),
+        LinkAction::Comment { text } => format!("comment as agent {agent}: {text}"),
+        LinkAction::Move { column_id } => {
+            format!("move this card to {} as agent {agent}", column(*column_id)?)
+        }
+    })
+}
+
+/// The firings on a card that wait for a person.
+pub fn waiting(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<Vec<Firing>, StoreError> {
+    firings(
+        conn,
+        "p.key = ?1 AND i.number = ?2 AND f.state = 'waiting'",
+        params![project_key, number],
+    )
+}
+
+/// A person lets a waiting link act. The engine does so next, unless the board
+/// has moved on since the event.
+pub fn confirm(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    firing_id: i64,
+) -> Result<Firing, StoreError> {
+    answer(tx, now, actor, project_key, firing_id, true)
+}
+
+/// A person stops the path at a waiting link: nothing is done.
+pub fn reject(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    firing_id: i64,
+) -> Result<Firing, StoreError> {
+    answer(tx, now, actor, project_key, firing_id, false)
+}
+
+fn answer(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    firing_id: i64,
+    yes: bool,
+) -> Result<Firing, StoreError> {
+    if actor.role == Role::Agent {
+        return Err(Rejection::Forbidden(
+            "only a person can confirm or reject a workflow link".into(),
+        )
+        .into());
+    }
+    let found: Option<(i64, i64, i64, String, String)> = tx
+        .query_row(
+            "SELECT f.project_id, f.workflow_id, f.issue_id, f.link_key, f.state
+             FROM workflow_firing f JOIN project p ON p.id = f.project_id
+             WHERE f.id = ?1 AND p.key = ?2",
+            params![firing_id, project_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((project_id, workflow_id, issue_id, link, state)) = found else {
+        return Err(Rejection::NotFound("workflow firing".into()).into());
+    };
+    if state != "waiting" {
+        return Err(Rejection::Conflict(format!(
+            "this link is not waiting for confirmation: it is {state}"
+        ))
+        .into());
+    }
+    if yes {
+        tx.execute(
+            "UPDATE workflow_firing
+             SET state = 'pending', due = ?1,
+                 body_json = json_set(body_json, '$.confirmed_by', ?2)
+             WHERE id = ?3",
+            params![now, actor.user_id, firing_id],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE workflow_firing
+             SET state = 'rejected', decided = ?1,
+                 reason = 'rejected by ' || (SELECT name FROM user WHERE id = ?2)
+             WHERE id = ?3",
+            params![now, actor.user_id, firing_id],
+        )?;
+    }
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project_id),
+        "workflow",
+        workflow_id,
+        if yes {
+            "workflow.confirmed"
+        } else {
+            "workflow.rejected"
+        },
+        &json!({ "firing_id": firing_id, "link": link, "issue_id": issue_id }),
+    )?;
+    crate::failpoints::hit(crate::failpoints::Point::WorkflowMidAnswer);
+    firings(tx, "f.id = ?1", [firing_id])?
+        .pop()
+        .ok_or_else(|| Rejection::NotFound("workflow firing".into()).into())
 }
 
 /// The workflow and node that created an issue. The name is absent once the

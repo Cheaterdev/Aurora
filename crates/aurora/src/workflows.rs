@@ -3,7 +3,7 @@
 
 use aurora_store::auth::Principal;
 use aurora_store::workflows::{self, Draft, Edit};
-use aurora_store::{Store, now_millis};
+use aurora_store::{Store, now_millis, workflow_engine};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -93,6 +93,28 @@ pub(crate) async fn enable(
     .await
 }
 
+pub(crate) async fn confirm_firing(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        workflow_engine::confirm(tx, now_millis(), &principal, &key, id)
+    })
+    .await
+}
+
+pub(crate) async fn reject_firing(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        workflow_engine::reject(tx, now_millis(), &principal, &key, id)
+    })
+    .await
+}
+
 pub(crate) async fn disable(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -128,9 +150,12 @@ mod tests {
                 "{method} {rest}"
             );
         }
-        assert_eq!(
-            rest_verdict(&Method::POST, &format!("{base}/build/enable")),
-            Verdict::Refused
-        );
+        for rest in ["/build/enable", "/firings/1/confirm", "/firings/1/reject"] {
+            assert_eq!(
+                rest_verdict(&Method::POST, &format!("{base}{rest}")),
+                Verdict::Refused,
+                "{rest}"
+            );
+        }
     }
 }

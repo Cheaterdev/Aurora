@@ -63,6 +63,10 @@ pub struct IssueData {
     pub areas: aurora_store::areas::IssueAreaCheck,
     /// The workflow (if it still exists) and node that created the card.
     pub created_by_workflow: Option<(Option<String>, String)>,
+    /// Workflow links on the card that wait for a person.
+    pub waiting_links: Vec<aurora_store::workflow_engine::Firing>,
+    /// `confirmed`, `rejected` or `gone`, right after a person decided.
+    pub link_answer: Option<String>,
     pub last_event: i64,
 }
 
@@ -480,6 +484,8 @@ pub fn load_issue(
         usage: runs::issue_usage(conn, key, number)?,
         areas: aurora_store::areas::check_issue(conn, key, number)?,
         created_by_workflow: aurora_store::workflow_engine::created_by(conn, key, number)?,
+        waiting_links: aurora_store::workflow_engine::waiting(conn, key, number)?,
+        link_answer: None,
         last_event,
     })
 }

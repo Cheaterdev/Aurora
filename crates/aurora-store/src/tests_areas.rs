@@ -624,7 +624,7 @@ async fn migration_on_a_populated_database_adds_areas_and_the_backup_counts_them
     .unwrap();
     drop(raw);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 41);
+    assert_eq!(store.schema_version(), 42);
     let before = store.read(|c| areas::list_areas(c, "AA", 1)).await.unwrap();
     assert!(before.is_empty());
     store

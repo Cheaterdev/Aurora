@@ -347,7 +347,7 @@ async fn migration_lets_a_populated_version_twenty_six_database_delete_contexts(
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 41);
+    assert_eq!(store.schema_version(), 42);
     let run = store.read(|c| get_run(c, 8)).await.unwrap().run;
     assert_eq!(run.context_name.as_deref(), Some("kept"));
     store

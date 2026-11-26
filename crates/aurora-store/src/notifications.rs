@@ -1,7 +1,8 @@
 //! What a person is told about without asking: a run that ended `needs_person`
-//! or `limit_reached`. One row per person and run, so repeating the write adds
-//! nothing. There are no per-project memberships, so the people who can act are
-//! every enabled owner and member; the issue's assignee comes first.
+//! or `limit_reached`, and a workflow link waiting for confirmation. One row
+//! per person and run or firing, so repeating the write adds nothing. There are
+//! no per-project memberships, so the people who can act are every enabled owner
+//! and member; the issue's assignee comes first.
 
 use rusqlite::{Connection, Transaction, params};
 use serde::Serialize;
@@ -14,10 +15,15 @@ pub const MAX_LISTED: i64 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notification {
     pub id: i64,
-    pub run_id: i64,
+    /// `needs_person`, `limit_reached` or `confirmation`.
+    pub kind: String,
+    /// Absent for a confirmation, as is `outcome`.
+    pub run_id: Option<i64>,
+    /// The waiting workflow firing of a confirmation.
+    pub firing_id: Option<i64>,
     /// `KEY-n`.
     pub issue: String,
-    pub outcome: RunOutcome,
+    pub outcome: Option<RunOutcome>,
     pub reason: Option<String>,
     pub created: i64,
     pub read_at: Option<i64>,
@@ -41,24 +47,58 @@ pub(crate) fn add_for_run(
     Ok(())
 }
 
-/// The person's notifications, newest first.
+pub(crate) fn add_for_firing(
+    tx: &Transaction<'_>,
+    now: i64,
+    firing_id: i64,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO notification (user_id, firing_id, kind, created)
+         SELECT u.id, f.id, 'confirmation', ?2
+         FROM workflow_firing f JOIN issue i ON i.id = f.issue_id
+         JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
+         WHERE f.id = ?1
+         ORDER BY u.id IS i.assignee_id DESC, u.id",
+        params![firing_id, now],
+    )?;
+    Ok(())
+}
+
+/// The person's notifications, newest first. The reason of a confirmation says
+/// what became of it.
 pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT n.id, n.run_id, p.key || '-' || i.number, n.kind, r.outcome_reason, n.created,
-                n.read_at
-         FROM notification n JOIN run r ON r.id = n.run_id
-         JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id
+        "SELECT n.id, n.kind, n.run_id, n.firing_id, p.key || '-' || i.number,
+                CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
+                CASE WHEN n.run_id IS NOT NULL THEN r.outcome_reason
+                     ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
+                          || CASE f.state
+                                 WHEN 'waiting' THEN 'waiting for confirmation'
+                                 WHEN 'pending' THEN 'confirmed'
+                                 WHEN 'fired' THEN 'confirmed and done'
+                                 WHEN 'rejected' THEN 'rejected'
+                                 ELSE 'no longer waiting'
+                             END
+                END,
+                n.created, n.read_at
+         FROM notification n
+         LEFT JOIN run r ON r.id = n.run_id
+         LEFT JOIN workflow_firing f ON f.id = n.firing_id
+         JOIN issue i ON i.id = COALESCE(r.issue_id, f.issue_id)
+         JOIN project p ON p.id = i.project_id
          WHERE n.user_id = ?1 ORDER BY n.id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![user_id, MAX_LISTED], |row| {
         Ok(Notification {
             id: row.get(0)?,
-            run_id: row.get(1)?,
-            issue: row.get(2)?,
-            outcome: row.get(3)?,
-            reason: row.get(4)?,
-            created: row.get(5)?,
-            read_at: row.get(6)?,
+            kind: row.get(1)?,
+            run_id: row.get(2)?,
+            firing_id: row.get(3)?,
+            issue: row.get(4)?,
+            outcome: row.get(5)?,
+            reason: row.get(6)?,
+            created: row.get(7)?,
+            read_at: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

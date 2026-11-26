@@ -13,6 +13,7 @@ use crate::workflows::{self, Draft};
 use crate::{Store, StoreError, runs};
 
 mod actions;
+mod confirm;
 
 fn owner() -> Principal {
     Principal {

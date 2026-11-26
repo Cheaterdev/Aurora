@@ -105,12 +105,44 @@ the engine is unfinished, and not every loop can be traced to its start (see
 - The other actions change the board as the agent of the link's node (`to`, else
   `from`; a link with neither is refused), with the rules for agents: see
   [Board actions](#board-actions).
-- Not supported yet, and refused with a reason: `requires_confirmation` and
-  batching nodes. A node's `rights` and `scope` do not yet narrow its run or its
-  board actions: both have the agent's own.
-- Each decision is a `workflow.fired`, `workflow.skipped` or `workflow.refused`
-  event. A stop at a limit is a `workflow.refused` event with the state
-  `stopped_limit`.
+- A link with `requires_confirmation` waits for a person: see
+  [Confirmation](#confirmation).
+- Not supported yet, and refused with a reason: batching nodes. A node's
+  `rights` and `scope` do not yet narrow its run or its board actions: both have
+  the agent's own.
+- Each decision is a `workflow.fired`, `workflow.skipped`, `workflow.refused` or
+  `workflow.waiting` event. A stop at a limit is a `workflow.refused` event with
+  the state `stopped_limit`.
+
+### Confirmation
+
+When a link with `requires_confirmation` is due and would act, it becomes
+`waiting` instead. Every enabled owner and member gets a notification, and the
+card's page shows what the link wants to do, with **Confirm** and **Reject**
+buttons. Over the API, with the firing id from the notification (`firing_id`):
+
+| Method | Path under `/api/v1` | Effect |
+|---|---|---|
+| POST | `/projects/{key}/workflows/firings/{id}/confirm` | The link may act. |
+| POST | `/projects/{key}/workflows/firings/{id}/reject` | Nothing is done: the path stops. |
+
+- Only a person may answer: agents and extensions get `403`. There are no
+  per-project memberships, so any owner or member may. A firing of another
+  project is `404`.
+- Both answer `200` with `{id, workflow, link, issue, action, state, reason}`. A
+  firing that is not waiting is `409`. A repeated request id gets the first
+  answer and changes nothing.
+- Confirming makes the firing `pending` (a `workflow.confirmed` event). The
+  engine then decides it like any due firing, with the same checks of the board,
+  the condition and the limits: if the card was closed, moved or reassigned since
+  the matched event, it ends as `skipped_stale`. Otherwise it acts once. With the
+  engine off it stays pending until the engine runs.
+- Rejecting ends it as `rejected` (a `workflow.rejected` event). Later events
+  are decided, and asked about, again.
+- One question per link and card: a newer waiting firing makes the older one
+  `skipped_stale`. Later events never join a confirmed firing.
+- A waiting firing has no time limit. One whose workflow was turned off or whose
+  card changed is only found stale after it is confirmed.
 
 ### Board actions
 

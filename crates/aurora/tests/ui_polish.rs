@@ -569,6 +569,99 @@ async fn every_field_has_a_label_and_every_button_a_name_and_tables_have_scoped_
     server.shutdown().await;
 }
 
+// ---- a waiting workflow link ----
+
+#[tokio::test]
+async fn a_waiting_link_has_named_buttons_for_people_and_only_this_site_may_post_them() {
+    let (server, number) = full().await;
+    server
+        .store
+        .write(move |tx| {
+            Ok(tx.execute(
+                "INSERT INTO workflow_firing (id, workflow_id, workflow_name, workflow_version,
+                     link_key, project_id, issue_id, first_event_id, latest_event_id, created,
+                     due, column_id, body_json, state)
+                 SELECT 7, 1, 'build', 1, 'again', project_id, id, 1, 1, 1, 1, column_id,
+                        '{\"link\":{\"key\":\"again\",\"on\":\"issue.created\",\
+                          \"action\":{\"kind\":\"delegate\"}},\"node\":null}',
+                        'waiting'
+                 FROM issue WHERE number = ?1",
+                [number],
+            )?)
+        })
+        .await
+        .unwrap();
+    let path = format!("/p/WEB/{number}");
+    let page = server.page(&path).await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("wants to delegate this card"),
+        "{}",
+        page.body
+    );
+    let all = tags(&page.body);
+    for (verb, label) in [("confirm", "Confirm"), ("reject", "Reject")] {
+        let action = format!("{path}/firings/7/{verb}");
+        let form = all
+            .iter()
+            .find(|t| t.name == "form" && t.attr("action") == Some(&action))
+            .unwrap_or_else(|| panic!("no form posting to {action}"));
+        assert!(form.has("data-busy"));
+        let button = all
+            .iter()
+            .find(|t| t.name == "button" && !t.closing && t.at > form.at)
+            .unwrap();
+        assert_eq!(text_after(&page.body, button, &all), label);
+        assert_eq!(
+            button.attr("aria-label").unwrap(),
+            format!("{label} link again of workflow build")
+        );
+        assert_eq!(button.attr("aria-describedby"), Some("firing-7"));
+    }
+    assert!(page.body.contains(r#"id="firing-7""#));
+    let levels = headings(&page.body);
+    for pair in levels.windows(2) {
+        assert!(pair[1] <= pair[0] + 1, "a skipped level: {levels:?}");
+    }
+
+    let post = async |origin: Option<&str>| {
+        let mut headers = vec![
+            ("Cookie", server.cookie.as_str()),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ];
+        headers.extend(origin.map(|o| ("Origin", o)));
+        send(
+            server.addr,
+            "POST",
+            &format!("{path}/firings/7/reject"),
+            &headers,
+            "request_id=reject-form-0001",
+        )
+        .await
+    };
+    for origin in [None, Some("http://elsewhere.example")] {
+        assert_eq!(post(origin).await.0.status, 403, "{origin:?}");
+    }
+    // The second time is the same request again: the same answer.
+    for _ in 0..2 {
+        let (resp, headers) = post(Some("http://localhost")).await;
+        assert_eq!(resp.status, 303, "{}", resp.body);
+        let to = headers.iter().find(|(k, _)| k == "location").unwrap();
+        assert_eq!(to.1, format!("{path}?link=rejected#workflow-confirmations"));
+    }
+    let after = server.page(&format!("{path}?link=rejected")).await;
+    let all = tags(&after.body);
+    // The place the redirect points at can take the focus and says what happened.
+    let section = all
+        .iter()
+        .find(|t| t.attr("id") == Some("workflow-confirmations"))
+        .unwrap();
+    assert_eq!(section.attr("tabindex"), Some("-1"));
+    assert!(after.body.contains("Rejected. The link will not act."));
+    assert!(!after.body.contains("/firings/7/"));
+    server.shutdown().await;
+}
+
 // ---- the sign-in forms ----
 
 #[tokio::test]

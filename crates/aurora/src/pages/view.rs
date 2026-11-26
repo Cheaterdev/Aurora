@@ -27,12 +27,13 @@ use maud::{DOCTYPE, Markup, html};
 use serde_json::Value;
 
 use super::assets;
+use super::contexts::fresh_request_id;
 use super::data::{
     ActivityData, AgentData, AgentsData, BoardData, CommentsData, DashboardData, DocumentData,
     DocumentsData, HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData,
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
-use super::forms::{FieldError, error_summary, field_error, label_text};
+use super::forms::{self, FieldError, error_summary, field_error, label_text};
 use super::notifications;
 use super::theme;
 use super::time::{utc_iso, utc_text, when_tag};
@@ -3439,6 +3440,65 @@ pub fn run_page(data: &RunPageData) -> Markup {
     )
 }
 
+/// The workflow links waiting on this card. Only people get the section.
+fn workflow_confirmations(data: &IssueData) -> Markup {
+    let (notice, error) = match data.link_answer.as_deref() {
+        Some("confirmed") => (
+            Some("Confirmed. The link acts next, unless the card has changed meanwhile."),
+            None,
+        ),
+        Some("rejected") => (Some("Rejected. The link will not act."), None),
+        Some("gone") => (
+            None,
+            Some("That link was no longer waiting; nothing was changed."),
+        ),
+        _ => (None, None),
+    };
+    let person = data.user.role != Role::Agent;
+    let waiting: &[_] = if person { &data.waiting_links } else { &[] };
+    let base = format!(
+        "/p/{}/{}/firings",
+        data.project.key, data.detail.issue.number
+    );
+    html! {
+        @if notice.is_some() || error.is_some() || !waiting.is_empty() {
+            section.related #workflow-confirmations tabindex="-1"
+                aria-labelledby="workflow-confirmations-heading" {
+                h2 #workflow-confirmations-heading { "Workflow confirmations" }
+                (forms::flash(notice, error))
+                @if waiting.is_empty() {
+                    p.empty { "No workflow link is waiting on this card." }
+                }
+                ul {
+                    @for firing in waiting {
+                        li {
+                            p id={ "firing-" (firing.id) } {
+                                "Workflow " strong { (firing.workflow) } ", link "
+                                strong { (firing.link) } " wants to " (firing.action)
+                            }
+                            div.row {
+                                @for (verb, label) in [("confirm", "Confirm"), ("reject", "Reject")] {
+                                    form method="post" action={ (base) "/" (firing.id) "/" (verb) }
+                                        data-busy="Saving\u{2026}" {
+                                        input type="hidden" name="request_id"
+                                            value=(fresh_request_id());
+                                        button type="submit"
+                                            aria-label={ (label) " link " (firing.link)
+                                                " of workflow " (firing.workflow) }
+                                            aria-describedby={ "firing-" (firing.id) } {
+                                            (label)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn issue_page(data: &IssueData) -> Markup {
     let issue = &data.detail.issue;
     let key = data.project.key.as_str();
@@ -3476,6 +3536,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     }
                 }
                 p.field-msg #page-msg role="alert" {}
+                (workflow_confirmations(data))
                 div.issue-grid {
                     div.issue-main {
                         div.field {

@@ -31,6 +31,7 @@ pub(crate) mod time;
 mod view;
 mod webhooks;
 mod webhooks_view;
+mod workflows;
 
 use aurora_store::auth::{self as store_auth, Principal};
 use aurora_store::{Rejection, Store, StoreError, preferences};
@@ -124,6 +125,14 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/p/{key}/webhooks/{id}/deliveries/{delivery}/redeliver",
             post(webhooks::redeliver),
+        )
+        .route(
+            "/p/{key}/{number}/firings/{id}/confirm",
+            post(workflows::confirm),
+        )
+        .route(
+            "/p/{key}/{number}/firings/{id}/reject",
+            post(workflows::reject),
         )
         .route("/agents/{id}/contexts", post(contexts::create))
         .route("/agents/{id}/context-rules", post(contexts::save_rules))
@@ -733,14 +742,22 @@ async fn revision_page(
     Ok(ok(view::revision_page(&data)))
 }
 
+#[derive(Deserialize)]
+struct IssueQuery {
+    /// What became of a workflow link the person just decided.
+    link: Option<String>,
+}
+
 async fn issue_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
+    Query(query): Query<IssueQuery>,
 ) -> PageResult {
-    let issue = store
+    let mut issue = store
         .read(move |c| data::load_issue(c, principal.user_id, &key, number))
         .await?;
+    issue.link_answer = query.link;
     Ok(ok(view::issue_page(&issue)))
 }
 

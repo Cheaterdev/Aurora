@@ -43,7 +43,7 @@ async fn populated_version_eighteen_database_gets_the_usage_columns_as_not_repor
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 41);
+    assert_eq!(store.schema_version(), 42);
     let run = store.read(|c| get_run(c, 8)).await.unwrap().run;
     assert_eq!(
         (

@@ -719,6 +719,26 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // Two workflow links waiting for a person, for the confirm and reject
+    // samples.
+    s.store
+        .write(|tx| {
+            Ok(tx.execute(
+                "INSERT INTO workflow_firing (id, workflow_id, workflow_name, workflow_version,
+                     link_key, project_id, issue_id, first_event_id, latest_event_id, created,
+                     due, column_id, body_json, state)
+                 SELECT f.id, 1, 'build', 1, 'again', i.project_id, i.id, 1, 1, 1, 1, i.column_id,
+                        '{\"link\":{\"key\":\"again\",\"on\":\"issue.created\",\
+                          \"action\":{\"kind\":\"delegate\"}},\"node\":null}',
+                        'waiting'
+                 FROM issue i JOIN project p ON p.id = i.project_id
+                 JOIN (SELECT 901 AS id UNION ALL SELECT 902) f
+                 WHERE p.key = 'TRK' AND i.number = 1",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
     World {
         agent_runs,
         run_cancel,
@@ -1134,6 +1154,18 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample("POST", "/notifications/read", "/notifications/read", 200)
             .body(json!({"up_to": 1}), json!({"up_to": 2})),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/firings/{id}/confirm",
+            &format!("{p}/workflows/firings/901/confirm"),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/firings/{id}/reject",
+            &format!("{p}/workflows/firings/902/reject"),
+            200,
+        ),
         sample(
             "POST",
             "/runs/{id}/cancel",

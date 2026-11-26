@@ -328,6 +328,16 @@ fn api_tables() -> (Table, Table) {
             post(workflows::disable),
         )
         .route(
+            "/projects/{key}/workflows/firings/{id}/confirm",
+            &["POST"],
+            post(workflows::confirm_firing),
+        )
+        .route(
+            "/projects/{key}/workflows/firings/{id}/reject",
+            &["POST"],
+            post(workflows::reject_firing),
+        )
+        .route(
             "/projects/{key}/webhooks",
             &["GET", "POST"],
             get(webhooks::list).post(webhooks::create),
