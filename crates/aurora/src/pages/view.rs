@@ -3499,6 +3499,64 @@ fn workflow_confirmations(data: &IssueData) -> Markup {
     }
 }
 
+/// The limit stops waiting on this card. Everyone sees them; only people get
+/// the button.
+fn workflow_limits(data: &IssueData) -> Markup {
+    let (notice, error) = match data.link_answer.as_deref() {
+        Some("dismissed") => (Some("Dismissed. The stopped link is not retried."), None),
+        Some("unmarked") => (
+            None,
+            Some("That marker was already gone; nothing was changed."),
+        ),
+        _ => (None, None),
+    };
+    let person = data.user.role != Role::Agent;
+    let base = format!(
+        "/p/{}/{}/firings",
+        data.project.key, data.detail.issue.number
+    );
+    html! {
+        @if notice.is_some() || error.is_some() || !data.limit_markers.is_empty() {
+            section.related #workflow-limits tabindex="-1"
+                aria-labelledby="workflow-limits-heading" {
+                h2 #workflow-limits-heading { "Workflow limits" }
+                (forms::flash(notice, error))
+                @if data.limit_markers.is_empty() {
+                    p.empty { "No workflow limit is waiting on this card." }
+                } @else {
+                    p.hint {
+                        "Raise the limit by editing the workflow, so that later events can act "
+                        "again, or dismiss the marker."
+                    }
+                }
+                ul {
+                    @for firing in &data.limit_markers {
+                        li {
+                            p id={ "limit-" (firing.id) } {
+                                strong { "Waiting for a person: " (firing.reason) }
+                                " (workflow " (firing.workflow) ", link " (firing.link) ")"
+                            }
+                            @if person {
+                                form method="post" action={ (base) "/" (firing.id) "/dismiss" }
+                                    data-busy="Saving\u{2026}" {
+                                    input type="hidden" name="request_id"
+                                        value=(fresh_request_id());
+                                    button type="submit"
+                                        aria-label={ "Dismiss the limit marker of link "
+                                            (firing.link) " of workflow " (firing.workflow) }
+                                        aria-describedby={ "limit-" (firing.id) } {
+                                        "Dismiss"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn issue_page(data: &IssueData) -> Markup {
     let issue = &data.detail.issue;
     let key = data.project.key.as_str();
@@ -3529,6 +3587,9 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     h1 { span.ident { (issue.identifier) } }
                     @if issue.archived { span.chip.chip-archived { "archived" } }
                     @if issue.blocked { span.chip.chip-blocked { "Blocked" } }
+                    @if !data.limit_markers.is_empty() {
+                        a.chip.chip-blocked href="#workflow-limits" { "Waiting for a person" }
+                    }
                     @if issue.archived {
                         button type="button" data-action="unarchive" { "Restore" }
                     } @else {
@@ -3537,6 +3598,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                 }
                 p.field-msg #page-msg role="alert" {}
                 (workflow_confirmations(data))
+                (workflow_limits(data))
                 div.issue-grid {
                     div.issue-main {
                         div.field {

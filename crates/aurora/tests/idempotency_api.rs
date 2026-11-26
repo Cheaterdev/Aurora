@@ -739,6 +739,23 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // A limit stop with its marker, for the dismiss sample. It belongs to no
+    // listed workflow: the samples that edit one would take the marker down.
+    s.store
+        .write(|tx| {
+            Ok(tx.execute(
+                "INSERT INTO workflow_firing (id, workflow_id, workflow_name, workflow_version,
+                     link_key, project_id, issue_id, first_event_id, latest_event_id, created,
+                     due, column_id, body_json, state, marker)
+                 SELECT 903, 999, workflow_name, workflow_version, link_key, project_id,
+                        issue_id, first_event_id, latest_event_id, created, due, column_id,
+                        body_json, 'stopped_limit', 'open'
+                 FROM workflow_firing WHERE id = 901",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
     World {
         agent_runs,
         run_cancel,
@@ -1164,6 +1181,12 @@ fn samples(w: &World) -> Vec<Sample> {
             "POST",
             "/projects/{key}/workflows/firings/{id}/reject",
             &format!("{p}/workflows/firings/902/reject"),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/firings/{id}/dismiss",
+            &format!("{p}/workflows/firings/903/dismiss"),
             200,
         ),
         sample(

@@ -115,6 +115,17 @@ pub(crate) async fn reject_firing(
     .await
 }
 
+pub(crate) async fn dismiss_firing(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        workflow_engine::dismiss(tx, now_millis(), &principal, &key, id)
+    })
+    .await
+}
+
 pub(crate) async fn disable(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -150,7 +161,12 @@ mod tests {
                 "{method} {rest}"
             );
         }
-        for rest in ["/build/enable", "/firings/1/confirm", "/firings/1/reject"] {
+        for rest in [
+            "/build/enable",
+            "/firings/1/confirm",
+            "/firings/1/reject",
+            "/firings/1/dismiss",
+        ] {
             assert_eq!(
                 rest_verdict(&Method::POST, &format!("{base}{rest}")),
                 Verdict::Refused,

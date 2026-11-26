@@ -61,6 +61,8 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                                     span.chip.chip-outcome data-outcome=(outcome.as_str()) {
                                         (outcome.label())
                                     }
+                                } @else if n.kind == "workflow_limit" {
+                                    span.chip { "Workflow limit" }
                                 } @else {
                                     span.chip { "Confirmation" }
                                 }

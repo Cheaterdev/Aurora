@@ -194,12 +194,35 @@ then. A run records its round: the links followed to reach it, itself included.
 - At a limit only that path stops: the firing is `stopped_limit`, and the card
   gets one comment per limit, written by the automation user and mentioning a
   person assigned to the card. The comment sets off no link. Raise the limit to
-  allow later matches; the stopped firing is not retried.
+  allow later matches; the stopped firing is not retried. See
+  [Waiting for a person](#waiting-for-a-person).
 - **Not traced:** work that leaves the card and has no workflow run behind it,
   such as an automation answering a board action by making a new card, starts a
   new path, so no round limit stops a loop of that kind. A daily budget stops it
   only where it starts the workflow's runs, and a creation cap only where the
   workflow itself creates the cards: cards an agent creates are not counted.
+
+### Waiting for a person
+
+A stop at a limit leaves a marker on the card, "Waiting for a person: <limit>",
+and gives every enabled owner and member a notification (kind `workflow_limit`,
+with the `firing_id`). While a card has a marker for a workflow and limit,
+further stops for the same two add neither a marker nor a notification.
+
+The marker stays until one of these:
+
+- a person changes the workflow's definition, to raise the limit. Later matching
+  events are decided against the new limits; the stopped firing is not retried.
+  Every open marker of that workflow goes, whatever was changed. An edit by an
+  agent or extension leaves them, and so does turning the workflow off or on;
+- the workflow is deleted;
+- a person dismisses it, with **Dismiss** on the card's page or
+  `POST /api/v1/projects/{key}/workflows/firings/{id}/dismiss` (a
+  `workflow.dismissed` event). A later stop marks the card and notifies again.
+
+Only a person may dismiss: agents and extensions get `403`. A firing of another
+project is `404`, one without an open marker `409`. The call answers `200` with
+`{id, workflow, link, issue, action, state, reason}` and takes a request id.
 
 ## What is refused
 

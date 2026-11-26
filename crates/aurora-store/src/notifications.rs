@@ -1,6 +1,7 @@
 //! What a person is told about without asking: a run that ended `needs_person`
-//! or `limit_reached`, and a workflow link waiting for confirmation. One row
-//! per person and run or firing, so repeating the write adds nothing. There are
+//! or `limit_reached`, and a workflow link waiting for confirmation or stopped
+//! at a limit. One row per person and run, or firing and kind, so repeating the
+//! write adds nothing. There are
 //! no per-project memberships, so the people who can act are every enabled owner
 //! and member; the issue's assignee comes first.
 
@@ -15,11 +16,11 @@ pub const MAX_LISTED: i64 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notification {
     pub id: i64,
-    /// `needs_person`, `limit_reached` or `confirmation`.
+    /// `needs_person`, `limit_reached`, `confirmation` or `workflow_limit`.
     pub kind: String,
-    /// Absent for a confirmation, as is `outcome`.
+    /// Absent for the two workflow kinds, as is `outcome`.
     pub run_id: Option<i64>,
-    /// The waiting workflow firing of a confirmation.
+    /// The workflow firing of the two workflow kinds.
     pub firing_id: Option<i64>,
     /// `KEY-n`.
     pub issue: String,
@@ -47,19 +48,21 @@ pub(crate) fn add_for_run(
     Ok(())
 }
 
+/// `kind` is `confirmation` or `workflow_limit`.
 pub(crate) fn add_for_firing(
     tx: &Transaction<'_>,
     now: i64,
     firing_id: i64,
+    kind: &str,
 ) -> Result<(), StoreError> {
     tx.execute(
         "INSERT OR IGNORE INTO notification (user_id, firing_id, kind, created)
-         SELECT u.id, f.id, 'confirmation', ?2
+         SELECT u.id, f.id, ?3, ?2
          FROM workflow_firing f JOIN issue i ON i.id = f.issue_id
          JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
          WHERE f.id = ?1
          ORDER BY u.id IS i.assignee_id DESC, u.id",
-        params![firing_id, now],
+        params![firing_id, now, kind],
     )?;
     Ok(())
 }
@@ -72,13 +75,21 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
                 CASE WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
-                          || CASE f.state
+                          || CASE
+                                 WHEN n.kind = 'workflow_limit' THEN
+                                     CASE f.marker
+                                         WHEN 'open' THEN 'waiting for a person: '
+                                         WHEN 'dismissed' THEN 'dismissed: '
+                                         ELSE 'resolved by a change of the workflow: '
+                                     END || f.reason
+                                 ELSE CASE f.state
                                  WHEN 'waiting' THEN 'waiting for confirmation'
                                  WHEN 'pending' THEN 'confirmed'
                                  WHEN 'fired' THEN 'confirmed and done'
                                  WHEN 'rejected' THEN 'rejected'
                                  ELSE 'no longer waiting'
                              END
+                          END
                 END,
                 n.created, n.read_at
          FROM notification n

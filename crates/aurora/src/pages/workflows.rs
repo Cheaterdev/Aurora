@@ -1,5 +1,6 @@
-//! Confirming or rejecting a waiting workflow link from the issue page. Plain
-//! forms, so they work without the script.
+//! Confirming or rejecting a waiting workflow link, and dismissing the marker
+//! of a limit stop, from the issue page. Plain forms, so they work without the
+//! script.
 
 use aurora_store::auth::Principal;
 use aurora_store::{Store, now_millis, workflow_engine};
@@ -32,6 +33,30 @@ pub(super) async fn reject(
     Form(form): Form<DecisionForm>,
 ) -> Result<Response, ApiError> {
     decide(&store, principal, key, number, id, form, false).await
+}
+
+pub(super) async fn dismiss(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number, id)): Path<(String, i64, i64)>,
+    Form(form): Form<DecisionForm>,
+) -> Result<Response, ApiError> {
+    let project = key.clone();
+    let result = apply(
+        &store,
+        &principal,
+        form.request_id.as_deref(),
+        &[b"dismiss-marker", key.as_bytes(), id.to_string().as_bytes()],
+        move |tx| workflow_engine::dismiss(tx, now_millis(), &principal, &project, id).map(|_| ()),
+    )
+    .await;
+    // Already gone: the page says so.
+    let done = match result {
+        Ok(()) => "dismissed",
+        Err(err) if err.status() == axum::http::StatusCode::CONFLICT => "unmarked",
+        Err(err) => return Err(err),
+    };
+    Ok(Redirect::to(&format!("/p/{key}/{number}?link={done}#workflow-limits")).into_response())
 }
 
 async fn decide(

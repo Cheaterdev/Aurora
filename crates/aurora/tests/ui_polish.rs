@@ -662,6 +662,105 @@ async fn a_waiting_link_has_named_buttons_for_people_and_only_this_site_may_post
     server.shutdown().await;
 }
 
+// ---- a stop at a workflow limit ----
+
+#[tokio::test]
+async fn a_limit_marker_shows_on_the_card_and_only_this_site_may_dismiss_it() {
+    let (server, number) = full().await;
+    server
+        .store
+        .write(move |tx| {
+            Ok(tx.execute(
+                "INSERT INTO workflow_firing (id, workflow_id, workflow_name, workflow_version,
+                     link_key, project_id, issue_id, first_event_id, latest_event_id, created,
+                     due, column_id, body_json, state, reason, marker)
+                 SELECT 8, 1, 'build', 1, 'again', project_id, id, 1, 1, 1, 1, column_id,
+                        '{\"link\":{\"key\":\"again\",\"on\":\"issue.created\",\
+                          \"action\":{\"kind\":\"delegate\"}},\"node\":null}',
+                        'stopped_limit', 'budget max_runs_per_day reached (1)', 'open'
+                 FROM issue WHERE number = ?1",
+                [number],
+            )?)
+        })
+        .await
+        .unwrap();
+    let path = format!("/p/WEB/{number}");
+    let page = server.page(&path).await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains("Waiting for a person: budget max_runs_per_day reached (1)"),
+        "{}",
+        page.body
+    );
+    let all = tags(&page.body);
+    let action = format!("{path}/firings/8/dismiss");
+    let form = all
+        .iter()
+        .find(|t| t.name == "form" && t.attr("action") == Some(&action))
+        .unwrap_or_else(|| panic!("no form posting to {action}"));
+    assert!(form.has("data-busy"));
+    let button = all
+        .iter()
+        .find(|t| t.name == "button" && !t.closing && t.at > form.at)
+        .unwrap();
+    assert_eq!(text_after(&page.body, button, &all), "Dismiss");
+    assert_eq!(
+        button.attr("aria-label").unwrap(),
+        "Dismiss the limit marker of link again of workflow build"
+    );
+    assert_eq!(button.attr("aria-describedby"), Some("limit-8"));
+    assert!(page.body.contains(r#"id="limit-8""#));
+    let levels = headings(&page.body);
+    for pair in levels.windows(2) {
+        assert!(pair[1] <= pair[0] + 1, "a skipped level: {levels:?}");
+    }
+
+    let post = async |origin: Option<&str>, request_id: &str| {
+        let mut headers = vec![
+            ("Cookie", server.cookie.as_str()),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ];
+        headers.extend(origin.map(|o| ("Origin", o)));
+        send(
+            server.addr,
+            "POST",
+            &action,
+            &headers,
+            &format!("request_id={request_id}"),
+        )
+        .await
+    };
+    for origin in [None, Some("http://elsewhere.example")] {
+        assert_eq!(post(origin, "dismiss-form-0001").await.0.status, 403);
+    }
+    // The same request again gets the same answer; a new one finds it gone.
+    for (request_id, done) in [
+        ("dismiss-form-0001", "dismissed"),
+        ("dismiss-form-0001", "dismissed"),
+        ("dismiss-form-0002", "unmarked"),
+    ] {
+        let (resp, headers) = post(Some("http://localhost"), request_id).await;
+        assert_eq!(resp.status, 303, "{}", resp.body);
+        let to = headers.iter().find(|(k, _)| k == "location").unwrap();
+        assert_eq!(to.1, format!("{path}?link={done}#workflow-limits"));
+    }
+    let after = server.page(&format!("{path}?link=dismissed")).await;
+    let all = tags(&after.body);
+    let section = all
+        .iter()
+        .find(|t| t.attr("id") == Some("workflow-limits"))
+        .unwrap();
+    assert_eq!(section.attr("tabindex"), Some("-1"));
+    assert!(
+        after
+            .body
+            .contains("Dismissed. The stopped link is not retried.")
+    );
+    assert!(!after.body.contains("Waiting for a person"));
+    server.shutdown().await;
+}
+
 // ---- the sign-in forms ----
 
 #[tokio::test]

@@ -27,6 +27,8 @@
 //! event. A due firing that would pass a round limit or a budget ends as
 //! `stopped_limit`, and the card gets one comment per limit. Only that path
 //! stops. A refused board action also gets one comment per card and reason.
+//! A stop also leaves a **marker** on the card and notifies owners and members,
+//! until a person changes the workflow or [`dismiss`]es it.
 //!
 //! The events a firing writes are recorded in `workflow_firing_event` under
 //! workflow 0 and the empty link key (neither can be a real one), which is how
@@ -511,6 +513,37 @@ fn report(
     Ok(())
 }
 
+/// Marks the card as waiting for a person and tells people, unless it already
+/// waits for the same workflow and reason.
+fn raise_marker(tx: &Transaction<'_>, now: i64, due: &Due, reason: &str) -> Result<(), StoreError> {
+    let open: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_firing
+                        WHERE issue_id = ?1 AND marker = 'open' AND workflow_id = ?2
+                          AND reason = ?3)",
+        params![due.issue_id, due.workflow_id, reason],
+        |r| r.get(0),
+    )?;
+    if open {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE workflow_firing SET marker = 'open' WHERE id = ?1",
+        [due.id],
+    )?;
+    crate::notifications::add_for_firing(tx, now, due.id, "workflow_limit")
+}
+
+/// Takes down the markers of a workflow whose definition a person changed, or
+/// which is gone. The caller's workflow event records the change.
+pub(crate) fn resolve_markers(tx: &Transaction<'_>, workflow_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE workflow_firing SET marker = 'resolved'
+         WHERE workflow_id = ?1 AND marker = 'open'",
+        [workflow_id],
+    )?;
+    Ok(())
+}
+
 pub fn mark_run(tx: &Transaction<'_>, run_id: i64, mark: &Mark<'_>) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE run SET workflow_id = ?1, workflow_version = ?2, workflow_node = ?3,
@@ -947,7 +980,10 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                AND id <> ?5",
             params![now, due.workflow_id, due.link_key, due.issue_id, due.id],
         )?;
-        crate::notifications::add_for_firing(tx, now, due.id)?;
+        crate::notifications::add_for_firing(tx, now, due.id, "confirmation")?;
+    }
+    if state == "stopped_limit" {
+        raise_marker(tx, now, &due, &reason)?;
     }
     if let Some(issue) = created_issue {
         tx.execute(
@@ -1436,6 +1472,70 @@ pub fn waiting(
         "p.key = ?1 AND i.number = ?2 AND f.state = 'waiting'",
         params![project_key, number],
     )
+}
+
+/// The stops at a limit that still wait for a person on a card.
+pub fn limit_markers(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<Vec<Firing>, StoreError> {
+    firings(
+        conn,
+        "p.key = ?1 AND i.number = ?2 AND f.marker = 'open'",
+        params![project_key, number],
+    )
+}
+
+/// A person takes down the marker of a limit stop. The firing stays stopped.
+pub fn dismiss(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    firing_id: i64,
+) -> Result<Firing, StoreError> {
+    if actor.role == Role::Agent {
+        return Err(Rejection::Forbidden(
+            "only a person can dismiss a workflow limit marker".into(),
+        )
+        .into());
+    }
+    let found: Option<(i64, i64, i64, String, Option<String>)> = tx
+        .query_row(
+            "SELECT f.project_id, f.workflow_id, f.issue_id, f.link_key, f.marker
+             FROM workflow_firing f JOIN project p ON p.id = f.project_id
+             WHERE f.id = ?1 AND p.key = ?2",
+            params![firing_id, project_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((project_id, workflow_id, issue_id, link, marker)) = found else {
+        return Err(Rejection::NotFound("workflow firing".into()).into());
+    };
+    if marker.as_deref() != Some("open") {
+        return Err(
+            Rejection::Conflict("this firing has no marker waiting for a person".into()).into(),
+        );
+    }
+    tx.execute(
+        "UPDATE workflow_firing SET marker = 'dismissed' WHERE id = ?1",
+        [firing_id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project_id),
+        "workflow",
+        workflow_id,
+        "workflow.dismissed",
+        &json!({ "firing_id": firing_id, "link": link, "issue_id": issue_id }),
+    )?;
+    crate::failpoints::hit(crate::failpoints::Point::WorkflowMidAnswer);
+    firings(tx, "f.id = ?1", [firing_id])?
+        .pop()
+        .ok_or_else(|| Rejection::NotFound("workflow firing".into()).into())
 }
 
 /// A person lets a waiting link act. The engine does so next, unless the board

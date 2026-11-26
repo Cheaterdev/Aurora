@@ -134,6 +134,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/{number}/firings/{id}/reject",
             post(workflows::reject),
         )
+        .route(
+            "/p/{key}/{number}/firings/{id}/dismiss",
+            post(workflows::dismiss),
+        )
         .route("/agents/{id}/contexts", post(contexts::create))
         .route("/agents/{id}/context-rules", post(contexts::save_rules))
         .route("/agents/{id}/contexts/{context}/save", post(contexts::save))

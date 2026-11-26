@@ -455,6 +455,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/workflows/{name}/disable` | Person; an agent with `manage_workflows` | workflows.manage |
 | POST | `/projects/{key}/workflows/firings/{id}/confirm` | Person | - |
 | POST | `/projects/{key}/workflows/firings/{id}/reject` | Person | - |
+| POST | `/projects/{key}/workflows/firings/{id}/dismiss` | Person | - |
 | GET | `/projects/{key}/webhooks` | Person (agents: `403`) | webhooks.manage |
 | POST | `/projects/{key}/webhooks` | Owner | webhooks.manage |
 | GET | `/projects/{key}/webhooks/{id}` | Person | webhooks.manage |
@@ -1809,6 +1810,15 @@ not this project's, `409` when it is not waiting. It takes a request id.
 
 The same, ending the firing as `rejected`: nothing is done.
 
+### `POST /api/v1/projects/{key}/workflows/firings/{id}/dismiss`
+
+A person takes down the marker of a link
+[stopped at a limit](workflows.md#waiting-for-a-person). The firing stays
+`stopped_limit` and is not retried. `200` with `{id, workflow, link, issue,
+action, state, reason}`; `403` for an agent or an extension, `404` for a firing
+that is not this project's, `409` when it has no open marker. It takes a request
+id.
+
 ## Webhooks
 
 A webhook sends the events of one project to a URL, signed, with retries and a
@@ -2187,10 +2197,11 @@ null when the working copy was not inspected), never paths or the agent's words.
 The caller's own notifications: `{"unread": n, "notifications": [{id, kind,
 run_id, firing_id, issue, outcome, reason, created, read_at}]}`, newest first,
 at most 100. One is made for every enabled owner and member when a run ends
-`needs_person` or `limit_reached` (`kind` is that outcome, with `run_id`), and
-when a workflow link waits for confirmation (`kind` is `confirmation`, with
-`firing_id`; `run_id` and `outcome` are null, and `reason` says whether it still
-waits). Agents get none.
+`needs_person` or `limit_reached` (`kind` is that outcome, with `run_id`), when
+a workflow link waits for confirmation (`kind` is `confirmation`) and when one
+stops at a limit and marks its card (`kind` is `workflow_limit`). The two
+workflow kinds have a `firing_id`, null `run_id` and `outcome`, and a `reason`
+that says whether the link or marker still waits. Agents get none.
 
 ### `POST /api/v1/notifications/read`
 

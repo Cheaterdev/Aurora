@@ -222,6 +222,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "workflow_confirmation",
         sql: include_str!("../migrations/0042_workflow_confirmation.sql"),
     },
+    Migration {
+        version: 43,
+        name: "workflow_limit_marker",
+        sql: include_str!("../migrations/0043_workflow_limit_marker.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

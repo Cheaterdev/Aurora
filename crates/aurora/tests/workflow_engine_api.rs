@@ -334,6 +334,86 @@ fn a_kill_in_the_middle_of_a_confirmation_loses_and_repeats_nothing() {
 }
 
 #[test]
+fn a_kill_around_a_limit_marker_loses_and_repeats_nothing() {
+    const OPEN: &str = "SELECT COUNT(*) FROM workflow_firing WHERE marker = 'open'";
+    const TOLD: &str = "SELECT COUNT(*) FROM notification WHERE kind = 'workflow_limit'";
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    // The second decision of the engine is the stop at the budget.
+    let mut server = start(&db, Some("workflow_mid_fire:2"));
+    let addr = server.addr.clone();
+    project(&addr, &owner, &["a-bot"]);
+    enable(
+        &addr,
+        &owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 1},
+            "nodes": [{"key": "a", "role": "a", "agent": "a-bot"}],
+            "links": [{"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                       "to": "a", "settle_seconds": 0}],
+        }),
+    );
+    let agent = ok(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "other-bot", "command": "agent", "projects": ["TRK"],
+                    "create_key": true}),
+        ),
+    );
+    card(&addr, &owner);
+    wait_for(&db, SUCCEEDED, 1);
+    card(&addr, &owner);
+    assert!(
+        server.wait_exit(Duration::from_secs(60)).is_some(),
+        "the failpoint never hit"
+    );
+    drop(server);
+    assert_eq!(count(&db, OPEN), 0);
+    assert_eq!(count(&db, TOLD), 0);
+
+    let mut server = start(&db, Some("workflow_mid_answer:1"));
+    wait_for(&db, OPEN, 1);
+    assert_eq!(count(&db, TOLD), 1);
+    let id = count(&db, "SELECT id FROM workflow_firing WHERE marker = 'open'");
+    let path = format!("/api/v1/projects/TRK/workflows/firings/{id}/dismiss");
+    let key = agent["key"].as_str().expect("a key");
+    let refused =
+        request(&server.addr, key, "POST", &path, None, Some("agent-0001")).expect("answered");
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let dismiss = |addr: &str| request(addr, &owner, "POST", &path, None, Some("dismiss-0001"));
+    // The server dies before it has answered.
+    let _ = dismiss(&server.addr);
+    assert!(
+        server.wait_exit(Duration::from_secs(60)).is_some(),
+        "the failpoint never hit"
+    );
+    drop(server);
+    assert_eq!(count(&db, OPEN), 1);
+
+    let again = start(&db, None);
+    for _ in 0..2 {
+        let reply = dismiss(&again.addr).expect("answered");
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+    assert_eq!(count(&db, OPEN), 0);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM event WHERE kind = 'workflow.dismissed'"
+        ),
+        1
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1);
+    drop(again);
+    assert_checks_green(&db, "after the dismissal");
+}
+
+#[test]
 fn a_kill_in_the_middle_of_a_board_action_loses_and_repeats_nothing() {
     for kind in ["create_card", "comment", "move", "delegate"] {
         let dir = tempfile::tempdir().expect("a folder");

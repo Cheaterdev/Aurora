@@ -1203,6 +1203,9 @@ pub fn update_workflow(
         ],
     )?;
     write_parts(tx, current.id, &def)?;
+    if !is_agent(actor) {
+        crate::workflow_engine::resolve_markers(tx, current.id)?;
+    }
     let workflow = load(tx, &project, current.id)?;
     emit(tx, now, actor, &project, &workflow, "workflow.updated")?;
     Ok(workflow)
@@ -1265,6 +1268,7 @@ pub fn delete_workflow(
     if current.enabled && is_agent(actor) {
         return Err(person_only("delete a workflow that is on"));
     }
+    crate::workflow_engine::resolve_markers(tx, current.id)?;
     tx.execute("DELETE FROM workflow WHERE id = ?1", [current.id])?;
     emit(tx, now, actor, &project, &current, "workflow.deleted")
 }

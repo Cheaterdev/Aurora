@@ -65,7 +65,10 @@ pub struct IssueData {
     pub created_by_workflow: Option<(Option<String>, String)>,
     /// Workflow links on the card that wait for a person.
     pub waiting_links: Vec<aurora_store::workflow_engine::Firing>,
-    /// `confirmed`, `rejected` or `gone`, right after a person decided.
+    /// Limit stops on the card that wait for a person.
+    pub limit_markers: Vec<aurora_store::workflow_engine::Firing>,
+    /// `confirmed`, `rejected`, `gone`, `dismissed` or `unmarked`, right after
+    /// a person decided.
     pub link_answer: Option<String>,
     pub last_event: i64,
 }
@@ -485,6 +488,7 @@ pub fn load_issue(
         areas: aurora_store::areas::check_issue(conn, key, number)?,
         created_by_workflow: aurora_store::workflow_engine::created_by(conn, key, number)?,
         waiting_links: aurora_store::workflow_engine::waiting(conn, key, number)?,
+        limit_markers: aurora_store::workflow_engine::limit_markers(conn, key, number)?,
         link_answer: None,
         last_event,
     })
