@@ -487,9 +487,18 @@ impl Store {
         let caller = workflow_limits::caller();
         let job: WriteJob = Box::new(move |conn| {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                let _under = projects::UnderLimits::enter(caller);
+                let (run, limits) = caller.unzip();
+                let _under = projects::UnderLimits::enter(limits);
                 let tx = conn.transaction()?;
+                let before = match run {
+                    Some(_) => events::latest_event_id(&tx)?,
+                    None => 0,
+                };
                 let value = f(&tx)?;
+                // In the same transaction, before any consumer can see them.
+                if let Some(run) = run {
+                    workflow_engine::follow_run(&tx, run, before)?;
+                }
                 if failpoints {
                     failpoints::hit(failpoints::Point::BeforeCommit);
                 }

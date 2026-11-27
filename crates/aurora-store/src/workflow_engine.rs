@@ -32,7 +32,9 @@
 //!
 //! The events a firing writes are recorded in `workflow_firing_event` under
 //! workflow 0 and the empty link key (neither can be a real one), which is how
-//! a later event is traced back to it.
+//! a later event is traced back to it. What comes out of the firing's work
+//! afterwards (written with the key of one of its runs, or by an automation
+//! answering it) is recorded there too, under the link key `>`: see [`follow`].
 
 use std::collections::HashMap;
 
@@ -201,19 +203,69 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
     Ok(latest.into_iter().collect())
 }
 
-/// The way to run `run_id`: through the firing that started it, else the one
-/// that wrote the event which did (a delegation, say).
+/// The firing run `?1` is on: the one that started it, else the one behind the
+/// event which did (a delegation, say).
+const FIRING_OF_RUN: &str = "COALESCE(
+    (SELECT id FROM workflow_firing WHERE run_id = ?1),
+    (SELECT w.firing_id FROM run r
+     JOIN workflow_firing_event w
+       ON w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = r.trigger_event_id
+     WHERE r.id = ?1))";
+
 fn way_to_run(conn: &Connection, run_id: i64) -> Result<Option<Origin>, StoreError> {
-    way_through(
-        conn,
-        "id = COALESCE(
-             (SELECT id FROM workflow_firing WHERE run_id = ?1),
-             (SELECT w.firing_id FROM run r
-              JOIN workflow_firing_event w
-                ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = r.trigger_event_id
-              WHERE r.id = ?1))",
-        [run_id],
-    )
+    way_through(conn, &format!("id = {FIRING_OF_RUN}"), [run_id])
+}
+
+fn firing_of_run(conn: &Connection, run_id: i64) -> Result<Option<i64>, StoreError> {
+    Ok(conn.query_row(&format!("SELECT {FIRING_OF_RUN}"), [run_id], |r| r.get(0))?)
+}
+
+/// The firing whose work `event` is, if any.
+pub(crate) fn firing_behind(conn: &Connection, event: &Event) -> Result<Option<i64>, StoreError> {
+    let written: Option<i64> = conn
+        .query_row(
+            "SELECT firing_id FROM workflow_firing_event
+             WHERE workflow_id = 0 AND link_key IN ('', '>') AND event_id = ?1",
+            [event.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match written {
+        None if event.entity_kind == "run" => firing_of_run(conn, event.entity_id),
+        found => Ok(found),
+    }
+}
+
+/// Puts the events `first..=last`, which came out of a firing's work without
+/// being its own writes (`>`), on its path: the runs they set off are then runs
+/// of its workflow. An event already on a path keeps it.
+pub(crate) fn follow(
+    tx: &Transaction<'_>,
+    firing: i64,
+    first: i64,
+    last: i64,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO workflow_firing_event (workflow_id, link_key, event_id, firing_id)
+         SELECT 0, '>', e.id, ?1 FROM event e
+         WHERE e.id >= ?2 AND e.id <= ?3 AND NOT EXISTS (
+             SELECT 1 FROM workflow_firing_event w
+             WHERE w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = e.id)",
+        params![firing, first, last],
+    )?;
+    Ok(())
+}
+
+/// [`follow`] for what a call made with the key of run `run_id` wrote after
+/// event `before`.
+pub(crate) fn follow_run(tx: &Transaction<'_>, run_id: i64, before: i64) -> Result<(), StoreError> {
+    let last = events::latest_event_id(tx)?;
+    if last > before
+        && let Some(firing) = firing_of_run(tx, run_id)?
+    {
+        follow(tx, firing, before.saturating_add(1), last)?;
+    }
+    Ok(())
 }
 
 fn is_person(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
@@ -285,6 +337,12 @@ fn origin_of(conn: &Connection, event: &Event, issue_id: i64) -> Result<Origin, 
             params![issue_id, event.id],
         )?
     };
+    ways.extend(way_through(
+        conn,
+        "id = (SELECT firing_id FROM workflow_firing_event
+               WHERE workflow_id = 0 AND link_key = '>' AND event_id = ?1)",
+        [event.id],
+    )?);
     // The longest way, so that a missed cause cannot shorten a loop.
     ways.extend(by_write);
     Ok(ways
@@ -302,7 +360,8 @@ fn round_of(workflow_id: i64, origin: &Origin) -> i64 {
 }
 
 /// Makes a run started by what a firing wrote (a delegation, a mention in a
-/// comment) a run of that workflow, so that its limits count it and what it
+/// comment), or by what came out of its work (a hand-on, an automation's
+/// answer), a run of that workflow, so that its limits count it and what it
 /// does is on the firing's path. Its first message stays the ordinary one.
 pub(crate) fn inherit_mark(
     tx: &Transaction<'_>,
@@ -313,7 +372,7 @@ pub(crate) fn inherit_mark(
         .query_row(
             "SELECT f.workflow_id, f.workflow_version, f.link_key, f.body_json
              FROM workflow_firing_event w JOIN workflow_firing f ON f.id = w.firing_id
-             WHERE w.workflow_id = 0 AND w.link_key = '' AND w.event_id = ?1",
+             WHERE w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = ?1",
             [trigger_event_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -397,7 +456,7 @@ fn limit_reached(
                  UNION
                  SELECT r.id FROM workflow_firing f
                  JOIN workflow_firing_event w
-                   ON w.firing_id = f.id AND w.workflow_id = 0 AND w.link_key = ''
+                   ON w.firing_id = f.id AND w.workflow_id = 0 AND w.link_key IN ('', '>')
                  JOIN run r ON r.trigger_event_id = w.event_id
                  WHERE f.id = ?2 OR json_extract(f.body_json, '$.origin.root') = ?2)",
             params![workflow.id, root],
@@ -413,13 +472,13 @@ fn limit_reached(
                     OR json_extract(f.body_json, '$.origin.root') = ?2 THEN f.id END)
          FROM event e
          JOIN workflow_firing_event w
-           ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = e.id
+           ON w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = e.id
          JOIN workflow_firing f ON f.id = w.firing_id
          WHERE e.id > (SELECT last_event_id FROM consumer_cursor WHERE name = ?3)
            AND f.workflow_id = ?1 AND f.state = 'fired'
            AND ((e.kind = 'mention.created'
                  AND json_extract(e.payload_json, '$.user_kind') = 'agent')
-                OR (e.kind = 'issue.updated'
+                OR (e.kind = 'issue.updated' AND w.link_key = ''
                     AND json_extract(f.body_json, '$.link.action.kind') = 'delegate'))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
         params![workflow.id, origin.root, runs::CONSUMER],
@@ -682,11 +741,22 @@ fn comes_from(
     let Some(node) = node else {
         return Ok(false);
     };
+    // As for a run event, a run handed on to another agent is not a node's work.
     let latest: Option<(String, i64)> = conn
         .query_row(
-            "SELECT r.workflow_node, a.user_id FROM run r JOIN agent a ON a.id = r.agent_id
-             WHERE r.workflow_id = ?1 AND r.issue_id = ?2 ORDER BY r.id DESC LIMIT 1",
-            params![workflow.id, issue_id],
+            "SELECT r.workflow_node, a.user_id FROM run r
+             JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+             WHERE r.workflow_id = ?1 AND r.issue_id = ?2
+               AND (EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)
+                    OR EXISTS (SELECT 1 FROM json_each(?3) n
+                               WHERE json_extract(n.value, '$.key') = r.workflow_node
+                                 AND u.name = json_extract(n.value, '$.agent') COLLATE NOCASE))
+             ORDER BY r.id DESC LIMIT 1",
+            params![
+                workflow.id,
+                issue_id,
+                serde_json::to_string(&workflow.definition.nodes)?
+            ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;

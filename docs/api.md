@@ -58,8 +58,10 @@ agent registry (`/api/v1/agents`) may only use the projects on its allow-list:
 The key of a run that a workflow node started is limited further: every call
 needs a right of the node and has to be inside its scope, otherwise it is `403`
 naming the node and what is missing. A run that such a run sets off by a mention
-or an assignment is limited the same way, and the events a limited run writes say
-so in `payload.set_off_under`. See "Rights and scope" in `docs/workflows.md`.
+or an assignment, or that an automation starts in answer to it, is limited the
+same way, and the events written by a limited run, or by an automation answering
+one, say so in `payload.set_off_under`. See "Rights and scope" in
+`docs/workflows.md`.
 
 Humans, and agent users without a registry entry, are not restricted by any
 of this. Deleting the entry lifts the restriction, and an agent user created
@@ -2193,13 +2195,13 @@ the transcript size are settled moments later, without another event, and the
 run then says `removed` or `kept`. The cancel request waits for that (see
 below), so the run it returns is normally the settled one.
 
-Every run has `workflow_step`: `null`, or for a run that an
-[agent workflow](#agent-workflows) link started, `{workflow_id, workflow,
-version, node, link, round}`. `workflow` is the name now (`null` once the
-workflow is deleted); `version` is the workflow's version when the link acted;
-`round` counts the links of the workflow followed to get there, this one
-included. A run that such a run set off by a mention or assignment has the node's
-limits but `null` here.
+Every run has `workflow_step`: `null`, or for a run of an
+[agent workflow](#agent-workflows), `{workflow_id, workflow, version, node,
+link, round}`. `workflow` is the name now (`null` once the workflow is
+deleted); `version` is the workflow's version when the link acted; `round` counts
+the links of the workflow followed to get there, this one included. A run that
+such a run set off by a mention or assignment, or that an automation started in
+answer to it, is a run of the workflow too, with the same node, link and round.
 
 ### Run outcomes
 

@@ -89,7 +89,8 @@ the engine is unfinished, and not every loop can be traced to its start (see
 - It reads the event log with its own cursor, and never acts on events written
   before the workflow was last turned on.
 - A link with `from` matches the end of a run that node started, or something the
-  node's agent did on a card whose latest run of the workflow is that node's.
+  node's agent did on a card whose latest run of the workflow is that node's. A
+  run handed on to another agent is not a node's work.
 - A match waits `settle_seconds`. Further matches of the same link on the same
   card join it; the due time does not move.
 - When due, the engine looks at the board as it is. Nothing happens, and the
@@ -185,10 +186,16 @@ keys, agents, projects, dashboards.
   included, and hands them on in turn. The node counts as it was when that run
   was set off, no wider than the run that set it off was then, and as it is now.
   When the workflow or the node is deleted, such a run may only ask who it is.
-- The limits do not reach further than that: a run started by a workflow link has
-  the limits of the link's node only, and a run that an automation starts in
-  answer to something this run did is not limited by this node. A run a person
-  starts by hand is never limited.
+- The same holds for a run an automation starts, by `start_agent`, an assignment
+  or a mention, in answer to something this run did, to the end of this run, or
+  to a board action of the workflow.
+- Such runs are runs of the workflow: they record the node, link and round of the
+  run that set them off, count against the budgets, and what they do is on its
+  path, so the round limits hold. A link with `from` matches their end, or what
+  their agent does, only if the node's agent ran them.
+- A run started by a workflow link has the limits of the link's node only. A run
+  a person starts by hand, mention or assignment included, is not limited unless
+  an automation answering a limited run started it.
 
 ### Board actions
 
@@ -260,11 +267,16 @@ then. A run records its round: the links followed to reach it, itself included.
   person assigned to the card. The comment sets off no link. Raise the limit to
   allow later matches; the stopped firing is not retried. See
   [Waiting for a person](#waiting-for-a-person).
-- **Not traced:** work that leaves the card and has no workflow run behind it,
-  such as an automation answering a board action by making a new card, starts a
-  new path, so no round limit stops a loop of that kind. A daily budget stops it
-  only where it starts the workflow's runs, and a creation cap only where the
-  workflow itself creates the cards: cards an agent creates are not counted.
+- A hand-on is not a link: it adds no round, and no budget refuses it. The
+  budgets count its run, so they stop the next link that would start one. Agents
+  that only hand a card to each other, with no link between, are stopped by their
+  own budgets and queues, not by the workflow.
+- **Not traced:** work that leaves the card and is neither a run's nor an
+  automation's, such as an extension or a webhook receiver answering with a key
+  of its own by making a new card, starts a new path, so no round limit stops a
+  loop of that kind. A daily budget stops it only where it starts the workflow's
+  runs, and a creation cap only where the workflow itself creates the cards:
+  cards an agent creates are not counted.
 
 ### Waiting for a person
 

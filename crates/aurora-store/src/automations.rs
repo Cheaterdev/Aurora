@@ -91,7 +91,9 @@ use crate::StoreError;
 use crate::auth::{self, Principal, Role, Scope};
 use crate::events::{self, Event, EventFilter, Start};
 use crate::issues::{IssuePatch, MoveTarget};
-use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
+use crate::projects::{
+    Project, Rejection, UnderLimits, conflict, emit_as, get_project, invalid, not_found,
+};
 use crate::runs;
 
 /// The name of the internal consumer's cursor.
@@ -1665,10 +1667,25 @@ fn fire(
     let actor = actor_principal(tx, now)?;
     let before = events::latest_event_id(tx)?;
     let started_before = engine.started.len();
+    // What answers a limited run or a workflow's work stays under its limits
+    // and on its path.
+    let carried = crate::workflow_limits::answering(tx, event)?;
+    let behind = crate::workflow_engine::firing_behind(tx, event)?;
     tx.execute_batch("SAVEPOINT automation_fire")?;
-    let applied = apply_all(tx, now, engine, &actor, rule, event, facts);
+    // Before the actions: a run started for the event takes its mark from this.
+    if let Some(firing) = behind {
+        crate::workflow_engine::follow(tx, firing, event.id, event.id)?;
+    }
+    let applied = {
+        let _under = carried.map(|limits| UnderLimits::enter(Some(limits)));
+        apply_all(tx, now, engine, &actor, rule, event, facts)
+    };
     match applied {
         Ok(()) => {
+            if let Some(firing) = behind {
+                let last = events::latest_event_id(tx)?;
+                crate::workflow_engine::follow(tx, firing, before.saturating_add(1), last)?;
+            }
             tx.execute_batch("RELEASE automation_fire")?;
             let mut chain = origin.chain.clone();
             chain.push(rule.id);

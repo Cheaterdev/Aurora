@@ -995,15 +995,167 @@ fn a_run_set_off_by_a_node_run_keeps_its_limits_even_after_a_kill() {
             &right("comment"),
         );
     }
+    // Both are runs of the workflow, on the node and round of the run that
+    // handed on.
     assert_eq!(
         count(
             &db,
-            "SELECT COUNT(*) FROM run WHERE reason <> 'manual' AND workflow_id IS NULL"
+            "SELECT COUNT(*) FROM run WHERE reason <> 'manual'
+             AND workflow_node = 'a' AND workflow_round = 1"
         ),
         2
     );
     drop(again);
     assert_checks_green(&db, "after the handed-on runs");
+}
+
+/// Hand-ons through a new card and an edited comment, and the runs automations
+/// start in answer to a node run: all limited, and all counted by the workflow.
+#[test]
+fn every_run_that_grows_out_of_a_node_run_is_limited_and_counted() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let env = [ENGINE[0], ("AURORA_MAX_RUNS", "16")];
+    let mut server = Server::spawn_with(&db, None, &env);
+    server.wait_ready(READY).expect("ready");
+    let addr = server.addr.as_str();
+    let rights = json!(["read", "comment", "delegate", "create_cards", "move"]);
+    limited(addr, &owner, dir.path(), rights, json!({}));
+    let claude = dir
+        .path()
+        .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    for name in ["b-bot", "c-bot", "d-bot", "e-bot", "f-bot"] {
+        let agent = json!({"name": name, "command": claude.display().to_string(),
+                           "args": ["--sleep", "60"], "projects": ["TRK", "OTH"]});
+        ok(addr, &owner, "POST", "/api/v1/agents", Some(agent));
+    }
+    let kind = json!({"name": "Task"});
+    let kinds = "/api/v1/projects/OTH/issue-types";
+    ok(addr, &owner, "POST", kinds, Some(kind));
+    let one = "/api/v1/projects/TRK/workflows/chain";
+    let rewrite = |change: &dyn Fn(&mut Value)| {
+        let stored = ok(addr, &owner, "GET", one, None);
+        let mut definition = stored["definition"].clone();
+        change(&mut definition);
+        let edit = json!({"version": stored["version"], "definition": definition});
+        ok(addr, &owner, "PUT", one, Some(edit));
+    };
+    rewrite(&|d| {
+        d["budget"] = json!({"max_runs_per_day": 6});
+        d["links"][0]["round_limit"] = json!(1);
+    });
+    card(addr, &owner);
+    let parent = run_key(&db);
+    let user = |name: &str| count(&db, &format!("SELECT id FROM user WHERE name = '{name}'"));
+    let marked = "SELECT COUNT(*) FROM run
+                  WHERE workflow_node = 'a' AND workflow_link = 'start' AND workflow_round = 1";
+    // Nothing the node lacks: `manage_workflows`.
+    let held = |agent: &str| {
+        let key = live_key(&db, addr, agent);
+        let why = "does not have the right";
+        refused(
+            addr,
+            &key,
+            "GET",
+            "/api/v1/projects/TRK/workflows",
+            None,
+            why,
+        );
+        key
+    };
+    let stopped = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'
+                   AND reason LIKE ";
+    let rounds = format!("{stopped} 'round limit%'");
+
+    // A new card with an assignee. The card is on the path of the link that
+    // started the parent, so that link may not be followed again.
+    let issues = "/api/v1/projects/TRK/issues";
+    let new = json!({"title": "handed", "column_id": 1, "assignee_id": user("b-bot")});
+    ok(addr, &parent, "POST", issues, Some(new));
+    let second = held("b-bot");
+    wait_for(&db, marked, 2);
+    wait_for(&db, &rounds, 1);
+    // The same for a card the handed-on run makes.
+    let more = json!({"title": "more", "column_id": 1});
+    ok(addr, &second, "POST", issues, Some(more));
+    wait_for(&db, &rounds, 2);
+
+    // An edited comment, on a card a person made in another project: the node's
+    // limits go along, and it is still the node that is named.
+    ok(addr, &owner, "POST", &format!("{one}/disable"), None);
+    for _ in 0..3 {
+        card(addr, &owner);
+    }
+    let columns = ok(addr, &owner, "GET", "/api/v1/projects/OTH/columns", None);
+    let away = json!({"title": "away", "column_id": columns[0]["id"]});
+    let others = "/api/v1/projects/OTH/issues";
+    ok(addr, &owner, "POST", others, Some(away));
+    let on = |number: i64, what: &str| format!("{issues}/{number}/{what}");
+    let later = Some(json!({"body": "later"}));
+    let said = ok(
+        addr,
+        &parent,
+        "POST",
+        &format!("{others}/1/comments"),
+        later,
+    );
+    let comment = format!("/api/v1/projects/OTH/comments/{}", said["id"]);
+    let edit = json!({"body": "@c-bot now"});
+    ok(addr, &parent, "PATCH", &comment, Some(edit));
+    let third = held("c-bot");
+    ok(addr, &third, "GET", &format!("{others}/1"), None);
+    wait_for(&db, marked, 3);
+
+    // Automations answering the node run: one starts an agent, one assigns,
+    // and one answers the end of a limited run.
+    let rule = |name: &str, event: &str, action: Value| {
+        let mut rule = json!({"name": name, "trigger": {"event": event}, "actions": [action]});
+        // A rule that starts a run at the end of any run needs a condition.
+        if event == "run.finished" {
+            rule["condition"] = json!({"field": "run_outcome", "op": "eq", "value": "canceled"});
+        }
+        let path = "/api/v1/projects/TRK/automations";
+        ok(addr, &owner, "POST", path, Some(rule))["id"]
+            .as_i64()
+            .expect("an id")
+    };
+    let start_d = json!({"kind": "start_agent", "agent": "d-bot"});
+    let first = rule("start", "issue.moved", start_d);
+    let to = Some(json!({"column_id": 2}));
+    ok(addr, &parent, "POST", &on(5, "move"), to);
+    held("d-bot");
+    wait_for(&db, marked, 4);
+    let path = format!("/api/v1/projects/TRK/automations/{first}/disable");
+    ok(addr, &owner, "POST", &path, None);
+    let assign = json!({"kind": "assign", "assignee_id": user("e-bot")});
+    rule("assign", "comment.created", assign);
+    let noted = Some(json!({"body": "noted"}));
+    ok(addr, &parent, "POST", &on(6, "comments"), noted);
+    held("e-bot");
+    wait_for(&db, marked, 5);
+    let start_f = json!({"kind": "start_agent", "agent": "f-bot"});
+    rule("after", "run.finished", start_f);
+    let ended = count(
+        &db,
+        &format!(
+            "SELECT id FROM run WHERE agent_id =
+             (SELECT id FROM agent WHERE user_id = {})",
+            user("b-bot")
+        ),
+    );
+    let cancel = format!("/api/v1/runs/{ended}/cancel");
+    ok(addr, &owner, "POST", &cancel, None);
+    held("f-bot");
+    wait_for(&db, marked, 6);
+
+    // All six count against the daily budget.
+    ok(addr, &owner, "POST", &format!("{one}/enable"), None);
+    card(addr, &owner);
+    wait_for(&db, &format!("{stopped} 'budget max_runs_per_day%'"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 6);
+    drop(server);
+    assert_checks_green(&db, "after the counted runs");
 }
 
 #[test]

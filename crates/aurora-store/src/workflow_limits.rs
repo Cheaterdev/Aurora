@@ -6,10 +6,11 @@
 //! an edit during a run can take a right away but never add one. When either
 //! cannot be found (the workflow or node was deleted), the run may do nothing.
 //!
-//! A run set off by a mention or an assignment that a limited run wrote is held
-//! to the same limits, and so on down the chain. They travel on the event
-//! (`set_off_under`), written in the transaction of the change itself, so there
-//! is no moment at which the event exists without them.
+//! A run set off by a mention or an assignment that a limited run wrote, or by
+//! an automation answering a limited run, is held to the same limits, and so on
+//! down the chain. They travel on the event (`set_off_under`), written in the
+//! transaction of the change itself, so there is no moment at which the event
+//! exists without them.
 //!
 //! A refused call is recorded as `run.access_refused` on the run, once per run
 //! and reason, so a retrying agent does not fill the log.
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::StoreError;
 use crate::auth::sha256_hex;
+use crate::events::Event;
 use crate::projects::emit_as;
 use crate::workflows::{self, Node, NodeScope};
 
@@ -31,18 +33,32 @@ pub const REFUSED_EVENT: &str = "run.access_refused";
 pub(crate) const CARRIED: &str = "set_off_under";
 
 tokio::task_local! {
-    static CALLER: Value;
+    static CALLER: (i64, Value);
 }
 
 /// Runs `call`, made with the key of a limited run, so that the events it
 /// writes carry the limits to any run they set off.
 pub async fn writing_under<F: Future>(limits: &RunLimits, call: F) -> F::Output {
-    CALLER.scope(json!(limits.held), call).await
+    CALLER
+        .scope((limits.run_id, json!(limits.held)), call)
+        .await
 }
 
-/// What [`writing_under`] holds for the calling task.
-pub(crate) fn caller() -> Option<Value> {
-    CALLER.try_with(Value::clone).ok()
+/// The run and the limits [`writing_under`] holds for the calling task.
+pub(crate) fn caller() -> Option<(i64, Value)> {
+    CALLER.try_with(Clone::clone).ok()
+}
+
+/// The limits to pass on to whatever is done in answer to `event`: those it
+/// carries and, for the event of a limited run, those of that run.
+pub(crate) fn answering(conn: &Connection, event: &Event) -> Result<Option<Value>, StoreError> {
+    if let Some(carried) = event.payload.get(CARRIED) {
+        return Ok(Some(carried.clone()));
+    }
+    if event.entity_kind != "run" {
+        return Ok(None);
+    }
+    Ok(of_run(conn, event.entity_id)?.map(|limits| json!(limits.held)))
 }
 
 /// One node's limits at one moment. All that a run holds apply together.
@@ -158,8 +174,21 @@ pub(crate) fn node_covers(
 /// The limits of the run an API key was made for; `None` for every other key
 /// and for a run that nothing limits.
 pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreError> {
+    let run: Option<i64> = conn
+        .query_row(
+            "SELECT r.id FROM api_key k JOIN run r ON r.key_id = k.id WHERE k.key_hash = ?1",
+            [sha256_hex(key)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match run {
+        Some(run) => of_run(conn, run),
+        None => Ok(None),
+    }
+}
+
+fn of_run(conn: &Connection, run_id: i64) -> Result<Option<RunLimits>, StoreError> {
     type Found = (
-        i64,
         Option<i64>,
         Option<String>,
         Option<i64>,
@@ -167,18 +196,24 @@ pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreE
         String,
         Option<String>,
     );
-    // A `manual` run with a trigger event was started by a workflow link, whose
-    // node says what it may do; whoever wrote that event only set the link off.
+    // An automation writes what it passes on onto the run's own creation. The
+    // run of a workflow link takes nothing from the event that set the link
+    // off: the link's node says what it may do.
     let found: Option<Found> = conn
         .query_row(
             &format!(
-                "SELECT r.id, r.workflow_id, r.workflow_node, r.trigger_event_id, p.id, p.key,
-                        (SELECT json_extract(e.payload_json, '$.{CARRIED}') FROM event e
-                         WHERE e.id = r.trigger_event_id AND r.reason <> 'manual')
-                 FROM api_key k JOIN run r ON r.key_id = k.id JOIN project p ON p.id = r.project_id
-                 WHERE k.key_hash = ?1"
+                "SELECT r.workflow_id, r.workflow_node, r.trigger_event_id, p.id, p.key,
+                        COALESCE(
+                          (SELECT json_extract(e.payload_json, '$.{CARRIED}') FROM event e
+                           WHERE e.entity_kind = 'run' AND e.entity_id = r.id
+                             AND e.kind = 'run.created'),
+                          (SELECT json_extract(e.payload_json, '$.{CARRIED}') FROM event e
+                           WHERE e.id = r.trigger_event_id AND NOT EXISTS (
+                               SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)))
+                 FROM run r JOIN project p ON p.id = r.project_id
+                 WHERE r.id = ?1"
             ),
-            [sha256_hex(key)],
+            [run_id],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -187,12 +222,11 @@ pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreE
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
-                    r.get(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((run_id, workflow_id, node, event, project_id, project, carried)) = found else {
+    let Some((workflow_id, node, event, project_id, project, carried)) = found else {
         return Ok(None);
     };
     let carried: Option<Vec<Held>> = carried
@@ -206,13 +240,23 @@ pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreE
     let mut held = Some(Vec::new());
     let mut named = None;
     if let Some((workflow_id, node)) = own {
+        // A run handed on to another project is still the workflow's.
+        let home: Option<String> = conn
+            .query_row(
+                "SELECT p.key FROM workflow w JOIN project p ON p.id = w.project_id
+                 WHERE w.id = ?1",
+                [workflow_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let home = home.unwrap_or(project);
         let then = node_when_set_off(conn, workflow_id, run_id, event)?;
-        let (name, now) = node_now(conn, &project, workflow_id, &node)?;
+        let (name, now) = node_now(conn, &home, workflow_id, &node)?;
         named = Some((name, node));
         held = then.zip(now).map(|(then, now)| {
             vec![
-                Held::of(workflow_id, &project, then),
-                Held::of(workflow_id, &project, now),
+                Held::of(workflow_id, &home, then),
+                Held::of(workflow_id, &home, now),
             ]
         });
     }
@@ -275,7 +319,7 @@ fn node_when_set_off(
              WHERE workflow_id = ?1 AND id = COALESCE(
                  (SELECT id FROM workflow_firing WHERE run_id = ?2),
                  (SELECT firing_id FROM workflow_firing_event
-                  WHERE workflow_id = 0 AND link_key = '' AND event_id = ?3))",
+                  WHERE workflow_id = 0 AND link_key IN ('', '>') AND event_id = ?3))",
             params![workflow_id, run_id, event],
             |r| r.get(0),
         )

@@ -63,7 +63,8 @@ Any other client needs the same two things: the URL and the header
   disabled every request is `403` "agent is disabled". Humans and agent users
   without a registry entry are not restricted.
 * The key of a run that a workflow node started, or that such a run set off by a
-  mention or an assignment, is limited further by the node's rights and scope. A
+  mention or an assignment, or that an automation started in answer to it, is
+  limited further by the node's rights and scope. A
   refused tool call returns an error result starting
   `403:` that names the node and what is missing. Tools that change anything no
   node right covers (links, archiving, documents, areas, notes, webhooks) are
