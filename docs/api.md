@@ -814,8 +814,12 @@ another project or invalid values.
 ### `GET /api/v1/projects/{key}/issues/{number}`
 
 The issue plus `children` (`{number, title, column_id, archived}`), `links`
-(`{blocks, blocked_by, related}`, see links below) and `documents`
-(`{id, title, link_id}`).
+(`{blocks, blocked_by, related}`, see links below), `documents`
+(`{id, title, link_id}`) and `workflow_steps`: one `{run_id, workflow_id,
+workflow, version, node, link, round}` for each [agent workflow](#agent-workflows)
+that started a run on the issue, taken from its latest such run (`[]` when there
+is none). `workflow` is the name now, `null` once the workflow is deleted. The
+issue list does not have this field.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}`
 
@@ -2165,6 +2169,14 @@ event. A cancel finishes the run before its process is stopped; the worktree and
 the transcript size are settled moments later, without another event, and the
 run then says `removed` or `kept`. The cancel request waits for that (see
 below), so the run it returns is normally the settled one.
+
+Every run has `workflow_step`: `null`, or for a run that an
+[agent workflow](#agent-workflows) link started, `{workflow_id, workflow,
+version, node, link, round}`. `workflow` is the name now (`null` once the
+workflow is deleted); `version` is the workflow's version when the link acted;
+`round` counts the links of the workflow followed to get there, this one
+included. A run that such a run set off by a mention or assignment has the node's
+limits but `null` here.
 
 ### Run outcomes
 

@@ -142,6 +142,7 @@ use crate::issues::{self, MoveTarget};
 use crate::notifications;
 use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
+use crate::workflow_engine::{RunStep, step_columns, step_row};
 
 /// The name of the cursor of the consumer that starts the runs events ask for.
 pub const CONSUMER: &str = "runner";
@@ -504,6 +505,8 @@ pub struct Run {
     /// The evidence: `question`, `refused`, `reset_at`, `budget`,
     /// `uncommitted` and `repo`, each only when there is something to say.
     pub outcome_detail: Option<serde_json::Value>,
+    /// The workflow link that started the run; `None` for every other run.
+    pub workflow_step: Option<RunStep>,
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -517,7 +520,8 @@ pub struct RunDetail {
     pub output_tail: String,
 }
 
-const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.reason, r.status,
+const RUN_SELECT: &str = concat!(
+    "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.reason, r.status,
         r.trigger_event_id, r.pid, r.template_source, r.template_id, r.edited, r.exit_code,
         r.error, r.output_truncated, r.started, r.finished, r.created, r.created_by,
         r.worktree_path, r.branch, r.base_ref, r.base_commit, r.worktree_state, r.has_changes,
@@ -531,13 +535,16 @@ const RUN_SELECT: &str = "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.re
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
         COALESCE(cx.name, 'deleted context ' || r.context_deleted_name),
         r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut,
-        r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence
+        r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence, ",
+    step_columns!(),
+    "
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
      JOIN issue i ON i.id = r.issue_id
-     JOIN project p ON p.id = r.project_id";
+     JOIN project p ON p.id = r.project_id"
+);
 
 fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
     let key: String = row.get(3)?;
@@ -607,6 +614,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
                 ),
                 row.get::<_, Option<String>>(20)?.as_deref(),
             ),
+            workflow_step: step_row(row, 55)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,

@@ -36,7 +36,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1706,6 +1706,73 @@ fn answer(
     firings(tx, "f.id = ?1", [firing_id])?
         .pop()
         .ok_or_else(|| Rejection::NotFound("workflow firing".into()).into())
+}
+
+/// The workflow link that started a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunStep {
+    pub workflow_id: i64,
+    /// The workflow's name now; absent once it is deleted.
+    pub workflow: Option<String>,
+    /// The workflow's version when the link acted.
+    pub version: i64,
+    pub node: String,
+    pub link: String,
+    /// Links of the workflow followed to get here, this one included.
+    pub round: i64,
+}
+
+/// Where a card is in one workflow: the step of the latest run that workflow
+/// started on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CardStep {
+    pub run_id: i64,
+    #[serde(flatten)]
+    pub step: RunStep,
+}
+
+/// The six step columns of the run `r`, in the order [`step_row`] reads them.
+macro_rules! step_columns {
+    () => {
+        "r.workflow_id, (SELECT name FROM workflow WHERE id = r.workflow_id),
+         r.workflow_version, r.workflow_node, r.workflow_link, r.workflow_round"
+    };
+}
+pub(crate) use step_columns;
+
+/// `None` for a run that no workflow link started.
+pub(crate) fn step_row(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<RunStep>> {
+    let Some(workflow_id) = row.get(at)? else {
+        return Ok(None);
+    };
+    Ok(Some(RunStep {
+        workflow_id,
+        workflow: row.get(at + 1)?,
+        version: row.get(at + 2)?,
+        node: row.get(at + 3)?,
+        link: row.get(at + 4)?,
+        round: row.get(at + 5)?,
+    }))
+}
+
+/// One entry for each workflow that started a run on the card.
+pub(crate) fn card_steps(conn: &Connection, issue_id: i64) -> Result<Vec<CardStep>, StoreError> {
+    let mut stmt = conn.prepare(concat!(
+        "SELECT r.id, ",
+        step_columns!(),
+        " FROM run r
+         WHERE r.issue_id = ?1 AND r.workflow_id IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM run later WHERE later.issue_id = r.issue_id
+                AND later.workflow_id = r.workflow_id AND later.id > r.id)
+         ORDER BY r.workflow_id"
+    ))?;
+    let rows = stmt.query_map([issue_id], |row| {
+        let run_id = row.get(0)?;
+        Ok(step_row(row, 1)?.map(|step| CardStep { run_id, step }))
+    })?;
+    Ok(rows
+        .filter_map(Result::transpose)
+        .collect::<Result<_, _>>()?)
 }
 
 /// The workflow and node that created an issue. The name is absent once the

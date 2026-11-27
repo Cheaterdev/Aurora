@@ -3450,6 +3450,16 @@ pub fn run_page(data: &RunPageData) -> Markup {
                     h1 { "Run " (run.id) }
                 }
                 p.field-msg #page-msg role="alert" {}
+                @if let Some(step) = &run.workflow_step {
+                    p.meta #started-by {
+                        @if let Some(name) = &step.workflow {
+                            "Started by workflow " (name)
+                        } @else {
+                            "Started by a deleted workflow"
+                        }
+                        ": node " (step.node) " via link " (step.link) " (round " (step.round) ")"
+                    }
+                }
                 (run_fragment(data))
                 (output_panel("run-output", Some(run), &data.detail.output_tail))
             }
@@ -3676,6 +3686,18 @@ pub fn issue_page(data: &IssueData) -> Markup {
                                 } @else {
                                     "Created by a deleted workflow, node " (node)
                                 }
+                            }
+                        }
+                        @for at in &data.detail.workflow_steps {
+                            p.meta.workflow-node {
+                                @if let Some(name) = &at.step.workflow {
+                                    "Workflow " (name)
+                                } @else {
+                                    "A deleted workflow"
+                                }
+                                ": at node " (at.step.node) " ("
+                                a href={ "/p/" (key) "/runs/" (at.run_id) } { "run " (at.run_id) }
+                                ")"
                             }
                         }
                         p.meta #touches {

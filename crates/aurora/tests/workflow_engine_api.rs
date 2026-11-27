@@ -186,8 +186,64 @@ fn a_three_node_chain_runs_in_order() {
     wait_for(&db, SUCCEEDED, 3);
     std::thread::sleep(Duration::from_millis(1000));
     assert_chain(&db);
+    assert_visible(&server.addr, &owner);
     drop(server);
     assert_checks_green(&db, "after the chain");
+}
+
+/// What the API and the pages say about the chain's runs, also after the
+/// workflow is deleted.
+fn assert_visible(addr: &str, owner: &str) {
+    let step = json!({"workflow_id": 1, "workflow": "chain", "version": 1,
+                      "node": "b", "link": "then-b", "round": 2});
+    let run = ok(addr, owner, "GET", "/api/v1/runs/2", None);
+    assert_eq!(run["workflow_step"], step);
+    let listed = ok(addr, owner, "GET", "/api/v1/runs?issue=TRK-1", None);
+    assert!(
+        listed.to_string().contains("\"link\":\"then-b\""),
+        "{listed}"
+    );
+
+    // The card is where its latest run of the workflow is.
+    let issue = ok(addr, owner, "GET", "/api/v1/projects/TRK/issues/1", None);
+    assert_eq!(
+        issue["workflow_steps"],
+        json!([{"run_id": 3, "workflow_id": 1, "workflow": "chain", "version": 1,
+                "node": "c", "link": "then-c", "round": 3}])
+    );
+
+    let page = |path: &str| {
+        let reply = request(addr, owner, "GET", path, None, None).expect("answered");
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        reply.body
+    };
+    let started = "Started by workflow chain: node b via link then-b (round 2)";
+    let body = page("/p/TRK/runs/2");
+    assert!(body.contains(started), "{body}");
+    let body = page("/p/TRK/1");
+    assert!(
+        body.contains("Workflow chain: at node c (<a href=\"/p/TRK/runs/3\">run 3</a>)"),
+        "{body}"
+    );
+    assert_eq!(body.matches("at node").count(), 1, "{body}");
+
+    ok(
+        addr,
+        owner,
+        "DELETE",
+        "/api/v1/projects/TRK/workflows/chain",
+        None,
+    );
+    let run = ok(addr, owner, "GET", "/api/v1/runs/2", None);
+    assert_eq!(run["workflow_step"]["workflow"], Value::Null);
+    assert_eq!(run["workflow_step"]["node"], "b");
+    let body = page("/p/TRK/runs/2");
+    assert!(
+        body.contains("Started by a deleted workflow: node b via link then-b (round 2)"),
+        "{body}"
+    );
+    let body = page("/p/TRK/1");
+    assert!(body.contains("A deleted workflow: at node c"), "{body}");
 }
 
 /// A new card asks a person before it starts `a`.

@@ -23,6 +23,7 @@ use crate::auth::Principal;
 use crate::documents::{LinkedDocument, documents_of_issue};
 use crate::links::{IssueLinks, links_of};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::workflow_engine::{CardStep, card_steps};
 
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_DESCRIPTION_CHARS: usize = 50_000;
@@ -125,6 +126,8 @@ pub struct IssueDetail {
     pub links: IssueLinks,
     /// The non-archived documents linked to this issue.
     pub documents: Vec<LinkedDocument>,
+    /// Where the card is in each workflow that started a run on it.
+    pub workflow_steps: Vec<CardStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -308,11 +311,13 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
         .collect::<Result<_, _>>()?;
     let links = links_of(conn, &project.key, issue.id)?;
     let documents = documents_of_issue(conn, issue.id)?;
+    let workflow_steps = card_steps(conn, issue.id)?;
     Ok(IssueDetail {
         issue,
         children,
         links,
         documents,
+        workflow_steps,
     })
 }
 

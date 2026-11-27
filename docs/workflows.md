@@ -219,6 +219,16 @@ keys, agents, projects, dashboards.
   same first match, `caps.cards_per_day` those of the workflow in the last 24
   hours. The link caps are not enforced yet.
 
+### What shows where a run came from
+
+- The run page says "Started by workflow X: node Y via link Z (round n)".
+- The card's page says "Workflow X: at node Y (run N)" for each workflow that
+  started a run on it, taken from the latest such run, queued or finished. A
+  board action starts no run itself, so it does not move this.
+- The API has the same: `workflow_step` on a run and `workflow_steps` on a
+  single issue (see the [API](api.md)).
+- A deleted workflow keeps its node, link and round; only its name is gone.
+
 ### Limits
 
 Limits are checked when a link is about to act, against the workflow as it is
