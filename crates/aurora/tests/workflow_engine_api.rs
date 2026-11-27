@@ -307,6 +307,48 @@ fn assert_visible(addr: &str, owner: &str) {
     assert!(body.contains("A deleted workflow: at node c"), "{body}");
 }
 
+#[test]
+fn a_kill_while_paused_leaves_it_paused_and_resume_acts_once() {
+    const PENDING: &str = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'pending'";
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let mut server = start(&db, None);
+    chain(&server.addr, &owner);
+    let paused = ok(
+        &server.addr,
+        &owner,
+        "POST",
+        "/api/v1/projects/TRK/workflows/chain/pause",
+        Some(json!({"reason": "replanning"})),
+    );
+    assert_eq!(paused["workflow"]["paused"]["reason"], "replanning");
+    card(&server.addr, &owner);
+    wait_for(&db, PENDING, 1);
+    server.kill();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 0);
+
+    let server = start(&db, None);
+    let path = "/api/v1/projects/TRK/workflows/chain";
+    let shown = ok(&server.addr, &owner, "GET", path, None);
+    assert_eq!(shown["paused"]["reason"], "replanning", "{shown}");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 0);
+    let resumed = ok(
+        &server.addr,
+        &owner,
+        "POST",
+        &format!("{path}/resume"),
+        None,
+    );
+    assert_eq!(resumed["workflow"]["paused"], Value::Null, "{resumed}");
+    assert_eq!(resumed["held"][0]["issue"], "TRK-1", "{resumed}");
+    wait_for(&db, SUCCEEDED, 3);
+    assert_chain(&db);
+    drop(server);
+    assert_checks_green(&db, "after a kill while paused");
+}
+
 /// A new card asks a person before it starts `a`.
 fn gated(addr: &str, owner: &str) {
     project(addr, owner, &["a-bot"]);

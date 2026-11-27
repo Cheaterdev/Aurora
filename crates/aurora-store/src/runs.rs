@@ -978,6 +978,16 @@ pub fn create_run_choosing(
     if let Some(event) = trigger {
         crate::workflow_engine::inherit_mark(tx, id, event)?;
     }
+    // A run a paused workflow's work hands on waits in the queue until resume.
+    if new.failed.is_none() && !queued && held_by_pause(tx, id)? {
+        queued = true;
+        tx.execute(
+            "UPDATE run SET status = 'queued', queued_at = ?1, trigger_comment_id = ?2,
+                            requested_base_branch = ?3
+             WHERE id = ?4",
+            params![now, new.comment_id, new.base_branch, id],
+        )?;
+    }
 
     let mut secret = None;
     let mut branch = None;
@@ -1069,7 +1079,7 @@ pub fn create_run_choosing(
 /// Replaces anything shaped like an API key (`aur_` and 64 hex digits) with
 /// `aur_[redacted]`. The first message is stored as sent, so it must not keep
 /// a key a person pasted into it or an issue quoted.
-fn redact_keys(text: &str) -> String {
+pub(crate) fn redact_keys(text: &str) -> String {
     const MARK: &str = "aur_";
     const KEY_HEX: usize = 64;
     let mut out = String::with_capacity(text.len());
@@ -1124,6 +1134,8 @@ fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
          WHERE q.status = 'queued' AND {CONTEXT_FREE}
+           AND NOT EXISTS (SELECT 1 FROM workflow w
+                           WHERE w.id = q.workflow_id AND w.paused_at IS NOT NULL)
            AND (SELECT COUNT(*) FROM run x
                 WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
                < a.max_concurrent
@@ -1256,6 +1268,16 @@ pub struct Scheduled {
     pub canceled: Vec<(i64, String)>,
 }
 
+/// Whether the run belongs to a workflow that is paused.
+fn held_by_pause(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r JOIN workflow w ON w.id = r.workflow_id
+                        WHERE r.id = ?1 AND w.paused_at IS NOT NULL)",
+        [run_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Why a queued run may no longer start, if so.
 fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<String>, StoreError> {
     let (agent_id, project, issue_id): (i64, String, i64) = tx.query_row(
@@ -1325,7 +1347,10 @@ pub fn schedule(
         rows.collect::<Result<_, _>>()?
     };
     for (id, queued_at) in waiting {
-        let why = if limits.max_queue_wait_ms > 0 && now - queued_at >= limits.max_queue_wait_ms {
+        let why = if limits.max_queue_wait_ms > 0
+            && now - queued_at >= limits.max_queue_wait_ms
+            && !held_by_pause(tx, id)?
+        {
             Some("queue wait exceeded".to_string())
         } else {
             queued_problem(tx, id)?

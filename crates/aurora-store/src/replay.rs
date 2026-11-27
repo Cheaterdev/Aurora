@@ -792,7 +792,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         "automation.fired" | "automation.refused" | "automation.rate_limited" => {}
         // The engine's log of what a link did; the definition does not change.
         "workflow.fired" | "workflow.refused" | "workflow.skipped" | "workflow.waiting"
-        | "workflow.confirmed" | "workflow.rejected" | "workflow.dismissed" => {}
+        | "workflow.confirmed" | "workflow.rejected" | "workflow.dismissed" | "workflow.paused"
+        | "workflow.resumed" => {}
         "workflow.created" => {
             s.workflows.insert(
                 e.entity_id,

@@ -462,6 +462,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | DELETE | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
 | POST | `/projects/{key}/workflows/{name}/enable` | Person | - |
 | POST | `/projects/{key}/workflows/{name}/disable` | Person; an agent with `manage_workflows` | workflows.manage |
+| POST | `/projects/{key}/workflows/{name}/pause` | Person; an agent with `manage_workflows` | - |
+| POST | `/projects/{key}/workflows/{name}/resume` | Person; an agent with `manage_workflows` | - |
 | POST | `/projects/{key}/workflows/firings/{id}/confirm` | Person | - |
 | POST | `/projects/{key}/workflows/firings/{id}/reject` | Person | - |
 | POST | `/projects/{key}/workflows/firings/{id}/dismiss` | Person | - |
@@ -1764,13 +1766,14 @@ Newest first. Query: `rule` (a rule id), `before` (a firing id, to page back),
 Which agents of a project do what, and in which order. The definition, what is
 refused and who may do what are in `docs/workflows.md`; this section is the
 endpoint reference. A workflow is `{id, project, enabled, version, definition,
-created_by, updated_by, created, updated}`; `{name}` is its name, ignoring case.
+created_by, updated_by, created, updated, paused}`, where `paused` is `null` or
+`{by, by_id, at, reason}`; `{name}` is its name, ignoring case.
 Owners and members may call everything; a registered agent only with
 `manage_workflows` and in its projects (else `403`, also for reading). Changes
 take a request id. The MCP tools are `list_workflows`, `get_workflow`,
 `list_workflow_activity`, `validate_workflow`, `create_workflow`,
-`update_workflow`, `enable_workflow`, `disable_workflow` and
-`delete_workflow`.
+`update_workflow`, `enable_workflow`, `disable_workflow`, `pause_workflow`,
+`resume_workflow` and `delete_workflow`.
 
 ### `GET /api/v1/projects/{key}/workflows`
 
@@ -1822,7 +1825,8 @@ A definition equal to the saved one changes nothing.
 
 ### `DELETE /api/v1/projects/{key}/workflows/{name}`
 
-`204`. `403` for an agent or extension while the workflow is on.
+`204`. `403` for an agent or extension while the workflow is on, `409` while it
+is paused.
 
 ### `POST /api/v1/projects/{key}/workflows/{name}/enable`
 
@@ -1831,7 +1835,23 @@ the workflow; nothing changes when it was on.
 
 ### `POST /api/v1/projects/{key}/workflows/{name}/disable`
 
-Turns it off. `200` with the workflow.
+Turns it off. `200` with the workflow. A pause stays.
+
+### `POST /api/v1/projects/{key}/workflows/{name}/pause`
+
+[Pauses](workflows.md#pausing) a workflow that is on. Body `{reason,
+stop_runs?}`: `reason` is 1-500 characters; `stop_runs` (default `false`) also
+cancels the workflow's runs that are starting or running, and is for a person
+only (`403`). `200` with `{workflow, stopped_runs}`. A paused workflow keeps its
+author, time and reason; `stop_runs` still applies. `409` when the workflow is
+off. Extensions get `403`.
+
+### `POST /api/v1/projects/{key}/workflows/{name}/resume`
+
+Ends the pause. No body. `200` with `{workflow, held, held_runs}`: `held` lists
+the pending firings, in the shape of the activity, and `held_runs` the ids of the
+queued runs, as they were when the pause ended. Both are empty, and nothing
+changes, when the workflow was not paused. Extensions get `403`.
 
 ### `POST /api/v1/projects/{key}/workflows/firings/{id}/confirm`
 

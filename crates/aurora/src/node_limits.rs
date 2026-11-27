@@ -213,6 +213,8 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "update_workflow"
         | "enable_workflow"
         | "disable_workflow"
+        | "pause_workflow"
+        | "resume_workflow"
         | "delete_workflow" => Call::new("manage_workflows", project, Reach::Wide),
         "set_context_rules"
         | "create_context"

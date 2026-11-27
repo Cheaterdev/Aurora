@@ -333,6 +333,16 @@ fn api_tables() -> (Table, Table) {
             post(workflows::disable),
         )
         .route(
+            "/projects/{key}/workflows/{name}/pause",
+            &["POST"],
+            post(workflows::pause),
+        )
+        .route(
+            "/projects/{key}/workflows/{name}/resume",
+            &["POST"],
+            post(workflows::resume),
+        )
+        .route(
             "/projects/{key}/workflows/firings/{id}/confirm",
             &["POST"],
             post(workflows::confirm_firing),

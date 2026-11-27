@@ -115,6 +115,33 @@ the engine is unfinished, and not every loop can be traced to its start (see
   `workflow.waiting` event. A stop at a limit is a `workflow.refused` event with
   the state `stopped_limit`.
 
+### Pausing
+
+A workflow that is on can be paused, with a reason, and resumed:
+`POST /api/v1/projects/{key}/workflows/{name}/pause` and `.../resume` (see the
+[API](api.md)). Reading the workflow shows who paused it, when and why. The pause
+is stored in the database, so it survives a restart.
+
+- A person may pause and resume, and so may an agent with `manage_workflows` in
+  its projects (a node's run also needs that right). Extensions may not.
+- While paused the engine decides no firing of the workflow, so it starts no run
+  and creates, moves, delegates and comments nothing. Events are still matched:
+  those of the same link and card join one pending firing, also for a link with
+  no settle time. A confirmed firing waits too.
+- Runs that are going finish. With `stop_runs`, which only a person may send,
+  they are canceled like any canceled run.
+- Queued runs of the workflow, and runs its work hands on meanwhile (see
+  [Rights and scope](#rights-and-scope)), stay `queued`. The pause does not
+  count towards the longest queue wait. Such a run is the card's active run
+  until it is canceled or the workflow is resumed.
+- Resume answers with the held firings and runs. Each firing is then decided like
+  any due firing, against the board as it is: a card closed, moved or reassigned
+  since the newest matched event is skipped. One whose settle time has not passed
+  waits it out.
+- Pausing a paused workflow changes nothing. Turning it off keeps the pause, and
+  a paused workflow cannot be deleted (`409`).
+- Events: `workflow.paused` and `workflow.resumed`.
+
 ### Confirmation
 
 When a link with `requires_confirmation` is due and would act, it becomes
@@ -338,6 +365,8 @@ version.
 | edit or delete while on | yes | no | no |
 | turn on | yes | no | no |
 | turn off | yes | yes | yes |
+| pause, resume | yes | yes | no |
+| cancel its runs with a pause | yes | no | no |
 
 Turning a workflow on authorises its agents, so it is left to a person. Everyone
 else gets `403`. The MCP tools are not available to extensions.
@@ -345,7 +374,8 @@ else gets `403`. The MCP tools are not available to extensions.
 ## Events
 
 `workflow.created`, `workflow.updated`, `workflow.enabled`,
-`workflow.disabled` and `workflow.deleted`, each written in the same
+`workflow.disabled` and `workflow.deleted` (for pauses see
+[Pausing](#pausing)), each written in the same
 transaction as the change, with the name, whether it is on, the version, the
 nodes (key, agent, rights, length of the message) and the number of links. The
 message text is never in the log. Webhooks do not send these events.

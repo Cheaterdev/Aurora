@@ -1,8 +1,10 @@
 //! Agent workflows over HTTP. The model, the checks and the permissions live
 //! in `aurora_store::workflows`; this module maps them to routes.
 
+use std::sync::{Arc, Mutex};
+
 use aurora_store::auth::Principal;
-use aurora_store::workflows::{self, Draft, Edit};
+use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Store, now_millis, workflow_engine};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 
-use crate::idem;
 use crate::routes::{ApiJson, ApiQuery, ApiResult};
+use crate::{Runner, idem};
 
 pub(crate) async fn list(
     State(store): State<Store>,
@@ -115,6 +117,54 @@ pub(crate) async fn enable(
     .await
 }
 
+/// The runs a `stop_runs` pause canceled are ended like any canceled run: the
+/// process tree is stopped right after the commit. A repeated request id gets
+/// the first answer and stops nothing.
+pub(crate) async fn pause(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Extension(runner): Extension<Option<Runner>>,
+    Path((key, name)): Path<(String, String)>,
+    ApiJson(request): ApiJson<PauseRequest>,
+) -> ApiResult<Response> {
+    let stopped = Arc::new(Mutex::new(Vec::new()));
+    let slot = stopped.clone();
+    let user = principal.user_id;
+    let response = idem::json(&store, StatusCode::OK, move |tx| {
+        let paused = workflows::pause(tx, now_millis(), &principal, &key, &name, request)?;
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = paused.stopped_runs.clone();
+        Ok(paused)
+    })
+    .await?;
+    let stopped = std::mem::take(&mut *stopped.lock().unwrap_or_else(|p| p.into_inner()));
+    if let Some(runner) = runner
+        && !stopped.is_empty()
+    {
+        runner.wake();
+        for id in stopped {
+            runner.stop_process(id, Some(user)).await;
+        }
+    }
+    Ok(response)
+}
+
+pub(crate) async fn resume(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Extension(runner): Extension<Option<Runner>>,
+    Path((key, name)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let response = idem::json(&store, StatusCode::OK, move |tx| {
+        workflows::resume(tx, now_millis(), &principal, &key, &name)
+    })
+    .await?;
+    // Held runs may start now.
+    if let Some(runner) = runner {
+        runner.wake();
+    }
+    Ok(response)
+}
+
 pub(crate) async fn confirm_firing(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -186,6 +236,8 @@ mod tests {
         }
         for rest in [
             "/build/enable",
+            "/build/pause",
+            "/build/resume",
             "/firings/1/confirm",
             "/firings/1/reject",
             "/firings/1/dismiss",

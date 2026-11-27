@@ -989,6 +989,19 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/TRK/workflows/flow-3",
             204,
         ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/{name}/pause",
+            "/projects/TRK/workflows/flow-1/pause",
+            200,
+        )
+        .body(json!({"reason": "wait"}), json!({"reason": "wait longer"})),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/{name}/resume",
+            "/projects/TRK/workflows/flow-1/resume",
+            200,
+        ),
         sample("POST", "/dashboards", "/dashboards", 201).body(
             dashboard("new-dash", "New"),
             dashboard("other-dash", "Other"),
@@ -2227,6 +2240,16 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "delete_workflow",
             json!({"project": "TRK", "name": "flow-3"}),
             json!({"project": "TRK", "name": "flow-0"}),
+        ),
+        (
+            "pause_workflow",
+            json!({"project": "TRK", "name": "flow-1", "reason": "wait"}),
+            json!({"project": "TRK", "name": "flow-1", "reason": "wait longer"}),
+        ),
+        (
+            "resume_workflow",
+            json!({"project": "TRK", "name": "flow-1"}),
+            json!({"project": "TRK", "name": "flow-2"}),
         ),
         (
             "create_webhook",

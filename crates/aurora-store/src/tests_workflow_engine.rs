@@ -15,6 +15,7 @@ use crate::{Store, StoreError, runs};
 mod actions;
 mod confirm;
 mod limits;
+mod pause;
 
 fn owner() -> Principal {
     Principal {

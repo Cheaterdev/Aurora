@@ -37,7 +37,8 @@
 //! Entity kind `workflow`, written in the transaction of the change:
 //! `workflow.created`, `.updated`, `.enabled`, `.disabled`, `.deleted`. The
 //! payload names the workflow, its version and its nodes; of a message layer
-//! only the length is logged.
+//! only the length is logged. `workflow.paused` and `.resumed` name the
+//! workflow and what was stopped or held.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -264,6 +265,47 @@ pub struct Workflow {
     pub updated_by: i64,
     pub created: i64,
     pub updated: i64,
+    /// Set while the workflow is paused.
+    pub paused: Option<Pause>,
+}
+
+/// Who paused a workflow, when and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pause {
+    /// The user's name.
+    pub by: Option<String>,
+    pub by_id: Option<i64>,
+    pub at: i64,
+    pub reason: String,
+}
+
+/// The body of a pause.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseRequest {
+    pub reason: String,
+    /// Also cancel the runs of the workflow that are going. Only a person.
+    #[serde(default)]
+    pub stop_runs: bool,
+}
+
+/// What a pause did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Paused {
+    pub workflow: Workflow,
+    /// The runs it canceled; their processes are the caller's to end.
+    pub stopped_runs: Vec<i64>,
+}
+
+/// What a resume found waiting.
+#[derive(Debug, Clone, Serialize)]
+pub struct Resumed {
+    pub workflow: Workflow,
+    /// The link actions held back, one per link and card unless one was already
+    /// confirmed. Each is now decided against the board as it is.
+    pub held: Vec<crate::workflow_engine::Activity>,
+    /// The runs that were queued and may start again.
+    pub held_runs: Vec<i64>,
 }
 
 /// The body of a create or a validate call.
@@ -934,12 +976,29 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                     updated_by: r.get(8)?,
                     created: r.get(9)?,
                     updated: r.get(10)?,
+                    paused: None,
                 },
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
             ))
         },
     )?;
+    workflow.paused = conn
+        .query_row(
+            "SELECT u.name, w.paused_by, w.paused_at, w.pause_reason
+             FROM workflow w LEFT JOIN user u ON u.id = w.paused_by
+             WHERE w.id = ?1 AND w.paused_at IS NOT NULL",
+            [id],
+            |r| {
+                Ok(Pause {
+                    by: r.get(0)?,
+                    by_id: r.get(1)?,
+                    at: r.get(2)?,
+                    reason: r.get(3)?,
+                })
+            },
+        )
+        .optional()?;
     workflow.definition.budget = parsed(&budget)?;
     workflow.definition.caps = parsed(&caps)?;
     workflow.definition.nodes = bodies(
@@ -1278,9 +1337,144 @@ pub fn delete_workflow(
     if current.enabled && is_agent(actor) {
         return Err(person_only("delete a workflow that is on"));
     }
+    if current.paused.is_some() {
+        // Deleting would let the runs it holds start.
+        return Err(conflict("the workflow is paused; resume it first"));
+    }
     crate::workflow_engine::resolve_markers(tx, current.id)?;
     tx.execute("DELETE FROM workflow WHERE id = ?1", [current.id])?;
     emit(tx, now, actor, &project, &current, "workflow.deleted")
+}
+
+// ---- pausing ----
+
+const REASON_CHARS: usize = 500;
+
+fn runs_in(conn: &Connection, id: i64, statuses: &str) -> Result<Vec<i64>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id FROM run WHERE workflow_id = ?1 AND status IN ({statuses}) ORDER BY id"
+    ))?;
+    let ids = stmt
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// Pauses a workflow that is on: until [`resume`] it starts no run and creates
+/// or moves no card, while its events are still collected. Runs that are going
+/// finish, unless `stop_runs` cancels them. A paused workflow stays as it was
+/// paused: no change, no event (`stop_runs` still applies). Allowed for whoever
+/// may manage the workflow, an agent included.
+pub fn pause(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+    request: PauseRequest,
+) -> Result<Paused, StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    let current = find(tx, &project, name)?;
+    let reason = crate::runs::redact_keys(request.reason.trim());
+    if reason.is_empty() || reason.chars().count() > REASON_CHARS {
+        return Err(invalid(format!(
+            "a pause needs a reason of at most {REASON_CHARS} characters"
+        )));
+    }
+    if request.stop_runs && is_agent(actor) {
+        return Err(Rejection::Forbidden("only a person may cancel runs".into()).into());
+    }
+    if !current.enabled {
+        return Err(conflict("the workflow is off"));
+    }
+    let newly = current.paused.is_none();
+    if newly {
+        tx.execute(
+            "UPDATE workflow SET paused_at = ?1, paused_by = ?2, pause_reason = ?3 WHERE id = ?4",
+            params![now, actor.user_id, reason, current.id],
+        )?;
+    }
+    let mut stopped_runs = Vec::new();
+    if request.stop_runs {
+        for run in runs_in(tx, current.id, "'starting', 'running'")? {
+            let outcome = crate::runs::Outcome::new(crate::runs::RunStatus::Canceled);
+            if crate::runs::finish_run(tx, now, Some(actor.user_id), run, outcome)? {
+                stopped_runs.push(run);
+            }
+        }
+    }
+    if newly || !stopped_runs.is_empty() {
+        emit_as(
+            tx,
+            now,
+            Some(actor.user_id),
+            Some(project.id),
+            "workflow",
+            current.id,
+            "workflow.paused",
+            &json!({
+                "name": current.definition.name,
+                "reason": reason,
+                "stopped_runs": stopped_runs,
+            }),
+        )?;
+    }
+    Ok(Paused {
+        workflow: load(tx, &project, current.id)?,
+        stopped_runs,
+    })
+}
+
+/// Ends a pause and says what was held. Allowed for whoever may manage the
+/// workflow, an agent included. Not paused: no change, no event.
+pub fn resume(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+) -> Result<Resumed, StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    let current = find(tx, &project, name)?;
+    if current.paused.is_none() {
+        return Ok(Resumed {
+            workflow: current,
+            held: Vec::new(),
+            held_runs: Vec::new(),
+        });
+    }
+    let held = crate::workflow_engine::pending(tx, current.id)?;
+    let held_runs = runs_in(tx, current.id, "'queued'")?;
+    // Held runs wait in the queue from now, so the pause does not count towards
+    // the longest wait.
+    tx.execute(
+        "UPDATE run SET queued_at = ?1 WHERE workflow_id = ?2 AND status = 'queued'",
+        [now, current.id],
+    )?;
+    tx.execute(
+        "UPDATE workflow SET paused_at = NULL, paused_by = NULL, pause_reason = ''
+         WHERE id = ?1",
+        [current.id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        current.id,
+        "workflow.resumed",
+        &json!({
+            "name": current.definition.name,
+            "held": held.iter().map(|h| h.firing.id).collect::<Vec<_>>(),
+            "held_runs": held_runs,
+        }),
+    )?;
+    Ok(Resumed {
+        workflow: load(tx, &project, current.id)?,
+        held,
+        held_runs,
+    })
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
 use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
-use aurora_store::workflows::{self, Draft, Edit};
+use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -1037,6 +1037,30 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         write_spec(
+            "pause_workflow",
+            "Pause a workflow that is on, with a reason: until resumed it starts no run and creates or moves no card, and keeps its triggers. Runs that are going finish.",
+            object(
+                vec![
+                    project(),
+                    ("name", string("Workflow name")),
+                    ("reason", string("Why, 1-500 characters")),
+                ],
+                &["project", "name", "reason"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "resume_workflow",
+            "End the pause of a workflow. Answers with the held link actions and queued runs; each action is then decided against the board as it is.",
+            object(
+                vec![project(), ("name", string("Workflow name"))],
+                &["project", "name"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
             "delete_workflow",
             "Delete a workflow. Only a person may delete one that is on.",
             object(
@@ -1746,6 +1770,8 @@ async fn run(
         "update_workflow" => update_workflow(store, p, args, key).await,
         "enable_workflow" => set_workflow_enabled(store, p, args, key, true).await,
         "disable_workflow" => set_workflow_enabled(store, p, args, key, false).await,
+        "pause_workflow" => pause_workflow(store, p, args, key).await,
+        "resume_workflow" => resume_workflow(store, p, args, key).await,
         "delete_workflow" => delete_workflow(store, p, args, key).await,
         "get_context_rules" => get_context_rules(store, p, args).await,
         "set_context_rules" => set_context_rules(store, p, args, key).await,
@@ -3467,6 +3493,55 @@ async fn set_workflow_enabled(
         Ok(made(
             format!("Workflow {}", workflow_line(&workflow)),
             js(&workflow),
+        ))
+    })
+    .await
+}
+
+/// Canceling runs needs the runner, so `stop_runs` is left to the REST call.
+async fn pause_workflow(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    let reason = args.req_str("reason")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let pause = PauseRequest {
+            reason,
+            stop_runs: false,
+        };
+        let paused = workflows::pause(tx, now_millis(), &p, &project, &name, pause)?;
+        Ok(made(
+            format!("Paused workflow {}", workflow_line(&paused.workflow)),
+            js(&paused),
+        ))
+    })
+    .await
+}
+
+async fn resume_workflow(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let resumed = workflows::resume(tx, now_millis(), &p, &project, &name)?;
+        Ok(made(
+            format!(
+                "Workflow {} is not paused; it held {} action(s) and {} queued run(s)",
+                workflow_line(&resumed.workflow),
+                resumed.held.len(),
+                resumed.held_runs.len()
+            ),
+            js(&resumed),
         ))
     })
     .await

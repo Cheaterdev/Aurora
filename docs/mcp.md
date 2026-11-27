@@ -199,6 +199,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `update_workflow` | **project**, **name**, **version**, **definition**, request_id | no | - |
 | `enable_workflow` | **project**, **name**, request_id | no | - |
 | `disable_workflow` | **project**, **name**, request_id | no | - |
+| `pause_workflow` | **project**, **name**, **reason**, request_id | no | - |
+| `resume_workflow` | **project**, **name**, request_id | no | - |
 | `delete_workflow` | **project**, **name**, request_id | no | - |
 | `list_webhooks` | **project** | yes | webhooks.manage |
 | `get_webhook` | **project**, **id** | yes | webhooks.manage |
@@ -583,6 +585,16 @@ definition and raises the version.
 ### `disable_workflow`
 
 `project`, `name`.
+
+### `pause_workflow`
+
+`project`, `name`, `reason`. [Pauses](workflows.md#pausing) a workflow that is
+on. `{"workflow": ..., "stopped_runs": []}`; to cancel its runs as well, use the
+REST call.
+
+### `resume_workflow`
+
+`project`, `name`. `{"workflow": ..., "held": [...], "held_runs": [...]}`.
 
 ### `delete_workflow`
 

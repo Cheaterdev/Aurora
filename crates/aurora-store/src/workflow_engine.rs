@@ -861,7 +861,8 @@ fn record(
         confirmed_by: None,
     };
     let settle = link.settle_millis();
-    let waiting: Option<(i64, String)> = if settle == 0 {
+    // While paused, even a link without a settle time collects its events.
+    let waiting: Option<(i64, String)> = if settle == 0 && workflow.paused.is_none() {
         None
     } else {
         tx.query_row(
@@ -978,7 +979,10 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                     f.latest_event_id, f.column_id, f.assignee_id, f.body_json,
                     f.workflow_version
              FROM workflow_firing f JOIN project p ON p.id = f.project_id
-             WHERE f.state = 'pending' AND f.due <= ?1 ORDER BY f.due, f.id LIMIT 1",
+             WHERE f.state = 'pending' AND f.due <= ?1
+               AND NOT EXISTS (SELECT 1 FROM workflow w
+                               WHERE w.id = f.workflow_id AND w.paused_at IS NOT NULL)
+             ORDER BY f.due, f.id LIMIT 1",
             [now],
             |r| {
                 Ok(Due {
@@ -1592,6 +1596,15 @@ fn firings(
         .into_iter()
         .map(|entry| entry.firing)
         .collect())
+}
+
+/// The firings of a workflow that are still to be decided, oldest first.
+pub(crate) fn pending(conn: &Connection, workflow_id: i64) -> Result<Vec<Activity>, StoreError> {
+    entries(
+        conn,
+        "WHERE f.workflow_id = ?1 AND f.state = 'pending' ORDER BY f.id",
+        [workflow_id],
+    )
 }
 
 /// What the links of a workflow did or wait to do, newest first, for whoever
