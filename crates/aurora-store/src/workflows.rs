@@ -248,6 +248,9 @@ pub struct Definition {
     pub budget: Budget,
     #[serde(default)]
     pub caps: Caps,
+    /// A card carrying this label is held: the workflow ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_label: Option<i64>,
     #[serde(default)]
     pub nodes: Vec<Node>,
     #[serde(default)]
@@ -425,6 +428,14 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         MAX_DESCRIPTION_CHARS,
     );
     p.range("round_limit", def.round_limit, MAX_ROUNDS);
+    if let Some(label) = def.hold_label
+        && !world.labels.contains(&label)
+    {
+        p.add(
+            "hold_label",
+            format!("{label} is not a label of this project"),
+        );
+    }
 
     let b = &def.budget;
     let limits = [
@@ -953,7 +964,7 @@ fn bodies<T: serde::de::DeserializeOwned>(
 fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, StoreError> {
     let (mut workflow, budget, caps) = conn.query_row(
         "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
-                created_by, updated_by, created, updated
+                created_by, updated_by, created, updated, hold_label
          FROM workflow WHERE id = ?1",
         [id],
         |r| {
@@ -969,6 +980,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                         round_limit: r.get(4)?,
                         budget: Budget::default(),
                         caps: Caps::default(),
+                        hold_label: r.get(11)?,
                         nodes: Vec::new(),
                         links: Vec::new(),
                     },
@@ -1209,8 +1221,8 @@ pub fn create_workflow(
     free_name(tx, &project, &def.name, 0)?;
     tx.execute(
         "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
-                               caps_json, created_by, updated_by, created, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8)",
+                               caps_json, created_by, updated_by, created, updated, hold_label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8, ?9)",
         params![
             project.id,
             def.name,
@@ -1219,7 +1231,8 @@ pub fn create_workflow(
             serde_json::to_string(&def.budget)?,
             serde_json::to_string(&def.caps)?,
             actor.user_id,
-            now
+            now,
+            def.hold_label
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -1258,7 +1271,7 @@ pub fn update_workflow(
     tx.execute(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
                              caps_json = ?5, version = version + 1, updated_by = ?6,
-                             updated = ?7
+                             updated = ?7, hold_label = ?9
          WHERE id = ?8",
         params![
             def.name,
@@ -1268,7 +1281,8 @@ pub fn update_workflow(
             serde_json::to_string(&def.caps)?,
             actor.user_id,
             now,
-            current.id
+            current.id,
+            def.hold_label
         ],
     )?;
     write_parts(tx, current.id, &def)?;

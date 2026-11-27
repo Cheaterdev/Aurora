@@ -47,6 +47,7 @@ It is not the dependency graph, which shows which issues block which.
 | `round_limit` | Rounds allowed for every cycle whose links set no limit (1-1000). | none |
 | `budget` | At least one of `max_runs_per_day`, `max_cost_micros_per_day`, `max_runs_per_workflow_run`, `max_cost_micros_per_workflow_run` (cost in millionths of a dollar). | required |
 | `caps` | Most cards and links that nodes may create, per run and per day (0-10000). | 10, 50, 20, 100 |
+| `hold_label` | Id of a label of the project. A card carrying it is [held](#held-cards). | none |
 | `nodes` | 1-30 roles. | required |
 | `links` | At most 60. | empty |
 
@@ -141,6 +142,25 @@ is stored in the database, so it survives a restart.
 - Pausing a paused workflow changes nothing. Turning it off keeps the pause, and
   a paused workflow cannot be deleted (`409`).
 - Events: `workflow.paused` and `workflow.resumed`.
+
+### Held cards
+
+With `hold_label` set, a card carrying that label is held: the workflow ignores
+it until the label is removed.
+
+- Events on a held card match no link. They are not kept: release does not
+  replay them. Removing the label is itself an `issue.updated` event, matched as
+  usual.
+- A firing that falls due while its card is held, a confirmed one included, ends
+  as `skipped_stale` ("the card is held"). One that falls due after release is
+  decided like any other.
+- Queued runs of the workflow on the card, and runs its work hands on there, stay
+  `queued` and do not expire. Runs that are going finish.
+- Other workflows are not affected unless they choose the same label.
+- Anyone who may edit the card's labels can hold or release it. A node's run may
+  not (see [Rights and scope](#rights-and-scope)).
+- If the label is deleted, nothing is held, and the workflow refuses to act until
+  its definition is corrected.
 
 ### Confirmation
 

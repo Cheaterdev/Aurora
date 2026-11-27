@@ -714,6 +714,15 @@ fn issue_of(conn: &Connection, event: &Event) -> Result<Option<i64>, StoreError>
     }
 }
 
+/// Whether the card carries the workflow's hold label.
+fn held(conn: &Connection, issue_id: i64, workflow: &Workflow) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM issue_label WHERE issue_id = ?1 AND label_id = ?2)",
+        params![issue_id, workflow.definition.hold_label],
+        |r| r.get(0),
+    )?)
+}
+
 /// Whether `event` belongs to the work of node `from`: for a run event, a run
 /// the node started; otherwise something the node's agent did on a card whose
 /// latest run of this workflow is the node's.
@@ -798,7 +807,7 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             [workflow.id],
             |r| r.get(0),
         )?;
-        if event.id <= since {
+        if event.id <= since || held(tx, issue_id, &workflow)? {
             continue;
         }
         for link in workflow
@@ -1147,6 +1156,9 @@ fn act(
     };
     if card.archived {
         return stale("the card was archived");
+    }
+    if held(tx, due.issue_id, &workflow)? {
+        return stale("the card is held");
     }
     if card.column_id != due.column_id {
         return stale("the card was moved or closed");

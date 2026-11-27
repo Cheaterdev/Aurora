@@ -978,8 +978,9 @@ pub fn create_run_choosing(
     if let Some(event) = trigger {
         crate::workflow_engine::inherit_mark(tx, id, event)?;
     }
-    // A run a paused workflow's work hands on waits in the queue until resume.
-    if new.failed.is_none() && !queued && held_by_pause(tx, id)? {
+    // A run handed on while the workflow is paused, or on a card it holds,
+    // waits in the queue.
+    if new.failed.is_none() && !queued && held_back(tx, id)? {
         queued = true;
         tx.execute(
             "UPDATE run SET status = 'queued', queued_at = ?1, trigger_comment_id = ?2,
@@ -1135,7 +1136,11 @@ fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
         "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
          WHERE q.status = 'queued' AND {CONTEXT_FREE}
            AND NOT EXISTS (SELECT 1 FROM workflow w
-                           WHERE w.id = q.workflow_id AND w.paused_at IS NOT NULL)
+                           WHERE w.id = q.workflow_id
+                             AND (w.paused_at IS NOT NULL
+                                  OR EXISTS (SELECT 1 FROM issue_label il
+                                             WHERE il.issue_id = q.issue_id
+                                               AND il.label_id = w.hold_label)))
            AND (SELECT COUNT(*) FROM run x
                 WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
                < a.max_concurrent
@@ -1268,11 +1273,16 @@ pub struct Scheduled {
     pub canceled: Vec<(i64, String)>,
 }
 
-/// Whether the run belongs to a workflow that is paused.
-fn held_by_pause(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+/// Whether the run belongs to a workflow that is paused, or that holds the
+/// run's card.
+fn held_back(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM run r JOIN workflow w ON w.id = r.workflow_id
-                        WHERE r.id = ?1 AND w.paused_at IS NOT NULL)",
+                        WHERE r.id = ?1
+                          AND (w.paused_at IS NOT NULL
+                               OR EXISTS (SELECT 1 FROM issue_label il
+                                          WHERE il.issue_id = r.issue_id
+                                            AND il.label_id = w.hold_label)))",
         [run_id],
         |row| row.get(0),
     )?)
@@ -1349,7 +1359,7 @@ pub fn schedule(
     for (id, queued_at) in waiting {
         let why = if limits.max_queue_wait_ms > 0
             && now - queued_at >= limits.max_queue_wait_ms
-            && !held_by_pause(tx, id)?
+            && !held_back(tx, id)?
         {
             Some("queue wait exceeded".to_string())
         } else {

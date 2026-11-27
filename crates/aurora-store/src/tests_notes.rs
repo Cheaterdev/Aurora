@@ -368,7 +368,7 @@ async fn migration_on_a_populated_database_adds_notes_and_roles() {
     .unwrap();
     drop(raw);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 44);
+    assert_eq!(store.schema_version(), 45);
     assert_eq!(info_of(&store, "AA").await.pinned, None);
     let role: String = store
         .read(|c| Ok(c.query_row("SELECT role FROM agent WHERE id = 1", [], |r| r.get(0))?))
