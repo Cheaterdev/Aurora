@@ -8,9 +8,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use serde::Deserialize;
 
 use crate::idem;
-use crate::routes::{ApiJson, ApiResult};
+use crate::routes::{ApiJson, ApiQuery, ApiResult};
 
 pub(crate) async fn list(
     State(store): State<Store>,
@@ -32,6 +33,27 @@ pub(crate) async fn get(
         .read(move |c| workflows::get_workflow(c, &principal, &key, &name))
         .await?;
     Ok(Json(workflow).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActivityQuery {
+    before: Option<i64>,
+    limit: Option<i64>,
+}
+
+pub(crate) async fn activity(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, name)): Path<(String, String)>,
+    ApiQuery(query): ApiQuery<ActivityQuery>,
+) -> ApiResult<Response> {
+    let list = store
+        .read(move |c| {
+            workflow_engine::activity(c, &principal, &key, &name, query.before, query.limit)
+        })
+        .await?;
+    Ok(Json(list).into_response())
 }
 
 /// Changes nothing, so it needs no request id.
@@ -151,6 +173,7 @@ mod tests {
             (Method::POST, ""),
             (Method::POST, "/validate"),
             (Method::GET, "/build"),
+            (Method::GET, "/build/activity"),
             (Method::PUT, "/build"),
             (Method::DELETE, "/build"),
             (Method::POST, "/build/disable"),

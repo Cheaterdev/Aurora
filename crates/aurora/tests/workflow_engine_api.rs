@@ -186,9 +186,70 @@ fn a_three_node_chain_runs_in_order() {
     wait_for(&db, SUCCEEDED, 3);
     std::thread::sleep(Duration::from_millis(1000));
     assert_chain(&db);
+    assert_activity(&server.addr, &owner);
     assert_visible(&server.addr, &owner);
     drop(server);
     assert_checks_green(&db, "after the chain");
+}
+
+/// The chain's activity over HTTP and MCP: newest first, paged, and only for
+/// whoever may read the workflow.
+fn assert_activity(addr: &str, owner: &str) {
+    const PATH: &str = "/api/v1/projects/TRK/workflows/chain/activity";
+    let all = ok(addr, owner, "GET", PATH, None);
+    let all = all.as_array().expect("a list");
+    assert_eq!(all.len(), 3, "{all:?}");
+    for (entry, (run, link)) in all.iter().zip([(3, "then-c"), (2, "then-b"), (1, "start")]) {
+        assert_eq!(entry["link"], link, "{entry}");
+        assert_eq!(entry["run_id"], run, "{entry}");
+        assert_eq!(entry["state"], "fired", "{entry}");
+        assert_eq!(entry["issue"], "TRK-1", "{entry}");
+        assert_eq!(entry["version"], 1, "{entry}");
+        assert_eq!(entry["marker"], Value::Null, "{entry}");
+        assert!(entry["decided"].is_i64(), "{entry}");
+    }
+    assert_eq!(
+        all[2]["action"], "start a run of agent a-bot (node a)",
+        "{all:?}"
+    );
+    let older = format!("{PATH}?before={}&limit=1", all[0]["id"]);
+    assert_eq!(ok(addr, owner, "GET", &older, None), json!([all[1]]));
+
+    let agent = ok(
+        addr,
+        owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "reader-bot", "command": "x", "projects": ["TRK"],
+                    "on_assign": false, "on_mention": false, "create_key": true}),
+        ),
+    );
+    let key = agent["key"].as_str().expect("a key");
+    let refused = request(addr, key, "GET", PATH, None, None).expect("answered");
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let unknown = "/api/v1/projects/TRK/workflows/none/activity";
+    let missing = request(addr, owner, "GET", unknown, None, None).expect("answered");
+    assert_eq!(missing.status, 404, "{}", missing.body);
+
+    let tool = |key: &str| {
+        ok(
+            addr,
+            key,
+            "POST",
+            "/mcp",
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "list_workflow_activity",
+                                   "arguments": {"project": "TRK", "name": "chain",
+                                                 "limit": 2}}})),
+        )
+    };
+    let reply = tool(owner);
+    let page = &reply["result"]["structuredContent"];
+    assert_eq!(page["firings"], json!([all[0], all[1]]), "{reply}");
+    assert_eq!(page["next_before"], all[1]["id"], "{reply}");
+    let reply = tool(key);
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
 }
 
 /// What the API and the pages say about the chain's runs, also after the
@@ -435,6 +496,17 @@ fn a_kill_around_a_limit_marker_loses_and_repeats_nothing() {
     let mut server = start(&db, Some("workflow_mid_answer:1"));
     wait_for(&db, OPEN, 1);
     assert_eq!(count(&db, TOLD), 1);
+    let path = "/api/v1/projects/TRK/workflows/chain/activity?limit=1";
+    let stop = ok(&server.addr, &owner, "GET", path, None);
+    assert_eq!(stop[0]["state"], "stopped_limit", "{stop}");
+    assert_eq!(stop[0]["marker"], "open", "{stop}");
+    assert_eq!(stop[0]["run_id"], Value::Null, "{stop}");
+    assert!(
+        stop[0]["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("max_runs_per_day")),
+        "{stop}"
+    );
     let id = count(&db, "SELECT id FROM workflow_firing WHERE marker = 'open'");
     let path = format!("/api/v1/projects/TRK/workflows/firings/{id}/dismiss");
     let key = agent["key"].as_str().expect("a key");

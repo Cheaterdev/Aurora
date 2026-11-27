@@ -205,10 +205,15 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "disable_automation"
         | "delete_automation"
         | "list_automation_firings" => Call::new("manage_automations", project, Reach::Wide),
-        "list_workflows" | "get_workflow" | "validate_workflow" | "create_workflow"
-        | "update_workflow" | "enable_workflow" | "disable_workflow" | "delete_workflow" => {
-            Call::new("manage_workflows", project, Reach::Wide)
-        }
+        "list_workflows"
+        | "get_workflow"
+        | "list_workflow_activity"
+        | "validate_workflow"
+        | "create_workflow"
+        | "update_workflow"
+        | "enable_workflow"
+        | "disable_workflow"
+        | "delete_workflow" => Call::new("manage_workflows", project, Reach::Wide),
         "set_context_rules"
         | "create_context"
         | "update_context"

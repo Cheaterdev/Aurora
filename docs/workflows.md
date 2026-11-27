@@ -228,6 +228,9 @@ keys, agents, projects, dashboards.
 - The API has the same: `workflow_step` on a run and `workflow_steps` on a
   single issue (see the [API](api.md)).
 - A deleted workflow keeps its node, link and round; only its name is gone.
+- What the links did, and why they did not act, is the workflow's activity:
+  `GET /api/v1/projects/{key}/workflows/{name}/activity` or the
+  `list_workflow_activity` tool, for whoever may read the workflow.
 
 ### Limits
 

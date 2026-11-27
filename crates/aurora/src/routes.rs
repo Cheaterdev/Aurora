@@ -318,6 +318,11 @@ fn api_tables() -> (Table, Table) {
                 .delete(workflows::delete),
         )
         .route(
+            "/projects/{key}/workflows/{name}/activity",
+            &["GET"],
+            get(workflows::activity),
+        )
+        .route(
             "/projects/{key}/workflows/{name}/enable",
             &["POST"],
             post(workflows::enable),

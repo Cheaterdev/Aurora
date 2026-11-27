@@ -1451,38 +1451,96 @@ pub struct Firing {
     pub reason: String,
 }
 
+/// A firing in a workflow's activity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Activity {
+    #[serde(flatten)]
+    pub firing: Firing,
+    /// The workflow's version the link was taken from.
+    pub version: i64,
+    /// The run the link started.
+    pub run_id: Option<i64>,
+    /// For a stop at a limit: `open`, `dismissed` or `resolved`.
+    pub marker: Option<String>,
+    pub created: i64,
+    /// Absent while the firing is pending or waiting.
+    pub decided: Option<i64>,
+}
+
 const FIRINGS: &str = "SELECT f.id, f.workflow_name, f.link_key, p.key || '-' || i.number,
-        f.body_json, f.state, f.reason
+        f.body_json, f.state, f.reason, f.workflow_version, f.run_id, f.marker, f.created,
+        f.decided
  FROM workflow_firing f JOIN issue i ON i.id = f.issue_id JOIN project p ON p.id = f.project_id";
+
+fn entries(
+    conn: &Connection,
+    rest: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Activity>, StoreError> {
+    let mut stmt = conn.prepare(&format!("{FIRINGS} {rest}"))?;
+    let rows = stmt
+        .query_map(args, |r| {
+            let firing = Firing {
+                id: r.get(0)?,
+                workflow: r.get(1)?,
+                link: r.get(2)?,
+                issue: r.get(3)?,
+                action: String::new(),
+                state: r.get(5)?,
+                reason: r.get(6)?,
+            };
+            let entry = Activity {
+                firing,
+                version: r.get(7)?,
+                run_id: r.get(8)?,
+                marker: r.get(9)?,
+                created: r.get(10)?,
+                decided: r.get(11)?,
+            };
+            Ok((entry, r.get::<_, String>(4)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(mut entry, body)| {
+            // A body that cannot be read ends its firing as `failed`; that
+            // one must not hide the rest.
+            if let Ok(body) = serde_json::from_str(&body) {
+                entry.firing.action = describe(conn, &body)?;
+            }
+            Ok(entry)
+        })
+        .collect()
+}
 
 fn firings(
     conn: &Connection,
     filter: &str,
     args: impl rusqlite::Params,
 ) -> Result<Vec<Firing>, StoreError> {
-    let mut stmt = conn.prepare(&format!("{FIRINGS} WHERE {filter} ORDER BY f.id"))?;
-    let rows = stmt
-        .query_map(args, |r| {
-            Ok((
-                Firing {
-                    id: r.get(0)?,
-                    workflow: r.get(1)?,
-                    link: r.get(2)?,
-                    issue: r.get(3)?,
-                    action: String::new(),
-                    state: r.get(5)?,
-                    reason: r.get(6)?,
-                },
-                r.get::<_, String>(4)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(|(mut firing, body)| {
-            firing.action = describe(conn, &serde_json::from_str(&body)?)?;
-            Ok(firing)
-        })
-        .collect()
+    let rest = format!("WHERE {filter} ORDER BY f.id");
+    Ok(entries(conn, &rest, args)?
+        .into_iter()
+        .map(|entry| entry.firing)
+        .collect())
+}
+
+/// What the links of a workflow did or wait to do, newest first, for whoever
+/// may read the workflow. `before` (a firing id) pages back and `limit` is 1 to
+/// 200, default 50.
+pub fn activity(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+    before: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Vec<Activity>, StoreError> {
+    let workflow = workflows::get_workflow(conn, actor, project_key, name)?;
+    entries(
+        conn,
+        "WHERE f.workflow_id = ?1 AND (?2 IS NULL OR f.id < ?2) ORDER BY f.id DESC LIMIT ?3",
+        params![workflow.id, before, limit.unwrap_or(50).clamp(1, 200)],
+    )
 }
 
 fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {

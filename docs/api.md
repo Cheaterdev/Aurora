@@ -455,6 +455,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/workflows` | Person; an agent with `manage_workflows` | workflows.manage |
 | POST | `/projects/{key}/workflows/validate` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows` | workflows.manage |
+| GET | `/projects/{key}/workflows/{name}/activity` | Person; an agent with `manage_workflows` | workflows.manage |
 | PUT | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
 | DELETE | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
 | POST | `/projects/{key}/workflows/{name}/enable` | Person | - |
@@ -1765,8 +1766,9 @@ created_by, updated_by, created, updated}`; `{name}` is its name, ignoring case.
 Owners and members may call everything; a registered agent only with
 `manage_workflows` and in its projects (else `403`, also for reading). Changes
 take a request id. The MCP tools are `list_workflows`, `get_workflow`,
-`validate_workflow`, `create_workflow`, `update_workflow`, `enable_workflow`,
-`disable_workflow` and `delete_workflow`.
+`list_workflow_activity`, `validate_workflow`, `create_workflow`,
+`update_workflow`, `enable_workflow`, `disable_workflow` and
+`delete_workflow`.
 
 ### `GET /api/v1/projects/{key}/workflows`
 
@@ -1787,6 +1789,27 @@ in, and is `null` when it could not be read.
 ### `GET /api/v1/projects/{key}/workflows/{name}`
 
 One workflow; `404` when the project has none of that name.
+
+### `GET /api/v1/projects/{key}/workflows/{name}/activity`
+
+What the workflow's links did or wait to do, newest first. Query: `before` (a
+firing id, to page back), `limit` (1-200, default 50). A list of `{id,
+workflow, link, issue, action, state, reason, version, run_id, marker, created,
+decided}`, one per firing:
+
+- `state`: `pending` (waiting out the settle time), `waiting` (for a person's
+  confirmation), `fired`, `skipped_stale` (the card or the workflow moved on),
+  `refused`, `stopped_limit`, `rejected` (by a person) or `failed`; `reason`
+  says why when it did not act.
+- `workflow` is the name and `version` the version the firing was matched under;
+  `action` says what the link does, in words.
+- `run_id` is the run a link started, else `null`.
+- `marker` is `open`, `dismissed` or `resolved` for a stop at a limit that
+  marked the card, else `null`.
+- `decided` is `null` while the firing is pending or waiting.
+
+`404` when the project has no workflow of that name, so the activity of a
+deleted workflow cannot be read here. Firings of a deleted card are gone.
 
 ### `PUT /api/v1/projects/{key}/workflows/{name}`
 

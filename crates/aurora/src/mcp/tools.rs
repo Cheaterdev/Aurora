@@ -30,7 +30,7 @@ use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
 use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflows::{self, Draft, Edit};
-use aurora_store::{Rejection, Store, StoreError, now_millis};
+use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -974,6 +974,22 @@ fn build_specs() -> Vec<Spec> {
             ),
         ),
         read_spec(
+            "list_workflow_activity",
+            "What the links of one agent workflow did or wait to do, newest first: each firing with its card, action, state (pending, waiting, fired, skipped_stale, refused, stopped_limit, rejected, failed) and reason. Allowed for whoever may read the workflow.",
+            object(
+                vec![
+                    project(),
+                    ("name", string("Workflow name")),
+                    (
+                        "before",
+                        integer("Firing id: only older firings, to page back"),
+                    ),
+                    ("limit", integer("1 to 200, default 50")),
+                ],
+                &["project", "name"],
+            ),
+        ),
+        read_spec(
             "validate_workflow",
             "Check a workflow definition without saving it: every problem with its path, and the definition with its defaults filled in.",
             object(vec![project(), definition()], &["project", "definition"]),
@@ -1723,6 +1739,7 @@ async fn run(
         "delete_automation" => delete_automation(store, p, args, key).await,
         "list_automation_firings" => list_automation_firings(store, args).await,
         "list_workflows" => list_workflows(store, p, args).await,
+        "list_workflow_activity" => list_workflow_activity(store, p, args).await,
         "get_workflow" => get_workflow(store, p, args).await,
         "validate_workflow" => validate_workflow(store, p, args).await,
         "create_workflow" => create_workflow(store, p, args, key).await,
@@ -3359,6 +3376,23 @@ async fn get_workflow(store: &Store, p: Principal, mut args: Args) -> Outcome {
     done(
         format!("Workflow {}", workflow_line(&workflow)),
         js(&workflow),
+    )
+}
+
+async fn list_workflow_activity(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    let before = args.opt_i64("before")?;
+    let limit = args.opt_i64("limit")?;
+    args.finish()?;
+    let list = store
+        .read(move |c| workflow_engine::activity(c, &p, &project, &name, before, limit))
+        .await
+        .map_err(describe)?;
+    let next = list.last().map(|entry| entry.firing.id);
+    done(
+        format!("{} firing(s)", list.len()),
+        json!({ "firings": list.iter().map(js).collect::<Vec<_>>(), "next_before": next }),
     )
 }
 

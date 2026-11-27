@@ -192,6 +192,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_automation_firings` | **project**, rule, before, limit | yes | - |
 | `list_workflows` | **project** | yes | - |
 | `get_workflow` | **project**, **name** | yes | - |
+| `list_workflow_activity` | **project**, **name**, before, limit | yes | - |
 | `validate_workflow` | **project**, **definition** | yes | - |
 | `create_workflow` | **project**, **definition**, request_id | no | - |
 | `update_workflow` | **project**, **name**, **version**, **definition**, request_id | no | - |
@@ -553,6 +554,13 @@ may not turn a workflow on, or edit or delete one that is on.
 ### `get_workflow`
 
 `project`, `name`. One workflow.
+
+### `list_workflow_activity`
+
+`project`, `name`, optional `before` (a firing id, to page back with
+`next_before`) and `limit`. `{"firings": [...], "next_before": ...}`: what the
+workflow's links did or wait to do, newest first, as in the
+[activity endpoint](api.md#get-apiv1projectskeyworkflowsnameactivity).
 
 ### `validate_workflow`
 
