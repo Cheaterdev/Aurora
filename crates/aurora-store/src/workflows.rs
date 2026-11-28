@@ -78,6 +78,8 @@ pub const RIGHTS: &[&str] = &[
     "manage_contexts",
     "manage_automations",
     "manage_workflows",
+    // Counts for the project's triage agent only, which the call itself checks.
+    "triage",
 ];
 
 // ---- the model ----

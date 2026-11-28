@@ -729,10 +729,12 @@ pub fn create_issue(
         "priority": new.priority,
         "labels": labels,
     });
-    if routed.is_some()
+    // Also for a card put there without routing, as a split does.
+    let crossing = intake::crossing(tx, project.id, 0, column_id)?;
+    if let Some(crossing) = crossing
         && let Some(map) = payload.as_object_mut()
     {
-        map.insert("intake".into(), json!("entered"));
+        map.insert("intake".into(), json!(crossing));
     }
     emit(
         tx,

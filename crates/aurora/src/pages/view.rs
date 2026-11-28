@@ -2197,10 +2197,10 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
                 "removed"
             };
             let ident = |side: &str| payload[side]["identifier"].as_str().unwrap_or("?");
-            let relation = if payload["kind"] == "blocks" {
-                "blocks"
-            } else {
-                "relates to"
+            let relation = match payload["kind"].as_str() {
+                Some("blocks") => "blocks",
+                Some("duplicates") => "duplicates",
+                _ => "relates to",
             };
             (
                 format!(
@@ -2410,7 +2410,7 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
 }
 
 fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'_>) -> Markup {
-    let none = links.blocks.is_empty() && links.blocked_by.is_empty() && links.related.is_empty();
+    let none = *links == IssueLinks::default();
     html! {
         section #links aria-labelledby="links-heading" {
             h2 #links-heading { "Links" }
@@ -2423,6 +2423,8 @@ fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'
             (link_group("Blocks", &links.blocks, key, lookup))
             (link_group("Blocked by", &links.blocked_by, key, lookup))
             (link_group("Related", &links.related, key, lookup))
+            (link_group("Duplicate of", &links.duplicates, key, lookup))
+            (link_group("Duplicated by", &links.duplicated_by, key, lookup))
             form.inline-form data-form="add-link" {
                 h3 { "Add a link" }
                 div.field {

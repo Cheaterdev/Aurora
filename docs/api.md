@@ -321,6 +321,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}/issues/{number}` | Writer | issues.write |
 | POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
 | PATCH | `/projects/{key}/issues/{number}/readiness` | Writer (a card waiting for triage: a person or the triage agent) | - |
+| POST | `/projects/{key}/issues/{number}/triage` | A person or the triage agent | - |
 | GET | `/projects/{key}/issues/{number}/confirmation` | Any | - |
 | PUT | `/projects/{key}/issues/{number}/confirmation` | Person | - |
 | POST | `/projects/{key}/issues/{number}/confirmation/confirm` | Person | - |
@@ -702,7 +703,7 @@ two kinds are not looked at again. The checks, all on by default:
 | `size_label` | a label such as `size-S` |
 | `links_reviewed` | its links marked as reviewed since they last changed |
 | `no_open_question` | no open question |
-| `not_duplicate` | no `duplicates` link from it to another card (links of that kind cannot be made yet, so every card passes) |
+| `not_duplicate` | no `duplicates` link from it to another card |
 | `plan_place` | a blocking or related link, or a standalone reason |
 | `decision_marked` | if titled `Decision: ...`, the `decision` label or type |
 
@@ -742,7 +743,8 @@ by agents or by an import, and cards older than this feature, have none.
 
 Events, written in the same transaction as what they describe:
 `issue.readiness_passed`, `issue.readiness_skipped` (with the reason),
-`issue.readiness_refused` and `issue.readiness_marked`. `issue.created` and
+`issue.readiness_refused`, `issue.readiness_marked` and `issue.triaged` (see the
+triage call under Issues). `issue.created` and
 `issue.moved` carry `"intake": "entered"` or `"left"` when the card crosses the
 wanted column.
 
@@ -929,6 +931,28 @@ way; asking a question ends it). `null` clears the two texts. `200` with the
 issue detail, `403` for an agent other than the triage agent on a card that
 waits for triage, `422` for `triaging: true` on any other card.
 
+### `POST /api/v1/projects/{key}/issues/{number}/triage`
+
+Decides about a card in the wanted column, for people and the project's
+`triage_agent_id`. Body `{"outcome", "reason", ...}`:
+
+| `outcome` | Further fields | What happens to the card |
+|---|---|---|
+| `ready` | any of `title`, `description`, `type_id`, `labels` and `areas` (the full sets), `blocked_by`, `related` (card numbers), `standalone_reason` | refined, its links marked as reviewed, any open question cleared, moved to the first `unstarted` column through the gate |
+| `needs_info` | `questions` | stays; the questions become its open question and are listed in the comment; if a person created it, it is assigned to them and the comment mentions them |
+| `split` | `cards`: 2 to 10 of `{title, description, type_id?, labels?, ready?}` | each is created in the wanted column and linked as related, a `ready` one moves on through the gate; the card is canceled |
+| `duplicate` | `duplicate_of` (card number) | linked `duplicates` and canceled |
+| `backlog` | | moved to the first `backlog` column other than the wanted one |
+| `reject` | | canceled |
+
+"Canceled" and "moved" mean the first column of that kind. `reason` is required.
+Every outcome adds a comment with it and an `issue.triaged` event (`outcome`,
+`reason`, `duplicate_of`, `cards`). The `original` text never changes. All of it
+happens in one transaction: if any part is refused, the gate included, nothing
+changes. `403` for another agent, `409` for a card that is not in the wanted
+column or does not pass the gate, `422` for fields that do not fit the outcome,
+or an agent's text that mentions an agent. Answers `200` with the issue detail.
+
 ### `PATCH /api/v1/projects/{key}/issues/{number}`
 
 Body, any of: `title`, `description`, `type_id`, `assignee_id`, `parent`,
@@ -990,18 +1014,19 @@ see Events.
 
 ## Links
 
-Issues of one project are linked by `blocks` (directed) or `relates`
-(symmetric). A link is `{id, kind, from: {number, identifier}, to: {...},
+Issues of one project are linked by `blocks` (directed), `relates`
+(symmetric) or `duplicates` (`from` is a duplicate of `to`). A link is `{id, kind, from: {number, identifier}, to: {...},
 created, created_by}`. A linked issue as listed is `{link_id, number,
 identifier, title, column_id, state_type, archived}`.
 
 ### `GET /api/v1/projects/{key}/issues/{number}/links`
 
-`{"blocks": [...], "blocked_by": [...], "related": [...]}`.
+`{"blocks": [...], "blocked_by": [...], "related": [...]}`, with `duplicates`
+and `duplicated_by` when the card has such links.
 
 ### `POST /api/v1/projects/{key}/issues/{number}/links`
 
-Body `{"kind": "blocks"|"relates", "to": number | "KEY-n", "direction"?:
+Body `{"kind": "blocks"|"relates"|"duplicates", "to": number | "KEY-n", "direction"?:
 "blocks"|"blocked_by"}`. With `direction: "blocked_by"` (kind `blocks` only)
 `to` blocks this issue. `201` with the link. `409` for a duplicate or a
 `blocks` cycle, `422` for the same issue, another project or an unknown
@@ -1423,6 +1448,7 @@ templates, and a test checks that every name is listed here.
 | `issue.url` | text | The issue's page: absolute with a public URL, otherwise `/p/KEY/N`. |
 | `project.key` | text | The project key. |
 | `project.name` | text | The project name. |
+| `project.readiness_checks` | text | One line per readiness check of the card's issue type; empty while the intake gate is off. |
 | `project.rules` | text | The project's rules text (may be empty). |
 | `coordinator` | boolean | True when the agent's role is `coordinator` and it is registered for the project; the five variables below are filled in only then. |
 | `project.notes` | text | Coordinator only: the text of the document the project pinned as its coordinator notes, at most 32 KiB (a longer text is cut and ends with a marker that links the whole document); empty when nothing is pinned. |

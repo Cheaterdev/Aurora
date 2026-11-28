@@ -265,6 +265,11 @@ pub const VARIABLES: &[Variable] = &[
         "The project's rules text (may be empty). Inserted as it is, never read as template text.",
         "Use British spelling.",
     ),
+    text(
+        "project.readiness_checks",
+        "One line per readiness check of the card's issue type: its name and what the card needs. Empty while the project's intake gate is off.",
+        "- done_when: a \"Done when:\" line or section in the description",
+    ),
     flag(
         "coordinator",
         "True when the agent's role is coordinator and it is registered for the project, so the notes, handoffs and board state below are filled in.",

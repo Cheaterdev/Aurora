@@ -747,7 +747,7 @@ async fn read_issues(
         };
         // "relates" has no direction in Aurora.
         let key = match kind {
-            LinkKind::Blocks => (true, from, to),
+            LinkKind::Blocks | LinkKind::Duplicates => (true, from, to),
             LinkKind::Relates => (false, from.min(to), from.max(to)),
         };
         if from == to || !seen.insert(key) {

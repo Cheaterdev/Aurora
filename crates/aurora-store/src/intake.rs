@@ -647,6 +647,25 @@ fn states(
         .collect()
 }
 
+/// The checks of an issue type as lines for a first message; empty while the
+/// project's gate is off.
+pub(crate) fn requirements(
+    conn: &Connection,
+    project_id: i64,
+    type_id: i64,
+) -> Result<String, StoreError> {
+    let settings = settings_of(conn, project_id)?;
+    if !settings.enabled {
+        return Ok(String::new());
+    }
+    let lines: Vec<String> = settings
+        .checks_for(type_id)
+        .iter()
+        .map(|c| format!("- {}: {}", c.name(), c.requirement()))
+        .collect();
+    Ok(lines.join("\n"))
+}
+
 /// `None` while the project's gate is off.
 pub(crate) fn readiness_of(
     conn: &Connection,

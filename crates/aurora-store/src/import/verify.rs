@@ -46,13 +46,7 @@ pub(super) fn link_id(
              WHERE f.project_id = ?1 AND l.kind = ?2
                AND ((f.number = ?3 AND t.number = ?4)
                     OR (?5 AND f.number = ?4 AND t.number = ?3))",
-            params![
-                project_id,
-                if either { "relates" } else { "blocks" },
-                link.from,
-                link.to,
-                either
-            ],
+            params![project_id, link.kind.as_str(), link.from, link.to, either],
             |r| r.get(0),
         )
         .optional()?)

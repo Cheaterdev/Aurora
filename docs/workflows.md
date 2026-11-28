@@ -104,7 +104,7 @@ Each of these changes the text of the draft and saves nothing.
 | `context` | Name of a context of that agent. | none |
 | `create_context` | The context may be missing now and is to be made on first use. A `single` agent that already has another context cannot. | false |
 | `message` | First-message layer, at most 8000 characters, checked like a prompt template. | empty |
-| `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`. The last three need the same setting on the agent. | `["read"]` |
+| `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`, `triage`. The three `manage_` rights need the same setting on the agent. | `["read"]` |
 | `scope` | `{projects, labels, cards}` narrowing what the node sees: project keys on the agent's list, label ids and issue numbers of this project. An empty list does not narrow. | no narrowing |
 | `batch` | `{mode: none, count or window, count, window_seconds, cap, failed_link}`: see [Batching](#batching). `count` needs `count`, `window` needs `window_seconds` (at most 7 days), and either may also have the other. `cap` is the most items in one batch (1-100, not below `count`; without it 20, or `count` if higher, never above 100). `failed_link` names a link from this node. | `none` |
 | `validator` | This node [checks the plan](#the-validator). At most one. | false |
@@ -412,10 +412,11 @@ the workflow or the node is deleted the run may only ask who it is
 | `move` | Moving a card. |
 | `create_cards` | Creating a card. |
 | `delegate` | Changing a card's assignee, and nothing else in the same call. Also needed for a new card with an assignee, and for a comment, note or description that mentions an agent. |
+| `triage` | The [triage](#triage) call on a card, which edits, links, creates and moves what its outcome says. Only for the project's triage agent, and not for a node with a card or label scope. |
 | `manage_automations`, `manage_workflows`, `manage_contexts` | The calls on automations, workflows and contexts (reading those of automations and workflows included). |
 
 Every other call is refused, whatever the rights: editing a card's title,
-description or labels, links, archiving, writing documents or areas, webhooks,
+description or labels, links (both outside the triage call), archiving, writing documents or areas, webhooks,
 keys, agents, projects, dashboards.
 
 - `scope.projects` leaves only those of the agent's projects.
@@ -687,9 +688,26 @@ another workflow. It answers `200`, writes nothing and offers the update:
 ### The starter template
 
 Aurora ships one template: give `"starter"` as `template`. Its roles are
-Planner, Splitter, Dispatcher, Builder, Validator and Tester. Moving a card into
-an unstarted column starts the planner, and each successful run starts the next
-role. A later Aurora with a higher version of it offers the update as above.
+Coordinator, Planner, Splitter, Dispatcher, Builder, Validator and Tester. Moving
+a card into an unstarted column starts the planner, and each successful run
+starts the next role. A later Aurora with a higher version of it offers the
+update as above.
+
+#### Triage
+
+The node `triage` (role Coordinator, context `triage`) works on cards that wait
+in the wanted column of the [intake gate](api.md#intake-gate). It starts when a
+card is created there or moved there, after the link's settle time (120 seconds);
+a card moved on meanwhile is left alone.
+
+- Set the gate's `triage_agent_id` to the agent that fills the role. Without
+  that, the agent cannot triage.
+- Its first message is the node's `message`, edited per project like any other.
+  It states the checks (`{{project.readiness_checks}}`), the project's rules
+  (`{{project.rules}}`) and how to report.
+- It reports one outcome with `triage_issue`: ready, questions, split,
+  duplicate, backlog or reject, always with a reason (see the
+  [API](api.md)). The card's original text is kept.
 
 ## Who may do what
 

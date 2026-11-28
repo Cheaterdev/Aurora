@@ -279,6 +279,11 @@ fn api_tables() -> (Table, Table) {
             patch(mark_readiness),
         )
         .route(
+            "/projects/{key}/issues/{number}/triage",
+            &["POST"],
+            post(triage_issue),
+        )
+        .route(
             "/projects/{key}/automations",
             &["GET", "POST"],
             get(automations::list_rules).post(automations::create_rule),
@@ -1421,6 +1426,18 @@ async fn mark_readiness(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
         aurora_store::intake::mark(tx, now_millis(), &actor, &key, number, body)
+    })
+    .await
+}
+
+async fn triage_issue(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<aurora_store::triage::Triage>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::triage::apply(tx, now_millis(), &actor, &key, number, body)
     })
     .await
 }

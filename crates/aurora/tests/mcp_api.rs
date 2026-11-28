@@ -306,6 +306,7 @@ async fn tools_list_describes_every_tool() {
         "create_issue",
         "update_issue",
         "move_issue",
+        "triage_issue",
         "archive_issue",
         "unarchive_issue",
         "add_comment",
@@ -1036,7 +1037,10 @@ async fn tool_failures_are_results_that_say_what_to_fix() {
             json!({"issue": "TRK-1", "to": 2, "kind": "sideways"}),
         )
         .await;
-    assert!(text.contains("blocks, blocked_by or relates"), "{text}");
+    assert!(
+        text.contains("blocks, blocked_by, relates or duplicates"),
+        "{text}"
+    );
 
     let text = server
         .err_as(&key, "update_issue", json!({"issue": "TRK-1"}))

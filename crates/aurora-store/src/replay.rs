@@ -862,6 +862,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "issue.readiness_skipped"
         | "issue.readiness_refused"
         | "issue.readiness_marked"
+        | "issue.triaged"
         | "run.limit_hit"
         | "issue.areas_changed"
         | "project.areas_changed"

@@ -167,7 +167,7 @@ next. Unknown fields are refused. Fields marked * are required.
 | `labels[]` | `id`*, `name`*, `color` (`#rrggbb`), `group` (not kept) |
 | `initiatives[]` | `id`*, `name`*, `description`, `status` (`planned`, `active`, `paused`, `completed`, `canceled`), `target_date` (`YYYY-MM-DD`), `created`*, `updated`* |
 | `issues[]` | `id`*, `number`*, `title`*, `description` (markdown), `type`* (type id), `column`* (column id), `labels` (label ids), `assignee` (name or email), `priority` (`urgent`, `high`, `medium`, `low`), `parent` (issue number), `initiative` (id), `created`*, `updated`*, `archived`, and `start_date`, `due_date`, `estimate_points`, `estimate_minutes` (not kept) |
-| `links[]` | `kind`* (`blocks`: `from` blocks `to`; `relates`), `from`*, `to`* (issue numbers) |
+| `links[]` | `kind`* (`blocks`: `from` blocks `to`; `relates`; `duplicates`: `from` is a duplicate of `to`), `from`*, `to`* (issue numbers) |
 | `comments[]` | `id`*, `issue`* (number), `author`* (name or email), `body`*, `created`*, `updated`, `reply_to` (comment id) |
 | `documents[]` | `id`*, `title`*, `markdown`, `parent` (document id), `created`*, `updated`*, `issues` (numbers), `initiatives` (ids) |
 | `attachments[]` | `name`*, `issue` (number), `size` (bytes), `url`. Reported only: no file is downloaded or stored |

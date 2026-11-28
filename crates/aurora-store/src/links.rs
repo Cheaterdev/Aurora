@@ -29,6 +29,8 @@ pub const MAX_WALK: usize = 20_000;
 pub enum LinkKind {
     Blocks,
     Relates,
+    /// Directed: `from` is a duplicate of `to`.
+    Duplicates,
 }
 
 impl LinkKind {
@@ -36,6 +38,7 @@ impl LinkKind {
         match self {
             LinkKind::Blocks => "blocks",
             LinkKind::Relates => "relates",
+            LinkKind::Duplicates => "duplicates",
         }
     }
 
@@ -43,6 +46,7 @@ impl LinkKind {
         match text {
             "blocks" => Some(LinkKind::Blocks),
             "relates" => Some(LinkKind::Relates),
+            "duplicates" => Some(LinkKind::Duplicates),
             _ => None,
         }
     }
@@ -84,6 +88,12 @@ pub struct IssueLinks {
     /// Issues blocking this one.
     pub blocked_by: Vec<LinkedIssue>,
     pub related: Vec<LinkedIssue>,
+    /// Issues this one is a duplicate of.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<LinkedIssue>,
+    /// Duplicates of this one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub duplicated_by: Vec<LinkedIssue>,
 }
 
 /// An open blocker of a blocked issue.
@@ -209,6 +219,8 @@ pub(crate) fn links_of(
         match (kind.as_str(), outgoing) {
             ("blocks", true) => links.blocks.push(issue),
             ("blocks", false) => links.blocked_by.push(issue),
+            ("duplicates", true) => links.duplicates.push(issue),
+            ("duplicates", false) => links.duplicated_by.push(issue),
             _ => links.related.push(issue),
         }
     }

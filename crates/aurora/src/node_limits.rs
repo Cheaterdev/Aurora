@@ -145,6 +145,10 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
         ["projects", key, "issues", n, "comments"] if post => {
             Call::new("comment", Some(key), Reach::Card(n.parse().ok()?)).writing(body, "body")
         }
+        // It links and creates other cards, so a card or label scope refuses it.
+        ["projects", key, "issues", _, "triage"] if post => {
+            Call::new("triage", Some(key), Reach::Wide)
+        }
         // Handing the card on is the only edit a right covers.
         ["projects", key, "issues", n] if patch && only(body, &["assignee_id"], &[]) => {
             Call::new("delegate", Some(key), Reach::Card(n.parse().ok()?))
@@ -186,6 +190,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "get_coordinator_notes" => Call::new("read", project, Reach::Wide),
         "create_issue" => create_card(project, args),
         "move_issue" => move_card(project, number?, args),
+        "triage_issue" => Call::new("triage", project, Reach::Wide),
         "add_comment" => Call::new("comment", project, Reach::Card(number?)).writing(args, "body"),
         "edit_comment" | "delete_comment" => {
             Call::new("comment", project, Reach::Wide).writing(args, "body")

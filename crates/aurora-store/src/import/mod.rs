@@ -693,6 +693,7 @@ impl Run<'_, '_> {
             let name = match link.kind {
                 LinkKind::Blocks => "blocks",
                 LinkKind::Relates => "relates",
+                LinkKind::Duplicates => "duplicates",
             };
             let what = format!("link {} {name} {}", link.from, link.to);
             match links::add_link(

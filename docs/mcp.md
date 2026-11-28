@@ -132,7 +132,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 65 tools. The table lists every one with all its arguments; required
+There are 66 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -149,6 +149,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `create_issue` | **project**, **title**, description, type_id, type, column_id, column, state_type, assignee_id, assignee, parent, initiative, priority, labels, request_id | no | issues.write |
 | `update_issue` | ISSUE, title, description, type_id, type, assignee_id, assignee, parent, initiative, priority, labels, request_id | no | issues.write |
 | `move_issue` | ISSUE, one of column_id / column / state_type, before, after, note, request_id | no | issues.write |
+| `triage_issue` | ISSUE, **outcome**, **reason**, title, description, type_id, labels, areas, blocked_by, related, standalone_reason, questions, duplicate_of, cards, request_id | no | not for extensions |
 | `archive_issue` | ISSUE, request_id | no | issues.write |
 | `unarchive_issue` | ISSUE, request_id | no | issues.write |
 | `add_comment` | ISSUE, **body**, parent, request_id | no | comments.write |
@@ -298,6 +299,20 @@ fails and nothing changes.
 {"name": "move_issue", "arguments": {"issue": "DEMO-12", "state_type": "completed"}}
 ```
 
+### `triage_issue`
+
+`issue` or `project` + `number`, `outcome` and `reason`, with the fields of that
+outcome; optional `request_id`. Decides about a card in the wanted column of the
+[intake gate](api.md#intake-gate), for people and the project's triage agent. The
+outcomes and fields are those of
+`POST /api/v1/projects/{key}/issues/{number}/triage` in `docs/api.md`. A refused
+call changes nothing.
+
+```json
+{"name": "triage_issue", "arguments": {"issue": "DEMO-14", "outcome": "needs_info",
+  "reason": "It does not say when it is done", "questions": ["Which pages?"]}}
+```
+
 ### `archive_issue`
 
 `issue` or `project` + `number`; optional `request_id`. Soft delete; the issue
@@ -337,7 +352,8 @@ only; replies stay.
 ### `link_issues`
 
 `issue` or `project` + `number`, `to` (number or `"KEY-n"`), `kind`:
-`blocks` (this blocks `to`), `blocked_by` (`to` blocks this) or `relates`.
+`blocks` (this blocks `to`), `blocked_by` (`to` blocks this), `relates` or
+`duplicates` (this is a duplicate of `to`).
 Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 
 ```json

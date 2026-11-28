@@ -422,6 +422,66 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         write_spec(
+            "triage_issue",
+            "Decide about a card in the wanted column (people and the project's triage agent). outcome: ready (refine title, description, type_id, labels, areas, blocked_by, related, standalone_reason; the card moves into the working list if it passes the gate), needs_info (questions), split (cards), duplicate (duplicate_of), backlog or reject. reason is recorded as a comment. A refused call changes nothing.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        (
+                            "outcome",
+                            json!({"type": "string", "enum": ["ready", "needs_info", "split", "duplicate", "backlog", "reject"]}),
+                        ),
+                        ("reason", string("Why, for the people of the project")),
+                        ("title", string("ready: the refined title")),
+                        (
+                            "description",
+                            string("ready: the refined text, with Goal: and Done when:"),
+                        ),
+                        (
+                            "type_id",
+                            json!({"type": "integer", "description": "ready: the issue type"}),
+                        ),
+                        (
+                            "labels",
+                            json!({"type": "array", "items": {"type": "integer"}, "description": "ready: all label ids, the size label included"}),
+                        ),
+                        (
+                            "areas",
+                            json!({"type": "array", "items": {"type": "string"}, "description": "ready: all areas of the code the card touches"}),
+                        ),
+                        (
+                            "blocked_by",
+                            json!({"type": "array", "items": {"type": "integer"}, "description": "ready: numbers of cards that block this one"}),
+                        ),
+                        (
+                            "related",
+                            json!({"type": "array", "items": {"type": "integer"}, "description": "ready: numbers of related cards"}),
+                        ),
+                        (
+                            "standalone_reason",
+                            string("ready: why the card needs no link"),
+                        ),
+                        (
+                            "questions",
+                            json!({"type": "array", "items": {"type": "string"}, "description": "needs_info: what the author must answer"}),
+                        ),
+                        (
+                            "duplicate_of",
+                            json!({"type": "integer", "description": "duplicate: number of the card this one repeats"}),
+                        ),
+                        (
+                            "cards",
+                            json!({"type": "array", "items": {"type": "object"}, "description": "split: 2 to 10 of {title, description, type_id?, labels?, ready?}"}),
+                        ),
+                    ],
+                ),
+                &["outcome", "reason"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
             "archive_issue",
             "Archive an issue (soft delete: it keeps its number and can be restored with unarchive_issue).",
             object(issue_props(), &[]),
@@ -504,7 +564,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "link_issues",
-            "Link two issues of one project. kind blocks: issue blocks to; blocked_by: to blocks issue; relates: symmetric. A link that would close a blocking cycle is refused.",
+            "Link two issues of one project. kind blocks: issue blocks to; blocked_by: to blocks issue; relates: symmetric; duplicates: issue is a duplicate of to. A link that would close a blocking cycle is refused.",
             object(
                 with(
                     issue_props(),
@@ -512,7 +572,7 @@ fn build_specs() -> Vec<Spec> {
                         ("to", link_to_schema()),
                         (
                             "kind",
-                            json!({"type": "string", "enum": ["blocks", "blocked_by", "relates"], "description": "How issue relates to to"}),
+                            json!({"type": "string", "enum": ["blocks", "blocked_by", "relates", "duplicates"], "description": "How issue relates to to"}),
                         ),
                     ],
                 ),
@@ -1862,6 +1922,7 @@ async fn run(
         "create_issue" => create_issue(store, p, args, key).await,
         "update_issue" => update_issue(store, p, args, key).await,
         "move_issue" => move_issue(store, checks, p, args, key).await,
+        "triage_issue" => triage_issue(store, p, args, key).await,
         "archive_issue" => set_archived(store, p, args, key, true).await,
         "unarchive_issue" => set_archived(store, p, args, key, false).await,
         "add_comment" => add_comment(store, p, args, key).await,
@@ -2333,6 +2394,24 @@ async fn create_issue(
     .await
 }
 
+async fn triage_issue(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let (key, number) = (target.key, target.number);
+    // The rest are the fields of the REST body.
+    let body: aurora_store::triage::Triage = serde_json::from_value(Value::Object(args.map))
+        .map_err(|e| format!("bad arguments: {e}"))?;
+    write_tool(store, request, move |tx| {
+        let detail = aurora_store::triage::apply(tx, now_millis(), &p, &key, number, body)?;
+        Ok(issue_made("Triaged", &detail))
+    })
+    .await
+}
+
 async fn update_issue(
     store: &Store,
     p: Principal,
@@ -2657,9 +2736,10 @@ async fn link_issues(
         "blocks" => (LinkKind::Blocks, false),
         "blocked_by" => (LinkKind::Blocks, true),
         "relates" => (LinkKind::Relates, false),
+        "duplicates" => (LinkKind::Duplicates, false),
         other => {
             return Err(format!(
-                "unknown kind {other}; use blocks, blocked_by or relates"
+                "unknown kind {other}; use blocks, blocked_by, relates or duplicates"
             ));
         }
     };

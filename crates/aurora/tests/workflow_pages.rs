@@ -477,6 +477,7 @@ async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
     assert_eq!(copy["enabled"], false);
 
     let roles = [
+        "Coordinator",
         "Planner",
         "Splitter",
         "Dispatcher",

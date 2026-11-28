@@ -786,6 +786,33 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // A project of its own, so that the gate holds back no other sample.
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "TRG", "name": "Triage"})),
+    )
+    .await;
+    s.ok(
+        "PATCH",
+        "/api/v1/projects/TRG/intake",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/TRG/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    for title in ["Waiting", "Waiting too"] {
+        s.ok(
+            "POST",
+            "/api/v1/projects/TRG/issues",
+            Some(json!({"title": title})),
+        )
+        .await;
+    }
     World {
         agent_runs,
         run_cancel,
@@ -1323,6 +1350,16 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"standalone_reason": "alone"}),
             json!({"open_question": "which one?"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/triage",
+            "/projects/TRG/issues/1/triage",
+            200,
+        )
+        .body(
+            json!({"outcome": "backlog", "reason": "later"}),
+            json!({"outcome": "reject", "reason": "no"}),
         ),
         sample(
             "PUT",
@@ -2177,6 +2214,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "move_issue",
             json!({"issue": "TRK-2", "state_type": "started"}),
             json!({"issue": "TRK-2", "state_type": "completed"}),
+        ),
+        (
+            "triage_issue",
+            json!({"issue": "TRG-2", "outcome": "backlog", "reason": "later"}),
+            json!({"issue": "TRG-2", "outcome": "reject", "reason": "no"}),
         ),
         (
             "archive_issue",

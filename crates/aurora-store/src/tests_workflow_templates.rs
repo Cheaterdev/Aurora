@@ -496,7 +496,7 @@ async fn the_starter_template_imports_once_its_roles_are_mapped() {
             .await
             .unwrap_err(),
     );
-    let all = "Planner, Splitter, Dispatcher, Builder, Validator, Tester";
+    let all = "Coordinator, Planner, Splitter, Dispatcher, Builder, Validator, Tester";
     assert!(why.contains(all), "{why}");
     let roles: serde_json::Map<String, Value> = all
         .split(", ")
@@ -506,9 +506,12 @@ async fn the_starter_template_imports_once_its_roles_are_mapped() {
     let made = import(&w.store, member(), body).await.unwrap();
     assert_eq!(
         (made.template.as_str(), made.template_version),
-        ("starter", 1)
+        ("starter", 2)
     );
-    assert_eq!(made.workflow.definition.nodes.len(), 6);
+    assert_eq!(made.workflow.definition.nodes.len(), 7);
+    let triage = &made.workflow.definition.nodes[0];
+    assert_eq!(triage.context.as_deref(), Some("triage"));
+    assert!(triage.rights.iter().any(|r| r == "triage"));
     assert!(!made.workflow.enabled);
 }
 

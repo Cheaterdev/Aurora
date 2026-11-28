@@ -442,6 +442,14 @@ pub fn context_for(
     put("project.key", text(project.key.clone()));
     put("project.name", text(project.name.clone()));
     put("project.rules", text(project.rules.clone()));
+    put(
+        "project.readiness_checks",
+        text(crate::intake::requirements(
+            conn,
+            project.id,
+            issue.type_id,
+        )?),
+    );
     put("coordinator", json!(layers.coordinator));
     put("project.notes", text(layers.notes));
     put("handoffs", Value::Array(layers.handoffs));

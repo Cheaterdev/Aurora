@@ -1123,6 +1123,8 @@ mod tests_runs;
 #[cfg(test)]
 mod tests_search;
 #[cfg(test)]
+mod tests_triage;
+#[cfg(test)]
 mod tests_webhooks;
 #[cfg(test)]
 mod tests_workflow_engine;
@@ -1130,6 +1132,7 @@ mod tests_workflow_engine;
 mod tests_workflow_templates;
 #[cfg(test)]
 mod tests_workflows;
+pub mod triage;
 
 #[cfg(test)]
 mod tests {
