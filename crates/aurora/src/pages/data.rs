@@ -42,6 +42,8 @@ pub struct BoardData {
     pub limit_stops: HashMap<i64, Vec<String>>,
     /// Where the cards stand with triage, by issue number.
     pub triage: HashMap<i64, aurora_store::intake::TriageStatus>,
+    /// The ids of the cards with an open removal request.
+    pub removals: std::collections::BTreeSet<i64>,
     /// The pinned coordinator notes, if any.
     pub notes: aurora_store::notes::NotesInfo,
     /// The documents that can be pinned (not archived), flat.
@@ -423,6 +425,7 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         blockers: links::open_blockers(conn, key)?,
         limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
         triage: aurora_store::intake::board_statuses(conn, key)?,
+        removals: aurora_store::removal::open_cards(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
         documents: documents::list_documents(conn, key, false)?,
         last_event,

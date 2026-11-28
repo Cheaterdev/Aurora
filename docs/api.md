@@ -322,6 +322,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
 | PATCH | `/projects/{key}/issues/{number}/readiness` | Writer (a card waiting for triage: a person or the triage agent) | - |
 | POST | `/projects/{key}/issues/{number}/triage` | A person or the triage agent | - |
+| GET | `/projects/{key}/issues/{number}/removal` | Any | - |
+| POST | `/projects/{key}/issues/{number}/removal` | Writer (options: a person or the triage agent; decisions: a person) | - |
 | GET | `/projects/{key}/issues/{number}/confirmation` | Any | - |
 | PUT | `/projects/{key}/issues/{number}/confirmation` | Person | - |
 | POST | `/projects/{key}/issues/{number}/confirmation/confirm` | Person | - |
@@ -689,8 +691,48 @@ Owner only (`403` otherwise). Only the fields present change.
 - `stuck_after_minutes` (default 1440, at most 525600): how long a card may wait
   in the wanted column before people are [told](#cards-that-wait-too-long); `0`
   tells nobody.
+- `review_removals` (default `false`): turns on the [removal gate](#removal-gate),
+  with or without `enabled`.
 
 `200` with the settings, `403`, `404`, `422`. A change writes `intake.updated`.
+
+## Removal gate
+
+While `review_removals` is on, archiving a card, or moving it into a `canceled`
+column, answers `200` with the card unchanged and records a removal request. The
+card then carries `removal` until a person decides. A canceled card can be
+archived without a request.
+
+### `GET /api/v1/projects/{key}/issues/{number}/removal`
+
+`{"request"}`: the newest request about the card, or `null`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/removal`
+
+One step, as the body:
+
+- `{"request": {"reason": "..."}}`: ask for the card to be canceled. On a request
+  made by a move or an archive, whoever asked adds the reason this way.
+- `{"options": [...]}`: a person or the triage agent replaces the options. Each is
+  `{"kind": "cancel_reconnect"}` (dependents wait for the card's blockers
+  instead), `{"kind": "cancel_cascade", "with": [numbers]}` (also the listed
+  dependents), `{"kind": "merge", "into": number}` (the other card receives its
+  comments, links and subtasks and a comment naming its runs, which stay on the
+  removed card), `{"kind": "park"}` (move to a backlog column) or
+  `{"kind": "keep", "reason": "..."}`. The answer shows each option's id, `plan`
+  and `changes`.
+- `{"choose": id}`: a person has the option carried out, in one transaction.
+  `409` if the cards changed since the options were attached, or a card to be
+  removed has a run in flight.
+- `{"decline": {"reason": "..."}}`: a person closes the request.
+- `{"restore": {}}`: a person brings back every card the chosen option removed,
+  with the links and parents it changed. Use it on the card the request was
+  about; `unarchive` and `move` bring back one card without its links.
+
+`200` with the request, `403`, `404`, `409`, `422`. Repeating a step already done
+changes nothing. Events: `issue.removal_requested`, `issue.removal_explained`,
+`issue.removal_options`, `issue.removal_decided`, `issue.removal_restored`,
+`issue.comments_moved`, plus those of the changes.
 
 ## Intake gate
 

@@ -24,6 +24,7 @@ use crate::documents::{LinkedDocument, documents_of_issue};
 use crate::intake::{self, Gate, Original, Readiness};
 use crate::links::{IssueLinks, links_of};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::removal;
 use crate::triage::{self, Again};
 use crate::workflow_engine::{CardStep, card_steps};
 
@@ -136,6 +137,9 @@ pub struct IssueDetail {
     /// What a person first wrote; absent for cards no person wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original: Option<Original>,
+    /// The open request to remove the card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal: Option<removal::Request>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -324,7 +328,9 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
     let workflow_steps = card_steps(conn, issue.id)?;
     let readiness = intake::readiness_of(conn, project.id, issue.id, issue.column_id)?;
     let original = intake::original_of(conn, issue.id)?;
+    let removal = removal::open(conn, issue.id)?;
     Ok(IssueDetail {
+        removal,
         issue,
         children,
         links,
@@ -1058,6 +1064,40 @@ pub(crate) fn move_issue_with(
     let project = get_project(tx, project_key)?;
     let current = find(tx, &project, number)?;
     check_column(tx, &project, target.column_id)?;
+    let canceling = crate::projects::list_columns(tx, &project.key)?
+        .iter()
+        .any(|c| c.id == target.column_id && c.state_type == StateType::Canceled);
+    if canceling
+        && !current.archived
+        && removal::hold(
+            tx,
+            now,
+            actor,
+            project.id,
+            current.id,
+            removal::Action::Cancel,
+            Some(target.column_id),
+        )?
+    {
+        return detail(tx, &project, number);
+    }
+    move_unreviewed(tx, now, actor, project_key, number, target, passed)
+}
+
+/// A move the removal gate does not hold: one it carries out itself, or a
+/// triage outcome on a card that is still wanted.
+pub(crate) fn move_unreviewed(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    target: MoveTarget,
+    passed: Option<crate::completion::Passed>,
+) -> Result<IssueDetail, StoreError> {
+    let project = get_project(tx, project_key)?;
+    let current = find(tx, &project, number)?;
+    check_column(tx, &project, target.column_id)?;
     let policy_note = crate::completion::guard_move(
         tx,
         now,
@@ -1170,7 +1210,7 @@ pub(crate) fn move_issue_with(
     detail(tx, &project, number)
 }
 
-fn set_archived(
+pub(crate) fn set_archived(
     tx: &Transaction<'_>,
     now: i64,
     actor: &Principal,
@@ -1213,6 +1253,21 @@ pub fn archive_issue(
     project_key: &str,
     number: i64,
 ) -> Result<IssueDetail, StoreError> {
+    let project = get_project(tx, project_key)?;
+    let current = find(tx, &project, number)?;
+    if !current.archived
+        && removal::hold(
+            tx,
+            now,
+            actor,
+            project.id,
+            current.id,
+            removal::Action::Archive,
+            None,
+        )?
+    {
+        return detail(tx, &project, number);
+    }
     set_archived(tx, now, actor, project_key, number, true)
 }
 

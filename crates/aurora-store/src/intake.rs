@@ -103,6 +103,9 @@ pub struct Settings {
     pub type_checks: BTreeMap<i64, Vec<Check>>,
     /// People are told of a card that waits longer than this; 0 tells nobody.
     pub stuck_after_minutes: i64,
+    /// Canceling or archiving a card only records a request a person decides.
+    /// Independent of `enabled`.
+    pub review_removals: bool,
 }
 
 impl Default for Settings {
@@ -116,6 +119,7 @@ impl Default for Settings {
             checks: Check::ALL.to_vec(),
             type_checks: BTreeMap::new(),
             stuck_after_minutes: DEFAULT_STUCK_MINUTES,
+            review_removals: false,
         }
     }
 }
@@ -150,6 +154,7 @@ pub struct SettingsPatch {
     /// By issue type id; `null` removes the type's own list.
     pub type_checks: Option<BTreeMap<i64, Option<Vec<Check>>>>,
     pub stuck_after_minutes: Option<i64>,
+    pub review_removals: Option<bool>,
 }
 
 pub fn get_settings(conn: &Connection, project_key: &str) -> Result<Settings, StoreError> {
@@ -161,7 +166,7 @@ pub(crate) fn settings_of(conn: &Connection, project_id: i64) -> Result<Settings
     let row = conn
         .query_row(
             "SELECT enabled, wanted_column_id, route_people, route_agents, triage_agent_id,
-                    checks, type_checks, stuck_after_minutes
+                    checks, type_checks, stuck_after_minutes, review_removals
              FROM intake_policy WHERE project_id = ?1",
             [project_id],
             |row| {
@@ -175,6 +180,7 @@ pub(crate) fn settings_of(conn: &Connection, project_id: i64) -> Result<Settings
                         checks: Vec::new(),
                         type_checks: BTreeMap::new(),
                         stuck_after_minutes: row.get(7)?,
+                        review_removals: row.get(8)?,
                     },
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
@@ -301,6 +307,9 @@ pub fn set_settings(
         }
         next.stuck_after_minutes = minutes;
     }
+    if let Some(on) = patch.review_removals {
+        next.review_removals = on;
+    }
     if next.enabled && next.wanted_column_id.is_none() {
         next.wanted_column_id = Some(wanted_column(tx, now, actor, &project)?);
     }
@@ -310,8 +319,8 @@ pub fn set_settings(
     tx.execute(
         "INSERT INTO intake_policy
              (project_id, enabled, wanted_column_id, route_people, route_agents,
-              triage_agent_id, checks, type_checks, stuck_after_minutes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+              triage_agent_id, checks, type_checks, stuck_after_minutes, review_removals)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (project_id) DO UPDATE SET
              enabled = excluded.enabled,
              wanted_column_id = excluded.wanted_column_id,
@@ -320,7 +329,8 @@ pub fn set_settings(
              triage_agent_id = excluded.triage_agent_id,
              checks = excluded.checks,
              type_checks = excluded.type_checks,
-             stuck_after_minutes = excluded.stuck_after_minutes",
+             stuck_after_minutes = excluded.stuck_after_minutes,
+             review_removals = excluded.review_removals",
         params![
             project.id,
             next.enabled,
@@ -331,6 +341,7 @@ pub fn set_settings(
             serde_json::to_string(&next.checks)?,
             serde_json::to_string(&next.type_checks)?,
             next.stuck_after_minutes,
+            next.review_removals,
         ],
     )?;
     emit(

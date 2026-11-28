@@ -308,6 +308,11 @@ outcomes and fields are those of
 `POST /api/v1/projects/{key}/issues/{number}/triage` in `docs/api.md`. A refused
 call changes nothing.
 
+In a project with the [removal gate](api.md#removal-gate), `archive_issue` and a
+`move_issue` into a canceled column leave the card where it is and record a
+removal request; the summary says so and the card in the answer carries
+`removal`.
+
 ```json
 {"name": "triage_issue", "arguments": {"issue": "DEMO-14", "outcome": "needs_info",
   "reason": "It does not say when it is done", "questions": ["Which pages?"]}}

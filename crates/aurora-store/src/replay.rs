@@ -653,6 +653,12 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             c.mentions = strings(&p["mentions"])?;
             c.edited = true;
         }
+        "issue.comments_moved" => {
+            let to = int(&p["to_issue_id"])?;
+            for id in p["comment_ids"].as_array().into_iter().flatten() {
+                entry(&mut s.comments, int(id)?, "comment")?.issue_id = to;
+            }
+        }
         "comment.deleted" => {
             entry(&mut s.comments, int(&p["comment_id"])?, "comment")?.deleted = true;
         }
@@ -864,6 +870,11 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "issue.readiness_marked"
         | "issue.triaged"
         | "issue.triage_stuck"
+        | "issue.removal_requested"
+        | "issue.removal_explained"
+        | "issue.removal_options"
+        | "issue.removal_decided"
+        | "issue.removal_restored"
         | "run.limit_hit"
         | "issue.areas_changed"
         | "project.areas_changed"

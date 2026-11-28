@@ -693,6 +693,9 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                 }
                 (waiting_chip(data.limit_stops.get(&issue.number)))
                 (triage_chip(data.triage.get(&issue.number).copied()))
+                @if data.removals.contains(&issue.id) {
+                    span.chip.chip-blocked { "Removal requested" }
+                }
                 span.chip.chip-type { (lookup.type_name(issue.type_id)) }
                 @if let Some(priority) = issue.priority {
                     span.chip.chip-priority data-priority=(priority.as_str()) {
@@ -3685,6 +3688,9 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     @if issue.archived { span.chip.chip-archived { "archived" } }
                     @if issue.blocked { span.chip.chip-blocked { "Blocked" } }
                     (triage_chip(data.detail.readiness.as_ref().and_then(|r| r.status)))
+                    @if data.detail.removal.is_some() {
+                        span.chip.chip-blocked { "Removal requested" }
+                    }
                     @if !data.limit_markers.is_empty() {
                         a.chip.chip-blocked href="#workflow-limits" { "Waiting for a person" }
                     }

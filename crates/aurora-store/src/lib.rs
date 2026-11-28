@@ -45,6 +45,7 @@ mod platform;
 pub mod preferences;
 pub mod projects;
 pub mod prompt;
+pub mod removal;
 pub mod replay;
 pub mod request_log;
 pub mod retention;
@@ -1114,6 +1115,8 @@ mod tests_notes;
 mod tests_preferences;
 #[cfg(test)]
 mod tests_prompt;
+#[cfg(test)]
+mod tests_removal;
 #[cfg(test)]
 mod tests_request_log;
 #[cfg(test)]

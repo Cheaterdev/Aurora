@@ -483,7 +483,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "archive_issue",
-            "Archive an issue (soft delete: it keeps its number and can be restored with unarchive_issue).",
+            "Archive an issue (soft delete: it keeps its number and can be restored with unarchive_issue). A project that reviews removals records a removal request instead.",
             object(issue_props(), &[]),
             false,
             true,
@@ -2531,7 +2531,13 @@ async fn move_issue(
     };
     // The same body a `write_tool` records, so a replay reads it the same way.
     let render = |detail: &issues::IssueDetail| {
-        let done = issue_made("Moved", detail);
+        // The removal gate leaves a card it holds where it was.
+        let verb = if detail.removal.is_some() {
+            "Removal request open, check the column of"
+        } else {
+            "Moved"
+        };
+        let done = issue_made(verb, detail);
         Ok(json!({ "summary": done.summary, "data": done.data }).to_string())
     };
     let run = completion::move_issue(store, checks, p, card, request, render)
@@ -2582,10 +2588,12 @@ async fn set_archived(
         } else {
             issues::unarchive_issue(tx, now_millis(), &p, &key, number)?
         };
-        Ok(issue_made(
-            if archive { "Archived" } else { "Unarchived" },
-            &detail,
-        ))
+        let verb = match (archive, detail.issue.archived) {
+            (true, true) => "Archived",
+            (true, false) => "Removal requested, not archived:",
+            (false, _) => "Unarchived",
+        };
+        Ok(issue_made(verb, &detail))
     })
     .await
 }

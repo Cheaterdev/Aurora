@@ -169,6 +169,13 @@
     if (select) { select.value = String(payload.column_id); }
     updateCounts();
     api('POST', '/projects/' + encodeURIComponent(project) + '/issues/' + card.dataset.number + '/move', payload)
+      .then(function (moved) {
+        // The removal gate left the card where it was.
+        if (moved && moved.removal && moved.column_id !== payload.column_id) {
+          toast('Removal requested: the card stays until a person decides.');
+          return refreshBoard(true);
+        }
+      })
       .catch(function (err) {
         toast(err.message, 'error');
         return refreshBoard(true);

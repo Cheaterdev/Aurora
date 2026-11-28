@@ -284,6 +284,11 @@ fn api_tables() -> (Table, Table) {
             post(triage_issue),
         )
         .route(
+            "/projects/{key}/issues/{number}/removal",
+            &["GET", "POST"],
+            get(get_removal).post(step_removal),
+        )
+        .route(
             "/projects/{key}/automations",
             &["GET", "POST"],
             get(automations::list_rules).post(automations::create_rule),
@@ -1438,6 +1443,30 @@ async fn triage_issue(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
         aurora_store::triage::apply(tx, now_millis(), &actor, &key, number, body)
+    })
+    .await
+}
+
+// ---- removal gate ----
+
+async fn get_removal(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let request = store
+        .read(move |c| aurora_store::removal::get_request(c, &key, number))
+        .await?;
+    Ok(Json(json!({ "request": request })).into_response())
+}
+
+async fn step_removal(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<aurora_store::removal::Step>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::removal::apply(tx, now_millis(), &actor, &key, number, body)
     })
     .await
 }

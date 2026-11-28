@@ -796,7 +796,7 @@ async fn build_world(s: &Server) -> World {
     s.ok(
         "PATCH",
         "/api/v1/projects/TRG/intake",
-        Some(json!({"enabled": true})),
+        Some(json!({"enabled": true, "review_removals": true})),
     )
     .await;
     s.ok(
@@ -1360,6 +1360,16 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"outcome": "backlog", "reason": "later"}),
             json!({"outcome": "reject", "reason": "no"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/removal",
+            "/projects/TRG/issues/2/removal",
+            200,
+        )
+        .body(
+            json!({"request": {"reason": "not needed"}}),
+            json!({"request": {"reason": "twice"}}),
         ),
         sample(
             "PUT",

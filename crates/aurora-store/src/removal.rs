@@ -1,0 +1,959 @@
+//! The removal gate: while a project reviews removals, canceling or archiving a
+//! card only records a request. A reviewer attaches options, each with the exact
+//! changes it makes, and a person chooses one or declines. The choice is carried
+//! out in one transaction, and refused if it would no longer change what was
+//! shown.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::StoreError;
+use crate::auth::{Principal, Role};
+use crate::comments::{self, NewComment};
+use crate::issues::{self, IssuePatch, MoveTarget};
+use crate::links::{self, LinkKind};
+use crate::projects::{self, Project, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::{Rejection, intake};
+
+const MAX_REASON_CHARS: usize = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Cancel,
+    Archive,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::Cancel => "cancel",
+            Action::Archive => "archive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Choice {
+    /// Remove this card only; its dependents wait for its blockers instead.
+    CancelReconnect,
+    /// Remove this card together with the listed cards that depend on it.
+    CancelCascade {
+        with: Vec<i64>,
+    },
+    /// Remove this card and hand its comments, links and subtasks to another.
+    Merge {
+        into: i64,
+    },
+    /// Keep the card, in a backlog column.
+    Park,
+    Keep {
+        reason: String,
+    },
+}
+
+/// What an option changes; cards are named by number.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// Cards that are canceled or archived.
+    pub remove: Vec<i64>,
+    /// The column a parked card moves to.
+    pub park_in: Option<i64>,
+    /// Links taken away, as (link id, kind, from, to).
+    pub unlink: Vec<(i64, LinkKind, i64, i64)>,
+    /// Links added, as (kind, from, to).
+    pub link: Vec<(LinkKind, i64, i64)>,
+    /// The card that receives the comments of a merged one, and their ids.
+    pub merge_into: Option<i64>,
+    pub comments: Vec<i64>,
+    /// Subtasks that get another parent, as (card, new parent).
+    pub reparent: Vec<(i64, Option<i64>)>,
+    /// The column of each removed card, and the parent each reparented one
+    /// had: what a restore goes back to.
+    pub columns: Vec<(i64, i64)>,
+    pub parents: Vec<(i64, i64)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub id: i64,
+    pub choice: Choice,
+    pub plan: Plan,
+    /// The plan in words.
+    pub changes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Request {
+    pub id: i64,
+    pub action: Action,
+    pub column_id: Option<i64>,
+    pub requested_by: i64,
+    pub requested: i64,
+    pub reason: String,
+    pub options: Vec<Offer>,
+    pub decided_by: Option<i64>,
+    pub decided: Option<i64>,
+    pub chosen: Option<i64>,
+    pub decision: Option<String>,
+    /// When the removed cards were brought back.
+    pub restored: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// Ask for the card to be canceled, or say why an open request was made.
+    Request {
+        reason: String,
+    },
+    /// Replace the options of the open request.
+    Options(Vec<Choice>),
+    Choose(i64),
+    Decline {
+        reason: String,
+    },
+    /// Bring back the cards the chosen option removed, with their links.
+    Restore {},
+}
+
+fn reason_text(reason: &str) -> Result<String, StoreError> {
+    let reason = reason.trim();
+    if (1..=MAX_REASON_CHARS).contains(&reason.chars().count()) {
+        Ok(reason.to_string())
+    } else {
+        Err(invalid(format!(
+            "a reason is 1-{MAX_REASON_CHARS} characters"
+        )))
+    }
+}
+
+/// The newest request about an issue, open or decided.
+pub(crate) fn latest(conn: &Connection, issue_id: i64) -> Result<Option<Request>, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT id, action, column_id, requested_by, requested, reason, options,
+                    decided_by, decided, chosen, decision, restored
+             FROM removal_request WHERE issue_id = ?1 ORDER BY id DESC LIMIT 1",
+            [issue_id],
+            |row| {
+                let action: String = row.get(1)?;
+                Ok((
+                    Request {
+                        id: row.get(0)?,
+                        action: if action == "archive" {
+                            Action::Archive
+                        } else {
+                            Action::Cancel
+                        },
+                        column_id: row.get(2)?,
+                        requested_by: row.get(3)?,
+                        requested: row.get(4)?,
+                        reason: row.get(5)?,
+                        options: Vec::new(),
+                        decided_by: row.get(7)?,
+                        decided: row.get(8)?,
+                        chosen: row.get(9)?,
+                        decision: row.get(10)?,
+                        restored: row.get(11)?,
+                    },
+                    row.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((mut request, options)) = row else {
+        return Ok(None);
+    };
+    request.options = serde_json::from_str(&options)?;
+    Ok(Some(request))
+}
+
+pub(crate) fn open(conn: &Connection, issue_id: i64) -> Result<Option<Request>, StoreError> {
+    Ok(latest(conn, issue_id)?.filter(|r| r.decided.is_none()))
+}
+
+/// The ids of the project's cards with an open request.
+pub fn open_cards(conn: &Connection, project_key: &str) -> Result<BTreeSet<i64>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut stmt = conn.prepare(
+        "SELECT r.issue_id FROM removal_request r JOIN issue i ON i.id = r.issue_id
+         WHERE i.project_id = ?1 AND r.decided IS NULL",
+    )?;
+    let rows = stmt.query_map([project.id], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn card_id(conn: &Connection, project: &Project, number: i64) -> Result<i64, StoreError> {
+    conn.query_row(
+        "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+        [project.id, number],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| not_found("issue"))
+}
+
+pub fn get_request(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<Option<Request>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    latest(conn, card_id(conn, &project, number)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    action: Action,
+    column_id: Option<i64>,
+    reason: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO removal_request
+             (issue_id, action, column_id, requested_by, requested, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            issue_id,
+            action.name(),
+            column_id,
+            actor.user_id,
+            now,
+            reason
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    emit(
+        tx,
+        now,
+        actor,
+        project_id,
+        "issue",
+        issue_id,
+        "issue.removal_requested",
+        &json!({ "request_id": id, "action": action, "column_id": column_id, "reason": reason }),
+    )
+}
+
+/// Whether the gate holds this removal. If so a request is recorded, unless one
+/// is open already, and the caller must change nothing else.
+pub(crate) fn hold(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    action: Action,
+    column_id: Option<i64>,
+) -> Result<bool, StoreError> {
+    if !intake::settings_of(tx, project_id)?.review_removals {
+        return Ok(false);
+    }
+    // A canceled card has left the plan already.
+    let canceled: bool = tx.query_row(
+        "SELECT c.state_type = ?2 FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.id = ?1",
+        params![issue_id, StateType::Canceled],
+        |row| row.get(0),
+    )?;
+    if canceled {
+        return Ok(false);
+    }
+    if open(tx, issue_id)?.is_none() {
+        record(tx, now, actor, project_id, issue_id, action, column_id, "")?;
+    }
+    Ok(true)
+}
+
+struct Card {
+    parent: Option<i64>,
+    column: i64,
+    /// Neither canceled nor archived.
+    present: bool,
+    /// Present and not completed: it still waits for its blockers.
+    waiting: bool,
+}
+
+fn cards(conn: &Connection, project_id: i64) -> Result<BTreeMap<i64, Card>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT i.number, p.number, i.archived, c.state_type, i.column_id
+         FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         LEFT JOIN issue p ON p.id = i.parent_id
+         WHERE i.project_id = ?1",
+    )?;
+    let rows = stmt.query_map([project_id], |row| {
+        let archived: bool = row.get(2)?;
+        let state: StateType = row.get(3)?;
+        let present = !archived && state != StateType::Canceled;
+        Ok((
+            row.get(0)?,
+            Card {
+                parent: row.get(1)?,
+                column: row.get(4)?,
+                present,
+                waiting: present && state != StateType::Completed,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The links of a project as (link id, kind, from, to).
+fn all_links(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<Vec<(i64, LinkKind, i64, i64)>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT l.id, l.kind, f.number, t.number FROM issue_link l
+         JOIN issue f ON f.id = l.from_issue_id
+         JOIN issue t ON t.id = l.to_issue_id
+         WHERE f.project_id = ?1 ORDER BY l.id",
+    )?;
+    let rows = stmt.query_map([project_id], |row| {
+        let kind = match row.get::<_, String>(1)?.as_str() {
+            "blocks" => LinkKind::Blocks,
+            "duplicates" => LinkKind::Duplicates,
+            _ => LinkKind::Relates,
+        };
+        Ok((row.get(0)?, kind, row.get(2)?, row.get(3)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The `blocks` links of a project as (link id, blocker, blocked).
+fn blocks(conn: &Connection, project_id: i64) -> Result<Vec<(i64, i64, i64)>, StoreError> {
+    Ok(all_links(conn, project_id)?
+        .into_iter()
+        .filter(|l| l.1 == LinkKind::Blocks)
+        .map(|(id, _, from, to)| (id, from, to))
+        .collect())
+}
+
+/// Whether `target` can be reached from `start` over (blocker, blocked) pairs.
+fn reaches(pairs: &[(i64, i64)], start: i64, target: i64) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![start];
+    while let Some(at) = pending.pop() {
+        for &(from, to) in pairs {
+            if from != at {
+                continue;
+            }
+            if to == target {
+                return true;
+            }
+            if seen.insert(to) {
+                pending.push(to);
+            }
+        }
+    }
+    false
+}
+
+fn same_link(kind: LinkKind, a: (i64, i64), b: (i64, i64)) -> bool {
+    a == b || (kind == LinkKind::Relates && a == (b.1, b.0))
+}
+
+/// Everything card `number` hands over when it is merged into `into`.
+fn merge_plan(
+    conn: &Connection,
+    project: &Project,
+    number: i64,
+    into: i64,
+) -> Result<Plan, StoreError> {
+    let key = &project.key;
+    let cards = cards(conn, project.id)?;
+    let (Some(card), Some(target)) = (cards.get(&number), cards.get(&into)) else {
+        return Err(invalid(format!("card {into} is not in project {key}")));
+    };
+    if into == number || !target.present {
+        return Err(invalid("merge into another card that is still in the plan"));
+    }
+    let mut above = target.parent;
+    for _ in 0..cards.len() {
+        match above {
+            Some(p) if p == number && target.parent != Some(number) => {
+                return Err(invalid(
+                    "the target is a deeper subtask of the card: move it out first",
+                ));
+            }
+            Some(p) => above = cards.get(&p).and_then(|c| c.parent),
+            None => break,
+        }
+    }
+    let links = all_links(conn, project.id)?;
+    let mut plan = Plan {
+        remove: vec![number],
+        merge_into: Some(into),
+        columns: vec![(number, card.column)],
+        ..Plan::default()
+    };
+    let mut kept: Vec<(LinkKind, i64, i64)> = Vec::new();
+    for &(id, kind, from, to) in &links {
+        if from == number || to == number {
+            plan.unlink.push((id, kind, from, to));
+        } else {
+            kept.push((kind, from, to));
+        }
+    }
+    let has = |list: &[(LinkKind, i64, i64)], kind, ends| {
+        list.iter()
+            .any(|&(k, f, t)| k == kind && same_link(kind, (f, t), ends))
+    };
+    for &(_, kind, from, to) in &plan.unlink {
+        let swap = |n: i64| if n == number { into } else { n };
+        let (from, to) = (swap(from), swap(to));
+        if from == to || has(&kept, kind, (from, to)) {
+            continue;
+        }
+        if kind == LinkKind::Blocks {
+            let pairs: Vec<(i64, i64)> = kept
+                .iter()
+                .filter(|l| l.0 == LinkKind::Blocks)
+                .map(|l| (l.1, l.2))
+                .collect();
+            if reaches(&pairs, to, from) {
+                return Err(conflict(format!(
+                    "merging into {key}-{into} would make a cycle between {key}-{from} \
+                     and {key}-{to}"
+                )));
+            }
+        }
+        kept.push((kind, from, to));
+        plan.link.push((kind, from, to));
+    }
+    // The record of where the card went.
+    if !has(&kept, LinkKind::Duplicates, (number, into)) {
+        plan.link.push((LinkKind::Duplicates, number, into));
+    }
+    for (&child, c) in &cards {
+        if c.present && c.parent == Some(number) {
+            let parent = if child == into {
+                card.parent
+            } else {
+                Some(into)
+            };
+            plan.reparent.push((child, parent));
+            plan.parents.push((child, number));
+        }
+    }
+    let mut stmt = conn.prepare("SELECT id FROM comment WHERE issue_id = ?1 ORDER BY id")?;
+    plan.comments = stmt
+        .query_map([card_id(conn, project, number)?], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(plan)
+}
+
+/// Moves comments between two cards, in the log of the one that held them.
+fn move_comments(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    from: i64,
+    to: i64,
+    ids: &[i64],
+) -> Result<(), StoreError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let (from_id, to_id) = (card_id(tx, project, from)?, card_id(tx, project, to)?);
+    let mut moved = Vec::new();
+    for &id in ids {
+        let changed = tx.execute(
+            "UPDATE comment SET issue_id = ?1 WHERE id = ?2 AND issue_id = ?3",
+            params![to_id, id, from_id],
+        )?;
+        if changed > 0 {
+            moved.push(id);
+        }
+    }
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "issue",
+        from_id,
+        "issue.comments_moved",
+        &json!({ "to_issue_id": to_id, "comment_ids": moved }),
+    )
+}
+
+fn plan(
+    conn: &Connection,
+    project: &Project,
+    number: i64,
+    choice: &Choice,
+) -> Result<Plan, StoreError> {
+    let mut plan = Plan::default();
+    let with: &[i64] = match choice {
+        Choice::CancelReconnect => &[],
+        Choice::CancelCascade { with } => with,
+        Choice::Merge { into } => return merge_plan(conn, project, number, *into),
+        Choice::Park => {
+            let wanted = intake::settings_of(conn, project.id)?.wanted_column_id;
+            let column = projects::list_columns(conn, &project.key)?
+                .into_iter()
+                .find(|c| c.state_type == StateType::Backlog && Some(c.id) != wanted)
+                .ok_or_else(|| invalid("the project has no backlog column to park in"))?;
+            plan.park_in = Some(column.id);
+            return Ok(plan);
+        }
+        Choice::Keep { reason } => {
+            reason_text(reason)?;
+            return Ok(plan);
+        }
+    };
+    let cards = cards(conn, project.id)?;
+    let links = blocks(conn, project.id)?;
+    let mut gone = BTreeSet::from([number]);
+    let mut rest: BTreeSet<i64> = with.iter().copied().filter(|n| *n != number).collect();
+    while let Some(next) = rest.iter().copied().find(|n| {
+        cards.get(n).is_some_and(|c| c.present)
+            && links.iter().any(|(_, f, t)| t == n && gone.contains(f))
+    }) {
+        rest.remove(&next);
+        gone.insert(next);
+    }
+    if let Some(stray) = rest.first() {
+        return Err(invalid(format!(
+            "card {stray} does not depend on card {number} through the listed cards"
+        )));
+    }
+    let mut added = BTreeSet::new();
+    for &(id, from, to) in &links {
+        if !gone.contains(&from) || gone.contains(&to) {
+            continue;
+        }
+        if !cards.get(&to).is_some_and(|c| c.waiting) {
+            continue;
+        }
+        plan.unlink.push((id, LinkKind::Blocks, from, to));
+        // The nearest blockers that stay, looking through the removed cards.
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![from];
+        while let Some(removed) = pending.pop() {
+            for &(_, blocker, blocked) in &links {
+                if blocked != removed || !seen.insert(blocker) {
+                    continue;
+                }
+                if gone.contains(&blocker) {
+                    pending.push(blocker);
+                } else if cards.get(&blocker).is_some_and(|c| c.present)
+                    && !links.iter().any(|&(_, f, t)| f == blocker && t == to)
+                {
+                    added.insert((blocker, to));
+                }
+            }
+        }
+    }
+    plan.link = added
+        .into_iter()
+        .map(|(from, to)| (LinkKind::Blocks, from, to))
+        .collect();
+    for (&child, card) in &cards {
+        if gone.contains(&child) || !card.present {
+            continue;
+        }
+        let Some(parent) = card.parent.filter(|p| gone.contains(p)) else {
+            continue;
+        };
+        let mut above = Some(parent);
+        let mut steps = 0;
+        while let Some(p) = above.filter(|p| gone.contains(p)) {
+            steps += 1;
+            above = (steps <= gone.len())
+                .then(|| cards.get(&p).and_then(|c| c.parent))
+                .flatten();
+        }
+        plan.reparent.push((child, above));
+        plan.parents.push((child, parent));
+    }
+    plan.columns = gone
+        .iter()
+        .filter_map(|n| cards.get(n).map(|c| (*n, c.column)))
+        .collect();
+    plan.remove = gone.into_iter().collect();
+    Ok(plan)
+}
+
+fn words(key: &str, action: Action, plan: &Plan) -> Vec<String> {
+    let verb = action.name();
+    let mut said: Vec<String> = Vec::new();
+    said.extend(plan.remove.iter().map(|n| format!("{verb} {key}-{n}")));
+    if plan.park_in.is_some() {
+        said.push("move the card to the backlog".into());
+    }
+    let says = |kind: LinkKind| match kind {
+        LinkKind::Blocks => "blocks",
+        LinkKind::Relates => "relates to",
+        LinkKind::Duplicates => "duplicates",
+    };
+    said.extend(plan.unlink.iter().map(|&(_, kind, f, t)| match kind {
+        LinkKind::Blocks => format!("{key}-{f} no longer blocks {key}-{t}"),
+        _ => format!("remove the link: {key}-{f} {} {key}-{t}", says(kind)),
+    }));
+    said.extend(plan.link.iter().map(|&(kind, f, t)| match kind {
+        LinkKind::Blocks => format!("{key}-{f} now blocks {key}-{t}"),
+        _ => format!("add the link: {key}-{f} {} {key}-{t}", says(kind)),
+    }));
+    if let Some(into) = plan.merge_into {
+        let count = plan.comments.len();
+        said.push(format!("move {count} comment(s) to {key}-{into}"));
+        said.push(format!("note on {key}-{into} which runs stay behind"));
+    }
+    said.extend(plan.reparent.iter().map(|(child, parent)| match parent {
+        Some(p) => format!("{key}-{child} becomes a subtask of {key}-{p}"),
+        None => format!("{key}-{child} stops being a subtask"),
+    }));
+    if said.is_empty() {
+        said.push("change nothing but close the request".into());
+    }
+    said
+}
+
+fn carry_out(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    number: i64,
+    request: &Request,
+    plan: &Plan,
+) -> Result<(), StoreError> {
+    let key = &project.key;
+    for &card in &plan.remove {
+        let running: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM run
+                            WHERE issue_id = ?1 AND status IN ('starting', 'running'))",
+            [card_id(tx, project, card)?],
+            |row| row.get(0),
+        )?;
+        if running {
+            return Err(conflict(format!(
+                "{key}-{card} has a run in flight: wait for it or cancel it, then choose again"
+            )));
+        }
+    }
+    for &(link_id, ..) in &plan.unlink {
+        links::remove_link(tx, now, actor, key, link_id)?;
+    }
+    for &(kind, from, to) in &plan.link {
+        links::add_link(tx, now, actor, key, from, to, kind)?;
+    }
+    if let Some(into) = plan.merge_into {
+        move_comments(tx, now, actor, project, number, into, &plan.comments)?;
+        // Runs belong to the card they ran on; the target points back at them.
+        let mut stmt = tx.prepare("SELECT id FROM run WHERE issue_id = ?1 ORDER BY id")?;
+        let runs = stmt
+            .query_map([card_id(tx, project, number)?], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let runs: Vec<String> = runs.iter().map(ToString::to_string).collect();
+        let history = if runs.is_empty() {
+            "It had no runs.".to_string()
+        } else {
+            format!("Its run history stays on it: run {}.", runs.join(", "))
+        };
+        let note = NewComment {
+            body: format!("{key}-{number} was merged into this card. {history}"),
+            parent: None,
+        };
+        comments::add_comment(tx, now, actor, key, into, note)?;
+    }
+    for &(child, parent) in &plan.reparent {
+        let patch = IssuePatch {
+            parent: Some(parent),
+            ..IssuePatch::default()
+        };
+        issues::update_issue(tx, now, actor, key, child, patch)?;
+    }
+    let move_to = |card: i64, column_id: i64| {
+        let target = MoveTarget {
+            column_id,
+            before: None,
+            after: None,
+            position: None,
+            skip_reason: None,
+        };
+        issues::move_unreviewed(tx, now, actor, key, card, target, None)
+    };
+    if let Some(column) = plan.park_in {
+        move_to(number, column)?;
+    }
+    for &card in &plan.remove {
+        match request.action {
+            Action::Archive => {
+                issues::set_archived(tx, now, actor, key, card, true)?;
+            }
+            Action::Cancel => {
+                let column = match request.column_id {
+                    Some(id) => id,
+                    None => projects::list_columns(tx, key)?
+                        .into_iter()
+                        .find(|c| c.state_type == StateType::Canceled)
+                        .map(|c| c.id)
+                        .ok_or_else(|| invalid("the project has no canceled column"))?,
+                };
+                move_to(card, column)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Undoes a carried-out removal. Links somebody added or took away since are
+/// left as they are; one that would now close a cycle refuses the whole restore.
+fn restore(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    action: Action,
+    plan: &Plan,
+) -> Result<(), StoreError> {
+    let key = &project.key;
+    // The cards come back first: a parent must be present to take a subtask.
+    for &(card, column_id) in &plan.columns {
+        match action {
+            Action::Archive => {
+                issues::set_archived(tx, now, actor, key, card, false)?;
+            }
+            Action::Cancel => {
+                let current = cards(tx, project.id)?;
+                // Somebody moved it out of the canceled column already.
+                if current.get(&card).is_none_or(|c| c.present) {
+                    continue;
+                }
+                let target = MoveTarget {
+                    column_id,
+                    before: None,
+                    after: None,
+                    position: None,
+                    skip_reason: Some("restored after a removal".into()),
+                };
+                issues::move_unreviewed(tx, now, actor, key, card, target, None)?;
+            }
+        }
+    }
+    let link_between = |kind: LinkKind, ends: (i64, i64)| -> Result<Option<i64>, StoreError> {
+        Ok(all_links(tx, project.id)?
+            .into_iter()
+            .find(|&(_, k, f, t)| k == kind && same_link(kind, (f, t), ends))
+            .map(|l| l.0))
+    };
+    for &(kind, from, to) in &plan.link {
+        if let Some(id) = link_between(kind, (from, to))? {
+            links::remove_link(tx, now, actor, key, id)?;
+        }
+    }
+    for &(_, kind, from, to) in &plan.unlink {
+        if link_between(kind, (from, to))?.is_none() {
+            links::add_link(tx, now, actor, key, from, to, kind)?;
+        }
+    }
+    if let (Some(into), Some(&card)) = (plan.merge_into, plan.remove.first()) {
+        move_comments(tx, now, actor, project, into, card, &plan.comments)?;
+    }
+    let current = cards(tx, project.id)?;
+    for (&(child, new), &(_, old)) in plan.reparent.iter().zip(&plan.parents) {
+        if current.get(&child).is_some_and(|c| c.parent == new) {
+            let patch = IssuePatch {
+                parent: Some(Some(old)),
+                ..IssuePatch::default()
+            };
+            issues::update_issue(tx, now, actor, key, child, patch)?;
+        }
+    }
+    Ok(())
+}
+
+/// One step of a card's removal. Anyone who may write may ask; people and the
+/// project's triage agent attach options; only people decide and restore.
+/// Repeating a step that is already done changes nothing.
+pub fn apply(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    step: Step,
+) -> Result<Request, StoreError> {
+    let project = get_project(tx, project_key)?;
+    let issue_id = card_id(tx, &project, number)?;
+    let settings = intake::settings_of(tx, project.id)?;
+    let current = latest(tx, issue_id)?;
+    let forbidden = |text: &str| -> StoreError { Rejection::Forbidden(text.into()).into() };
+    let request = current.as_ref().filter(|r| r.decided.is_none());
+    match step {
+        Step::Request { reason } => {
+            let reason = reason_text(&reason)?;
+            match request {
+                // A request made by a move or an archive has no reason yet.
+                Some(r) if r.reason.is_empty() && r.requested_by == actor.user_id => {
+                    tx.execute(
+                        "UPDATE removal_request SET reason = ?1 WHERE id = ?2",
+                        params![reason, r.id],
+                    )?;
+                    emit(
+                        tx,
+                        now,
+                        actor,
+                        project.id,
+                        "issue",
+                        issue_id,
+                        "issue.removal_explained",
+                        &json!({ "request_id": r.id, "reason": reason }),
+                    )?;
+                }
+                Some(_) => {}
+                None => {
+                    if !settings.review_removals {
+                        return Err(conflict("this project does not review removals"));
+                    }
+                    if !cards(tx, project.id)?
+                        .get(&number)
+                        .is_some_and(|c| c.present)
+                    {
+                        return Err(conflict("the card has left the plan already"));
+                    }
+                    record(
+                        tx,
+                        now,
+                        actor,
+                        project.id,
+                        issue_id,
+                        Action::Cancel,
+                        None,
+                        &reason,
+                    )?;
+                }
+            }
+        }
+        Step::Options(choices) => {
+            if actor.role == Role::Agent && settings.triage_agent_id != Some(actor.user_id) {
+                return Err(forbidden(
+                    "only a person or the triage agent attaches removal options",
+                ));
+            }
+            let request = request.ok_or_else(|| conflict("no removal request is open"))?;
+            let mut offers = Vec::new();
+            for (choice, id) in choices.into_iter().zip(1_i64..) {
+                let plan = plan(tx, &project, number, &choice)?;
+                offers.push(Offer {
+                    id,
+                    changes: words(&project.key, request.action, &plan),
+                    choice,
+                    plan,
+                });
+            }
+            if offers != request.options {
+                tx.execute(
+                    "UPDATE removal_request SET options = ?1 WHERE id = ?2",
+                    params![serde_json::to_string(&offers)?, request.id],
+                )?;
+                emit(
+                    tx,
+                    now,
+                    actor,
+                    project.id,
+                    "issue",
+                    issue_id,
+                    "issue.removal_options",
+                    &json!({ "request_id": request.id, "options": offers }),
+                )?;
+            }
+        }
+        Step::Restore {} => {
+            if actor.role == Role::Agent {
+                return Err(forbidden("only a person restores a removed card"));
+            }
+            let (request_id, action, plan, restored) = current
+                .as_ref()
+                .and_then(|r| {
+                    let offer = r.options.iter().find(|o| Some(o.id) == r.chosen)?;
+                    (!offer.plan.remove.is_empty())
+                        .then(|| (r.id, r.action, offer.plan.clone(), r.restored))
+                })
+                .ok_or_else(|| conflict("this card was not removed through a request"))?;
+            if restored.is_none() {
+                restore(tx, now, actor, &project, action, &plan)?;
+                tx.execute(
+                    "UPDATE removal_request SET restored = ?1 WHERE id = ?2",
+                    params![now, request_id],
+                )?;
+                emit(
+                    tx,
+                    now,
+                    actor,
+                    project.id,
+                    "issue",
+                    issue_id,
+                    "issue.removal_restored",
+                    &json!({ "request_id": request_id }),
+                )?;
+            }
+        }
+        Step::Choose(_) | Step::Decline { .. } => {
+            if actor.role == Role::Agent {
+                return Err(forbidden("only a person decides a removal request"));
+            }
+            let (chosen, decline) = match &step {
+                Step::Choose(id) => (Some(*id), None),
+                Step::Decline { reason } => (None, Some(reason_text(reason)?)),
+                _ => (None, None),
+            };
+            let Some(request) = request else {
+                let repeated = current
+                    .as_ref()
+                    .is_some_and(|r| r.chosen == chosen && r.decided_by == Some(actor.user_id));
+                return current
+                    .filter(|_| repeated)
+                    .ok_or_else(|| conflict("no removal request is open"));
+            };
+            let decision = if let Some(id) = chosen {
+                let offer = request
+                    .options
+                    .iter()
+                    .find(|o| o.id == id)
+                    .ok_or_else(|| invalid(format!("the request has no option {id}")))?;
+                if plan(tx, &project, number, &offer.choice)? != offer.plan {
+                    return Err(conflict(
+                        "the cards changed since the options were attached: attach them again",
+                    ));
+                }
+                carry_out(tx, now, actor, &project, number, request, &offer.plan)?;
+                match &offer.choice {
+                    Choice::Keep { reason } => reason.clone(),
+                    _ => offer.changes.join("; "),
+                }
+            } else {
+                decline.unwrap_or_default()
+            };
+            tx.execute(
+                "UPDATE removal_request
+                 SET decided_by = ?1, decided = ?2, chosen = ?3, decision = ?4 WHERE id = ?5",
+                params![actor.user_id, now, chosen, decision, request.id],
+            )?;
+            emit(
+                tx,
+                now,
+                actor,
+                project.id,
+                "issue",
+                issue_id,
+                "issue.removal_decided",
+                &json!({ "request_id": request.id, "chosen": chosen, "decision": decision }),
+            )?;
+        }
+    }
+    latest(tx, issue_id)?.ok_or_else(|| not_found("removal request"))
+}

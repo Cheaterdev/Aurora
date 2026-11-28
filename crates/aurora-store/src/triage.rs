@@ -343,7 +343,7 @@ pub fn apply(
             position: None,
             skip_reason: None,
         };
-        issues::move_issue(tx, now, actor, project_key, number, target)
+        issues::move_unreviewed(tx, now, actor, project_key, number, target, None)
     };
 
     let mut comment = format!(
