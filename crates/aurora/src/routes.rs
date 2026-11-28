@@ -269,6 +269,16 @@ fn api_tables() -> (Table, Table) {
             get(get_completion_policy).patch(update_completion_policy),
         )
         .route(
+            "/projects/{key}/intake",
+            &["GET", "PATCH"],
+            get(get_intake).patch(update_intake),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/readiness",
+            &["PATCH"],
+            patch(mark_readiness),
+        )
+        .route(
             "/projects/{key}/automations",
             &["GET", "POST"],
             get(automations::list_rules).post(automations::create_rule),
@@ -1282,6 +1292,7 @@ struct MoveBody {
     after: Option<i64>,
     position: Option<f64>,
     note: Option<String>,
+    skip_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1370,6 +1381,7 @@ async fn move_issue(
             before: body.before,
             after: body.after,
             position: body.position,
+            skip_reason: body.skip_reason,
         },
         note: body.note,
     };
@@ -1378,6 +1390,39 @@ async fn move_issue(
         completion::move_issue(&store, &checks, actor, card, idem::request_key(), render).await?;
     aurora_store::failpoints::hit(aurora_store::failpoints::Point::AfterCommitBeforeResponse);
     Ok(idem::respond(run))
+}
+
+// ---- intake gate ----
+
+async fn get_intake(State(store): State<Store>, Path(key): Path<String>) -> ApiResult<Response> {
+    let settings = store
+        .read(move |c| aurora_store::intake::get_settings(c, &key))
+        .await?;
+    Ok(Json(settings).into_response())
+}
+
+async fn update_intake(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<aurora_store::intake::SettingsPatch>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::intake::set_settings(tx, now_millis(), &actor, &key, body)
+    })
+    .await
+}
+
+async fn mark_readiness(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<aurora_store::intake::MarkPatch>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::intake::mark(tx, now_millis(), &actor, &key, number, body)
+    })
+    .await
 }
 
 // ---- completion policy ----

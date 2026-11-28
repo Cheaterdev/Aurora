@@ -1308,6 +1308,23 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"check_timeout_seconds": 90}),
         ),
         sample(
+            "PATCH",
+            "/projects/{key}/intake",
+            "/projects/TRK/intake",
+            200,
+        )
+        .body(json!({"route_agents": true}), json!({"route_people": false})),
+        sample(
+            "PATCH",
+            "/projects/{key}/issues/{number}/readiness",
+            "/projects/TRK/issues/1/readiness",
+            200,
+        )
+        .body(
+            json!({"standalone_reason": "alone"}),
+            json!({"open_question": "which one?"}),
+        ),
+        sample(
             "PUT",
             "/projects/{key}/issues/{number}/confirmation",
             "/projects/TRK/issues/1/confirmation",

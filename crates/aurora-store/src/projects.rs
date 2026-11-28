@@ -342,6 +342,10 @@ impl Drop for ImportedOrigin {
     }
 }
 
+pub(crate) fn importing() -> bool {
+    IMPORTING.get()
+}
+
 thread_local! {
     static UNDER: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
 }
@@ -806,6 +810,14 @@ pub fn delete_column(
     if issues > 0 {
         return Err(conflict(format!(
             "column {} still has {issues} issue(s); move them first",
+            column.name
+        )));
+    }
+    let intake = crate::intake::settings_of(tx, project.id)?;
+    if intake.enabled && intake.wanted_column_id == Some(id) {
+        return Err(conflict(format!(
+            "column {} is where new cards wait for triage; choose another or turn the \
+             intake gate off first",
             column.name
         )));
     }

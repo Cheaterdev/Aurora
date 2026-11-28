@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::documents::{LinkedDocument, documents_of_issue};
+use crate::intake::{self, Gate, Readiness};
 use crate::links::{IssueLinks, links_of};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
 use crate::workflow_engine::{CardStep, card_steps};
@@ -128,6 +129,9 @@ pub struct IssueDetail {
     pub documents: Vec<LinkedDocument>,
     /// Where the card is in each workflow that started a run on it.
     pub workflow_steps: Vec<CardStep>,
+    /// The readiness checks; absent while the project's intake gate is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<Readiness>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -199,6 +203,8 @@ pub struct MoveTarget {
     pub before: Option<i64>,
     pub after: Option<i64>,
     pub position: Option<f64>,
+    /// A person's reason for moving the card past the intake gate.
+    pub skip_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,12 +318,14 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
     let links = links_of(conn, &project.key, issue.id)?;
     let documents = documents_of_issue(conn, issue.id)?;
     let workflow_steps = card_steps(conn, issue.id)?;
+    let readiness = intake::readiness_of(conn, project.id, issue.id, issue.column_id)?;
     Ok(IssueDetail {
         issue,
         children,
         links,
         documents,
         workflow_steps,
+        readiness,
     })
 }
 
@@ -639,13 +647,15 @@ pub fn create_issue(
             }
         }
     };
-    let column_id = match new.column_id {
+    let asked = match new.column_id {
         Some(id) => {
             check_column(tx, &project, id)?;
             id
         }
         None => default_column(tx, &project)?,
     };
+    let routed = intake::route_new(tx, actor, project.id)?;
+    let column_id = routed.unwrap_or(asked);
     crate::completion::guard_create(tx, actor, &project, column_id)?;
     if let Some(id) = new.assignee_id {
         check_assignee(tx, id)?;
@@ -695,6 +705,29 @@ pub fn create_issue(
     )?;
     let id = tx.last_insert_rowid();
     set_labels(tx, id, &labels)?;
+    // A card created straight into the working list passes the gate or is not
+    // created at all.
+    let gate = intake::judge(tx, actor, &project, id, None, column_id, None)?;
+    if let Gate::Held(hold) = &gate {
+        return Err(conflict(hold.message()));
+    }
+    let mut payload = json!({
+        "number": number,
+        "identifier": format!("{}-{number}", project.key),
+        "title": title,
+        "type_id": type_id,
+        "column_id": column_id,
+        "parent": new.parent,
+        "assignee_id": new.assignee_id,
+        "initiative": new.initiative,
+        "priority": new.priority,
+        "labels": labels,
+    });
+    if routed.is_some()
+        && let Some(map) = payload.as_object_mut()
+    {
+        map.insert("intake".into(), json!("entered"));
+    }
     emit(
         tx,
         now,
@@ -703,26 +736,19 @@ pub fn create_issue(
         "issue",
         id,
         "issue.created",
-        &json!({
-            "number": number,
-            "identifier": format!("{}-{number}", project.key),
-            "title": title,
-            "type_id": type_id,
-            "column_id": column_id,
-            "parent": new.parent,
-            "assignee_id": new.assignee_id,
-            "initiative": new.initiative,
-            "priority": new.priority,
-            "labels": labels,
-        }),
+        &payload,
     )?;
+    intake::record(tx, now, actor, project.id, id, column_id, &gate)?;
     detail(tx, &project, number)
 }
 
 fn default_column(conn: &Connection, project: &Project) -> Result<i64, StoreError> {
+    // The wanted column is filled by routing only, also after the gate is off.
     let backlog = conn
         .query_row(
             "SELECT id FROM \"column\" WHERE project_id = ?1 AND state_type = ?2
+               AND id NOT IN (SELECT wanted_column_id FROM intake_policy
+                              WHERE project_id = ?1 AND wanted_column_id IS NOT NULL)
              ORDER BY position, id LIMIT 1",
             params![project.id, StateType::Backlog],
             |row| row.get(0),
@@ -1005,6 +1031,18 @@ pub(crate) fn move_issue_with(
         target.column_id,
         passed,
     )?;
+    let gate = intake::judge(
+        tx,
+        actor,
+        &project,
+        current.id,
+        Some(current.column_id),
+        target.column_id,
+        target.skip_reason.as_deref(),
+    )?;
+    if let Gate::Held(hold) = &gate {
+        return Err(conflict(hold.message()));
+    }
     let given = [
         target.before.is_some(),
         target.after.is_some(),
@@ -1063,6 +1101,10 @@ pub(crate) fn move_issue_with(
     if let (Some(note), Some(map)) = (policy_note, payload.as_object_mut()) {
         map.insert("policy".into(), note);
     }
+    let crossing = intake::crossing(tx, project.id, current.column_id, target.column_id)?;
+    if let (Some(crossing), Some(map)) = (crossing, payload.as_object_mut()) {
+        map.insert("intake".into(), json!(crossing));
+    }
     emit(
         tx,
         now,
@@ -1072,6 +1114,15 @@ pub(crate) fn move_issue_with(
         current.id,
         "issue.moved",
         &payload,
+    )?;
+    intake::record(
+        tx,
+        now,
+        actor,
+        project.id,
+        current.id,
+        target.column_id,
+        &gate,
     )?;
     detail(tx, &project, number)
 }

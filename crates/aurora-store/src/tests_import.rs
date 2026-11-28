@@ -541,7 +541,7 @@ async fn a_populated_database_migrates_and_backups_count_the_sources() {
     old.close().await;
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 51);
+    assert_eq!(store.schema_version(), crate::latest_version());
     run(&store, 10_000, sample(), Options::default())
         .await
         .unwrap();

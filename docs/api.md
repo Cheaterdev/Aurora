@@ -282,7 +282,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 
 ### Projects, columns, issue types and labels
 
-[Projects](#projects), [Completion policy](#completion-policy)
+[Projects](#projects), [Intake gate](#intake-gate),
+[Completion policy](#completion-policy)
 
 | Method | Path | Who | Extension |
 |---|---|---|---|
@@ -292,6 +293,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}` | Writer (`repo_path`, `base_branch`: Owner) | - |
 | GET | `/projects/{key}/completion-policy` | Any | - |
 | PATCH | `/projects/{key}/completion-policy` | Owner | - |
+| GET | `/projects/{key}/intake` | Any | - |
+| PATCH | `/projects/{key}/intake` | Owner | - |
 | GET | `/projects/{key}/columns` | Any | issues.read |
 | POST | `/projects/{key}/columns` | Writer | - |
 | PUT | `/projects/{key}/columns/order` | Writer | - |
@@ -317,6 +320,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}` | Any | issues.read |
 | PATCH | `/projects/{key}/issues/{number}` | Writer | issues.write |
 | POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
+| PATCH | `/projects/{key}/issues/{number}/readiness` | Writer (a card waiting for triage: a person or the triage agent) | - |
 | GET | `/projects/{key}/issues/{number}/confirmation` | Any | - |
 | PUT | `/projects/{key}/issues/{number}/confirmation` | Person | - |
 | POST | `/projects/{key}/issues/{number}/confirmation/confirm` | Person | - |
@@ -660,6 +664,64 @@ required.
 writes no event. The `completion_policy.updated` event says which rules are on
 and that the command or folder *changed*, never what they are.
 
+### `GET /api/v1/projects/{key}/intake`
+
+The intake gate of the project (see "Intake gate" below): `{"enabled",
+"wanted_column_id", "route_people", "route_agents", "triage_agent_id",
+"checks", "type_checks"}`. A project that never set it has the gate off.
+
+### `PATCH /api/v1/projects/{key}/intake`
+
+Owner only (`403` otherwise). Only the fields present change.
+
+- `enabled` (bool): turns the gate on or off.
+- `wanted_column_id`: a column of the `backlog` kind where new cards wait.
+  Turning the gate on while none is set creates a column named `Wanted` first
+  on the board (`409` if that name is taken: give the id instead).
+- `route_people` (default `true`), `route_agents` (default `false`): whose new
+  cards land in the wanted column, whatever column the request names.
+- `triage_agent_id`: the user id of the agent that may move cards out of the
+  wanted column; `null` clears it.
+- `checks`: the checks of every issue type without a list of its own.
+- `type_checks`: lists by issue type id; `null` removes a type's list.
+
+`200` with the settings, `403`, `404`, `422`. A change writes `intake.updated`.
+
+## Intake gate
+
+While the gate is on, a card enters a column of the `unstarted` or `started`
+kind from any other kind only when it passes the checks of its issue type. This
+covers moves and cards created straight into such a column. Moves between those
+two kinds are not looked at again. The checks, all on by default:
+
+| Check | The card needs |
+|---|---|
+| `goal` | a `Goal:` line or a `Goal` heading with text, in the description |
+| `done_when` | the same for `Done when` |
+| `type` | an issue type |
+| `size_label` | a label such as `size-S` |
+| `links_reviewed` | its links marked as reviewed since they last changed |
+| `no_open_question` | no open question |
+| `not_duplicate` | no `duplicates` link from it to another card |
+| `plan_place` | a blocking or related link, or a standalone reason |
+| `decision_marked` | if titled `Decision: ...`, the `decision` label or type |
+
+Only the triage agent moves a card out of the wanted column; other agents
+cannot. A person may park or cancel such a card, but moving it into the working
+list counts as skipping triage.
+
+A person may skip the gate by giving `skip_reason` with the move; agents cannot.
+A refused move changes nothing, answers `409` with a message naming the failing
+checks and `refusal` (`{"refused", "rule": "readiness", "failing",
+"untriaged"}`), and is recorded. A refused creation answers `409` and creates
+nothing.
+
+Events, written in the same transaction as what they describe:
+`issue.readiness_passed`, `issue.readiness_skipped` (with the reason),
+`issue.readiness_refused` and `issue.readiness_marked`. `issue.created` and
+`issue.moved` carry `"intake": "entered"` or `"left"` when the card crosses the
+wanted column.
+
 ## Human confirmation
 
 A task whose result is a visual or manual judgment can wait for a person.
@@ -827,7 +889,17 @@ The issue plus `children` (`{number, title, column_id, archived}`), `links`
 workflow, version, node, link, round}` for each [agent workflow](#agent-workflows)
 that started a run on the issue, taken from its latest such run (`[]` when there
 is none). `workflow` is the name now, `null` once the workflow is deleted. The
-issue list does not have this field.
+issue list does not have this field. While the project's [intake
+gate](#intake-gate) is on there is also `readiness`: `{ready, in_wanted,
+checks: [{check, passed, requirement}], standalone_reason, open_question}`.
+
+### `PATCH /api/v1/projects/{key}/issues/{number}/readiness`
+
+Body, any of: `links_reviewed` (`true`: the card's links as they are now were
+reviewed; `false` withdraws it), `standalone_reason` (why the card needs no
+blocking or related link), `open_question` (a question that must be answered
+first). `null` clears the two texts. `200` with the issue detail, `403` for an
+agent other than the triage agent on a card that waits for triage.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}`
 
@@ -839,7 +911,8 @@ parent cycle.
 
 ### `POST /api/v1/projects/{key}/issues/{number}/move`
 
-Body `{"column_id", "before"?, "after"?, "position"?, "note"?}`; at most one of
+Body `{"column_id", "before"?, "after"?, "position"?, "note"?,
+"skip_reason"?}` (`skip_reason`: see [Intake gate](#intake-gate)); at most one of
 the three placements; `before` / `after` are issue numbers in the target column;
 none puts the issue at the end. `note` is what a person should look at, used
 only when the card needs confirmation (see "Human confirmation"). `200` with

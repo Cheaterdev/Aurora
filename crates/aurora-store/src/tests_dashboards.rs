@@ -1168,5 +1168,5 @@ async fn the_limit_on_how_many_dashboards_there_are_holds() {
 #[tokio::test]
 async fn a_fresh_database_has_the_table_and_the_latest_schema() {
     let w = world().await;
-    assert_eq!(w.store.schema_version(), 51);
+    assert_eq!(w.store.schema_version(), crate::latest_version());
 }

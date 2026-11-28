@@ -27,6 +27,7 @@ use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::comments::{self, NewComment};
 use crate::confirmation;
+use crate::intake::{self, Gate, Hold};
 use crate::issues::{self, IssueDetail, MoveTarget, present};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid};
 
@@ -314,6 +315,8 @@ pub enum Refusal {
     Confirmation {
         note: String,
     },
+    /// The intake gate of the project held the card back.
+    Readiness(Hold),
 }
 
 impl Refusal {
@@ -322,12 +325,14 @@ impl Refusal {
             Refusal::Blockers(_) => "blockers_done",
             Refusal::Check { .. } => "check",
             Refusal::Confirmation { .. } => "confirmation",
+            Refusal::Readiness(_) => "readiness",
         }
     }
 
     /// The machine-readable reason, as the API and the tools answer with it.
     pub fn to_json(&self) -> Value {
         match self {
+            Refusal::Readiness(hold) => hold.to_json(),
             Refusal::Blockers(blockers) => json!({
                 "refused": true,
                 "rule": self.rule(),
@@ -365,6 +370,7 @@ impl Refusal {
 
     fn summary(&self) -> String {
         match self {
+            Refusal::Readiness(hold) => hold.message(),
             Refusal::Blockers(blockers) => {
                 let list: Vec<String> = blockers
                     .iter()
@@ -393,7 +399,10 @@ impl Refusal {
 
     /// One line for errors.
     pub fn message(&self) -> String {
-        format!("completion refused: {}", self.summary())
+        match self {
+            Refusal::Readiness(hold) => hold.message(),
+            _ => format!("completion refused: {}", self.summary()),
+        }
     }
 
     fn comment(&self, identifier: &str, column: &str) -> String {
@@ -671,6 +680,27 @@ pub fn settle_move(
     let project = get_project(tx, project_key)?;
     let (issue_id, from_column) = issue_at(tx, &project, number)?;
     let mut passed = None;
+    let gate = intake::judge(
+        tx,
+        actor,
+        &project,
+        issue_id,
+        Some(from_column),
+        target.column_id,
+        target.skip_reason.as_deref(),
+    )?;
+    if let Gate::Held(hold) = &gate {
+        intake::record(
+            tx,
+            now,
+            actor,
+            project.id,
+            issue_id,
+            target.column_id,
+            &gate,
+        )?;
+        return Ok(Settled::Refused(Refusal::Readiness(hold.clone())));
+    }
     let ask_person = |tx: &Transaction<'_>| -> Result<Settled, StoreError> {
         let note = confirmation::clean_note(note)?;
         confirmation::mark_ready(tx, now, issue_id, &note)?;

@@ -29,6 +29,7 @@ pub mod fsio;
 pub mod graph;
 pub mod import;
 pub mod initiatives;
+pub mod intake;
 mod integrity;
 pub mod invariants;
 pub mod issues;

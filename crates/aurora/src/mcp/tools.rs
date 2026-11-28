@@ -20,6 +20,7 @@ use aurora_store::contexts::{self, ContextPatch, NewContext};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
 use aurora_store::initiatives::{self, InitiativeStatus};
+use aurora_store::intake::{self, MarkPatch};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
 use aurora_store::outcome::RunOutcome;
@@ -371,6 +372,18 @@ fn build_specs() -> Vec<Spec> {
                             "labels",
                             labels_schema("The full new set of label ids or names"),
                         ),
+                        (
+                            "links_reviewed",
+                            json!({"type": "boolean", "description": "Readiness mark: true says the card's blockers and links as they are now were reviewed"}),
+                        ),
+                        (
+                            "standalone_reason",
+                            json!({"type": ["string", "null"], "description": "Readiness mark: why the card needs no blocking or related link; null clears it"}),
+                        ),
+                        (
+                            "open_question",
+                            json!({"type": ["string", "null"], "description": "Readiness mark: a question that must be answered first; null clears it"}),
+                        ),
                     ],
                 ),
                 &[],
@@ -390,6 +403,12 @@ fn build_specs() -> Vec<Spec> {
                         (
                             "note",
                             string("What a person should look at, up to 4000 characters"),
+                        ),
+                        (
+                            "skip_reason",
+                            string(
+                                "People only: why the card goes past the intake gate; it is recorded",
+                            ),
                         ),
                     ],
                 ),
@@ -2329,6 +2348,11 @@ async fn update_issue(
     let initiative = args.patch("initiative", as_i64)?;
     let priority = args.patch("priority", parse_priority)?;
     let labels = take_labels(&mut args)?;
+    let marks = MarkPatch {
+        links_reviewed: args.opt_bool("links_reviewed")?,
+        standalone_reason: args.patch("standalone_reason", as_string)?,
+        open_question: args.patch("open_question", as_string)?,
+    };
     args.finish()?;
     if type_id.is_some() && type_name.is_some() {
         return Err("give only one of type_id and type".into());
@@ -2336,7 +2360,8 @@ async fn update_issue(
     if assignee_id.is_some() && assignee.is_some() {
         return Err("give only one of assignee_id and assignee".into());
     }
-    let nothing = title.is_none()
+    let nothing = marks.is_empty()
+        && title.is_none()
         && description.is_none()
         && type_id.is_none()
         && type_name.is_none()
@@ -2348,7 +2373,7 @@ async fn update_issue(
         && labels.is_none();
     if nothing {
         return Err(
-            "nothing to change: pass at least one of title, description, type, assignee, parent, initiative, priority, labels"
+            "nothing to change: pass at least one of title, description, type, assignee, parent, initiative, priority, labels, links_reviewed, standalone_reason, open_question"
                 .into(),
         );
     }
@@ -2373,7 +2398,10 @@ async fn update_issue(
             priority,
             labels,
         };
-        let detail = issues::update_issue(tx, now_millis(), &p, &key, number, patch)?;
+        let mut detail = issues::update_issue(tx, now_millis(), &p, &key, number, patch)?;
+        if !marks.is_empty() {
+            detail = intake::mark(tx, now_millis(), &p, &key, number, marks)?;
+        }
         Ok(issue_made("Updated", &detail))
     })
     .await
@@ -2393,6 +2421,7 @@ async fn move_issue(
     let before = take_issue_number(&mut args, "before", &key)?;
     let after = take_issue_number(&mut args, "after", &key)?;
     let note = args.opt_str("note")?;
+    let skip_reason = args.opt_str("skip_reason")?;
     args.finish()?;
     if before.is_some() && after.is_some() {
         return Err("give only one of before and after".into());
@@ -2412,6 +2441,7 @@ async fn move_issue(
             before,
             after,
             position: None,
+            skip_reason,
         },
         note,
     };
