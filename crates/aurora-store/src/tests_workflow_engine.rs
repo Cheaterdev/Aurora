@@ -14,6 +14,7 @@ use crate::{Store, StoreError, runs};
 
 mod actions;
 mod auto_pause;
+mod check;
 mod confirm;
 mod held;
 mod limits;
@@ -46,7 +47,7 @@ impl NodeStarter for Starter {
                 project: request.project.to_string(),
                 number: request.number,
                 reason: runs::RunReason::Manual,
-                trigger_event_id: Some(request.trigger_event_id),
+                trigger_event_id: request.trigger_event_id,
                 message: Some("go".into()),
                 template_source: None,
                 template_id: None,

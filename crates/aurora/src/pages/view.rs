@@ -3457,7 +3457,17 @@ pub fn run_page(data: &RunPageData) -> Markup {
                         } @else {
                             "Started by a deleted workflow"
                         }
-                        ": node " (step.node) " via link " (step.link) " (round " (step.round) ")"
+                        ": node " (step.node)
+                        @if step.link.is_empty() {
+                            " to check the plan"
+                        } @else {
+                            " via link " (step.link) " (round " (step.round) ")"
+                        }
+                        @if let Some(version) = &step.plan_version {
+                            ", plan version " code title=(version) {
+                                (version.chars().take(12).collect::<String>())
+                            }
+                        }
                     }
                 }
                 (run_fragment(data))

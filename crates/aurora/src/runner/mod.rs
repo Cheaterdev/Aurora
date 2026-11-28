@@ -459,7 +459,7 @@ impl aurora_store::workflow_engine::NodeStarter for Runner {
                 project: request.project.to_string(),
                 number: request.number,
                 reason: RunReason::Manual,
-                trigger_event_id: Some(request.trigger_event_id),
+                trigger_event_id: request.trigger_event_id,
                 comment_id: None,
                 actor: request.actor,
                 message: None,
@@ -1679,6 +1679,7 @@ impl Runner {
         let report = feed.final_report();
         outcome.question = report.question;
         outcome.refused = report.refused;
+        outcome.plan_verdict = report.verdict;
         outcome.exit_code = code.map(i64::from);
         outcome.output_tail = output_tail;
         outcome.truncated = truncated;

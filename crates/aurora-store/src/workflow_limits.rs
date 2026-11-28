@@ -250,8 +250,19 @@ fn of_run(conn: &Connection, run_id: i64) -> Result<Option<RunLimits>, StoreErro
             )
             .optional()?;
         let home = home.unwrap_or(project);
-        let then = node_when_set_off(conn, workflow_id, run_id, event)?;
         let (name, now) = node_now(conn, &home, workflow_id, &node)?;
+        // A plan check has no firing: it counts as the node is now, as long
+        // as that node still is the validator.
+        let check: bool = conn.query_row(
+            "SELECT workflow_link IS ?2 FROM run WHERE id = ?1",
+            rusqlite::params![run_id, crate::workflow_check::CHECK_LINK],
+            |r| r.get(0),
+        )?;
+        let then = if check {
+            now.clone().filter(|n| n.validator)
+        } else {
+            node_when_set_off(conn, workflow_id, run_id, event)?
+        };
         named = Some((name, node));
         held = then.zip(now).map(|(then, now)| {
             vec![

@@ -172,6 +172,10 @@ pub struct Node {
     pub scope: NodeScope,
     #[serde(default)]
     pub batch: Batch,
+    /// The engine runs this node to check the [plan](crate::workflow_plan)
+    /// before it hands out work; no link starts it or follows from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validator: bool,
 }
 
 fn read_only() -> Vec<String> {
@@ -572,6 +576,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         }
         check_node(&mut p, &at, node, def, world);
     }
+    check_validator(&mut p, def);
 
     let mut links = BTreeSet::new();
     for (i, link) in def.links.iter().enumerate() {
@@ -814,6 +819,46 @@ fn check_node(p: &mut Problems, at: &str, node: &Node, def: &Definition, world: 
     }
 }
 
+/// The node that checks the plan stands apart from the links, and may not
+/// change what it checks.
+fn check_validator(p: &mut Problems, def: &Definition) {
+    let mut found = false;
+    for (i, node) in def.nodes.iter().enumerate().filter(|(_, n)| n.validator) {
+        let at = format!("nodes[{i}]");
+        if std::mem::replace(&mut found, true) {
+            p.add(
+                format!("{at}.validator"),
+                "only one node may check the plan",
+            );
+        }
+        if def.plan_label.is_none() {
+            p.add(
+                format!("{at}.validator"),
+                "a validator needs a plan: set plan_label and plan_document",
+            );
+        }
+        if node.rights.iter().any(|r| r != "read" && r != "comment") {
+            p.add(
+                format!("{at}.rights"),
+                "a validator may only have \"read\" and \"comment\"",
+            );
+        }
+        if node.batch.mode != BatchMode::None {
+            p.add(format!("{at}.batch"), "a validator does not batch");
+        }
+        for (j, link) in def.links.iter().enumerate() {
+            for (side, end) in [("from", &link.from), ("to", &link.to)] {
+                if end.as_ref() == Some(&node.key) {
+                    p.add(
+                        format!("links[{j}].{side}"),
+                        "no link may lead to or from the validator: the engine runs it",
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Reachability from events, and cycles that no round limit breaks.
 fn check_graph(p: &mut Problems, def: &Definition) {
     let mut reached: BTreeSet<&str> = def
@@ -833,7 +878,7 @@ fn check_graph(p: &mut Problems, def: &Definition) {
         }
     }
     for (i, node) in def.nodes.iter().enumerate() {
-        if !reached.contains(node.key.as_str()) {
+        if !node.validator && !reached.contains(node.key.as_str()) {
             p.add(
                 format!("nodes[{i}]"),
                 format!(

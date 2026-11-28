@@ -29,6 +29,95 @@ pub struct Validated {
     pub at: i64,
 }
 
+/// The last line a validator ends with when the plan is sound.
+pub const OK_LINE: &str = "PLAN_OK";
+/// The start of the last line that says why the plan needs replanning.
+pub const REPLAN_MARKER: &str = "NEEDS_REPLAN:";
+
+/// What a validator's run said about the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanVerdict {
+    Ok,
+    NeedsReplan(String),
+}
+
+impl PlanVerdict {
+    /// The verdict in the final line of an agent's answer.
+    pub fn in_line(line: &str) -> Option<PlanVerdict> {
+        let line = line.trim();
+        if line == OK_LINE {
+            return Some(PlanVerdict::Ok);
+        }
+        let reasons = line.strip_prefix(REPLAN_MARKER)?.trim();
+        (!reasons.is_empty()).then(|| PlanVerdict::NeedsReplan(reasons.to_string()))
+    }
+
+    /// The member `plan_verdict` of a run's outcome detail: `ok` or
+    /// `needs_replan` with `plan_reasons`.
+    pub(crate) fn from_detail(detail: &Value) -> Option<PlanVerdict> {
+        match detail["plan_verdict"].as_str()? {
+            "ok" => Some(PlanVerdict::Ok),
+            "needs_replan" => Some(PlanVerdict::NeedsReplan(
+                detail["plan_reasons"].as_str()?.to_string(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// What a write made for a workflow's own work found before it: the validated
+/// plan was the current one, or the one being checked was.
+pub(crate) struct Own {
+    workflow: crate::workflows::Workflow,
+    project_id: i64,
+    version: String,
+}
+
+/// Call before writing for `workflow_id`'s own work, then [`keep`] after it.
+pub(crate) fn before_own_write(
+    conn: &Connection,
+    workflow_id: i64,
+) -> Result<Option<Own>, StoreError> {
+    let found: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT w.project_id, p.key FROM workflow w JOIN project p ON p.id = w.project_id
+             WHERE w.id = ?1
+               AND (w.validated_plan IS NOT NULL OR w.validating_plan IS NOT NULL)",
+            [workflow_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((project_id, key)) = found else {
+        return Ok(None);
+    };
+    let Some(workflow) = crate::workflows::by_id(conn, &key, workflow_id)? else {
+        return Ok(None);
+    };
+    let plan = read(conn, project_id, &workflow.definition)?;
+    Ok(plan.map(|plan| Own {
+        workflow,
+        project_id,
+        version: plan.version,
+    }))
+}
+
+/// What a workflow changes by its own work asks for no new check: a validated
+/// (or being checked) version that was current follows the plan.
+pub(crate) fn keep(conn: &Connection, own: &Own) -> Result<(), StoreError> {
+    let Some(plan) = read(conn, own.project_id, &own.workflow.definition)? else {
+        return Ok(());
+    };
+    if plan.version != own.version {
+        for column in ["validated_plan", "validating_plan"] {
+            conn.execute(
+                &format!("UPDATE workflow SET {column} = ?1 WHERE id = ?2 AND {column} = ?3"),
+                params![plan.version, own.workflow.id, own.version],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn validated(conn: &Connection, workflow_id: i64) -> Result<Option<Validated>, StoreError> {
     Ok(conn
         .query_row(

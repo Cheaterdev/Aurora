@@ -18,6 +18,7 @@
 use std::sync::Mutex;
 
 use aurora_store::runs::Usage;
+use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -46,6 +47,8 @@ pub struct Scanner {
     /// The question of the latest non-empty line, for an agent that prints
     /// plain text.
     asked: Option<String>,
+    /// The same for a verdict on a workflow's plan.
+    verdict: Option<PlanVerdict>,
     /// The latest result line of an agent that streams JSON.
     last_report: Option<FinalReport>,
 }
@@ -118,6 +121,7 @@ impl Scanner {
         }
         if !text.is_empty() {
             self.asked = report::question_in(text);
+            self.verdict = PlanVerdict::in_line(text);
         }
         // Cheap test first: most lines are not reports.
         let may_report = ["usage", "cost", "result"]
@@ -290,10 +294,12 @@ impl Feed {
             Some(found) => FinalReport {
                 question: found.question.clone(),
                 refused: found.refused.clone(),
+                verdict: found.verdict.clone(),
             },
             None => FinalReport {
                 question: scanner.asked.clone(),
                 refused: Vec::new(),
+                verdict: scanner.verdict.clone(),
             },
         }
     }

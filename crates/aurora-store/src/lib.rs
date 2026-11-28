@@ -52,6 +52,7 @@ pub mod search;
 pub mod snapshot;
 pub mod webhooks;
 pub mod workflow_auto_pause;
+pub(crate) mod workflow_check;
 pub mod workflow_engine;
 pub mod workflow_limits;
 pub mod workflow_plan;
@@ -496,10 +497,17 @@ impl Store {
                     Some(_) => events::latest_event_id(&tx)?,
                     None => 0,
                 };
+                let own = match run {
+                    Some(run) => workflow_check::before_run_write(&tx, run)?,
+                    None => None,
+                };
                 let value = f(&tx)?;
                 // In the same transaction, before any consumer can see them.
                 if let Some(run) = run {
                     workflow_engine::follow_run(&tx, run, before)?;
+                }
+                if let Some(own) = own {
+                    workflow_plan::keep(&tx, &own)?;
                 }
                 if failpoints {
                     failpoints::hit(failpoints::Point::BeforeCommit);

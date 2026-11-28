@@ -143,6 +143,7 @@ use crate::notifications;
 use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
 use crate::workflow_engine::{RunStep, step_columns, step_row};
+use crate::workflow_plan::PlanVerdict;
 
 /// The name of the cursor of the consumer that starts the runs events ask for.
 pub const CONSUMER: &str = "runner";
@@ -1894,6 +1895,8 @@ pub struct Outcome {
     pub question: Option<String>,
     /// Actions the agent's final report says it was refused.
     pub refused: Vec<Refused>,
+    /// What the agent's last line said about a workflow's plan.
+    pub plan_verdict: Option<PlanVerdict>,
 }
 
 /// The state of a finished transcript file.
@@ -1926,6 +1929,7 @@ impl Outcome {
             transcript: None,
             question: None,
             refused: Vec::new(),
+            plan_verdict: None,
         }
     }
 
@@ -2078,6 +2082,20 @@ pub fn finish_run(
         }
         if let Some(hit) = outcome.limit_hit {
             detail.insert("reset_at".into(), json!(hit.reset_at));
+        }
+        match &outcome.plan_verdict {
+            Some(PlanVerdict::Ok) => {
+                detail.insert("plan_verdict".into(), json!("ok"));
+            }
+            Some(PlanVerdict::NeedsReplan(reasons)) => {
+                let reasons = clip(
+                    &redact_keys(&reasons.replace('\0', "")),
+                    outcome::MAX_QUESTION_CHARS,
+                );
+                detail.insert("plan_verdict".into(), json!("needs_replan"));
+                detail.insert("plan_reasons".into(), json!(reasons));
+            }
+            None => {}
         }
         if let Some(stop) = outcome.budget_stop {
             detail.insert(
@@ -2793,7 +2811,15 @@ fn explain_interruption(
     if let (WorktreeState::Kept, Some(branch)) = (worktree, branch) {
         body.push_str(&format!(" Working copy: kept on branch {branch}."));
     }
-    if column == StateType::Started {
+    // A plan check did not take the card: it stays where its work is waiting.
+    let check: bool = tx.query_row(
+        "SELECT workflow_link IS ?2 FROM run WHERE id = ?1",
+        params![run_id, crate::workflow_check::CHECK_LINK],
+        |row| row.get(0),
+    )?;
+    // Moving a workflow's own card back asks for no new check of its plan.
+    let own = crate::workflow_check::before_run_write(tx, run_id)?;
+    if column == StateType::Started && !check {
         let target: Option<(i64, String)> = tx
             .query_row(
                 "SELECT id, name FROM \"column\"
@@ -2821,6 +2847,9 @@ fn explain_interruption(
                 " The card stays where it is: the project has no column of the unstarted kind.",
             ),
         }
+    }
+    if let Some(own) = own {
+        crate::workflow_plan::keep(tx, &own)?;
     }
     comments::add_comment(
         tx,

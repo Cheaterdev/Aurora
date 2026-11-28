@@ -125,6 +125,8 @@ fn in_flight(
             "SELECT id FROM run
              WHERE workflow_id = ?1 AND issue_id = ?2 AND created <= ?3
                AND (finished IS NULL OR finished >= ?3)
+               -- A check of the plan is no work on the card.
+               AND workflow_link IS NOT ''
              ORDER BY id DESC LIMIT 1",
             params![workflow.id, event.entity_id, event.created],
             |r| r.get(0),

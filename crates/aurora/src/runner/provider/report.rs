@@ -11,6 +11,7 @@
 //!   path, the host of an address; never arguments or contents.
 
 use aurora_store::outcome::{MAX_REFUSED, MAX_REFUSED_CHARS, Refused};
+use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::{Map, Value};
 
 pub const MARKER: &str = "NEEDS_PERSON:";
@@ -37,23 +38,30 @@ pub fn question_in(line: &str) -> Option<String> {
 pub struct FinalReport {
     pub question: Option<String>,
     pub refused: Vec<Refused>,
+    /// What the last line says about a workflow's plan.
+    pub verdict: Option<PlanVerdict>,
 }
 
 pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
     if object.get("type").and_then(Value::as_str) != Some("result") {
         return None;
     }
-    let question = object
+    let last = object
         .get("result")
         .and_then(Value::as_str)
-        .and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()))
-        .and_then(question_in);
+        .and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()));
+    let question = last.and_then(question_in);
+    let verdict = last.and_then(PlanVerdict::in_line);
     let refused = object
         .get("permission_denials")
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(denial).take(MAX_REFUSED).collect())
         .unwrap_or_default();
-    Some(FinalReport { question, refused })
+    Some(FinalReport {
+        question,
+        refused,
+        verdict,
+    })
 }
 
 fn short(text: &str) -> String {

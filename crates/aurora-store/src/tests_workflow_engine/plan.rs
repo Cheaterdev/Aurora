@@ -44,7 +44,7 @@ async fn sql(store: &Store, statement: &'static str) {
 }
 
 /// Gives the workflow a plan: a new label and a new document; card 1 is in it.
-async fn name_a_plan(store: &Store) -> (i64, i64) {
+pub(super) async fn name_a_plan(store: &Store) -> (i64, i64) {
     let (label, document) = store
         .write(|tx| {
             tx.execute(

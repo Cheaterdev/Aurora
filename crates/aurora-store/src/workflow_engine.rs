@@ -51,7 +51,9 @@ use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, emit_as};
 use crate::runs;
 use crate::workflow_auto_pause;
+use crate::workflow_check;
 use crate::workflow_limits;
+use crate::workflow_plan;
 use crate::workflows::{self, BatchMode, Link, LinkAction, Node, Workflow};
 
 /// The name of the engine's cursor.
@@ -70,7 +72,8 @@ pub struct StartNode<'a> {
     pub project: &'a str,
     pub number: i64,
     /// The newest event of the firing: starting twice for it is one run.
-    pub trigger_event_id: i64,
+    /// Absent for a plan check.
+    pub trigger_event_id: Option<i64>,
     /// The actor of that event.
     pub actor: Option<i64>,
     pub context_name: Option<&'a str>,
@@ -89,6 +92,9 @@ pub struct Mark<'a> {
     /// Links of this workflow followed to get here, this one included.
     pub round: i64,
     pub message: &'a str,
+    /// The validated plan version the run starts from; for a plan check, the
+    /// version to check.
+    pub plan_version: Option<&'a str>,
 }
 
 /// Starts runs inside the firing's transaction. The caller launches the runs
@@ -170,6 +176,7 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
             "SELECT r.id, r.issue_id = ?3 FROM run r JOIN agent a ON a.id = r.agent_id
              WHERE r.workflow_id IS NOT NULL AND a.user_id = ?1 AND r.created <= ?2
                AND (r.finished IS NULL OR r.finished >= ?2)
+               AND r.workflow_link IS NOT ''
              ORDER BY r.issue_id = ?3 DESC, r.id DESC LIMIT 20",
         )?;
         let active = stmt
@@ -190,7 +197,8 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
     let latest: Option<i64> = conn
         .query_row(
             "SELECT r.id FROM run r
-             WHERE r.workflow_id IS NOT NULL AND r.issue_id = ?1 AND NOT EXISTS (
+             WHERE r.workflow_id IS NOT NULL AND r.issue_id = ?1
+               AND r.workflow_link IS NOT '' AND NOT EXISTS (
                  SELECT 1 FROM event e JOIN user u ON u.id = e.actor_id
                  WHERE u.kind = 'human' AND e.entity_kind = 'issue' AND e.entity_id = ?1
                    AND e.id <= ?2
@@ -387,7 +395,8 @@ pub(crate) fn inherit_mark(
     };
     tx.execute(
         "UPDATE run SET workflow_id = ?1, workflow_version = ?2, workflow_node = ?3,
-                        workflow_link = ?4, workflow_round = ?5
+                        workflow_link = ?4, workflow_round = ?5,
+                        plan_version = (SELECT validated_plan FROM workflow WHERE id = ?1)
          WHERE id = ?6",
         params![
             workflow_id,
@@ -610,7 +619,8 @@ pub(crate) fn resolve_markers(tx: &Transaction<'_>, workflow_id: i64) -> Result<
 pub fn mark_run(tx: &Transaction<'_>, run_id: i64, mark: &Mark<'_>) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE run SET workflow_id = ?1, workflow_version = ?2, workflow_node = ?3,
-                        workflow_link = ?4, workflow_round = ?5, workflow_message = ?6
+                        workflow_link = ?4, workflow_round = ?5, workflow_message = ?6,
+                        plan_version = ?8
          WHERE id = ?7",
         params![
             mark.workflow_id,
@@ -619,7 +629,8 @@ pub fn mark_run(tx: &Transaction<'_>, run_id: i64, mark: &Mark<'_>) -> Result<()
             mark.link,
             mark.round,
             mark.message,
-            run_id
+            run_id,
+            mark.plan_version
         ],
     )?;
     Ok(())
@@ -644,7 +655,7 @@ pub fn register_consumer(tx: &Transaction<'_>, now: i64) -> Result<(), StoreErro
 /// Takes the next event after the cursor, or, when caught up, decides the
 /// oldest due firing. One of the two per transaction.
 pub fn step(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
-    if ingest(tx, now)? {
+    if ingest(tx, now)? || workflow_check::settle(tx, now)? {
         return Ok(Step {
             more: true,
             started: Vec::new(),
@@ -760,7 +771,7 @@ fn comes_from(
         .query_row(
             "SELECT r.workflow_node, a.user_id FROM run r
              JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
-             WHERE r.workflow_id = ?1 AND r.issue_id = ?2
+             WHERE r.workflow_id = ?1 AND r.issue_id = ?2 AND r.workflow_link IS NOT ''
                AND (EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)
                     OR EXISTS (SELECT 1 FROM json_each(?3) n
                                WHERE json_extract(n.value, '$.key') = r.workflow_node
@@ -793,7 +804,12 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             [project_id, comment],
             |r| r.get(0),
         )?;
-        if own {
+        let check: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM workflow_plan_comment WHERE comment_id = ?1)",
+            [comment],
+            |r| r.get(0),
+        )?;
+        if own || check {
             return Ok(());
         }
     }
@@ -803,6 +819,17 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     // Before matching, so that the event which pauses a workflow is held too.
     for workflow in workflows::enabled_workflows(tx, &key)? {
         workflow_auto_pause::check(tx, now, &workflow, event)?;
+    }
+    // A plan check is the engine's own business: its run sets no link off.
+    if event.entity_kind == "run" {
+        let check: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM run WHERE id = ?1 AND workflow_link IS ?2)",
+            params![event.entity_id, workflow_check::CHECK_LINK],
+            |r| r.get(0),
+        )?;
+        if check {
+            return Ok(());
+        }
     }
     let Some(issue_id) = issue_of(tx, event)? else {
         return Ok(());
@@ -880,7 +907,13 @@ fn record(
     };
     let settle = link.settle_millis();
     // While paused, even a link without a settle time collects its events.
-    let waiting: Option<(i64, String)> = if settle == 0 && workflow.paused.is_none() {
+    // So does one waiting for its plan to be checked.
+    let checking: bool = tx.query_row(
+        "SELECT validating_run IS NOT NULL FROM workflow WHERE id = ?1",
+        [workflow.id],
+        |r| r.get(0),
+    )?;
+    let waiting: Option<(i64, String)> = if settle == 0 && workflow.paused.is_none() && !checking {
         None
     } else {
         tx.query_row(
@@ -977,6 +1010,8 @@ enum No {
     Limit(String),
     /// The link needs a person's confirmation first.
     Ask,
+    /// The plan has to be checked first: the firing stays pending.
+    Check(Box<workflow_check::Needed>),
 }
 
 /// What a firing wrote.
@@ -999,7 +1034,8 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
              FROM workflow_firing f JOIN project p ON p.id = f.project_id
              WHERE f.state = 'pending' AND f.due <= ?1
                AND NOT EXISTS (SELECT 1 FROM workflow w
-                               WHERE w.id = f.workflow_id AND w.paused_at IS NOT NULL)
+                               WHERE w.id = f.workflow_id
+                                 AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
              ORDER BY f.due, f.id LIMIT 1",
             [now],
             |r| {
@@ -1024,12 +1060,35 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     };
     let before = events::latest_event_id(tx)?;
     tx.execute_batch("SAVEPOINT workflow_fire")?;
-    let decision = act(tx, now, starter, &due);
+    let mut decision = act(tx, now, starter, &due);
     // Whatever did not act leaves nothing behind but the record.
     if !matches!(decision, Ok(Ok(_))) {
         tx.execute_batch("ROLLBACK TO workflow_fire")?;
     }
     tx.execute_batch("RELEASE workflow_fire")?;
+    if let Ok(Err(No::Check(needed))) = &decision {
+        let number: i64 = tx.query_row(
+            "SELECT number FROM issue WHERE id = ?1",
+            [due.issue_id],
+            |r| r.get(0),
+        )?;
+        tx.execute_batch("SAVEPOINT workflow_check")?;
+        match workflow_check::start(tx, now, starter, &due.project, number, needed) {
+            Ok(created) => {
+                tx.execute_batch("RELEASE workflow_check")?;
+                return Ok(Step {
+                    more: true,
+                    started: vec![created],
+                });
+            }
+            // A check that cannot start refuses the link: no work goes out.
+            Err(err) => {
+                tx.execute_batch("ROLLBACK TO workflow_check")?;
+                tx.execute_batch("RELEASE workflow_check")?;
+                decision = Err(err);
+            }
+        }
+    }
     let mut started = None;
     let mut created_issue = None;
     // The confirmation refusal brings its own comment.
@@ -1053,6 +1112,8 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         Ok(Err(No::Refused(why))) => ("refused", why),
         Ok(Err(No::Limit(why))) => ("stopped_limit", why),
         Ok(Err(No::Ask)) => ("waiting", String::new()),
+        // Handled above: it either started the check or became an error.
+        Ok(Err(No::Check(_))) => ("failed", "the plan was not checked".to_string()),
         Err(StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why))) => {
             ("refused", why)
         }
@@ -1195,7 +1256,8 @@ fn act(
     }
     if event.entity_kind == "run" {
         let newer: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2)",
+            "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2
+                            AND workflow_link IS NOT '')",
             params![due.issue_id, event.entity_id],
             |r| r.get(0),
         )?;
@@ -1285,6 +1347,12 @@ fn act(
     if body.link.requires_confirmation && body.confirmed_by.is_none() {
         return Ok(Err(No::Ask));
     }
+    // No work goes out on a plan nobody validated.
+    if (starts_run || wakes_agent)
+        && let Some(needed) = workflow_check::needed(tx, due.project_id, &workflow)?
+    {
+        return Ok(Err(No::Check(Box::new(needed))));
+    }
     if body.link.action != LinkAction::StartNode {
         // The runner checks this itself when it starts a run.
         if !agent_on {
@@ -1295,7 +1363,9 @@ fn act(
             role: Role::Agent,
             scope: Scope::Write,
         };
-        return board_action(
+        // What the workflow does to its own plan asks for no new check.
+        let own = workflow_plan::before_own_write(tx, workflow.id)?;
+        let done = board_action(
             tx,
             now,
             &BoardAction {
@@ -1307,9 +1377,14 @@ fn act(
                 number: card.number,
                 run_id: (event.entity_kind == "run").then_some(event.entity_id),
             },
-        );
+        )?;
+        if let Some(own) = own {
+            workflow_plan::keep(tx, &own)?;
+        }
+        return Ok(done);
     }
     let round = round_of(workflow.id, &body.origin);
+    let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
     let created = starter.start_node(
         tx,
         now,
@@ -1317,7 +1392,7 @@ fn act(
             agent_id,
             project: &due.project,
             number: card.number,
-            trigger_event_id: due.event_id,
+            trigger_event_id: Some(due.event_id),
             actor: event.actor,
             context_name: node.context.as_deref(),
             mark: Mark {
@@ -1327,6 +1402,7 @@ fn act(
                 link: &due.link_key,
                 round,
                 message: &node.message,
+                plan_version: validated.as_deref(),
             },
         },
     )?;
@@ -1882,6 +1958,10 @@ pub struct RunStep {
     pub link: String,
     /// Links of the workflow followed to get here, this one included.
     pub round: i64,
+    /// The plan version the run was started from; for the validator's run
+    /// (empty `link`), the version it checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_version: Option<String>,
 }
 
 /// Where a card is in one workflow: the step of the latest run that workflow
@@ -1893,11 +1973,11 @@ pub struct CardStep {
     pub step: RunStep,
 }
 
-/// The six step columns of the run `r`, in the order [`step_row`] reads them.
+/// The seven step columns of the run `r`, in the order [`step_row`] reads them.
 macro_rules! step_columns {
     () => {
         "r.workflow_id, (SELECT name FROM workflow WHERE id = r.workflow_id),
-         r.workflow_version, r.workflow_node, r.workflow_link, r.workflow_round"
+         r.workflow_version, r.workflow_node, r.workflow_link, r.workflow_round, r.plan_version"
     };
 }
 pub(crate) use step_columns;
@@ -1914,6 +1994,7 @@ pub(crate) fn step_row(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<RunS
         node: row.get(at + 3)?,
         link: row.get(at + 4)?,
         round: row.get(at + 5)?,
+        plan_version: row.get(at + 6)?,
     }))
 }
 
@@ -1923,9 +2004,11 @@ pub(crate) fn card_steps(conn: &Connection, issue_id: i64) -> Result<Vec<CardSte
         "SELECT r.id, ",
         step_columns!(),
         " FROM run r
-         WHERE r.issue_id = ?1 AND r.workflow_id IS NOT NULL AND NOT EXISTS (
+         WHERE r.issue_id = ?1 AND r.workflow_id IS NOT NULL AND r.workflow_link IS NOT ''
+           AND NOT EXISTS (
              SELECT 1 FROM run later WHERE later.issue_id = r.issue_id
-                AND later.workflow_id = r.workflow_id AND later.id > r.id)
+                AND later.workflow_id = r.workflow_id AND later.workflow_link IS NOT ''
+                AND later.id > r.id)
          ORDER BY r.workflow_id"
     ))?;
     let rows = stmt.query_map([issue_id], |row| {

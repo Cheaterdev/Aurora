@@ -67,6 +67,7 @@ It is not the dependency graph, which shows which issues block which.
 | `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`. The last three need the same setting on the agent. | `["read"]` |
 | `scope` | `{projects, labels, cards}` narrowing what the node sees: project keys on the agent's list, label ids and issue numbers of this project. An empty list does not narrow. | no narrowing |
 | `batch` | `{mode: none, count or window, count, window_seconds, failed_link}`. `count` needs `count`, `window` needs `window_seconds` (at most 7 days); `failed_link` names a link from this node. | `none` |
+| `validator` | This node [checks the plan](#the-validator). At most one. | false |
 
 ### Links
 
@@ -108,9 +109,57 @@ A person who has looked at the plan can accept it as validated:
 they read (see the [API](api.md)). `plan.validated` then shows that version, who
 accepted it and when. It stays when the plan changes, so a `version` other than
 `validated.version` is a plan nobody has accepted. Accepting is a
-`workflow.plan_accepted` event; it does not resume a paused workflow. The engine
-does not look at either version yet: nothing is held back for an unvalidated
-plan.
+`workflow.plan_accepted` event; it does not resume a paused workflow.
+
+### The validator
+
+One node with `"validator": true` checks the plan for the engine, so a stronger
+agent can be chosen for it. The workflow needs a plan, the node's `rights` are
+`read` and at most `comment`, it does not batch, and no link leads to or from
+it.
+
+```json
+{ "key": "check-plan", "role": "Plan validator", "agent": "check-bot",
+  "validator": true }
+```
+
+- When a due link would hand out work (`start_node`, `delegate`, or a comment
+  that mentions an agent) and `version` is not `validated.version`, the engine
+  starts the validator instead, on that link's card (a `workflow.plan_check`
+  event). Until that run has ended the workflow decides no firing; further
+  events join the pending ones. A check that cannot start (its agent is off,
+  the card has an active run) refuses the link.
+- The validator's first message is the node's `message` followed by the version,
+  the planning document, the plan's cards, what to look for, and how to answer.
+  The last non-empty line of its final answer is the verdict: `PLAN_OK`, or
+  `NEEDS_REPLAN: <reasons>` with the reasons on that one line.
+- `PLAN_OK` from a successful run records the version the check was given as
+  validated, by the validator's user (`workflow.plan_validated`). The held
+  firings are then decided as usual. A plan that changed meanwhile is checked
+  again.
+- `NEEDS_REPLAN` pauses the workflow (`automatic` is `plan_check`) with the
+  reasons, comments them on the plan cards they name by key, else on the card
+  the check ran on, and notifies every enabled owner and member. These comments
+  set off no link, and `@` is taken out of the reasons. A workflow already
+  paused keeps its pause (`workflow.replan_needed`). The planning document gets
+  no comment: documents have none.
+- A run that ends any other way, one without a verdict included, pauses the
+  workflow the same way. An interrupted run, as after a server restart, is
+  asked again, and so is one canceled while the workflow is paused.
+- After a resume the next due link asks again, unless a person has accepted the
+  version.
+- What the workflow itself changes asks for no new check: when its runs, runs
+  they hand on, or its links' board actions change a plan whose validated (or
+  being checked) version was current, that version follows the plan. Everyone
+  else's changes ask again.
+- The check's run counts in the budgets per day and sets no link off. It is not
+  a step of the card.
+
+A run of a workflow records `plan_version`, the validated version when it was
+started (for the validator's run, whose `link` is empty, the version it checks).
+It is part of `workflow_step` and shown on the run's page. Without a validator
+nothing is held back for an unvalidated plan. A check on a timer is not
+supported yet.
 
 ## The engine
 
@@ -201,8 +250,11 @@ has `automatic` (`burst`, `plan_document`, `card_closed`, `card_canceled` or
 owner and member is notified. Runs that are going are not canceled.
 
 A paused workflow is never paused again: its reason stays and nobody is told
-twice. After a resume only newer changes count. Whoever may resume a pause may
-resume this one.
+twice (a [plan check](#the-validator) that fails still tells people). After a
+resume only newer changes count. Whoever may resume a pause may resume this one.
+
+A [plan check](#the-validator) pauses too, with `automatic` set to
+`plan_check`.
 
 ### Held cards
 
@@ -418,7 +470,10 @@ Every problem is reported with its path, such as `nodes[1].agent`:
 - an unknown agent, or one not registered for the project;
 - an unknown or archived context (see `create_context`);
 - rights or a scope wider than the agent's own;
-- a node that no chain of links starting at a link without `from` reaches;
+- a node, other than the validator, that no chain of links starting at a link
+  without `from` reaches;
+- a second validator, a validator without a plan, with other rights than `read`
+  and `comment`, with batching, or with a link to or from it;
 - a link to or from an unknown node, or an action that needs `to` without it;
 - a cycle in which no link has a `round_limit`, when the workflow has none
   either. A link without `from` on a `run.*` event that starts a run counts as

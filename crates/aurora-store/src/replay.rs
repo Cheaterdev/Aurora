@@ -800,7 +800,10 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "workflow.dismissed"
         | "workflow.paused"
         | "workflow.resumed"
-        | "workflow.plan_accepted" => {}
+        | "workflow.plan_accepted"
+        | "workflow.plan_check"
+        | "workflow.plan_validated"
+        | "workflow.replan_needed" => {}
         "workflow.created" => {
             s.workflows.insert(
                 e.entity_id,

@@ -2234,9 +2234,13 @@ below), so the run it returns is normally the settled one.
 
 Every run has `workflow_step`: `null`, or for a run of an
 [agent workflow](#agent-workflows), `{workflow_id, workflow, version, node,
-link, round}`. `workflow` is the name now (`null` once the workflow is
-deleted); `version` is the workflow's version when the link acted; `round` counts
-the links of the workflow followed to get there, this one included. A run that
+link, round}`, plus `plan_version` when there is one. `workflow` is the name now (`null` once the workflow
+is deleted); `version` is the workflow's version when the link acted; `round`
+counts the links of the workflow followed to get there, this one included.
+`plan_version` is the validated
+[plan](workflows.md#the-validator) version when the run was started;
+for the validator's run, which has an empty `link` and round 0, it is the version
+it checks. A run that
 such a run set off by a mention or assignment, or that an automation started in
 answer to it, is a run of the workflow too, with the same node, link and round.
 
@@ -2260,8 +2264,11 @@ Runs that ended before outcomes existed were classified from their status,
 `limit_hit` and `budget_stop`; none of them is `needs_person`.
 
 `outcome_detail` holds only what applies: `question`; `refused` (at most 20
-`{tool, target}`); `reset_at`; `budget` (`{limit, max, observed}`); and for a
-run whose working copy was inspected, `uncommitted` (true when changes were
+`{tool, target}`); `reset_at`; `budget` (`{limit, max, observed}`);
+`plan_verdict` (`ok` or `needs_replan`, the latter with `plan_reasons`) when the
+last line of the answer was a
+[plan verdict](workflows.md#the-validator); and for a run whose working copy was
+inspected, `uncommitted` (true when changes were
 left outside a commit) and `repo`: `before` (`head`, `branch`) and `after`
 (`head`, `branch`, `head_moved`, `commit_count`, `last_commit`,
 `last_subject`, `uncommitted` (at most 200 paths), `uncommitted_count`,
