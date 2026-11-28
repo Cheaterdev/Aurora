@@ -128,6 +128,7 @@ fn name(hit: &Hit) -> String {
             hit.comment_id.unwrap()
         ),
         Kind::Document => format!("{}:doc{}", hit.project, hit.document.as_ref().unwrap().id),
+        Kind::Idea => format!("{}:idea{}", hit.project, hit.idea.as_ref().unwrap().number),
     }
 }
 

@@ -1,4 +1,5 @@
-//! Full-text search over issues, live comments and documents.
+//! Full-text search over issues, live comments, documents and ideas (an idea
+//! with the text of its requirements; migration 0059).
 //!
 //! The index is the FTS5 table `search_index` (migration 0010). Triggers on
 //! `issue`, `comment` and `document` keep it current inside the transaction of
@@ -75,14 +76,18 @@ pub enum Kind {
     Issue,
     Comment,
     Document,
+    Idea,
 }
 
 impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Issue, Kind::Comment, Kind::Document, Kind::Idea];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Issue => "issue",
             Kind::Comment => "comment",
             Kind::Document => "document",
+            Kind::Idea => "idea",
         }
     }
 
@@ -91,6 +96,7 @@ impl Kind {
             "issue" => Some(Kind::Issue),
             "comment" => Some(Kind::Comment),
             "document" => Some(Kind::Document),
+            "idea" => Some(Kind::Idea),
             _ => None,
         }
     }
@@ -102,7 +108,7 @@ impl Kind {
             let part = part.trim();
             let kind = Kind::parse(part).ok_or_else(|| {
                 invalid(format!(
-                    "unknown kind {part:?}; use issue, comment or document"
+                    "unknown kind {part:?}; use issue, comment, document or idea"
                 ))
             })?;
             if !kinds.contains(&kind) {
@@ -146,6 +152,12 @@ pub struct DocumentHit {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdeaHit {
+    pub number: i64,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hit {
     pub kind: Kind,
@@ -158,8 +170,10 @@ pub struct Hit {
     pub comment_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document: Option<DocumentHit>,
-    /// The title of the issue or document with the matches marked; empty for
-    /// a comment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idea: Option<IdeaHit>,
+    /// The title of the issue, document or idea with the matches marked; empty
+    /// for a comment.
     pub title: Vec<Segment>,
     /// Some words around the match in the body (the start of the body when
     /// only the title matched).
@@ -369,10 +383,10 @@ impl Plan {
         };
         let kinds = match &query.kinds {
             Some(kinds) if kinds.is_empty() => {
-                return Err(invalid("kind must name issue, comment or document"));
+                return Err(invalid("kind must name issue, comment, document or idea"));
             }
             Some(kinds) => kinds.clone(),
-            None => vec![Kind::Issue, Kind::Comment, Kind::Document],
+            None => Kind::ALL.to_vec(),
         };
         let exact = match parsed.identifier {
             Some((key, number)) if kinds.contains(&Kind::Issue) => find_exact(
@@ -401,8 +415,8 @@ impl Plan {
                 .join(", ");
             conds.push_str(&format!(" AND project_id IN ({list})"));
         }
-        if kinds.len() < 3 {
-            let list = [Kind::Issue, Kind::Comment, Kind::Document]
+        if kinds.len() < Kind::ALL.len() {
+            let list = Kind::ALL
                 .into_iter()
                 .filter(|k| kinds.contains(k))
                 .map(|k| format!("'{}'", k.as_str()))
@@ -430,7 +444,7 @@ impl Plan {
             "SELECT s.kind, p.key, s.archived, h.score,
                     highlight(search_index, 4, char(1), char(2)),
                     snippet(search_index, 5, char(1), char(2), '\u{2026}', {SNIPPET_WORDS}),
-                    i.number, i.title, c.id, d.id, d.title
+                    i.number, i.title, c.id, d.id, d.title, m.number, m.title
              FROM (SELECT rowid AS id, kind, ref_id,
                           bm25(search_index, 0.0, 0.0, 0.0, 0.0, 8.0, 1.0, 2.0) AS score
                    FROM search_index WHERE {conds}
@@ -442,6 +456,7 @@ impl Plan {
              LEFT JOIN issue i ON i.id = CASE s.kind WHEN 'issue' THEN s.ref_id
                                                      WHEN 'comment' THEN c.issue_id END
              LEFT JOIN document d ON s.kind = 'document' AND d.id = s.ref_id
+             LEFT JOIN idea m ON s.kind = 'idea' AND m.id = s.ref_id
              ORDER BY h.score, h.kind, h.ref_id",
             limit_at + 1
         );
@@ -523,6 +538,7 @@ fn exact_hit(issue: ExactIssue) -> Hit {
         project: issue.project,
         comment_id: None,
         document: None,
+        idea: None,
         title: plain(issue.title),
         snippet: plain(text),
         archived: issue.archived,
@@ -543,6 +559,11 @@ fn row_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Hit>> {
     let comment_id: Option<i64> = row.get(8)?;
     let document_id: Option<i64> = row.get(9)?;
     let document_title: Option<String> = row.get(10)?;
+    let idea_number: Option<i64> = row.get(11)?;
+    let idea_title: Option<String> = row.get(12)?;
+    let idea = idea_number
+        .zip(idea_title)
+        .map(|(number, title)| IdeaHit { number, title });
     let Some(kind) = Kind::parse(&kind) else {
         return Ok(None);
     };
@@ -564,6 +585,7 @@ fn row_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Hit>> {
         Kind::Issue => issue.is_some(),
         Kind::Comment => issue.is_some() && comment_id.is_some(),
         Kind::Document => document.is_some(),
+        Kind::Idea => idea.is_some(),
     };
     if !complete {
         return Ok(None);
@@ -578,6 +600,7 @@ fn row_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Hit>> {
             None
         },
         document,
+        idea,
         title: segments(&title),
         snippet: segments(&snippet),
         archived: archived != 0,
@@ -687,6 +710,7 @@ pub struct Counts {
     pub issues: i64,
     pub comments: i64,
     pub documents: i64,
+    pub ideas: i64,
 }
 
 /// Rows that should be indexed against rows that are.
@@ -717,11 +741,13 @@ pub fn search_check(conn: &Connection) -> Result<SearchCheck, StoreError> {
             issues: count("SELECT COUNT(*) FROM issue")?,
             comments: count("SELECT COUNT(*) FROM comment WHERE deleted IS NULL")?,
             documents: count("SELECT COUNT(*) FROM document")?,
+            ideas: count("SELECT COUNT(*) FROM idea")?,
         },
         indexed: Counts {
             issues: indexed("issue")?,
             comments: indexed("comment")?,
             documents: indexed("document")?,
+            ideas: indexed("idea")?,
         },
     })
 }
@@ -748,7 +774,10 @@ pub fn search_rebuild(tx: &Transaction<'_>) -> Result<SearchCheck, StoreError> {
          SELECT d.id * 4 + 2, 'document', d.project_id, d.id, d.archived,
                 replace(replace(d.title, char(1), ' '), char(2), ' '),
                 replace(replace(d.body, char(1), ' '), char(2), ' '), ''
-         FROM document d;",
+         FROM document d;
+
+         INSERT INTO search_index (rowid, kind, project_id, ref_id, archived, title, body, ident)
+         SELECT id * 4 + 3, 'idea', project_id, id, 0, title, body, '' FROM idea_search_text;",
     )?;
     search_check(tx)
 }

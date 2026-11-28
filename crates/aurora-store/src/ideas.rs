@@ -9,7 +9,14 @@
 //! The version rises with every change of the title, the text or a requirement.
 //! Links and documents leave it alone.
 //!
-//! Who may do what is not decided here: callers must check that first.
+//! # Who may do what
+//!
+//! Decided here, so the API, the tools and the pages share one rule. Anyone
+//! who may write creates ideas, edits them while they are a draft or proposed,
+//! and moves them between those two stages. After that only people edit. Only
+//! the owner, or a person the owner made an approver of the project, approves,
+//! drops or confirms done; an agent never does. The planning stages are not
+//! set by request.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -19,7 +26,9 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::documents::LinkedDocument;
-use crate::projects::{Project, conflict, emit, get_project, invalid, not_found, refusal};
+use crate::projects::{
+    Project, Rejection, conflict, emit, get_project, invalid, not_found, refusal,
+};
 
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 100_000;
@@ -418,6 +427,216 @@ pub fn get_idea(
     detail(conn, idea)
 }
 
+// ---- who may do what ----
+
+fn forbidden(reason: &str) -> StoreError {
+    Rejection::Forbidden(reason.to_string()).into()
+}
+
+/// Refuses an agent that wants to change an idea which is past `proposed`.
+fn check_edit(actor: &Principal, idea: &Idea) -> Result<(), StoreError> {
+    if actor.role != Role::Agent || matches!(idea.stage, Stage::Draft | Stage::Proposed) {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "an agent can change an idea only while it is a draft or proposed",
+        ))
+    }
+}
+
+fn check_approver(conn: &Connection, actor: &Principal, project_id: i64) -> Result<(), StoreError> {
+    if actor.role == Role::Agent {
+        return Err(forbidden(
+            "an agent can never approve, drop or confirm an idea done",
+        ));
+    }
+    if actor.is_owner() {
+        return Ok(());
+    }
+    conn.query_row(
+        "SELECT 1 FROM idea_approver WHERE project_id = ?1 AND user_id = ?2",
+        [project_id, actor.user_id],
+        |_| Ok(()),
+    )
+    .optional()?
+    .ok_or_else(|| {
+        forbidden("only the owner or an approver of this project can approve, drop or confirm done")
+    })
+}
+
+/// A person the owner has let approve the ideas of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Approver {
+    pub user_id: i64,
+    pub name: String,
+    pub created: i64,
+    pub created_by: i64,
+}
+
+/// The approvers besides the owners, who need no entry.
+pub fn list_approvers(conn: &Connection, project_key: &str) -> Result<Vec<Approver>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut stmt = conn.prepare(
+        "SELECT a.user_id, u.name, a.created, a.created_by
+         FROM idea_approver a JOIN user u ON u.id = a.user_id
+         WHERE a.project_id = ?1 ORDER BY a.user_id",
+    )?;
+    let approvers = stmt
+        .query_map([project.id], |row| {
+            Ok(Approver {
+                user_id: row.get(0)?,
+                name: row.get(1)?,
+                created: row.get(2)?,
+                created_by: row.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(approvers)
+}
+
+/// Gives (`allowed`) or takes back a person's permission to approve the ideas
+/// of a project. For the owner only.
+pub fn set_approver(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    user_id: i64,
+    allowed: bool,
+) -> Result<Vec<Approver>, StoreError> {
+    if !actor.is_owner() {
+        return Err(forbidden("only the owner can say who approves ideas"));
+    }
+    let project = get_project(tx, project_key)?;
+    let changed = if allowed {
+        let user = crate::auth::get_user(tx, user_id)?;
+        if user.role == Role::Agent || user.kind != "human" {
+            return Err(invalid("only a person can approve ideas"));
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO idea_approver (project_id, user_id, created, created_by)
+             VALUES (?1, ?2, ?3, ?4)",
+            [project.id, user_id, now, actor.user_id],
+        )?
+    } else {
+        tx.execute(
+            "DELETE FROM idea_approver WHERE project_id = ?1 AND user_id = ?2",
+            [project.id, user_id],
+        )?
+    };
+    if changed > 0 {
+        let kind = if allowed {
+            "idea.approver_added"
+        } else {
+            "idea.approver_removed"
+        };
+        emit(
+            tx,
+            now,
+            actor,
+            project.id,
+            "project",
+            project.id,
+            kind,
+            &json!({ "user_id": user_id }),
+        )?;
+    }
+    list_approvers(tx, project_key)
+}
+
+// ---- stages ----
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageMove {
+    pub stage: Stage,
+    /// The version the caller read; the move is refused when the idea has been
+    /// edited since.
+    pub version: Option<i64>,
+}
+
+/// Moves an idea to another stage. Approving records the current version as the
+/// approved one; approving an approved idea that was edited since records the
+/// new version. Asking for the stage the idea is already in changes nothing.
+pub fn move_stage(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    wanted: StageMove,
+) -> Result<IdeaDetail, StoreError> {
+    let (project, idea) = resolve(tx, project_key, number)?;
+    let to = wanted.stage;
+    let kind = match to {
+        Stage::Draft | Stage::Proposed => "idea.stage_moved",
+        Stage::Approved => "idea.approved",
+        Stage::Dropped => "idea.dropped",
+        Stage::Done => "idea.done",
+        Stage::Planning | Stage::NeedsAnswers | Stage::BreakdownProposed | Stage::InDelivery => {
+            return Err(conflict(format!(
+                "the stage {} is set by planning, not by request",
+                to.as_str()
+            )));
+        }
+    };
+    if !matches!(to, Stage::Draft | Stage::Proposed) {
+        check_approver(tx, actor, project.id)?;
+    }
+    if let Some(version) = wanted.version
+        && version != idea.version
+    {
+        return Err(conflict(format!(
+            "the idea is at version {}, not {version}",
+            idea.version
+        )));
+    }
+    let approves_edit = to == Stage::Approved
+        && idea.stage == Stage::Approved
+        && idea.approved_version != Some(idea.version);
+    if to == idea.stage && !approves_edit {
+        return detail(tx, idea);
+    }
+    let reachable = match to {
+        Stage::Draft | Stage::Proposed => matches!(idea.stage, Stage::Draft | Stage::Proposed),
+        Stage::Approved => matches!(idea.stage, Stage::Draft | Stage::Proposed) || approves_edit,
+        Stage::Dropped => idea.stage != Stage::Done,
+        Stage::Done => idea.stage == Stage::InDelivery,
+        _ => false,
+    };
+    if !reachable {
+        return Err(conflict(format!(
+            "an idea in the stage {} cannot move to {}",
+            idea.stage.as_str(),
+            to.as_str()
+        )));
+    }
+    let approved_version = if to == Stage::Approved {
+        Some(idea.version)
+    } else {
+        idea.approved_version
+    };
+    tx.execute(
+        "UPDATE idea SET stage = ?1, approved_version = ?2, updated = ?3 WHERE id = ?4",
+        params![to, approved_version, now, idea.id],
+    )?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        kind,
+        &json!({
+            "number": number,
+            "from": idea.stage,
+            "to": to,
+            "version": idea.version,
+            "approved_version": approved_version,
+        }),
+    )?;
+    detail(tx, find(tx, project.id, number)?)
+}
+
 // ---- ideas ----
 
 pub fn create_idea(
@@ -470,6 +689,7 @@ pub fn update_idea(
     patch: IdeaPatch,
 ) -> Result<IdeaDetail, StoreError> {
     let (_, current) = resolve(tx, project_key, number)?;
+    check_edit(actor, &current)?;
     let mut changes = Map::new();
     let title = match &patch.title {
         Some(title) => clean_title(title)?,
@@ -514,6 +734,7 @@ pub fn add_requirement(
 ) -> Result<Requirement, StoreError> {
     check_requirement(&new.text)?;
     let (_, idea) = resolve(tx, project_key, number)?;
+    check_edit(actor, &idea)?;
     let status = new.status.unwrap_or(RequirementStatus::Open);
     let author = AuthorKind::of(actor);
     tx.execute(
@@ -561,6 +782,7 @@ pub fn update_requirement(
     patch: RequirementPatch,
 ) -> Result<Requirement, StoreError> {
     let (_, idea) = resolve(tx, project_key, number)?;
+    check_edit(actor, &idea)?;
     let current = find_requirement(tx, idea.id, id)?;
     let mut changes = Map::new();
     let text = patch.text.unwrap_or_else(|| current.text.clone());
@@ -610,6 +832,7 @@ pub fn remove_requirement(
     id: i64,
 ) -> Result<(), StoreError> {
     let (_, idea) = resolve(tx, project_key, number)?;
+    check_edit(actor, &idea)?;
     let current = find_requirement(tx, idea.id, id)?;
     tx.execute("DELETE FROM idea_requirement WHERE id = ?1", [id])?;
     let version = bump(tx, now, idea.id)?;
@@ -672,6 +895,9 @@ pub fn add_link(
     if source.id == target.id {
         return Err(invalid("an idea cannot be linked to itself"));
     }
+    // A link says something about both ideas.
+    check_edit(actor, &source)?;
+    check_edit(actor, &target)?;
     if kind.forbids_cycles() && reaches(tx, kind, target.id, source.id)? {
         return Err(conflict(format!(
             "idea {to} already leads to idea {number} by {} links, so this link would close a cycle",
@@ -717,6 +943,9 @@ pub fn remove_link(
         )
         .optional()?
         .ok_or_else(|| not_found("link"))?;
+    for end in [link.from, link.to] {
+        check_edit(actor, &find(tx, idea.project_id, end)?)?;
+    }
     tx.execute("DELETE FROM idea_link WHERE id = ?1", [link_id])?;
     record(tx, now, actor, &idea, "idea.link_removed", &json!(link))
 }
@@ -733,6 +962,7 @@ pub fn add_document(
     document_id: i64,
 ) -> Result<IdeaDetail, StoreError> {
     let (project, idea) = resolve(tx, project_key, number)?;
+    check_edit(actor, &idea)?;
     let archived: bool = tx
         .query_row(
             "SELECT archived FROM document WHERE id = ?1 AND project_id = ?2",
@@ -776,6 +1006,7 @@ pub fn remove_document(
     link_id: i64,
 ) -> Result<(), StoreError> {
     let (_, idea) = resolve(tx, project_key, number)?;
+    check_edit(actor, &idea)?;
     let document_id: i64 = tx
         .query_row(
             "DELETE FROM idea_document WHERE id = ?1 AND idea_id = ?2 RETURNING document_id",

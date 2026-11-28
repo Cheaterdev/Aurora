@@ -264,7 +264,11 @@ pub fn load_search(
         page,
     } = request;
     let kind_text = kind.filter(|k| !k.is_empty());
-    let kind = kind_text.as_deref().and_then(Kind::parse);
+    // Ideas have no page to link to, so the page search leaves them out.
+    let kind = kind_text
+        .as_deref()
+        .and_then(Kind::parse)
+        .filter(|kind| *kind != Kind::Idea);
     let refused = |message: String, status| SearchOutcome::Refused { message, status };
     let outcome = if kind_text.is_some() && kind.is_none() {
         refused(
@@ -277,7 +281,10 @@ pub fn load_search(
         let query = SearchQuery {
             q: q.clone(),
             project: project.clone(),
-            kinds: kind.map(|k| vec![k]),
+            kinds: Some(kind.map_or_else(
+                || vec![Kind::Issue, Kind::Comment, Kind::Document],
+                |k| vec![k],
+            )),
             include_archived,
             limit: Some(SEARCH_PAGE_SIZE),
             offset: Some((page - 1) * SEARCH_PAGE_SIZE),

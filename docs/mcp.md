@@ -132,7 +132,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 66 tools. The table lists every one with all its arguments; required
+There are 80 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -171,6 +171,20 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `create_document` | **project**, **title**, body, parent, request_id | no | documents.write |
 | `update_document` | **project**, **id**, title, body, parent, base_revision, request_id | no | documents.write |
 | `list_initiatives` | **project**, status | yes | - |
+| `list_ideas` | **project** | yes | - |
+| `get_idea` | **project**, **number** | yes | - |
+| `create_idea` | **project**, **title**, body, request_id | no | - |
+| `update_idea` | **project**, **number**, title, body, request_id | no | - |
+| `move_idea` | **project**, **number**, **stage**, version, request_id | no | - |
+| `add_idea_requirement` | **project**, **number**, **text**, **kind**, status, request_id | no | - |
+| `update_idea_requirement` | **project**, **number**, **requirement_id**, text, kind, status, request_id | no | - |
+| `remove_idea_requirement` | **project**, **number**, **requirement_id**, request_id | no | - |
+| `link_ideas` | **project**, **number**, **kind**, **to**, request_id | no | - |
+| `unlink_ideas` | **project**, **number**, **link_id**, request_id | no | - |
+| `attach_idea_document` | **project**, **number**, **document_id**, request_id | no | - |
+| `detach_idea_document` | **project**, **number**, **link_id**, request_id | no | - |
+| `list_idea_approvers` | **project** | yes | - |
+| `set_idea_approver` | **project**, **user_id**, **approver**, request_id | no | - |
 | `list_agents` | none | yes | - |
 | `get_usage` | from, to | yes | - |
 | `list_runs` | issue, project, outcome, limit, offset | yes | - |
@@ -457,6 +471,66 @@ overwriting a newer edit. Optional `request_id`.
 ### `list_initiatives`
 
 `project`; optional `status`. Initiatives with progress and health.
+
+### `list_ideas`
+
+`project`. Read only. The ideas with stage and version, and every link between
+them. Who may change what is the same as in "Ideas" of `api.md`.
+
+### `get_idea`
+
+`project`, `number`. Read only. One idea with requirements, links and
+documents.
+
+### `create_idea`
+
+`project`, `title`; optional `body`.
+
+### `update_idea`
+
+`project`, `number`; any of `title`, `body`.
+
+### `move_idea`
+
+`project`, `number`, `stage`; optional `version`. Moves between `draft` and
+`proposed`; people with the permission also approve, drop and confirm done.
+
+### `add_idea_requirement`
+
+`project`, `number`, `text`, `kind`; optional `status`.
+
+### `update_idea_requirement`
+
+`project`, `number`, `requirement_id`; any of `text`, `kind`, `status`.
+
+### `remove_idea_requirement`
+
+`project`, `number`, `requirement_id`.
+
+### `link_ideas`
+
+`project`, `number`, `kind`, `to`. A cycle of `depends_on` or `part_of` links
+is refused.
+
+### `unlink_ideas`
+
+`project`, `number`, `link_id`.
+
+### `attach_idea_document`
+
+`project`, `number`, `document_id`.
+
+### `detach_idea_document`
+
+`project`, `number`, `link_id`.
+
+### `list_idea_approvers`
+
+`project`. Read only.
+
+### `set_idea_approver`
+
+`project`, `user_id`, `approver` (true or false). Owner only.
 
 ### `list_agents`
 

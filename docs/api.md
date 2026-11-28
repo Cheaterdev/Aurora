@@ -360,6 +360,22 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/initiatives/{id}` | Any | - |
 | PATCH | `/projects/{key}/initiatives/{id}` | Writer | - |
 | DELETE | `/projects/{key}/initiatives/{id}` | Writer | - |
+| GET | `/projects/{key}/ideas` | Any | - |
+| POST | `/projects/{key}/ideas` | Writer | - |
+| GET | `/projects/{key}/ideas/{number}` | Any | - |
+| PATCH | `/projects/{key}/ideas/{number}` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/stage` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/requirements` | Writer | - |
+| PATCH | `/projects/{key}/ideas/{number}/requirements/{id}` | Writer | - |
+| DELETE | `/projects/{key}/ideas/{number}/requirements/{id}` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/links` | Writer | - |
+| DELETE | `/projects/{key}/ideas/{number}/links/{id}` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/documents` | Writer | - |
+| DELETE | `/projects/{key}/ideas/{number}/documents/{id}` | Writer | - |
+| GET | `/projects/{key}/idea-links` | Any | - |
+| GET | `/projects/{key}/idea-approvers` | Any | - |
+| PUT | `/projects/{key}/idea-approvers/{user}` | Writer | - |
+| DELETE | `/projects/{key}/idea-approvers/{user}` | Writer | - |
 | GET | `/projects/{key}/documents` | Any | documents.read |
 | POST | `/projects/{key}/documents` | Writer | documents.write |
 | POST | `/projects/{key}/documents/preview` | Writer | documents.read |
@@ -1330,6 +1346,95 @@ description and the target date. `200`.
 ### `DELETE /api/v1/projects/{key}/initiatives/{id}`
 
 `204`; its issues stay and are unassigned from it (one `issue.updated` event each).
+
+## Ideas
+
+An idea is a free-form item of one project, apart from issues: `{id,
+project_id, number, title, body, stage, version, approved_version, author_id,
+author_kind, created, updated}`. Reading one idea adds `requirements`
+(`{id, text, kind, status, author_id, author_kind, created, updated}`, a flat
+list; `kind` is `must`, `should` or `question`, `status` is `open`, `answered`
+or `covered`), `links` (`{id, kind, from, to}`, idea numbers) and `documents`
+(`{id, title, link_id}`). `author_kind` is `person` or `assistant`. `version`
+rises with every change of the title, the text or a requirement.
+
+Stages are `draft`, `proposed`, `approved`, `planning`, `needs_answers`,
+`breakdown_proposed`, `in_delivery`, `done` and `dropped`. Anyone who may write
+creates ideas, and edits them and moves them between `draft` and `proposed`
+while they are in one of those. Later only people edit them (`403` for an
+agent). Only the owner, or a person the owner made an approver of the project,
+approves, drops or confirms done; an agent never does. Ideas are never deleted.
+
+### `GET /api/v1/projects/{key}/ideas`
+
+Array of ideas, ordered by number.
+
+### `POST /api/v1/projects/{key}/ideas`
+
+Body `{"title", "body"?}`. `201`, a draft.
+
+### `GET /api/v1/projects/{key}/ideas/{number}`
+
+The idea with its requirements, links and documents.
+
+### `PATCH /api/v1/projects/{key}/ideas/{number}`
+
+Body, any of `title`, `body`. `200`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/stage`
+
+Body `{"stage", "version"?}`. With `version`, `409` when the idea has been
+edited since that version. `approved` (from `draft` or `proposed`, or again
+after an approved idea was edited) records `approved_version`; `dropped` is
+possible from every stage but `done`; `done` only from `in_delivery`. The
+planning stages are not set by request (`409`). `200`, the idea.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/requirements`
+
+Body `{"text", "kind", "status"?}`. `201`, the requirement.
+
+### `PATCH /api/v1/projects/{key}/ideas/{number}/requirements/{id}`
+
+Body, any of `text`, `kind`, `status`. `200`.
+
+### `DELETE /api/v1/projects/{key}/ideas/{number}/requirements/{id}`
+
+`204`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/links`
+
+Body `{"kind", "to"}` with `kind` `depends_on`, `part_of`, `conflicts_with` or
+`refines`, read as "number depends on `to`". `409` when the link exists or
+would close a cycle of `depends_on` or of `part_of` links. `201`, the link.
+
+### `DELETE /api/v1/projects/{key}/ideas/{number}/links/{id}`
+
+`204`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/documents`
+
+Body `{"document_id"}`, a live document of the project. `201`, the idea.
+
+### `DELETE /api/v1/projects/{key}/ideas/{number}/documents/{id}`
+
+`{id}` is the `link_id` of the attached document. `204`.
+
+### `GET /api/v1/projects/{key}/idea-links`
+
+Every link between the project's ideas.
+
+### `GET /api/v1/projects/{key}/idea-approvers`
+
+The people who may approve besides the owner:
+`{user_id, name, created, created_by}`.
+
+### `PUT /api/v1/projects/{key}/idea-approvers/{user}`
+
+Owner only. Makes the person an approver (`422` for an agent). `200`, the list.
+
+### `DELETE /api/v1/projects/{key}/idea-approvers/{user}`
+
+Owner only. `200`, the list.
 
 ## Documents
 
@@ -2756,11 +2861,12 @@ shown in the "Housekeeping" panel of the Agents page (owner only).
 ### `GET /api/v1/search`
 
 Query: `q`, `project` (key), `kind` (comma separated `issue`, `comment`,
-`document`), `include_archived`, `limit` (default 20, max 100), `offset`.
-`{"query", "total", "total_capped", "limit", "offset", "hits": [...]}`. A hit
-has `kind`, `project`, `issue` (`{number, identifier, title}`), `comment_id`,
-`document` (`{id, title}`), `title` and `snippet` (lists of `{text, matched}`
-segments), `archived`, `exact`, `rank`. An identifier such as `DEMO-12` finds
+`document`, `idea`), `include_archived`, `limit` (default 20, max 100),
+`offset`. `{"query", "total", "total_capped", "limit", "offset", "hits":
+[...]}`. A hit has `kind`, `project`, `issue` (`{number, identifier, title}`),
+`comment_id`, `document` (`{id, title}`), `idea` (`{number, title}`; its text
+and requirements are searched), `title` and `snippet` (lists of
+`{text, matched}` segments), `archived`, `exact`, `rank`. An identifier such as `DEMO-12` finds
 the issue exactly.
 
 ## Events and consumers

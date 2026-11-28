@@ -813,6 +813,21 @@ async fn build_world(s: &Server) -> World {
         )
         .await;
     }
+    // Ideas 1 and 2 with requirement 1, for the idea samples and cases.
+    for title in ["Idea", "Other idea"] {
+        s.ok(
+            "POST",
+            "/api/v1/projects/TRK/ideas",
+            Some(json!({"title": title})),
+        )
+        .await;
+    }
+    s.ok(
+        "POST",
+        "/api/v1/projects/TRK/ideas/1/requirements",
+        Some(json!({"text": "It works", "kind": "must"})),
+    )
+    .await;
     World {
         agent_runs,
         run_cancel,
@@ -1546,6 +1561,92 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/{key}/comments/{id}",
             &format!("{p}/comments/{}", w.comment_delete),
             204,
+        ),
+        sample("POST", "/projects/{key}/ideas", &format!("{p}/ideas"), 201)
+            .body(json!({"title": "Third"}), json!({"title": "Fourth"})),
+        sample(
+            "PATCH",
+            "/projects/{key}/ideas/{number}",
+            &format!("{p}/ideas/1"),
+            200,
+        )
+        .body(json!({"title": "Retitled"}), json!({"title": "Other"})),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/stage",
+            &format!("{p}/ideas/1/stage"),
+            200,
+        )
+        .body(json!({"stage": "proposed"}), json!({"stage": "approved"})),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/requirements",
+            &format!("{p}/ideas/1/requirements"),
+            201,
+        )
+        .body(
+            json!({"text": "Fast", "kind": "should"}),
+            json!({"text": "Small", "kind": "should"}),
+        ),
+        sample(
+            "PATCH",
+            "/projects/{key}/ideas/{number}/requirements/{id}",
+            &format!("{p}/ideas/1/requirements/1"),
+            200,
+        )
+        .body(
+            json!({"status": "answered"}),
+            json!({"status": "covered"}),
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/ideas/{number}/requirements/{id}",
+            &format!("{p}/ideas/1/requirements/1"),
+            204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/links",
+            &format!("{p}/ideas/1/links"),
+            201,
+        )
+        .body(
+            json!({"kind": "depends_on", "to": 2}),
+            json!({"kind": "refines", "to": 2}),
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/ideas/{number}/links/{id}",
+            &format!("{p}/ideas/1/links/1"),
+            204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/documents",
+            &format!("{p}/ideas/1/documents"),
+            201,
+        )
+        .body(
+            json!({"document_id": w.docs[0]}),
+            json!({"document_id": w.docs[1]}),
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/ideas/{number}/documents/{id}",
+            &format!("{p}/ideas/1/documents/1"),
+            204,
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/idea-approvers/{user}",
+            &format!("{p}/idea-approvers/1"),
+            200,
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/idea-approvers/{user}",
+            &format!("{p}/idea-approvers/1"),
+            200,
         ),
         sample(
             "POST",
@@ -2431,6 +2532,61 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "delete_webhook",
             json!({"project": "TRK", "id": w.hooks[3]}),
             json!({"project": "TRK", "id": w.hooks[0]}),
+        ),
+        (
+            "create_idea",
+            json!({"project": "TRK", "title": "MCP idea"}),
+            json!({"project": "TRK", "title": "MCP idea, other"}),
+        ),
+        (
+            "update_idea",
+            json!({"project": "TRK", "number": 1, "title": "MCP"}),
+            json!({"project": "TRK", "number": 1, "title": "MCP, other"}),
+        ),
+        (
+            "move_idea",
+            json!({"project": "TRK", "number": 1, "stage": "proposed"}),
+            json!({"project": "TRK", "number": 1, "stage": "approved"}),
+        ),
+        (
+            "add_idea_requirement",
+            json!({"project": "TRK", "number": 1, "text": "MCP", "kind": "must"}),
+            json!({"project": "TRK", "number": 1, "text": "Other", "kind": "must"}),
+        ),
+        (
+            "update_idea_requirement",
+            json!({"project": "TRK", "number": 1, "requirement_id": 1, "status": "answered"}),
+            json!({"project": "TRK", "number": 1, "requirement_id": 1, "status": "covered"}),
+        ),
+        (
+            "remove_idea_requirement",
+            json!({"project": "TRK", "number": 1, "requirement_id": 1}),
+            json!({"project": "TRK", "number": 1, "requirement_id": 2}),
+        ),
+        (
+            "link_ideas",
+            json!({"project": "TRK", "number": 1, "kind": "depends_on", "to": 2}),
+            json!({"project": "TRK", "number": 1, "kind": "refines", "to": 2}),
+        ),
+        (
+            "unlink_ideas",
+            json!({"project": "TRK", "number": 1, "link_id": 1}),
+            json!({"project": "TRK", "number": 1, "link_id": 2}),
+        ),
+        (
+            "attach_idea_document",
+            json!({"project": "TRK", "number": 1, "document_id": w.docs[0]}),
+            json!({"project": "TRK", "number": 1, "document_id": w.docs[1]}),
+        ),
+        (
+            "detach_idea_document",
+            json!({"project": "TRK", "number": 1, "link_id": 1}),
+            json!({"project": "TRK", "number": 1, "link_id": 2}),
+        ),
+        (
+            "set_idea_approver",
+            json!({"project": "TRK", "user_id": 1, "approver": true}),
+            json!({"project": "TRK", "user_id": 1, "approver": false}),
         ),
         (
             "update_document",

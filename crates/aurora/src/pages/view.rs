@@ -319,6 +319,7 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Issue => "Issue",
         Kind::Comment => "Comment",
         Kind::Document => "Document",
+        Kind::Idea => "Idea",
     }
 }
 

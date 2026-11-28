@@ -14,6 +14,7 @@ pub mod dashboards;
 pub mod extensions;
 pub mod gitwork;
 pub mod housekeeping;
+mod ideas;
 pub mod idem;
 pub mod import;
 pub mod launch;

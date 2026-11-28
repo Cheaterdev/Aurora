@@ -893,7 +893,13 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.link_added"
         | "idea.link_removed"
         | "idea.document_added"
-        | "idea.document_removed" => {}
+        | "idea.document_removed"
+        | "idea.stage_moved"
+        | "idea.approved"
+        | "idea.dropped"
+        | "idea.done"
+        | "idea.approver_added"
+        | "idea.approver_removed" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())

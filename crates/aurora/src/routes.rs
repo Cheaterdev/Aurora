@@ -32,6 +32,7 @@ use serde_json::json;
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::Git;
+use crate::ideas;
 use crate::{
     agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, notes,
     prompts, runs, webhooks, workflows,
@@ -577,6 +578,62 @@ fn api_tables() -> (Table, Table) {
             get(get_initiative)
                 .patch(update_initiative)
                 .delete(delete_initiative),
+        )
+        .route(
+            "/projects/{key}/ideas",
+            &["GET", "POST"],
+            get(ideas::list).post(ideas::create),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}",
+            &["GET", "PATCH"],
+            get(ideas::read).patch(ideas::update),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/stage",
+            &["POST"],
+            post(ideas::move_stage),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/requirements",
+            &["POST"],
+            post(ideas::add_requirement),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/requirements/{id}",
+            &["PATCH", "DELETE"],
+            patch(ideas::update_requirement).delete(ideas::remove_requirement),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/links",
+            &["POST"],
+            post(ideas::add_link),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/links/{id}",
+            &["DELETE"],
+            delete(ideas::remove_link),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/documents",
+            &["POST"],
+            post(ideas::add_document),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/documents/{id}",
+            &["DELETE"],
+            delete(ideas::remove_document),
+        )
+        .route("/projects/{key}/idea-links", &["GET"], get(ideas::links))
+        .route(
+            "/projects/{key}/idea-approvers",
+            &["GET"],
+            get(ideas::approvers),
+        )
+        .route(
+            "/projects/{key}/idea-approvers/{user}",
+            &["PUT", "DELETE"],
+            put(ideas::add_approver).delete(ideas::remove_approver),
         )
         .route(
             "/projects/{key}/documents",

@@ -106,6 +106,162 @@ fn is_invalid(result: Result<i64, StoreError>) -> bool {
     matches!(result, Err(StoreError::Rejected(Rejection::Invalid(_))))
 }
 
+async fn request_stage(
+    store: &Store,
+    actor: Option<Principal>,
+    stage: Stage,
+    version: Option<i64>,
+) -> Result<IdeaDetail, StoreError> {
+    write(store, move |tx| {
+        let actor = actor.unwrap_or_else(|| test_actor(tx));
+        let wanted = ideas::StageMove { stage, version };
+        ideas::move_stage(tx, 30, &actor, "TRK", 1, wanted)
+    })
+    .await
+}
+
+fn is_forbidden<T>(result: &Result<T, StoreError>) -> bool {
+    matches!(result, Err(StoreError::Rejected(Rejection::Forbidden(_))))
+}
+
+fn is_refused<T>(result: &Result<T, StoreError>) -> bool {
+    matches!(result, Err(StoreError::Rejected(Rejection::Conflict(_))))
+}
+
+#[tokio::test]
+async fn stages_follow_the_rules_and_approval_records_the_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("test.db")).await;
+    seed(&store).await;
+    create(&store, "TRK", "Plan").await;
+
+    // An agent shapes the idea, but never approves, drops or confirms.
+    for stage in [Stage::Proposed, Stage::Draft, Stage::Proposed] {
+        let moved = request_stage(&store, Some(ROBOT), stage, None).await;
+        assert_eq!(moved.unwrap().idea.stage, stage);
+    }
+    for stage in [Stage::Approved, Stage::Dropped, Stage::Done] {
+        let refused = request_stage(&store, Some(ROBOT), stage, None).await;
+        assert!(is_forbidden(&refused), "{stage:?}");
+    }
+    for stage in [
+        Stage::Planning,
+        Stage::NeedsAnswers,
+        Stage::BreakdownProposed,
+        Stage::InDelivery,
+        Stage::Done,
+    ] {
+        let refused = request_stage(&store, None, stage, None).await;
+        assert!(is_refused(&refused), "{stage:?}");
+    }
+    assert!(is_refused(
+        &request_stage(&store, None, Stage::Approved, Some(7)).await
+    ));
+
+    let approved = request_stage(&store, None, Stage::Approved, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(approved.idea.stage, Stage::Approved);
+    assert_eq!(approved.idea.approved_version, Some(1));
+    assert!(is_refused(
+        &request_stage(&store, None, Stage::Draft, None).await
+    ));
+
+    // After approval an agent cannot edit; a person can, and re-approves.
+    let edit = |actor: Option<Principal>| {
+        write(&store, move |tx| {
+            let actor = actor.unwrap_or_else(|| test_actor(tx));
+            let patch = IdeaPatch {
+                body: Some("more".into()),
+                ..IdeaPatch::default()
+            };
+            ideas::update_idea(tx, 40, &actor, "TRK", 1, patch)
+        })
+    };
+    assert!(is_forbidden(&edit(Some(ROBOT)).await));
+    let edited = edit(None).await.unwrap();
+    assert_eq!(
+        (edited.idea.version, edited.idea.approved_version),
+        (2, Some(1))
+    );
+    let again = request_stage(&store, None, Stage::Approved, None)
+        .await
+        .unwrap();
+    assert_eq!(again.idea.approved_version, Some(2));
+    let events = idea_kinds(&store).await.len();
+    request_stage(&store, None, Stage::Approved, None)
+        .await
+        .unwrap();
+    assert_eq!(idea_kinds(&store).await.len(), events);
+
+    // Delivery is reached by planning; only then can it be confirmed done.
+    write(&store, |tx| {
+        tx.execute("UPDATE idea SET stage = 'in_delivery'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let done = request_stage(&store, None, Stage::Done, None)
+        .await
+        .unwrap();
+    assert_eq!(done.idea.stage, Stage::Done);
+    assert!(is_refused(
+        &request_stage(&store, None, Stage::Dropped, None).await
+    ));
+    let kinds = idea_kinds(&store).await;
+    assert_eq!(kinds.last().map(String::as_str), Some("idea.done"));
+    store.close().await;
+}
+
+#[tokio::test]
+async fn only_the_owner_or_an_approver_approves_and_drops() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("test.db")).await;
+    seed(&store).await;
+    create(&store, "TRK", "Plan").await;
+    write(&store, |tx| {
+        tx.execute(
+            "INSERT INTO user (id, name, kind, role) VALUES (8, 'mia', 'human', 'member')",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let member = Principal {
+        user_id: 8,
+        role: Role::Member,
+        scope: Scope::Write,
+    };
+    let grant = |actor: Option<Principal>, user: i64, allowed: bool| {
+        write(&store, move |tx| {
+            let actor = actor.unwrap_or_else(|| test_actor(tx));
+            ideas::set_approver(tx, 50, &actor, "TRK", user, allowed)
+        })
+    };
+
+    assert!(is_forbidden(
+        &request_stage(&store, Some(member), Stage::Approved, None).await
+    ));
+    assert!(is_forbidden(&grant(Some(member), 8, true).await));
+    assert!(matches!(
+        grant(None, 9, true).await,
+        Err(StoreError::Rejected(Rejection::Invalid(_)))
+    ));
+    assert_eq!(grant(None, 8, true).await.unwrap().len(), 1);
+    assert!(grant(None, 8, false).await.unwrap().is_empty());
+    assert!(is_forbidden(
+        &request_stage(&store, Some(member), Stage::Dropped, None).await
+    ));
+    grant(None, 8, true).await.unwrap();
+    let dropped = request_stage(&store, Some(member), Stage::Dropped, None).await;
+    assert_eq!(dropped.unwrap().idea.stage, Stage::Dropped);
+    replay::replay(&log(&store).await).unwrap();
+    let index = store.read(crate::search::search_check).await.unwrap();
+    assert!(index.is_consistent());
+    store.close().await;
+}
+
 #[tokio::test]
 async fn every_edit_raises_the_version_and_no_change_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();

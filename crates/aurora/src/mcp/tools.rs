@@ -19,6 +19,7 @@ use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
+use aurora_store::ideas;
 use aurora_store::initiatives::{self, InitiativeStatus};
 use aurora_store::intake::{self, MarkPatch};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
@@ -156,6 +157,32 @@ fn with(
 ) -> Vec<(&'static str, Value)> {
     base.extend(more);
     base
+}
+
+/// The schema of a tool that acts on one idea.
+fn idea_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
+    let mut properties = vec![
+        ("project", string("Project key, e.g. TRK")),
+        ("number", integer("Idea number")),
+    ];
+    properties.extend(more);
+    let mut all = vec!["project", "number"];
+    all.extend_from_slice(required);
+    object(properties, &all)
+}
+
+fn requirement_props() -> Vec<(&'static str, Value)> {
+    vec![
+        ("text", string("The requirement")),
+        (
+            "kind",
+            json!({"type": "string", "enum": ["must", "should", "question"]}),
+        ),
+        (
+            "status",
+            json!({"type": "string", "enum": ["open", "answered", "covered"]}),
+        ),
+    ]
 }
 
 fn column_props() -> Vec<(&'static str, Value)> {
@@ -693,14 +720,14 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "search",
-            "Full-text search over issues, comments and documents. An identifier such as TRK-12 finds the issue directly. Results are paged.",
+            "Full-text search over issues, comments, documents and ideas. An identifier such as TRK-12 finds the issue directly. Results are paged.",
             object(
                 vec![
                     ("q", string("Words to find, or an identifier")),
                     ("project", string("Limit to one project key")),
                     (
                         "kinds",
-                        json!({"type": "array", "items": {"type": "string", "enum": ["issue", "comment", "document"]}, "description": "Limit to these kinds; default all"}),
+                        json!({"type": "array", "items": {"type": "string", "enum": ["issue", "comment", "document", "idea"]}, "description": "Limit to these kinds; default all"}),
                     ),
                     (
                         "include_archived",
@@ -794,6 +821,151 @@ fn build_specs() -> Vec<Spec> {
                 ],
                 &["project"],
             ),
+        ),
+        read_spec(
+            "list_ideas",
+            "List the ideas of a project (free-form items kept apart from issues) with stage and version, and every link between them.",
+            object(vec![project()], &["project"]),
+        ),
+        read_spec(
+            "get_idea",
+            "Read one idea: text, stage, version, approved version, requirements, links and documents.",
+            idea_schema(vec![], &[]),
+        ),
+        write_spec(
+            "create_idea",
+            "Create an idea as a draft.",
+            object(
+                vec![
+                    project(),
+                    ("title", string("Title, at most 200 characters")),
+                    ("body", string("Free text")),
+                ],
+                &["project", "title"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_idea",
+            "Change an idea's title or text; each change raises its version. Agents can change only a draft or proposed idea.",
+            idea_schema(
+                vec![
+                    ("title", string("New title")),
+                    ("body", string("New text (replaces the whole text)")),
+                ],
+                &[],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "move_idea",
+            "Move an idea to another stage. Agents move between draft and proposed only; approved, dropped and done need the owner or an approver, and never an agent. The planning stages cannot be set.",
+            idea_schema(
+                vec![
+                    (
+                        "stage",
+                        json!({"type": "string", "enum": ["draft", "proposed", "approved", "dropped", "done"]}),
+                    ),
+                    (
+                        "version",
+                        integer("Refuse the move if the idea was edited after this version"),
+                    ),
+                ],
+                &["stage"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "add_idea_requirement",
+            "Add a requirement to an idea.",
+            idea_schema(requirement_props(), &["text", "kind"]),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_idea_requirement",
+            "Change a requirement's text, kind or status.",
+            idea_schema(
+                with(
+                    vec![("requirement_id", integer("Requirement id"))],
+                    requirement_props(),
+                ),
+                &["requirement_id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "remove_idea_requirement",
+            "Remove a requirement from an idea.",
+            idea_schema(
+                vec![("requirement_id", integer("Requirement id"))],
+                &["requirement_id"],
+            ),
+            true,
+            true,
+        ),
+        write_spec(
+            "link_ideas",
+            "Link an idea to another of the same project, read as 'number depends on to'. Cycles of depends_on or part_of links are refused.",
+            idea_schema(
+                vec![
+                    (
+                        "kind",
+                        json!({"type": "string", "enum": ["depends_on", "part_of", "conflicts_with", "refines"]}),
+                    ),
+                    ("to", integer("Number of the other idea")),
+                ],
+                &["kind", "to"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "unlink_ideas",
+            "Remove a link between ideas by its link id (shown by get_idea).",
+            idea_schema(vec![("link_id", integer("Link id"))], &["link_id"]),
+            true,
+            true,
+        ),
+        write_spec(
+            "attach_idea_document",
+            "Attach a document of the same project to an idea.",
+            idea_schema(
+                vec![("document_id", integer("Document id"))],
+                &["document_id"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "detach_idea_document",
+            "Detach a document from an idea by its link id (shown by get_idea).",
+            idea_schema(vec![("link_id", integer("Link id"))], &["link_id"]),
+            true,
+            true,
+        ),
+        read_spec(
+            "list_idea_approvers",
+            "The people who may approve the ideas of a project besides the owner.",
+            object(vec![project()], &["project"]),
+        ),
+        write_spec(
+            "set_idea_approver",
+            "Give or take back a person's permission to approve a project's ideas. Owner only.",
+            object(
+                vec![
+                    project(),
+                    ("user_id", integer("User id of a person")),
+                    ("approver", boolean("True to give, false to take back")),
+                ],
+                &["project", "user_id", "approver"],
+            ),
+            false,
+            true,
         ),
         read_spec(
             "get_current_user",
@@ -1975,6 +2147,20 @@ async fn run(
         "update_document" => update_document(store, p, args, key).await,
         "list_initiatives" => list_initiatives(store, args).await,
         "get_current_user" => get_current_user(store, p, args).await,
+        "list_ideas" => list_ideas(store, args).await,
+        "get_idea" => get_idea(store, args).await,
+        "list_idea_approvers" => list_idea_approvers(store, args).await,
+        "create_idea"
+        | "update_idea"
+        | "move_idea"
+        | "add_idea_requirement"
+        | "update_idea_requirement"
+        | "remove_idea_requirement"
+        | "link_ideas"
+        | "unlink_ideas"
+        | "attach_idea_document"
+        | "detach_idea_document"
+        | "set_idea_approver" => change_idea(store, p, name, args, key).await,
         _ => Err(format!("tool {name} is not implemented")),
     }
 }
@@ -2988,6 +3174,196 @@ async fn unlink_issues(
     .await
 }
 
+// ---- ideas ----
+
+async fn list_ideas(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    args.finish()?;
+    let (list, links) = store
+        .read(move |c| Ok((ideas::list_ideas(c, &key)?, ideas::list_links(c, &key)?)))
+        .await
+        .map_err(describe)?;
+    let lines: Vec<String> = list
+        .iter()
+        .map(|i| format!("{} [{}] {}", i.number, i.stage.as_str(), i.title))
+        .collect();
+    // Texts are left to get_idea.
+    let brief: Vec<Value> = list
+        .iter()
+        .map(|i| {
+            json!({
+                "number": i.number,
+                "title": i.title,
+                "stage": i.stage,
+                "version": i.version,
+                "approved_version": i.approved_version,
+            })
+        })
+        .collect();
+    done(
+        format!("{} idea(s):\n{}", list.len(), lines.join("\n")),
+        json!({ "ideas": brief, "links": js(&links) }),
+    )
+}
+
+async fn get_idea(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let number = args.req_i64("number")?;
+    args.finish()?;
+    let idea = store
+        .read(move |c| ideas::get_idea(c, &key, number))
+        .await
+        .map_err(describe)?;
+    done(
+        format!(
+            "Idea {number} [{}] version {}: {}",
+            idea.idea.stage.as_str(),
+            idea.idea.version,
+            idea.idea.title
+        ),
+        js(&idea),
+    )
+}
+
+async fn list_idea_approvers(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    args.finish()?;
+    let list = store
+        .read(move |c| ideas::list_approvers(c, &key))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} approver(s) besides the owner", list.len()),
+        json!({ "approvers": js(&list) }),
+    )
+}
+
+/// The remaining arguments as the body of the matching REST call.
+fn body_of<T: serde::de::DeserializeOwned>(args: Args) -> Result<T, String> {
+    serde_json::from_value(Value::Object(args.map)).map_err(|e| format!("bad arguments: {e}"))
+}
+
+async fn change_idea(
+    store: &Store,
+    p: Principal,
+    name: &str,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let key = args.req_str("project")?;
+    if name == "create_idea" {
+        let new: ideas::NewIdea = body_of(args)?;
+        return write_tool(store, request, move |tx| {
+            let idea = ideas::create_idea(tx, now_millis(), &p, &key, new)?;
+            let said = format!("Created idea {}", idea.idea.number);
+            Ok(made(said, js(&idea)))
+        })
+        .await;
+    }
+    if name == "set_idea_approver" {
+        let user = args.req_i64("user_id")?;
+        let allowed = args
+            .opt_bool("approver")?
+            .ok_or("argument `approver` is required")?;
+        args.finish()?;
+        return write_tool(store, request, move |tx| {
+            let list = ideas::set_approver(tx, now_millis(), &p, &key, user, allowed)?;
+            Ok(made(
+                format!("{} approver(s) besides the owner", list.len()),
+                json!({ "approvers": js(&list) }),
+            ))
+        })
+        .await;
+    }
+    let number = args.req_i64("number")?;
+    let said = format!("Changed idea {number}");
+    match name {
+        "update_idea" => {
+            let patch: ideas::IdeaPatch = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let idea = ideas::update_idea(tx, now_millis(), &p, &key, number, patch)?;
+                Ok(made(said, js(&idea)))
+            })
+            .await
+        }
+        "move_idea" => {
+            let wanted: ideas::StageMove = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let idea = ideas::move_stage(tx, now_millis(), &p, &key, number, wanted)?;
+                Ok(made(said, js(&idea)))
+            })
+            .await
+        }
+        "add_idea_requirement" => {
+            let new: ideas::NewRequirement = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let added = ideas::add_requirement(tx, now_millis(), &p, &key, number, new)?;
+                Ok(made(said, js(&added)))
+            })
+            .await
+        }
+        "update_idea_requirement" => {
+            let id = args.req_i64("requirement_id")?;
+            let patch: ideas::RequirementPatch = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let changed =
+                    ideas::update_requirement(tx, now_millis(), &p, &key, number, id, patch)?;
+                Ok(made(said, js(&changed)))
+            })
+            .await
+        }
+        "remove_idea_requirement" => {
+            let id = args.req_i64("requirement_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                ideas::remove_requirement(tx, now_millis(), &p, &key, number, id)?;
+                Ok(made(said, json!({ "removed": id })))
+            })
+            .await
+        }
+        "link_ideas" => {
+            let kind = args.req_str("kind")?;
+            let kind = ideas::LinkKind::parse(&kind).ok_or_else(|| {
+                format!("unknown kind {kind:?}; use depends_on, part_of, conflicts_with or refines")
+            })?;
+            let to = args.req_i64("to")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let link = ideas::add_link(tx, now_millis(), &p, &key, number, kind, to)?;
+                Ok(made(said, js(&link)))
+            })
+            .await
+        }
+        "unlink_ideas" => {
+            let id = args.req_i64("link_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                ideas::remove_link(tx, now_millis(), &p, &key, number, id)?;
+                Ok(made(said, json!({ "removed": id })))
+            })
+            .await
+        }
+        "attach_idea_document" => {
+            let id = args.req_i64("document_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let idea = ideas::add_document(tx, now_millis(), &p, &key, number, id)?;
+                Ok(made(said, js(&idea)))
+            })
+            .await
+        }
+        _ => {
+            let id = args.req_i64("link_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                ideas::remove_document(tx, now_millis(), &p, &key, number, id)?;
+                Ok(made(said, json!({ "removed": id })))
+            })
+            .await
+        }
+    }
+}
+
 // ---- search ----
 
 async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome {
@@ -3000,7 +3376,7 @@ async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome 
             for item in items {
                 let text = as_string("kinds", item)?;
                 kinds.push(Kind::parse(&text).ok_or_else(|| {
-                    format!("unknown kind {text:?}; use issue, comment or document")
+                    format!("unknown kind {text:?}; use issue, comment, document or idea")
                 })?);
             }
             Some(kinds)
@@ -3036,6 +3412,7 @@ async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome 
                 "issue": h.issue,
                 "comment_id": h.comment_id,
                 "document": h.document,
+                "idea": h.idea,
                 "title": plain(&h.title),
                 "snippet": plain(&h.snippet),
                 "archived": h.archived,
@@ -3050,7 +3427,10 @@ async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome 
             let what = match (&h.issue, &h.document) {
                 (Some(i), _) => format!("{} {}", i.identifier, i.title),
                 (None, Some(d)) => format!("document {} {}", d.id, d.title),
-                _ => "?".to_string(),
+                _ => h.idea.as_ref().map_or_else(
+                    || "?".to_string(),
+                    |i| format!("idea {} {}", i.number, i.title),
+                ),
             };
             format!("{}: {what}", h.kind.as_str())
         })
