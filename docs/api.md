@@ -702,7 +702,7 @@ two kinds are not looked at again. The checks, all on by default:
 | `size_label` | a label such as `size-S` |
 | `links_reviewed` | its links marked as reviewed since they last changed |
 | `no_open_question` | no open question |
-| `not_duplicate` | no `duplicates` link from it to another card |
+| `not_duplicate` | no `duplicates` link from it to another card (links of that kind cannot be made yet, so every card passes) |
 | `plan_place` | a blocking or related link, or a standalone reason |
 | `decision_marked` | if titled `Decision: ...`, the `decision` label or type |
 
@@ -715,6 +715,30 @@ A refused move changes nothing, answers `409` with a message naming the failing
 checks and `refusal` (`{"refused", "rule": "readiness", "failing",
 "untriaged"}`), and is recorded. A refused creation answers `409` and creates
 nothing.
+
+While the gate is on, `readiness.status` and a chip on the board and the card
+page say where a card stands:
+
+| Status | When |
+|---|---|
+| `needs_answer` | it has an open question |
+| `triaging` | it is in the wanted column and marked as being triaged |
+| `waiting` | any other card in the wanted column |
+| `ready` | it is outside the wanted column and passes every check |
+
+Finished and canceled cards, and cards outside the wanted column that fail a
+check without an open question, have none (`null`). When a person changes the
+title or description of a card in the wanted column, its open question and the
+being-triaged mark are cleared, so it waits for triage again. The mark also
+ends when the card enters or leaves that column.
+
+### The original text
+
+The title and description of a card a person creates are kept as `original`
+(`{title, description, author_id, created}`) in the issue detail. It is written
+once and no later edit changes it; the card's own `title` and `description` are
+the refined text. The card page shows both and the changed lines. Cards created
+by agents or by an import, and cards older than this feature, have none.
 
 Events, written in the same transaction as what they describe:
 `issue.readiness_passed`, `issue.readiness_skipped` (with the reason),
@@ -888,18 +912,22 @@ The issue plus `children` (`{number, title, column_id, archived}`), `links`
 (`{id, title, link_id}`) and `workflow_steps`: one `{run_id, workflow_id,
 workflow, version, node, link, round}` for each [agent workflow](#agent-workflows)
 that started a run on the issue, taken from its latest such run (`[]` when there
-is none). `workflow` is the name now, `null` once the workflow is deleted. The
+is none). `original` is there for cards a person created (see [Intake
+gate](#intake-gate)). `workflow` is the name now, `null` once the workflow is deleted. The
 issue list does not have this field. While the project's [intake
 gate](#intake-gate) is on there is also `readiness`: `{ready, in_wanted,
-checks: [{check, passed, requirement}], standalone_reason, open_question}`.
+checks: [{check, passed, requirement}], standalone_reason, open_question,
+status}`.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}/readiness`
 
 Body, any of: `links_reviewed` (`true`: the card's links as they are now were
 reviewed; `false` withdraws it), `standalone_reason` (why the card needs no
 blocking or related link), `open_question` (a question that must be answered
-first). `null` clears the two texts. `200` with the issue detail, `403` for an
-agent other than the triage agent on a card that waits for triage.
+first), `triaging` (`true`: triage of this card in the wanted column is under
+way; asking a question ends it). `null` clears the two texts. `200` with the
+issue detail, `403` for an agent other than the triage agent on a card that
+waits for triage, `422` for `triaging: true` on any other card.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}`
 

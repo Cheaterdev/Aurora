@@ -971,6 +971,16 @@ main {
   min-height: 28px;
 }
 
+.original pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.text-changes del,
+.text-changes ins {
+  display: block;
+}
+
 .links-list {
   list-style: none;
   margin: 0 0 var(--gap);

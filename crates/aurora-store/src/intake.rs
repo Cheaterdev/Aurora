@@ -14,7 +14,7 @@
 //! Passes, skips and refusals are events written with the move (or, for a
 //! refusal, in the transaction that decided it).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -376,12 +376,59 @@ struct Marks {
     reviewed_links: Option<String>,
     standalone_reason: Option<String>,
     open_question: Option<String>,
+    triaging: bool,
+}
+
+fn save_marks(conn: &Connection, issue_id: i64, marks: &Marks) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO issue_readiness
+             (issue_id, reviewed_links, standalone_reason, open_question, triaging)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (issue_id) DO UPDATE SET
+             reviewed_links = excluded.reviewed_links,
+             standalone_reason = excluded.standalone_reason,
+             open_question = excluded.open_question,
+             triaging = excluded.triaging",
+        params![
+            issue_id,
+            marks.reviewed_links,
+            marks.standalone_reason,
+            marks.open_question,
+            marks.triaging
+        ],
+    )?;
+    Ok(())
+}
+
+fn emit_marks(
+    conn: &Connection,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    marks: &Marks,
+) -> Result<(), StoreError> {
+    emit(
+        conn,
+        now,
+        actor,
+        project_id,
+        "issue",
+        issue_id,
+        "issue.readiness_marked",
+        &json!({
+            "links_reviewed": marks.reviewed_links.is_some(),
+            "standalone_reason": marks.standalone_reason,
+            "open_question": marks.open_question,
+            "triaging": marks.triaging,
+        }),
+    )
 }
 
 fn marks_of(conn: &Connection, issue_id: i64) -> Result<Marks, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT reviewed_links, standalone_reason, open_question
+            "SELECT reviewed_links, standalone_reason, open_question, triaging
              FROM issue_readiness WHERE issue_id = ?1",
             [issue_id],
             |row| {
@@ -389,6 +436,7 @@ fn marks_of(conn: &Connection, issue_id: i64) -> Result<Marks, StoreError> {
                     reviewed_links: row.get(0)?,
                     standalone_reason: row.get(1)?,
                     open_question: row.get(2)?,
+                    triaging: row.get(3)?,
                 })
             },
         )
@@ -480,6 +528,100 @@ pub struct Readiness {
     pub checks: Vec<CheckState>,
     pub standalone_reason: Option<String>,
     pub open_question: Option<String>,
+    /// Absent for a card with nothing to say: finished, or past the wanted
+    /// column without passing every check.
+    pub status: Option<TriageStatus>,
+}
+
+/// Where a card stands with triage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriageStatus {
+    Waiting,
+    Triaging,
+    NeedsAnswer,
+    Ready,
+}
+
+impl TriageStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            TriageStatus::Waiting => "waiting",
+            TriageStatus::Triaging => "triaging",
+            TriageStatus::NeedsAnswer => "needs_answer",
+            TriageStatus::Ready => "ready",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TriageStatus::Waiting => "Waiting for triage",
+            TriageStatus::Triaging => "Being triaged",
+            TriageStatus::NeedsAnswer => "Needs your answer",
+            TriageStatus::Ready => "Ready",
+        }
+    }
+}
+
+fn status(
+    settings: &Settings,
+    column_id: i64,
+    column_state: StateType,
+    ready: bool,
+    marks: &Marks,
+) -> Option<TriageStatus> {
+    let in_wanted = settings.wanted_column_id == Some(column_id);
+    if matches!(column_state, StateType::Completed | StateType::Canceled) {
+        None
+    } else if marks.open_question.is_some() {
+        Some(TriageStatus::NeedsAnswer)
+    } else if in_wanted && marks.triaging {
+        Some(TriageStatus::Triaging)
+    } else if in_wanted {
+        Some(TriageStatus::Waiting)
+    } else {
+        ready.then_some(TriageStatus::Ready)
+    }
+}
+
+/// The triage status of the cards of a board, by issue number; empty while the
+/// gate is off.
+pub fn board_statuses(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<HashMap<i64, TriageStatus>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let settings = settings_of(conn, project.id)?;
+    let mut found = HashMap::new();
+    if !settings.enabled {
+        return Ok(found);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.number, i.column_id, c.state_type FROM issue i
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.project_id = ?1 AND i.archived = 0 AND c.state_type NOT IN (?2, ?3)",
+    )?;
+    let cards = stmt
+        .query_map(
+            params![project.id, StateType::Completed, StateType::Canceled],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, StateType>(3)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, number, column_id, state) in cards {
+        let ready = states(conn, &settings, id)?.iter().all(|c| c.passed);
+        let marks = marks_of(conn, id)?;
+        if let Some(status) = status(&settings, column_id, state, ready, &marks) {
+            found.insert(number, status);
+        }
+    }
+    Ok(found)
 }
 
 fn states(
@@ -518,13 +660,158 @@ pub(crate) fn readiness_of(
     }
     let checks = states(conn, &settings, issue_id)?;
     let marks = marks_of(conn, issue_id)?;
+    let ready = checks.iter().all(|c| c.passed);
+    let (_, state) = column(conn, column_id)?;
     Ok(Some(Readiness {
-        ready: checks.iter().all(|c| c.passed),
+        ready,
         in_wanted: settings.wanted_column_id == Some(column_id),
         checks,
+        status: status(&settings, column_id, state, ready, &marks),
         standalone_reason: marks.standalone_reason,
         open_question: marks.open_question,
     }))
+}
+
+// ---- the original text ----
+
+/// What a person first wrote on a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Original {
+    pub title: String,
+    pub description: String,
+    pub author_id: i64,
+    pub created: i64,
+}
+
+/// Keeps the text of a new card a person wrote. Cards of agents have none, and
+/// neither have imported ones, whose first text is not known.
+pub(crate) fn keep_original(
+    conn: &Connection,
+    now: i64,
+    actor: &Principal,
+    issue_id: i64,
+    title: &str,
+    description: &str,
+) -> Result<(), StoreError> {
+    if actor.role == Role::Agent || projects::importing() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO issue_original (issue_id, title, description, author_id, created)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![issue_id, title, description, actor.user_id, now],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn original_of(
+    conn: &Connection,
+    issue_id: i64,
+) -> Result<Option<Original>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT title, description, author_id, created FROM issue_original
+             WHERE issue_id = ?1",
+            [issue_id],
+            |row| {
+                Ok(Original {
+                    title: row.get(0)?,
+                    description: row.get(1)?,
+                    author_id: row.get(2)?,
+                    created: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineChange {
+    Same,
+    Removed,
+    Added,
+}
+
+/// Above this many line pairs the changed middle is shown as replaced whole.
+const MAX_COMPARED: usize = 1_000_000;
+
+/// The lines of `before` and `after` in reading order, each marked.
+pub fn line_changes<'a>(before: &'a str, after: &'a str) -> Vec<(LineChange, &'a str)> {
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    let (n, m) = (a.len(), b.len());
+    // common[i][j]: the longest common run of lines of a[i..] and b[j..].
+    let width = m + 1;
+    let compare = n.saturating_mul(m) <= MAX_COMPARED;
+    let mut common = vec![0_u32; if compare { (n + 1) * width } else { 0 }];
+    if compare {
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                common[i * width + j] = if a[i] == b[j] {
+                    common[(i + 1) * width + j + 1] + 1
+                } else {
+                    common[(i + 1) * width + j].max(common[i * width + j + 1])
+                };
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while compare && i < n && j < m {
+        if a[i] == b[j] {
+            out.push((LineChange::Same, a[i]));
+            i += 1;
+            j += 1;
+        } else if common[(i + 1) * width + j] >= common[i * width + j + 1] {
+            out.push((LineChange::Removed, a[i]));
+            i += 1;
+        } else {
+            out.push((LineChange::Added, b[j]));
+            j += 1;
+        }
+    }
+    out.extend(a[i..].iter().map(|l| (LineChange::Removed, *l)));
+    out.extend(b[j..].iter().map(|l| (LineChange::Added, *l)));
+    out
+}
+
+/// A person's edit of a waiting card puts it back to waiting for triage: the
+/// open question and the mark of a triage under way no longer hold.
+pub(crate) fn person_edited(
+    conn: &Connection,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    column_id: i64,
+) -> Result<(), StoreError> {
+    let settings = settings_of(conn, project_id)?;
+    if actor.role == Role::Agent
+        || !settings.enabled
+        || settings.wanted_column_id != Some(column_id)
+    {
+        return Ok(());
+    }
+    let current = marks_of(conn, issue_id)?;
+    let next = Marks {
+        open_question: None,
+        triaging: false,
+        ..current.clone()
+    };
+    if next == current {
+        return Ok(());
+    }
+    save_marks(conn, issue_id, &next)?;
+    emit_marks(conn, now, actor, project_id, issue_id, &next)
+}
+
+/// A card that enters or leaves the wanted column is not being triaged.
+pub(crate) fn end_triaging(conn: &Connection, issue_id: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE issue_readiness SET triaging = 0 WHERE issue_id = ?1",
+        [issue_id],
+    )?;
+    Ok(())
 }
 
 // ---- the gate ----
@@ -754,6 +1041,8 @@ pub struct MarkPatch {
     pub standalone_reason: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub open_question: Option<Option<String>>,
+    /// `true`: triage of this waiting card is under way.
+    pub triaging: Option<bool>,
 }
 
 impl MarkPatch {
@@ -761,6 +1050,7 @@ impl MarkPatch {
         self.links_reviewed.is_none()
             && self.standalone_reason.is_none()
             && self.open_question.is_none()
+            && self.triaging.is_none()
     }
 }
 
@@ -786,7 +1076,7 @@ pub fn mark(
 ) -> Result<IssueDetail, StoreError> {
     if patch.is_empty() {
         return Err(invalid(
-            "give at least one of links_reviewed, standalone_reason and open_question",
+            "give at least one of links_reviewed, standalone_reason, open_question and triaging",
         ));
     }
     let project = get_project(tx, project_key)?;
@@ -815,37 +1105,24 @@ pub fn mark(
     }
     if let Some(text) = patch.open_question {
         next.open_question = clean_mark("open_question", text)?;
+        // Asking ends the triage until somebody answers.
+        if next.open_question.is_some() {
+            next.triaging = false;
+        }
+    }
+    if let Some(on) = patch.triaging {
+        let waiting = settings.enabled && settings.wanted_column_id == Some(detail.issue.column_id);
+        if on && !waiting {
+            return Err(invalid(
+                "only a card in the wanted column can be being triaged",
+            ));
+        }
+        next.triaging = on;
     }
     if next == current {
         return Ok(detail);
     }
-    tx.execute(
-        "INSERT INTO issue_readiness (issue_id, reviewed_links, standalone_reason, open_question)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (issue_id) DO UPDATE SET
-             reviewed_links = excluded.reviewed_links,
-             standalone_reason = excluded.standalone_reason,
-             open_question = excluded.open_question",
-        params![
-            issue_id,
-            next.reviewed_links,
-            next.standalone_reason,
-            next.open_question
-        ],
-    )?;
-    emit(
-        tx,
-        now,
-        actor,
-        project.id,
-        "issue",
-        issue_id,
-        "issue.readiness_marked",
-        &json!({
-            "links_reviewed": next.reviewed_links.is_some(),
-            "standalone_reason": next.standalone_reason,
-            "open_question": next.open_question,
-        }),
-    )?;
+    save_marks(tx, issue_id, &next)?;
+    emit_marks(tx, now, actor, project.id, issue_id, &next)?;
     issues::get_issue(tx, project_key, number)
 }

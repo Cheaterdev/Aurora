@@ -15,6 +15,7 @@ use aurora_store::dashboard::{Bucket, Dashboard};
 use aurora_store::documents::{DocumentDetail, DocumentLinks, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView, Progress};
+use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
@@ -615,6 +616,60 @@ fn waiting_chip(stops: Option<&Vec<String>>) -> Markup {
     }
 }
 
+fn triage_chip(status: Option<TriageStatus>) -> Markup {
+    html! {
+        @if let Some(status) = status {
+            span.chip.chip-triage.chip-blocked[status == TriageStatus::NeedsAnswer]
+                data-triage=(status.name()) {
+                (status.label())
+            }
+        }
+    }
+}
+
+/// The text a person first wrote beside the card's text of today.
+fn original_section(data: &IssueData) -> Markup {
+    let issue = &data.detail.issue;
+    let Some(original) = &data.detail.original else {
+        return html! {};
+    };
+    let changed = original.title != issue.title || original.description != issue.description;
+    if !changed && data.detail.readiness.is_none() {
+        return html! {};
+    }
+    html! {
+        section.related.original #original-text aria-labelledby="original-heading" {
+            h2 #original-heading { "Original and refined text" }
+            h3 { "As first written" }
+            p { strong { (original.title) } }
+            pre { (original.description) }
+            @if changed {
+                h3 { "Refined text" }
+                p { strong { (issue.title) } }
+                pre { (issue.description) }
+                h3 { "What changed" }
+                @if original.title != issue.title {
+                    p { "Title: " del { (original.title) } " " ins { (issue.title) } }
+                }
+                @if original.description != issue.description {
+                    pre.text-changes {
+                        @for (change, line) in
+                            line_changes(&original.description, &issue.description) {
+                            @match change {
+                                LineChange::Same => { span { "  " (line) "\n" } }
+                                LineChange::Removed => { del { "- " (line) "\n" } }
+                                LineChange::Added => { ins { "+ " (line) "\n" } }
+                            }
+                        }
+                    }
+                }
+            } @else {
+                p.empty { "The text has not been changed since." }
+            }
+        }
+    }
+}
+
 fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Markup {
     let blockers = data
         .blockers
@@ -637,6 +692,7 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                     }
                 }
                 (waiting_chip(data.limit_stops.get(&issue.number)))
+                (triage_chip(data.triage.get(&issue.number).copied()))
                 span.chip.chip-type { (lookup.type_name(issue.type_id)) }
                 @if let Some(priority) = issue.priority {
                     span.chip.chip-priority data-priority=(priority.as_str()) {
@@ -3626,6 +3682,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     h1 { span.ident { (issue.identifier) } }
                     @if issue.archived { span.chip.chip-archived { "archived" } }
                     @if issue.blocked { span.chip.chip-blocked { "Blocked" } }
+                    (triage_chip(data.detail.readiness.as_ref().and_then(|r| r.status)))
                     @if !data.limit_markers.is_empty() {
                         a.chip.chip-blocked href="#workflow-limits" { "Waiting for a person" }
                     }
@@ -3655,6 +3712,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             }
                             p.field-msg role="alert" {}
                         }
+                        (original_section(data))
                         section.related aria-labelledby="family-heading" {
                             h2 #family-heading { "Parent and children" }
                             @if let (Some(parent), Some(title)) = (issue.parent, &data.parent_title) {

@@ -384,6 +384,10 @@ fn build_specs() -> Vec<Spec> {
                             "open_question",
                             json!({"type": ["string", "null"], "description": "Readiness mark: a question that must be answered first; null clears it"}),
                         ),
+                        (
+                            "triaging",
+                            json!({"type": "boolean", "description": "Readiness mark: true says triage of this card in the wanted column is under way"}),
+                        ),
                     ],
                 ),
                 &[],
@@ -2352,6 +2356,7 @@ async fn update_issue(
         links_reviewed: args.opt_bool("links_reviewed")?,
         standalone_reason: args.patch("standalone_reason", as_string)?,
         open_question: args.patch("open_question", as_string)?,
+        triaging: args.opt_bool("triaging")?,
     };
     args.finish()?;
     if type_id.is_some() && type_name.is_some() {
@@ -2373,7 +2378,7 @@ async fn update_issue(
         && labels.is_none();
     if nothing {
         return Err(
-            "nothing to change: pass at least one of title, description, type, assignee, parent, initiative, priority, labels, links_reviewed, standalone_reason, open_question"
+            "nothing to change: pass at least one of title, description, type, assignee, parent, initiative, priority, labels, links_reviewed, standalone_reason, open_question, triaging"
                 .into(),
         );
     }

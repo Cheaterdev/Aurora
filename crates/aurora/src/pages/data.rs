@@ -40,6 +40,8 @@ pub struct BoardData {
     pub blockers: HashMap<i64, Vec<Blocker>>,
     /// What the cards stopped at a workflow limit wait for, by issue number.
     pub limit_stops: HashMap<i64, Vec<String>>,
+    /// Where the cards stand with triage, by issue number.
+    pub triage: HashMap<i64, aurora_store::intake::TriageStatus>,
     /// The pinned coordinator notes, if any.
     pub notes: aurora_store::notes::NotesInfo,
     /// The documents that can be pinned (not archived), flat.
@@ -420,6 +422,7 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         initiatives: project_initiatives(conn, key)?,
         blockers: links::open_blockers(conn, key)?,
         limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
+        triage: aurora_store::intake::board_statuses(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
         documents: documents::list_documents(conn, key, false)?,
         last_event,

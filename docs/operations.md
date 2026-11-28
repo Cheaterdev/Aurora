@@ -41,7 +41,7 @@ command exits with 2 and says so; check a copy then.
 | `references.same_project` | parents, types, columns, initiatives, links and document links never cross projects |
 | `comments.threads` | every reply hangs off a top-level comment of the same issue |
 | `consumers.cursors` | no consumer cursor is beyond the newest event |
-| `request_log.rows` | every remembered request id belongs to an existing user and a `2xx` response |
+| `request_log.rows` | every remembered request id belongs to an existing user and a `2xx` response, or the `409` of a refused move that was recorded |
 | `search.index` | the full-text index holds exactly the issues, comments and documents that should be in it |
 | `prompt_templates.valid` | every stored prompt template parses and uses only known variables, and its issue type belongs to its project, so a run can never start from a template that fails validation |
 | `runs.no_orphans` | an active run (`starting`/`running`) has a live key of its agent's user, no finish time, and a pid once `running`; a finished run has a finish time and no live key. (Foreign keys and a unique index cover missing rows and two active runs on one issue.) Offline (`aurora check`) an active run is allowed, because nobody can say whether its process lives; the server's own check right after start-up also demands that every active run belongs to the current boot |

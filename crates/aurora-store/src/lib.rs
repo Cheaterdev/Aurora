@@ -1101,6 +1101,8 @@ mod tests_import;
 #[cfg(test)]
 mod tests_initiatives;
 #[cfg(test)]
+mod tests_intake;
+#[cfg(test)]
 mod tests_invariants;
 #[cfg(test)]
 mod tests_issues;

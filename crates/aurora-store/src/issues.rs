@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::documents::{LinkedDocument, documents_of_issue};
-use crate::intake::{self, Gate, Readiness};
+use crate::intake::{self, Gate, Original, Readiness};
 use crate::links::{IssueLinks, links_of};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
 use crate::workflow_engine::{CardStep, card_steps};
@@ -132,6 +132,9 @@ pub struct IssueDetail {
     /// The readiness checks; absent while the project's intake gate is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Readiness>,
+    /// What a person first wrote; absent for cards no person wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<Original>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -319,6 +322,7 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
     let documents = documents_of_issue(conn, issue.id)?;
     let workflow_steps = card_steps(conn, issue.id)?;
     let readiness = intake::readiness_of(conn, project.id, issue.id, issue.column_id)?;
+    let original = intake::original_of(conn, issue.id)?;
     Ok(IssueDetail {
         issue,
         children,
@@ -326,6 +330,7 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
         documents,
         workflow_steps,
         readiness,
+        original,
     })
 }
 
@@ -705,6 +710,7 @@ pub fn create_issue(
     )?;
     let id = tx.last_insert_rowid();
     set_labels(tx, id, &labels)?;
+    intake::keep_original(tx, now, actor, id, &title, &description)?;
     // A card created straight into the working list passes the gate or is not
     // created at all.
     let gate = intake::judge(tx, actor, &project, id, None, column_id, None)?;
@@ -911,6 +917,9 @@ pub fn update_issue(
         "issue.updated",
         &json!({ "changes": changes }),
     )?;
+    if next.title != current.title || next.description != current.description {
+        intake::person_edited(tx, now, actor, project.id, current.id, current.column_id)?;
+    }
     detail(tx, &project, number)
 }
 
@@ -1104,6 +1113,9 @@ pub(crate) fn move_issue_with(
     let crossing = intake::crossing(tx, project.id, current.column_id, target.column_id)?;
     if let (Some(crossing), Some(map)) = (crossing, payload.as_object_mut()) {
         map.insert("intake".into(), json!(crossing));
+    }
+    if crossing.is_some() {
+        intake::end_triaging(tx, current.id)?;
     }
     emit(
         tx,

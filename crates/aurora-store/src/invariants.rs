@@ -158,7 +158,7 @@ pub const INVARIANTS: &[Invariant] = &[
     },
     Invariant {
         name: "request_log.rows",
-        proves: "every remembered request id belongs to an existing user and a successful response",
+        proves: "every remembered request id belongs to an existing user and a successful response or a recorded refusal",
         needs_current_schema: true,
         run: request_log_rows,
     },
@@ -616,7 +616,7 @@ fn request_log_rows(conn: &Connection) -> Result<Finding, StoreError> {
          FROM request_log WHERE principal_user_id NOT IN (SELECT id FROM user)
          UNION ALL
          SELECT 'request id ' || request_id || ' recorded the status ' || status
-         FROM request_log WHERE status NOT BETWEEN 200 AND 299",
+         FROM request_log WHERE status NOT BETWEEN 200 AND 299 AND status <> 409",
         |r| r.get(0),
     )?;
     let rows = count(conn, "SELECT COUNT(*) FROM request_log")?;
