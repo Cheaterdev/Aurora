@@ -197,7 +197,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `validate_workflow` | **project**, **definition** | yes | - |
 | `create_workflow` | **project**, **definition**, request_id | no | - |
 | `export_workflow_template` | **project**, **name**, template_name, version, description | yes | - |
-| `import_workflow_template` | **project**, **template**, roles, name, plan_document, request_id | no | - |
+| `import_workflow_template` | **project**, **template**, roles, name, plan_document, update, request_id | no | - |
 | `update_workflow` | **project**, **name**, **version**, **definition**, request_id | no | - |
 | `enable_workflow` | **project**, **name**, request_id | no | - |
 | `disable_workflow` | **project**, **name**, request_id | no | - |
@@ -583,11 +583,13 @@ workflow as a [template](workflows.md#templates). Changes nothing.
 
 ### `import_workflow_template`
 
-`project`, `template`, `roles` (role to agent name or `{"create": {...}}`),
-optionally `name` and `plan_document`. Saves the
+`project`, `template` (a file or `"starter"`), `roles` (role to agent name or
+`{"create": {...}}`), optionally `name`, `plan_document` and `update`. Saves the
 [template](workflows.md#templates) as a new workflow, off; refused until every
-role has an agent. `{"workflow": ..., "template": "...", "template_version": 1,
-"created_agents": []}`.
+role has an agent. A newer version of a workflow's template is only
+[offered](workflows.md#updates), with the differences, until `update` is sent.
+`{"workflow": ..., "template": "...", "template_version": 1,
+"created_agents": [], "update": null}`.
 
 ### `update_workflow`
 

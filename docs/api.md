@@ -1791,11 +1791,15 @@ something a template cannot carry.
 
 ### `POST /api/v1/projects/{key}/workflow-templates/import`
 
-Body `{template, roles, name?, plan_document?}`, see
-[Templates](workflows.md#templates). `201` with `{workflow, template,
-template_version, created_agents}`. `422` while a role has no agent, or when the
-file or the resulting definition is refused; `403` for registering an agent
-without being the owner; `409` for a name already used in the project.
+Body `{template, roles, name?, plan_document?, update?}`, see
+[Templates](workflows.md#templates); `template` is a file or `"starter"`. `201`
+with `{workflow, template, template_version, created_agents, update}`. `200` when
+the file is a newer version of a workflow's template: the
+[update](workflows.md#updates) is offered, or applied when `update` is the
+workflow version. `422` while a role has no agent, or when the file or the
+resulting definition is refused; `403` for registering an agent without being the
+owner; `409` for a name already used in the project, or an `update` that is no
+longer the workflow's version.
 
 ### `GET /api/v1/projects/{key}/workflows`
 

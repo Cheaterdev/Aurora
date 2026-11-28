@@ -1,0 +1,99 @@
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "starter",
+  "version": 1,
+  "description": "Plan, split, dispatch, build, validate and test a card that is moved to an unstarted column.",
+  "roles": ["Planner", "Splitter", "Dispatcher", "Builder", "Validator", "Tester"],
+  "workflow": {
+    "round_limit": 3,
+    "budget": { "max_runs_per_day": 30, "max_runs_per_workflow_run": 12 },
+    "nodes": [
+      {
+        "key": "planner",
+        "role": "Planner",
+        "message": "Plan the work of this card. Write the plan and how to tell it is done in a comment.",
+        "rights": ["read", "comment"]
+      },
+      {
+        "key": "splitter",
+        "role": "Splitter",
+        "message": "Read the plan on this card. If it is too big for one run, create smaller cards for its parts and say in a comment what each covers.",
+        "rights": ["read", "comment", "create_cards"]
+      },
+      {
+        "key": "dispatcher",
+        "role": "Dispatcher",
+        "message": "Check that this card is ready to be built: nothing blocks it and it says enough. Say in a comment what the builder must know.",
+        "rights": ["read", "comment", "move"]
+      },
+      {
+        "key": "builder",
+        "role": "Builder",
+        "message": "Build this card as planned. Say in a comment what changed and how you checked it.",
+        "rights": ["read", "comment", "move"]
+      },
+      {
+        "key": "validator",
+        "role": "Validator",
+        "message": "Review the work on this card against its plan. List what is missing or wrong in a comment.",
+        "rights": ["read", "comment"]
+      },
+      {
+        "key": "tester",
+        "role": "Tester",
+        "message": "Test the work on this card. Report what you ran and what you saw in a comment.",
+        "rights": ["read", "comment"]
+      }
+    ],
+    "links": [
+      {
+        "key": "plan",
+        "on": "issue.moved",
+        "condition": { "field": "to_state_type", "op": "eq", "value": "unstarted" },
+        "action": { "kind": "start_node" },
+        "to": "planner"
+      },
+      {
+        "key": "split",
+        "from": "planner",
+        "on": "run.finished",
+        "condition": { "field": "run_outcome", "op": "eq", "value": "success" },
+        "action": { "kind": "start_node" },
+        "to": "splitter"
+      },
+      {
+        "key": "dispatch",
+        "from": "splitter",
+        "on": "run.finished",
+        "condition": { "field": "run_outcome", "op": "eq", "value": "success" },
+        "action": { "kind": "start_node" },
+        "to": "dispatcher"
+      },
+      {
+        "key": "build",
+        "from": "dispatcher",
+        "on": "run.finished",
+        "condition": { "field": "run_outcome", "op": "eq", "value": "success" },
+        "action": { "kind": "start_node" },
+        "to": "builder"
+      },
+      {
+        "key": "validate",
+        "from": "builder",
+        "on": "run.finished",
+        "condition": { "field": "run_outcome", "op": "eq", "value": "success" },
+        "action": { "kind": "start_node" },
+        "to": "validator"
+      },
+      {
+        "key": "test",
+        "from": "validator",
+        "on": "run.finished",
+        "condition": { "field": "run_outcome", "op": "eq", "value": "success" },
+        "action": { "kind": "start_node" },
+        "to": "tester"
+      }
+    ]
+  }
+}

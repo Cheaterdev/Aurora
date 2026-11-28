@@ -90,8 +90,15 @@ pub(crate) async fn import_template(
     Path(key): Path<String>,
     ApiJson(request): ApiJson<Import>,
 ) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::CREATED, move |tx| {
-        workflow_templates::import(tx, now_millis(), &principal, &key, request)
+    idem::json_status(&store, move |tx| {
+        let done = workflow_templates::import(tx, now_millis(), &principal, &key, request)?;
+        // An offered or applied update makes no new workflow.
+        let status = if done.update.is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::CREATED
+        };
+        Ok((status, done))
     })
     .await
 }

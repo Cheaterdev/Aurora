@@ -386,6 +386,133 @@ async fn the_import_uses_the_target_projects_agents_columns_and_labels() {
 }
 
 #[tokio::test]
+async fn a_newer_version_is_offered_with_its_differences_and_applied_on_request() {
+    let w = world().await;
+    create(&w.store, definition(w.source)).await;
+    let first = file(&export(&w.store, ExportOptions::default()).await.unwrap());
+    import(&w.store, member(), mapped(&first)).await.unwrap();
+
+    let mut second = first.clone();
+    second["version"] = json!(2);
+    second["workflow"]["round_limit"] = json!(5);
+    second["workflow"]["nodes"][1]["message"] = json!("check twice");
+    let mut tester = second["workflow"]["nodes"][1].clone();
+    tester["key"] = json!("test");
+    tester["role"] = json!("Tester");
+    let nodes = second["workflow"]["nodes"].as_array_mut().unwrap();
+    nodes.push(tester);
+    second["workflow"]["links"][2]["from"] = json!("test");
+    second["workflow"]["links"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(
+            {"key": "tested", "from": "check", "on": "run.finished",
+             "action": {"kind": "start_node"}, "to": "test"}
+        ));
+
+    let before = counts(&w.store).await;
+    let offered = import(&w.store, member(), json!({"template": second}))
+        .await
+        .unwrap();
+    assert_eq!(offered.workflow.version, 1);
+    let update = offered.update.expect("an offer");
+    assert_eq!(
+        (update.applied, update.from_version, update.edited_here),
+        (false, 1, false)
+    );
+    assert_eq!(update.unmapped_roles, ["Tester"]);
+    let paths: Vec<&str> = update.differences.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "workflow.links[done].from",
+            "workflow.links[tested]",
+            "workflow.nodes[check].message",
+            "workflow.nodes[test]",
+            "workflow.round_limit",
+        ]
+    );
+    assert_eq!(
+        (&update.differences[4].before, &update.differences[4].after),
+        (&json!(3), &json!(5))
+    );
+    assert_eq!(counts(&w.store).await, before, "an offer writes nothing");
+
+    let unmapped = json!({"template": second, "update": 1});
+    let why = message(import(&w.store, member(), unmapped).await.unwrap_err());
+    assert!(why.contains("not mapped: Tester"), "{why}");
+    let stale = json!({"template": second, "update": 9, "roles": {"Tester": "dst-check"}});
+    let why = message(import(&w.store, member(), stale).await.unwrap_err());
+    assert!(why.contains("read it again"), "{why}");
+
+    let apply = json!({"template": second, "update": 1, "roles": {"Tester": "dst-check"}});
+    let done = import(&w.store, member(), apply).await.unwrap();
+    assert!(done.update.expect("the update").applied);
+    let def = &done.workflow.definition;
+    assert_eq!((done.workflow.version, def.name.as_str()), (2, "build"));
+    assert_eq!(def.round_limit, Some(5));
+    let agents: Vec<&str> = def.nodes.iter().map(|n| n.agent.as_str()).collect();
+    assert_eq!(agents, ["dst-build", "dst-check", "dst-check"]);
+    assert_eq!(counts(&w.store).await, before);
+    let source = export(&w.store, ExportOptions::default()).await.unwrap();
+    assert_eq!(file(&source), first, "the source is as it was");
+
+    // Edits made here are announced before a later version replaces them.
+    let mut changed = serde_json::to_value(def).unwrap();
+    changed["nodes"][0]["message"] = json!("only here");
+    w.store
+        .write(move |tx| {
+            let edit = Edit {
+                version: 2,
+                definition: changed,
+            };
+            workflows::update_workflow(tx, 30, &member(), "OTH", "build", edit)
+        })
+        .await
+        .unwrap();
+    let mut third = second.clone();
+    third["version"] = json!(3);
+    let offered = import(&w.store, member(), json!({"template": third}))
+        .await
+        .unwrap();
+    let update = offered.update.expect("an offer");
+    assert_eq!((update.from_version, update.edited_here), (2, true));
+    assert!(update.differences.is_empty());
+
+    // A name of its own asks for a separate copy instead.
+    let mut body = mapped(&third);
+    body["roles"]["Tester"] = json!("dst-check");
+    body["name"] = json!("apart");
+    let copy = import(&w.store, member(), body).await.unwrap();
+    assert!(copy.update.is_none());
+    assert_eq!(counts(&w.store).await.0, before.0 + 1);
+}
+
+#[tokio::test]
+async fn the_starter_template_imports_once_its_roles_are_mapped() {
+    let w = world().await;
+    let why = message(
+        import(&w.store, owner(), json!({"template": "starter"}))
+            .await
+            .unwrap_err(),
+    );
+    let all = "Planner, Splitter, Dispatcher, Builder, Validator, Tester";
+    assert!(why.contains(all), "{why}");
+    let roles: serde_json::Map<String, Value> = all
+        .split(", ")
+        .map(|role| (role.to_string(), json!("dst-build")))
+        .collect();
+    let body = json!({"template": "starter", "roles": roles});
+    let made = import(&w.store, member(), body).await.unwrap();
+    assert_eq!(
+        (made.template.as_str(), made.template_version),
+        ("starter", 1)
+    );
+    assert_eq!(made.workflow.definition.nodes.len(), 6);
+    assert!(!made.workflow.enabled);
+}
+
+#[tokio::test]
 async fn the_copy_and_the_source_change_apart() {
     let w = world().await;
     create(&w.store, definition(w.source)).await;

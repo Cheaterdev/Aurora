@@ -7,8 +7,10 @@
 //! are never read, and text shaped like an API key is redacted. What cannot be
 //! carried (single cards, other projects, people) refuses the export.
 //!
-//! An import saves an ordinary workflow of the target project, turned off. It
-//! keeps no tie to the file, so editing it changes nothing elsewhere.
+//! An import saves an ordinary workflow of the target project, turned off.
+//! Editing it changes nothing elsewhere. The project only remembers which
+//! template version it came from, so that a newer file of the same name is
+//! offered as an update of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,9 +23,14 @@ use crate::agents::{self, NewAgent};
 use crate::auth::Principal;
 use crate::projects::{Project, invalid};
 use crate::workflows::{
-    self, Draft, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, Workflow,
+    self, Draft, Edit, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, Workflow,
 };
 
+/// Given instead of a file, means the template shipped with Aurora.
+pub const STARTER_NAME: &str = "starter";
+/// A change to this file needs a higher `version` in it, or projects that
+/// imported it are not offered the update.
+const STARTER: &str = include_str!("../templates/starter.json");
 pub const FORMAT: &str = "aurora.workflow-template";
 pub const FORMAT_VERSION: i64 = 1;
 pub const MAX_TEMPLATE_VERSION: i64 = 1_000_000_000;
@@ -76,6 +83,7 @@ pub struct CreateBinding {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Import {
+    /// The file, or [`STARTER_NAME`].
     pub template: Value,
     /// By role, ignoring case.
     #[serde(default)]
@@ -86,6 +94,9 @@ pub struct Import {
     /// A document of the target project; needed when the template has a plan.
     #[serde(default)]
     pub plan_document: Option<i64>,
+    /// Applies an offered update: the workflow version the offer showed.
+    #[serde(default)]
+    pub update: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,6 +106,33 @@ pub struct Imported {
     pub template_version: i64,
     /// The agents the import registered.
     pub created_agents: Vec<String>,
+    /// Present when the file is a newer version of the workflow's template.
+    pub update: Option<Update>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Update {
+    /// The template version the workflow has taken so far.
+    pub from_version: i64,
+    /// False: the update is only offered and nothing was written.
+    pub applied: bool,
+    /// The version to send as `update`.
+    pub workflow_version: i64,
+    /// The workflow was edited in the project since it took `from_version`;
+    /// applying replaces those edits.
+    pub edited_here: bool,
+    /// The roles that need an agent in `roles` before it can be applied.
+    pub unmapped_roles: Vec<String>,
+    /// What the new file changes compared with the earlier one.
+    pub differences: Vec<Difference>,
+}
+
+/// One changed place of a template; `null` stands for absent.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Difference {
+    pub path: String,
+    pub before: Value,
+    pub after: Value,
 }
 
 // ---- references ----
@@ -681,8 +719,129 @@ fn local(
     })
 }
 
-/// Saves the template as a new workflow of the project, turned off. Nothing is
-/// written, no agent either, unless the whole import succeeds.
+// ---- updates ----
+
+/// Lists whose items all have a `key` are compared item by item.
+fn keyed(items: &[Value]) -> Option<BTreeMap<&str, &Value>> {
+    items
+        .iter()
+        .map(|item| Some((item.get("key")?.as_str()?, item)))
+        .collect()
+}
+
+fn differences(path: &str, before: &Value, after: &Value, out: &mut Vec<Difference>) {
+    if before == after {
+        return;
+    }
+    match (before, after) {
+        (Value::Object(a), Value::Object(b)) => {
+            for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+                let at = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let old = a.get(key).unwrap_or(&Value::Null);
+                differences(&at, old, b.get(key).unwrap_or(&Value::Null), out);
+            }
+            return;
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            if let (Some(a), Some(b)) = (keyed(a), keyed(b)) {
+                for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+                    let old = a.get(key).copied().unwrap_or(&Value::Null);
+                    let new = b.get(key).copied().unwrap_or(&Value::Null);
+                    differences(&format!("{path}[{key}]"), old, new, out);
+                }
+                return;
+            }
+        }
+        _ => {}
+    }
+    out.push(Difference {
+        path: path.into(),
+        before: before.clone(),
+        after: after.clone(),
+    });
+}
+
+/// A workflow of the project that took an earlier version of a template.
+struct Origin {
+    workflow: String,
+    version: i64,
+    file: String,
+    workflow_version: i64,
+}
+
+/// The workflow a newer file would update: the one named, else the only one that
+/// took an earlier version of a template of this name.
+fn older_copy(
+    conn: &Connection,
+    project: &Project,
+    template: &Template,
+    name: Option<&str>,
+) -> Result<Option<Origin>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT w.name, o.version, o.file, o.workflow_version
+         FROM workflow_template_origin o JOIN workflow w ON w.id = o.workflow_id
+         WHERE w.project_id = ?1 AND o.name = ?2 COLLATE NOCASE AND o.version < ?3
+           AND (?4 IS NULL OR w.name = ?4 COLLATE NOCASE)
+         ORDER BY w.id",
+    )?;
+    let found = stmt.query_map(
+        params![project.id, template.name.trim(), template.version, name],
+        |r| {
+            Ok(Origin {
+                workflow: r.get(0)?,
+                version: r.get(1)?,
+                file: r.get(2)?,
+                workflow_version: r.get(3)?,
+            })
+        },
+    )?;
+    let mut found = found.collect::<Result<Vec<_>, _>>()?;
+    if found.len() > 1 {
+        let names: Vec<&str> = found.iter().map(|o| o.workflow.as_str()).collect();
+        return Err(refused(
+            "name",
+            format!(
+                "several workflows can take this update; name one of them: {}",
+                names.join(", ")
+            ),
+        ));
+    }
+    Ok(found.pop())
+}
+
+fn remember(
+    tx: &Transaction<'_>,
+    workflow: &Workflow,
+    template: &Template,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO workflow_template_origin
+             (workflow_id, name, version, file, workflow_version)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (workflow_id) DO UPDATE SET
+             name = excluded.name, version = excluded.version, file = excluded.file,
+             workflow_version = excluded.workflow_version",
+        params![
+            workflow.id,
+            template.name.trim(),
+            template.version,
+            serde_json::to_string(template)?,
+            workflow.version
+        ],
+    )?;
+    Ok(())
+}
+
+/// Saves the template as a new workflow of the project, turned off.
+///
+/// When a workflow of the project took an earlier version of the template, the
+/// answer instead offers the update and writes nothing; with `update` it
+/// replaces that workflow's definition. Nothing is written, no agent either,
+/// unless the whole import succeeds.
 pub fn import(
     tx: &Transaction<'_>,
     now: i64,
@@ -691,10 +850,68 @@ pub fn import(
     request: Import,
 ) -> Result<Imported, StoreError> {
     let project = workflows::managed(tx, actor, project_key)?;
-    let template = read_template(&request.template)?;
+    let template = if request.template.as_str() == Some(STARTER_NAME) {
+        read_template(&serde_json::from_str(STARTER)?)?
+    } else {
+        read_template(&request.template)?
+    };
     let mut body = template.workflow.clone();
     let roles = roles_of(&body);
-    let (cast, created_agents) = cast_roles(tx, now, actor, &project, &roles, request.roles)?;
+    let mut bindings = request.roles;
+
+    let mut target = None;
+    if let Some(origin) = older_copy(tx, &project, &template, request.name.as_deref())? {
+        let current = workflows::get_workflow(tx, actor, &project.key, &origin.workflow)?;
+        // A role the workflow already has keeps its agent unless mapped anew.
+        let given: BTreeSet<String> = bindings.keys().map(|r| role_key(r)).collect();
+        for role in &roles {
+            let key = role_key(role);
+            let node = current
+                .definition
+                .nodes
+                .iter()
+                .find(|n| role_key(&n.role) == key);
+            if let Some(node) = node.filter(|_| !given.contains(&key)) {
+                bindings.insert(role.clone(), Binding::Agent(node.agent.clone()));
+            }
+        }
+        let earlier: Template = serde_json::from_str(&origin.file)?;
+        let part = |t: &Template| json!({"description": t.description, "workflow": t.workflow});
+        let mut changes = Vec::new();
+        differences("", &part(&earlier), &part(&template), &mut changes);
+        let mapped: BTreeSet<String> = bindings.keys().map(|r| role_key(r)).collect();
+        let update = Update {
+            from_version: origin.version,
+            applied: request.update.is_some(),
+            workflow_version: current.version,
+            edited_here: current.version != origin.workflow_version,
+            unmapped_roles: roles
+                .iter()
+                .filter(|r| !mapped.contains(&role_key(r)))
+                .cloned()
+                .collect(),
+            differences: changes,
+        };
+        if request.update.is_none() {
+            return Ok(Imported {
+                workflow: current,
+                template: template.name.trim().to_string(),
+                template_version: template.version,
+                created_agents: Vec::new(),
+                update: Some(update),
+            });
+        }
+        target = Some((current, update));
+    } else if request.update.is_some() {
+        return Err(refused(
+            "update",
+            format!(
+                "no workflow of project {} took an earlier version of this template",
+                project.key
+            ),
+        ));
+    }
+    let (cast, created_agents) = cast_roles(tx, now, actor, &project, &roles, bindings)?;
 
     for (i, node) in list_mut(&mut body, "nodes").iter_mut().enumerate() {
         let at = format!("nodes[{i}]");
@@ -737,7 +954,11 @@ pub fn import(
     })?;
 
     let has_plan = body.get("plan_label").is_some_and(|v| !v.is_null());
-    match request.plan_document {
+    let kept = target
+        .as_ref()
+        .and_then(|(current, _)| current.definition.plan_document)
+        .filter(|_| has_plan);
+    match request.plan_document.or(kept) {
         Some(document) => {
             body.insert("plan_document".into(), json!(document));
         }
@@ -753,18 +974,37 @@ pub fn import(
         }
         None => {}
     }
-    let name = request.name.unwrap_or_else(|| template.name.clone());
+    // An updated workflow keeps the name it has here.
+    let name = match &target {
+        Some((current, _)) => current.definition.name.clone(),
+        None => request.name.unwrap_or_else(|| template.name.clone()),
+    };
     body.insert("name".into(), json!(name));
     body.insert("description".into(), json!(template.description));
+    let definition = Value::Object(body);
 
-    let draft = Draft {
-        definition: Value::Object(body),
+    let (workflow, update) = match (target, request.update) {
+        (Some((current, update)), Some(version)) => {
+            let edit = Edit {
+                version,
+                definition,
+            };
+            let name = &current.definition.name;
+            let workflow = workflows::update_workflow(tx, now, actor, &project.key, name, edit)?;
+            (workflow, Some(update))
+        }
+        _ => {
+            let draft = Draft { definition };
+            let workflow = workflows::create_workflow(tx, now, actor, &project.key, draft)?;
+            (workflow, None)
+        }
     };
-    let workflow = workflows::create_workflow(tx, now, actor, &project.key, draft)?;
+    remember(tx, &workflow, &template)?;
     Ok(Imported {
         workflow,
         template: template.name.trim().to_string(),
         template_version: template.version,
         created_agents,
+        update,
     })
 }

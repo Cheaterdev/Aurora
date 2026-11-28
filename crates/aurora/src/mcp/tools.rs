@@ -1024,13 +1024,13 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "import_workflow_template",
-            "Save a workflow template as a new workflow of a project, turned off. Refused until every role of the template has an agent.",
+            "Save a workflow template as a new workflow of a project, turned off. Refused until every role of the template has an agent. A newer version of a template already imported is only offered, with the differences, until sent with `update`.",
             object(
                 vec![
                     project(),
                     (
                         "template",
-                        json!({"type": "object", "description": "The document export_workflow_template gave"}),
+                        json!({"type": ["object", "string"], "description": "The document export_workflow_template gave, or \"starter\" for the one shipped with Aurora"}),
                     ),
                     (
                         "roles",
@@ -1040,6 +1040,10 @@ fn build_specs() -> Vec<Spec> {
                     (
                         "plan_document",
                         integer("Planning document id; needed when the template has a plan"),
+                    ),
+                    (
+                        "update",
+                        integer("Apply an offered update: the workflow version the offer showed"),
                     ),
                 ],
                 &["project", "template"],
@@ -3533,8 +3537,8 @@ async fn import_workflow_template(
 ) -> Outcome {
     let project = args.req_str("project")?;
     let template = match args.take("template") {
-        Some(value @ Value::Object(_)) => value,
-        Some(_) => return Err(expected("template", "an object")),
+        Some(value @ (Value::Object(_) | Value::String(_))) => value,
+        Some(_) => return Err(expected("template", "an object or \"starter\"")),
         None => return Err("argument `template` is required".into()),
     };
     let roles = match args.take("roles") {
@@ -3551,13 +3555,19 @@ async fn import_workflow_template(
         roles,
         name: args.opt_str("name")?,
         plan_document: args.opt_i64("plan_document")?,
+        update: args.opt_i64("update")?,
     };
     args.finish()?;
     write_tool(store, request, move |tx| {
         let imported = workflow_templates::import(tx, now_millis(), &p, &project, import)?;
+        let done = match &imported.update {
+            None => "Imported",
+            Some(update) if update.applied => "Updated",
+            Some(_) => "Nothing changed; an update is offered for",
+        };
         Ok(made(
             format!(
-                "Imported workflow {} from template {:?} version {}",
+                "{done} workflow {} from template {:?} version {}",
                 workflow_line(&imported.workflow),
                 imported.template,
                 imported.template_version

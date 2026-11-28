@@ -585,7 +585,8 @@ scope, a condition naming a person or an agent that fills no node, and a number
 compared with a `payload.` field.
 
 `POST /api/v1/projects/{key}/workflow-templates/import` (MCP
-`import_workflow_template`) saves the file as a workflow of a project:
+`import_workflow_template`) saves the file as a workflow of a project (or
+[updates](#updates) one):
 
 ```json
 { "template": {}, "name": "build", "plan_document": 7,
@@ -605,11 +606,51 @@ compared with a `payload.` field.
 - `plan_document` is required when the template has a `plan_label`.
 - `name` defaults to the template's, and must be free in the project.
 
-It answers `201` with `{workflow, template, template_version, created_agents}`.
-The workflow is new, off, at version 1, checked like any other, and the
-project's own: it keeps no tie to the file, and editing it changes no other
-workflow. A refused import registers no agent. A newer version of a template is
-not offered as an update yet: importing it makes another workflow.
+It answers `201` with `{workflow, template, template_version, created_agents,
+update}`, `update` being `null`. The workflow is new, off, at version 1, checked
+like any other, and the project's own: editing it changes no other workflow and
+no template file. A refused import registers no agent.
+
+### Updates
+
+The project remembers the template name and version each imported workflow came
+from, and the file. Importing a file of the same template name (ignoring case)
+with a **higher version** than a workflow of the project took does not make
+another workflow. It answers `200`, writes nothing and offers the update:
+
+```json
+{ "workflow": {}, "template": "build", "template_version": 2,
+  "created_agents": [],
+  "update": { "from_version": 1, "applied": false, "workflow_version": 3,
+              "edited_here": true, "unmapped_roles": ["Tester"],
+              "differences": [
+                { "path": "workflow.nodes[check].message",
+                  "before": "", "after": "Check twice." } ] } }
+```
+
+- `differences` compares the newer file with the one imported before; nodes and
+  links are matched by `key` (a change of order alone is not shown), and `null`
+  stands for absent.
+- `edited_here` says the workflow was edited in the project since it took the
+  earlier file. **Applying replaces those edits**; they are not merged and not
+  listed.
+- Send the same import with `update` set to `workflow_version` to apply it. The
+  definition is replaced by the file's, under the rules of an edit: refused
+  (`409`) if the workflow changed since, and only a person may update a workflow
+  that is on. It keeps its name, whether it is on, and its planning document
+  unless `plan_document` is given. It answers `200` with `applied: true`.
+- A role the workflow already has keeps its agent (the first such node's) unless
+  `roles` says otherwise; new roles (`unmapped_roles`) need one.
+- When several workflows can take the update, `name` chooses one. A `name` that
+  none of them has makes a separate new workflow.
+- The same or an older version is an ordinary import.
+
+### The starter template
+
+Aurora ships one template: give `"starter"` as `template`. Its roles are
+Planner, Splitter, Dispatcher, Builder, Validator and Tester. Moving a card into
+an unstarted column starts the planner, and each successful run starts the next
+role. A later Aurora with a higher version of it offers the update as above.
 
 ## Who may do what
 
