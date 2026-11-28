@@ -1494,45 +1494,107 @@
 
   // Every change is checked at once: the server answers with the page for the
   // draft, and its text, picture, fields and messages replace the ones shown.
-  // Without the script the Check button does the same.
+  // The buttons that add, move and delete go the same way, so the page stays
+  // where it is. Without the script they and the Check button post the form.
   function startWorkflowEditor() {
     var form = $('#wf-editor');
     if (!form) { return; }
     var latest = 0;
-    function check() {
+    var pressed = false;
+    var waiting = null;
+    function title(item) { return $('summary', item).textContent; }
+    function show(html, op) {
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var next = doc.getElementById('wf-draft');
+      var now = $('#wf-draft');
+      if (!next || !now) { return; }
+      var refusal = $('.flash.error', doc);
+      if (refusal) {
+        // Nothing was taken over; keep what is typed and say why.
+        $('#wf-messages').textContent = refusal.textContent;
+        return;
+      }
+      var open = $$('details[open]', now);
+      var focused = document.activeElement && now.contains(document.activeElement) ? document.activeElement.id : '';
+      var fresh = document.importNode(next, true);
+      var groups = $$('details', fresh);
+      // By title, as moving and deleting renumber; by id after a renaming.
+      open.forEach(function (was) {
+        var item = groups.filter(function (g) { return title(g) === title(was); })[0] ||
+          (op === 'check' && groups.filter(function (g) { return g.id === was.id; })[0]);
+        if (item) { item.open = true; }
+      });
+      now.replaceWith(fresh);
+      var target = focused && document.getElementById(focused);
+      if (target) { target.focus({ preventScroll: true }); }
+    }
+    function send(op) {
       var ticket = ++latest;
       var data = new URLSearchParams(new FormData(form));
-      data.set('op', 'check');
+      data.set('op', op);
       fetch(form.action, { method: 'POST', credentials: 'same-origin', body: data })
         .then(function (res) { return res.ok || res.status === 422 ? res.text() : Promise.reject(res.status); })
         .then(function (html) {
-          // Typed on meanwhile: the next change checks it.
-          if (ticket !== latest) { return; }
-          var doc = new DOMParser().parseFromString(html, 'text/html');
-          var next = doc.getElementById('wf-draft');
-          var now = $('#wf-draft');
-          if (!next || !now) { return; }
-          var refusal = $('.flash.error', doc);
-          if (refusal) {
-            // Nothing was taken over; keep what is typed and say why.
-            $('#wf-messages').textContent = refusal.textContent;
-            return;
-          }
-          var open = $$('details[open]', now).map(function (item) { return item.id; });
-          var focused = document.activeElement && now.contains(document.activeElement) ? document.activeElement.id : '';
-          var fresh = document.importNode(next, true);
-          open.forEach(function (id) {
-            var item = fresh.querySelector('[id="' + id + '"]');
-            if (item) { item.open = true; }
-          });
-          now.replaceWith(fresh);
-          var target = focused && document.getElementById(focused);
-          if (target) { target.focus({ preventScroll: true }); }
+          // Replacing a button while it is held down would lose its click.
+          waiting = function () {
+            waiting = null;
+            // Typed on meanwhile: the next change checks it.
+            if (ticket === latest) { show(html, op); }
+          };
+          if (!pressed) { waiting(); }
         })
         .catch(function () { toast('The definition could not be checked.', 'error'); });
     }
-    form.addEventListener('change', check);
+    form.addEventListener('change', function (event) {
+      // An opened list can swallow the release of the pointer.
+      if (event.target.tagName === 'SELECT') { pressed = false; }
+      // What a new node or link will be is not part of the draft yet.
+      if (!event.target.closest('[data-wf-tools]')) { send('check'); }
+    });
     form.addEventListener('input', function () { latest++; });
+    form.addEventListener('submit', function (event) {
+      var op = event.submitter && event.submitter.value;
+      if (!op || op === 'save') { return; }
+      event.preventDefault();
+      send(op);
+    });
+    form.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' || !event.target.matches('[data-wf-tools] input')) { return; }
+      event.preventDefault();
+      $('button', event.target.closest('fieldset')).click();
+    });
+
+    // Dragging from one node of the picture to another draws a link.
+    var dragged = '';
+    function nodeAt(event) {
+      var link = event.target.closest && event.target.closest('.wf-canvas a[data-node]');
+      return link ? link.getAttribute('data-node') : '';
+    }
+    form.addEventListener('dragstart', function (event) {
+      if (event.target.closest && event.target.closest('.wf-canvas')) { event.preventDefault(); }
+    });
+    form.addEventListener('pointerdown', function (event) {
+      pressed = true;
+      dragged = event.button === 0 ? nodeAt(event) : '';
+    });
+    function release(event) {
+      var from = dragged;
+      var to = event.type === 'pointerup' ? nodeAt(event) : '';
+      dragged = '';
+      if (!pressed) { return; }
+      pressed = false;
+      if (from && to && from !== to) {
+        $('#wf-new-from').value = from;
+        $('#wf-new-to').value = to;
+        send('add-link');
+      } else if (waiting) {
+        // After the click this release makes.
+        setTimeout(waiting, 0);
+      }
+    }
+    document.addEventListener('pointerup', release);
+    document.addEventListener('pointercancel', release);
+
     // A link of the picture opens the fields it points to.
     form.addEventListener('click', function (event) {
       var link = event.target.closest && event.target.closest('.wf-canvas a');

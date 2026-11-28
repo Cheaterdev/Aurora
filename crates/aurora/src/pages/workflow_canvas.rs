@@ -162,7 +162,7 @@ pub fn canvas(def: &Value) -> Markup {
                         }
                     }
                     @for (i, node) in nodes.iter().enumerate() {
-                        a href={ "#wf-node-" (i) } {
+                        a href={ "#wf-node-" (i) } data-node=(text(node, "key")) {
                             title { "Node " (text(node, "key")) ", agent " (text(node, "agent")) }
                             rect.wf-node x=(place[i].0) y=(place[i].1) width=(NODE_W)
                                 height=(NODE_H) rx="8" {}

@@ -3707,7 +3707,8 @@ pub fn issue_page(data: &IssueData) -> Markup {
                                 } @else {
                                     "A deleted workflow"
                                 }
-                                ": at node " (at.step.node) " ("
+                                ": at node " (at.step.node)
+                                ", started by link " (at.step.link) " ("
                                 a href={ "/p/" (key) "/runs/" (at.run_id) } { "run " (at.run_id) }
                                 ")"
                             }

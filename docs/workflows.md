@@ -34,7 +34,20 @@ definition as text.
   line per role. For an [update](#updates) it shows the differences; sending the
   form again applies it.
 
-Nodes and links are added and removed in the text.
+### Changing the picture
+
+- Under the picture, **Add node** adds a node and **Draw link** a link between
+  the chosen ends. With the script and a mouse, dragging from one node to
+  another draws a link too.
+- Selecting a node or a link in the picture opens its fields. Changing a key
+  renames it: the links from and to a renamed node, and a node's link for failed
+  items, follow. Renaming in the text changes only what is typed.
+- **Delete node and its links** and **Delete link** remove them.
+- The definition stores no positions. Nodes are placed by their distance from
+  the links that start the workflow; **Move earlier** and **Move later** change
+  the order of the nodes, which orders those at the same distance.
+
+Each of these changes the text of the draft and saves nothing.
 
 ## The definition
 

@@ -1943,6 +1943,26 @@ a.button.danger {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
+  user-select: none;
+}
+
+.wf-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--gap);
+  margin-top: var(--gap);
+}
+
+.wf-tools fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.wf-tools input,
+.wf-tools select {
+  width: 100%;
 }
 
 .wf-canvas svg {

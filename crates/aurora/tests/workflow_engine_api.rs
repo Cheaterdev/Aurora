@@ -283,7 +283,10 @@ fn assert_visible(addr: &str, owner: &str) {
     assert!(body.contains(started), "{body}");
     let body = page("/p/TRK/1");
     assert!(
-        body.contains("Workflow chain: at node c (<a href=\"/p/TRK/runs/3\">run 3</a>)"),
+        body.contains(
+            "Workflow chain: at node c, started by link then-c \
+             (<a href=\"/p/TRK/runs/3\">run 3</a>)"
+        ),
         "{body}"
     );
     assert_eq!(body.matches("at node").count(), 1, "{body}");

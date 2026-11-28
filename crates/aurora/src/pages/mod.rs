@@ -35,6 +35,7 @@ mod workflow_canvas;
 mod workflow_editor;
 mod workflow_editor_view;
 mod workflow_fields;
+mod workflow_ops;
 mod workflows;
 
 use aurora_store::auth::{self as store_auth, Principal};

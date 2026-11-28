@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use super::contexts::{apply, fresh_request_id};
 use super::workflow_fields::{self as fields, Choices};
+use super::workflow_ops as ops;
 use super::{PageResult, encode_component, html_response, no_store, ok, workflow_editor_view};
 use crate::routes::ApiError;
 
@@ -227,7 +228,8 @@ pub(super) async fn save(
     submit(store, principal, key, Some(name), form).await
 }
 
-/// A post of the editor: `op` is `save`, anything else only checks.
+/// A post of the editor: `op` is `save`, a change of the draft's nodes or links
+/// (see [`ops::run`]) which is then checked, or `check`.
 async fn submit(
     store: Store,
     principal: Principal,
@@ -260,7 +262,7 @@ async fn submit(
             .map_err(|err| format!("The text is not a definition: {err}")),
         _ => Ok(from_fields),
     };
-    let draft = match draft {
+    let mut draft = match draft {
         Ok(draft) => draft,
         Err(message) => {
             data.text = text;
@@ -272,11 +274,12 @@ async fn submit(
             return Ok(html_response(status, workflow_editor_view::editor(&data)));
         }
     };
-    // Typed text stays as typed; changed fields rewrite it.
-    data.text = if typed || !filled {
-        text
-    } else {
+    let changed = ops::run(&mut draft, sent("op"), &form, &data.choices.agents);
+    // Typed text stays as typed; changed fields and buttons rewrite it.
+    data.text = if changed || (filled && !typed) {
         pretty(&draft)
+    } else {
+        text
     };
     data.base_text = data.text.clone();
     data.base = draft.clone();

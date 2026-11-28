@@ -9,6 +9,7 @@ use aurora_store::workflows::RIGHTS;
 use serde_json::{Map, Value, json};
 
 use super::workflow_canvas::{items, text};
+use super::workflow_ops::carry_renames;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -44,6 +45,8 @@ pub struct Group {
     pub id: String,
     pub title: String,
     pub fields: Vec<Field>,
+    /// The buttons of the group: what each asks for and its label.
+    pub ops: Vec<(String, &'static str)>,
 }
 
 fn field(prefix: &str, key: &str, label: &'static str, kind: Kind) -> Field {
@@ -66,6 +69,7 @@ pub fn workflow_group() -> Group {
     Group {
         id: "wf-limits".into(),
         title: "Name and limits".into(),
+        ops: Vec::new(),
         fields: vec![
             f("name", "Name", Required),
             f("description", "Description", Long),
@@ -111,6 +115,11 @@ pub fn node_group(i: usize, node: &Value, choices: &Choices) -> Group {
     Group {
         id: format!("wf-node-{i}"),
         title: format!("Node {}", text(node, "key")),
+        ops: vec![
+            (format!("node-earlier:{i}"), "Move earlier"),
+            (format!("node-later:{i}"), "Move later"),
+            (format!("delete-node:{i}"), "Delete node and its links"),
+        ],
         fields: vec![
             f("key", "Key", Required),
             f("role", "Role", Required),
@@ -150,6 +159,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
     Group {
         id: format!("wf-link-{i}"),
         title: format!("Link {}", text(link, "key")),
+        ops: vec![(format!("delete-link:{i}"), "Delete link")],
         fields: vec![
             f("key", "Key", Required),
             chosen(f("from", "From node", Text), nodes.clone()),
@@ -327,6 +337,7 @@ pub fn apply(base: &Value, sent: &HashMap<String, String>, choices: &Choices) ->
             changed.push(field.name.clone());
         }
     }
+    carry_renames(base, &mut out);
     tidy(&mut out, &changed);
     out
 }

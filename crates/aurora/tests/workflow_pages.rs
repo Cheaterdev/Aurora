@@ -295,6 +295,119 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     server.shutdown().await;
 }
 
+/// The value of the named hidden field or the content of the text box `text`.
+fn draft_of(body: &str) -> (String, Value) {
+    let after = body.split_once("name=\"text\"").expect("a text box").1;
+    let inside = after.split_once('>').unwrap().1;
+    let text = inside.split_once("</textarea>").unwrap().0;
+    let text = text
+        .trim_start_matches('\n')
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    let value = serde_json::from_str(&text).expect("JSON in the text box");
+    (text, value)
+}
+
+#[tokio::test]
+async fn nodes_and_links_are_changed_by_buttons_and_the_text_follows() {
+    let server = Server::start().await;
+    let page = "/p/WEB/workflow-new";
+    let mut text = definition("bot").to_string();
+    let mut now = Value::Null;
+    // Each step posts the draft the step before answered with.
+    let steps: [&[(&str, &str)]; 6] = [
+        &[("op", "add-node"), ("new.node", "test")],
+        &[
+            ("op", "add-link"),
+            ("new.from", "a"),
+            ("new.to", "test"),
+            ("new.on", ""),
+        ],
+        // Renaming: the links follow.
+        &[("op", "check"), ("nodes.0.key", "make")],
+        &[("op", "node-earlier:1")],
+        &[("op", "add-node"), ("new.node", "<i>x</i>")],
+        &[("op", "delete-node:2")],
+    ];
+    for (step, extra) in steps.iter().enumerate() {
+        let mut fields = vec![("base", text.as_str()), ("text", text.as_str())];
+        fields.extend_from_slice(extra);
+        let answer = server.post(page, &fields).await;
+        assert_eq!(answer.status, 200, "step {step}: {}", answer.body);
+        assert!(!answer.body.contains("<i>x</i>"), "step {step}");
+        // A node no link reaches is reported at once.
+        assert_eq!(
+            answer.body.contains("To correct before it can be saved"),
+            step == 0 || step == 4,
+            "step {step}: {}",
+            answer.body
+        );
+        (text, now) = draft_of(&answer.body);
+    }
+    assert_eq!(now["nodes"][0]["key"], "test");
+    assert_eq!(now["nodes"][1]["key"], "make");
+    assert_eq!(now["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(now["links"][0]["to"], "make");
+    assert_eq!(now["links"][1]["from"], "make");
+    assert_eq!(now["links"][1]["to"], "test");
+
+    // Nothing was saved on the way; saving stores what the text shows.
+    let (_, none) = server
+        .api("GET", "/projects/WEB/workflows", Value::Null)
+        .await;
+    assert_eq!(none, json!([]));
+    let saved = server
+        .post(page, &[("base", &text), ("text", &text), ("op", "save")])
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let (_, stored) = server
+        .api("GET", "/projects/WEB/workflows/build", Value::Null)
+        .await;
+    assert_eq!(stored["definition"]["links"][1]["from"], "make");
+    assert_eq!(stored["definition"]["nodes"][0]["key"], "test");
+
+    let editor = server.page("/p/WEB/workflows/build").await;
+    for part in [
+        "value=\"add-node\"",
+        "value=\"add-link\"",
+        "value=\"delete-node:1\"",
+        "value=\"delete-link:1\"",
+        "data-node=\"make\"",
+    ] {
+        assert!(editor.body.contains(part), "{part}");
+    }
+
+    // A button cannot drop what was typed into the text.
+    let other = text.replace("Builder", "Maker");
+    let both = server
+        .post(
+            "/p/WEB/workflows/build",
+            &[
+                ("base", &text),
+                ("text", &other),
+                ("nodes.0.role", "Third"),
+                ("op", "delete-link:0"),
+            ],
+        )
+        .await;
+    assert_eq!(both.status, 422);
+    assert!(both.body.contains("Both the text and the fields"));
+
+    // Signed out, no page shows and no button acts.
+    for path in ["/p/WEB/workflows", "/p/WEB/workflows/build", page] {
+        let out = send(server.addr, "GET", path, &[], "").await;
+        assert_ne!(out.status, 200, "{path}");
+        assert!(!out.body.contains("Builder"), "{path}");
+    }
+    let foreign = server
+        .post_from("http://elsewhere.example", page, &[("op", "add-node")])
+        .await;
+    assert_eq!(foreign.status, 403);
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
     let server = Server::start().await;

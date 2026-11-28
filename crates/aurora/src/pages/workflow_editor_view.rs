@@ -1,6 +1,7 @@
 //! Markup of the workflow pages (see `workflow_editor.rs`). Every value is
 //! escaped by maud.
 
+use aurora_store::automations::TRIGGERS;
 use aurora_store::workflows::Workflow;
 use maud::{Markup, html};
 
@@ -8,7 +9,7 @@ use super::encode_component;
 use super::forms::{flash, label_text};
 use super::time::{utc_iso, utc_text};
 use super::view::{Frame, layout};
-use super::workflow_canvas::canvas;
+use super::workflow_canvas::{canvas, items, text};
 use super::workflow_editor::{EditorData, ImportData, ListData, Shell};
 use super::workflow_fields::{Field, Group, Kind, groups, hint, shown};
 
@@ -160,6 +161,61 @@ fn group(data: &EditorData, group: &Group) -> Markup {
             div.wf-fields {
                 @for field in &group.fields { (control(data, field)) }
             }
+            @if !group.ops.is_empty() {
+                div.row {
+                    @for (op, label) in &group.ops {
+                        button type="submit" name="op" value=(op) { (label) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A list of the draft's nodes to choose an end of a new link from.
+fn end_choice(data: &EditorData, name: &str, id: &str, label: &str, none: &str) -> Markup {
+    html! {
+        div.field {
+            label for=(id) { (label) }
+            select #(id) name=(name) {
+                option value="" { (none) }
+                @for node in items(&data.base, "nodes") {
+                    option value=(text(node, "key")) { (text(node, "key")) }
+                }
+            }
+        }
+    }
+}
+
+/// What adds to the picture; the fields of a node or link move and delete it.
+fn tools(data: &EditorData) -> Markup {
+    html! {
+        div.wf-tools data-wf-tools {
+            fieldset {
+                legend { "Add a node" }
+                div.field {
+                    label for="wf-new-node" { "Key of the new node" }
+                    input #wf-new-node type="text" name="new.node" placeholder="node";
+                }
+                button type="submit" name="op" value="add-node" { "Add node" }
+            }
+            fieldset {
+                legend { "Draw a link" }
+                (end_choice(data, "new.from", "wf-new-from", "From", "(an event of the project)"))
+                (end_choice(data, "new.to", "wf-new-to", "To", "(no node)"))
+                div.field {
+                    label for="wf-new-on" { "On the event" }
+                    select #wf-new-on name="new.on" {
+                        option value="" { "(the usual one)" }
+                        @for trigger in TRIGGERS { option value=(trigger) { (trigger) } }
+                    }
+                }
+                button type="submit" name="op" value="add-link" { "Draw link" }
+            }
+        }
+        p.hint {
+            "Select a node or link in the picture to open its fields: change its key to rename "
+            "it, move it or delete it. With a mouse, drag from one node to another to draw a link."
         }
     }
 }
@@ -191,6 +247,8 @@ pub fn editor(data: &EditorData) -> Markup {
                 (pause_state(workflow))
             }
             form #wf-editor.agent-form method="post" action=(action) {
+                // The first button is the one Enter presses; it must change nothing.
+                button type="submit" name="op" value="check" hidden { "Check" }
                 div #wf-draft {
                     input type="hidden" name="request_id" value=(data.shell.request_id);
                     input type="hidden" name="version" value=(data.version);
@@ -215,6 +273,7 @@ pub fn editor(data: &EditorData) -> Markup {
                     section aria-labelledby="wf-picture" {
                         h2 #wf-picture { "Picture" }
                         (canvas(&data.base))
+                        (tools(data))
                     }
                     section aria-labelledby="wf-parts" {
                         h2 #wf-parts { "Nodes and links" }
