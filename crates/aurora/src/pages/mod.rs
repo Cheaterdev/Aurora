@@ -24,6 +24,8 @@ mod dashboards_view;
 mod data;
 mod forms;
 mod graph;
+mod ideas;
+mod ideas_view;
 mod notifications;
 mod stream;
 mod theme;
@@ -100,6 +102,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/documents/{id}/history/{number}",
             get(revision_page),
         )
+        .route("/p/{key}/ideas", get(ideas::list_page))
+        .route("/p/{key}/ideas/{number}", get(ideas::idea_page))
         .route("/p/{key}/graph", get(graph::page))
         .route("/p/{key}/areas", get(area_map::page))
         .route("/p/{key}/automations", get(automations::page))
@@ -124,6 +128,33 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
     let forms = Router::new()
         .route("/appearance", post(appearance::save))
         .route("/notifications", post(notifications::mark_read))
+        .route("/p/{key}/ideas", post(ideas::create))
+        .route("/p/{key}/ideas/{number}/save", post(ideas::save))
+        .route(
+            "/p/{key}/ideas/{number}/requirements",
+            post(ideas::add_requirement),
+        )
+        .route(
+            "/p/{key}/ideas/{number}/requirements/{id}/save",
+            post(ideas::save_requirement),
+        )
+        .route(
+            "/p/{key}/ideas/{number}/requirements/{id}/status",
+            post(ideas::set_status),
+        )
+        .route(
+            "/p/{key}/ideas/{number}/requirements/{id}/move",
+            post(ideas::move_requirement),
+        )
+        .route(
+            "/p/{key}/ideas/{number}/requirements/{id}/remove",
+            post(ideas::remove_requirement),
+        )
+        .route("/p/{key}/ideas/{number}/links", post(ideas::add_link))
+        .route(
+            "/p/{key}/ideas/{number}/links/{id}/remove",
+            post(ideas::remove_link),
+        )
         .route("/p/{key}/automations/new", post(automations::create))
         .route("/p/{key}/automations/{id}/save", post(automations::save))
         .route(

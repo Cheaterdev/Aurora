@@ -1353,8 +1353,9 @@ An idea is a free-form item of one project, apart from issues: `{id,
 project_id, number, title, body, stage, version, approved_version, author_id,
 author_kind, created, updated}`. Reading one idea adds `requirements`
 (`{id, text, kind, status, author_id, author_kind, created, updated}`, a flat
-list; `kind` is `must`, `should` or `question`, `status` is `open`, `answered`
-or `covered`), `links` (`{id, kind, from, to}`, idea numbers) and `documents`
+list in the order people gave it on the idea's page, new ones last; `kind` is
+`must`, `should` or `question`, `status` is `open`, `answered` or `covered`),
+`links` (`{id, kind, from, to}`, idea numbers) and `documents`
 (`{id, title, link_id}`). `author_kind` is `person` or `assistant`. `version`
 rises with every change of the title, the text or a requirement.
 

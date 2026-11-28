@@ -1,0 +1,484 @@
+//! Markup of the ideas pages (see `ideas.rs`). Every value is escaped by maud;
+//! the free text of an idea goes through the Markdown renderer.
+
+use aurora_store::ideas::{
+    AuthorKind, Idea, IdeaLink, LinkKind, Requirement, RequirementKind, RequirementStatus, Stage,
+};
+use maud::{Markup, html};
+
+use super::contexts::fresh_request_id;
+use super::forms::{flash, label_text};
+use super::ideas::{
+    Draft, IdeaData, ListData, Progress, is_planned, next_actor, open_questions, progress,
+};
+use super::view::{Frame, layout};
+use crate::markdown;
+
+const KINDS: [RequirementKind; 3] = [
+    RequirementKind::Must,
+    RequirementKind::Should,
+    RequirementKind::Question,
+];
+
+const STATUSES: [RequirementStatus; 3] = [
+    RequirementStatus::Open,
+    RequirementStatus::Answered,
+    RequirementStatus::Covered,
+];
+
+const LINK_KINDS: [LinkKind; 4] = [
+    LinkKind::DependsOn,
+    LinkKind::PartOf,
+    LinkKind::ConflictsWith,
+    LinkKind::Refines,
+];
+
+pub(super) fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Draft => "Draft",
+        Stage::Proposed => "Proposed",
+        Stage::Approved => "Approved",
+        Stage::Planning => "Planning",
+        Stage::NeedsAnswers => "Needs answers",
+        Stage::BreakdownProposed => "Breakdown proposed",
+        Stage::InDelivery => "In delivery",
+        Stage::Done => "Done",
+        Stage::Dropped => "Dropped",
+    }
+}
+
+fn kind_label(kind: RequirementKind) -> &'static str {
+    match kind {
+        RequirementKind::Must => "Must",
+        RequirementKind::Should => "Should",
+        RequirementKind::Question => "Question",
+    }
+}
+
+fn status_label(status: RequirementStatus) -> &'static str {
+    match status {
+        RequirementStatus::Open => "Open",
+        RequirementStatus::Answered => "Answered",
+        RequirementStatus::Covered => "Covered",
+    }
+}
+
+/// How the link reads from the idea at its start (`outward`) or at its end.
+fn link_label(kind: LinkKind, outward: bool) -> &'static str {
+    match (kind, outward) {
+        (LinkKind::DependsOn, true) => "Depends on",
+        (LinkKind::DependsOn, false) => "Is needed by",
+        (LinkKind::PartOf, true) => "Is part of",
+        (LinkKind::PartOf, false) => "Contains",
+        (LinkKind::ConflictsWith, _) => "Conflicts with",
+        (LinkKind::Refines, true) => "Refines",
+        (LinkKind::Refines, false) => "Is refined by",
+    }
+}
+
+fn author(name: &str, kind: AuthorKind) -> Markup {
+    html! {
+        "by " (name)
+        @if kind == AuthorKind::Assistant {
+            " " span.chip.chip-assistant { "Assistant" }
+        }
+    }
+}
+
+fn progress_text(progress: Option<Progress>) -> String {
+    match progress {
+        None => "Not planned yet".to_string(),
+        Some(Progress { total: 0, .. }) => "No requirements to cover".to_string(),
+        Some(Progress { covered, total }) => {
+            format!("{covered} of {total} requirements covered")
+        }
+    }
+}
+
+fn request_field() -> Markup {
+    html! { input type="hidden" name="request_id" value=(fresh_request_id()); }
+}
+
+/// The title and text fields, for a new idea and for an edit. The line break
+/// before the text keeps a first line break of the text itself.
+fn idea_fields(title: &str, body: &str) -> Markup {
+    html! {
+        div.field {
+            label for="idea-title" { (label_text("Title", true)) }
+            input #idea-title type="text" name="title" value=(title) required maxlength="200";
+        }
+        div.field {
+            label for="idea-body" { (label_text("Text", false)) }
+            textarea #idea-body name="body" rows="8" maxlength="100000" { "\n" (body) }
+            p.hint { "Free text; Markdown works." }
+        }
+    }
+}
+
+pub fn list_page(data: &ListData) -> Markup {
+    let key = &data.project.key;
+    let mut frame = Frame::new("Ideas", "ideas");
+    frame.user = Some(&data.user);
+    frame.project = Some(&data.project);
+    let draft = match &data.draft {
+        Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
+        _ => None,
+    };
+    let (title, body) = draft.unwrap_or_default();
+    layout(
+        &frame,
+        html! {
+            section.page.ideas-page {
+                h1 { "Ideas" }
+                (flash(None, data.error.as_deref()))
+                @if data.rows.is_empty() {
+                    p.empty { "No ideas yet. Write down the first one below." }
+                } @else {
+                    ul.rule-list.idea-list {
+                        @for row in &data.rows {
+                            @let (who, what) = next_actor(&row.idea);
+                            li.rule-card data-idea=(row.idea.number) {
+                                div.rule-head {
+                                    h2.rule-name {
+                                        a href={ "/p/" (key) "/ideas/" (row.idea.number) } {
+                                            "#" (row.idea.number) " " (row.idea.title)
+                                        }
+                                    }
+                                    span.chip.idea-stage { (stage_label(row.idea.stage)) }
+                                }
+                                p.rule-meta { "Next: " strong { (who) } " \u{2013} " (what) }
+                                p.rule-meta {
+                                    "Progress: " (progress_text(row.progress))
+                                    @if row.open_questions > 0 {
+                                        " \u{00b7} Open questions: " (row.open_questions)
+                                    }
+                                }
+                                p.rule-meta { (author(&row.author, row.idea.author_kind)) }
+                            }
+                        }
+                    }
+                }
+                section aria-labelledby="new-idea-h" {
+                    h2 #new-idea-h { "New idea" }
+                    form.agent-form method="post" action={ "/p/" (key) "/ideas" }
+                        data-busy="Saving\u{2026}" {
+                        (request_field())
+                        (idea_fields(title, body))
+                        div.row { button.primary type="submit" { "Create idea" } }
+                    }
+                }
+            }
+        },
+    )
+}
+
+pub fn idea_page(data: &IdeaData) -> Markup {
+    let key = &data.project.key;
+    let idea = &data.idea.idea;
+    let title = format!("Idea #{} {}", idea.number, idea.title);
+    let mut frame = Frame::new(&title, "idea");
+    frame.user = Some(&data.user);
+    frame.project = Some(&data.project);
+    let (who, what) = next_actor(idea);
+    let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
+    layout(
+        &frame,
+        html! {
+            section.page.idea-page {
+                p { a href={ "/p/" (key) "/ideas" } { "All ideas" } }
+                h1 { "#" (idea.number) " " (idea.title) }
+                (flash(data.notice, data.error.as_deref()))
+                p {
+                    span.chip.idea-stage { (stage_label(idea.stage)) }
+                    " Version " (idea.version)
+                    @if let Some(approved) = idea.approved_version {
+                        " \u{00b7} Approved version " (approved)
+                    }
+                }
+                p { "Next: " strong { (who) } " \u{2013} " (what) }
+                p.rule-meta { (author(name(idea.author_id), idea.author_kind)) }
+                p.rule-meta { "Progress: " (progress_text(progress(&data.idea))) }
+                (text_section(data))
+                (question_section(data))
+                (requirement_section(data))
+                (link_section(data))
+            }
+        },
+    )
+}
+
+fn text_section(data: &IdeaData) -> Markup {
+    let key = &data.project.key;
+    let idea = &data.idea.idea;
+    let draft = match &data.draft {
+        Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
+        _ => None,
+    };
+    let (title, body) = draft.unwrap_or((&idea.title, &idea.body));
+    html! {
+        section aria-labelledby="text-h" {
+            h2 #text-h { "Text" }
+            @if idea.body.trim().is_empty() {
+                p.empty { "No text yet." }
+            } @else {
+                div.markdown { (markdown::render(&idea.body)) }
+            }
+            @if data.may_edit {
+                details open[draft.is_some()] {
+                    summary { "Edit title and text" }
+                    form.agent-form method="post"
+                        action={ "/p/" (key) "/ideas/" (idea.number) "/save" }
+                        data-busy="Saving\u{2026}" {
+                        (request_field())
+                        (idea_fields(title, body))
+                        div.row { button.primary type="submit" { "Save idea" } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn question_section(data: &IdeaData) -> Markup {
+    let questions: Vec<&Requirement> = open_questions(&data.idea).collect();
+    html! {
+        section #open-questions aria-labelledby="questions-h" {
+            h2 #questions-h { "Open questions (" (questions.len()) ")" }
+            @if questions.is_empty() {
+                p.empty { "No open questions." }
+            } @else {
+                ul {
+                    @for question in questions {
+                        li { a.requirement-text href={ "#req-" (question.id) } { (question.text) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn kind_select(id: &str, chosen: RequirementKind) -> Markup {
+    html! {
+        div.field {
+            label for=(id) { "Kind" }
+            select id=(id) name="kind" {
+                @for kind in KINDS {
+                    option value=(kind.as_str()) selected[kind == chosen] { (kind_label(kind)) }
+                }
+            }
+        }
+    }
+}
+
+/// A one-button form, so it works without the script.
+fn button_form(action: &str, field: Option<(&str, &str)>, label: &str, class: &str) -> Markup {
+    html! {
+        form.switch-form method="post" action=(action) data-busy="Working\u{2026}" {
+            (request_field())
+            @if let Some((name, value)) = field {
+                input type="hidden" name=(name) value=(value);
+            }
+            button class=(class) type="submit" { (label) }
+        }
+    }
+}
+
+fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) -> Markup {
+    let idea = &data.idea.idea;
+    let id = requirement.id;
+    let base = format!(
+        "/p/{}/ideas/{}/requirements/{id}",
+        data.project.key, idea.number
+    );
+    let draft = match &data.draft {
+        Some(Draft::Requirement {
+            id: Some(of),
+            text,
+            kind,
+            status,
+        }) if *of == id => Some((text.as_str(), *kind, *status)),
+        _ => None,
+    };
+    let (text, kind, status) = draft.unwrap_or((
+        requirement.text.as_str(),
+        requirement.kind,
+        requirement.status,
+    ));
+    let name = data
+        .names
+        .get(&requirement.author_id)
+        .map_or("", String::as_str);
+    let last = index + 1 == data.idea.requirements.len();
+    html! {
+        li.rule-card.requirement id={ "req-" (id) } data-kind=(requirement.kind.as_str())
+            data-status=(requirement.status.as_str()) {
+            p {
+                span.chip { (kind_label(requirement.kind)) }
+                " "
+                span.chip { (status_label(requirement.status)) }
+            }
+            p.requirement-text { (requirement.text) }
+            p.rule-meta { (author(name, requirement.author_kind)) }
+            @if is_planned(idea.stage) && requirement.kind != RequirementKind::Question {
+                p.rule-meta { "Covering tasks: none linked." }
+            }
+            @if data.may_edit {
+                div.row {
+                    @if requirement.status == RequirementStatus::Open {
+                        (button_form(&format!("{base}/status"), Some(("status", "answered")),
+                            "Mark answered", ""))
+                    } @else {
+                        (button_form(&format!("{base}/status"), Some(("status", "open")),
+                            "Open again", ""))
+                    }
+                    @if index > 0 {
+                        (button_form(&format!("{base}/move"), Some(("direction", "up")),
+                            "Move up", ""))
+                    }
+                    @if !last {
+                        (button_form(&format!("{base}/move"), Some(("direction", "down")),
+                            "Move down", ""))
+                    }
+                }
+                details open[draft.is_some()] {
+                    summary { "Edit" }
+                    form.agent-form method="post" action={ (base) "/save" } data-busy="Saving\u{2026}" {
+                        (request_field())
+                        div.field {
+                            label for={ "req-text-" (id) } { (label_text("Requirement", true)) }
+                            textarea id={ "req-text-" (id) } name="text" rows="3" required
+                                maxlength="20000" { "\n" (text) }
+                        }
+                        (kind_select(&format!("req-kind-{id}"), kind))
+                        div.field {
+                            label for={ "req-status-" (id) } { "Status" }
+                            select id={ "req-status-" (id) } name="status" {
+                                @for option in STATUSES {
+                                    option value=(option.as_str()) selected[option == status] {
+                                        (status_label(option))
+                                    }
+                                }
+                            }
+                        }
+                        div.row { button.primary type="submit" { "Save requirement" } }
+                    }
+                    (button_form(&format!("{base}/remove"), None, "Remove requirement", "danger"))
+                }
+            }
+        }
+    }
+}
+
+fn requirement_section(data: &IdeaData) -> Markup {
+    let key = &data.project.key;
+    let idea = &data.idea.idea;
+    let draft = match &data.draft {
+        Some(Draft::Requirement {
+            id: None,
+            text,
+            kind,
+            ..
+        }) => Some((text.as_str(), *kind)),
+        _ => None,
+    };
+    let (text, kind) = draft.unwrap_or(("", RequirementKind::Must));
+    html! {
+        section aria-labelledby="requirements-h" {
+            h2 #requirements-h { "Requirements" }
+            @if !is_planned(idea.stage) {
+                p.hint { "The tasks that cover each requirement show here once the idea is planned." }
+            }
+            @if data.idea.requirements.is_empty() {
+                p.empty { "No requirements yet." }
+            } @else {
+                ol.rule-list.requirement-list {
+                    @for (index, requirement) in data.idea.requirements.iter().enumerate() {
+                        (requirement_card(data, index, requirement))
+                    }
+                }
+            }
+            @if data.may_edit {
+                form #add-requirement.agent-form method="post"
+                    action={ "/p/" (key) "/ideas/" (idea.number) "/requirements" }
+                    data-busy="Saving\u{2026}" {
+                    (request_field())
+                    div.field {
+                        label for="new-requirement" { (label_text("New requirement", true)) }
+                        textarea #new-requirement name="text" rows="3" required maxlength="20000" {
+                            "\n" (text)
+                        }
+                    }
+                    (kind_select("new-requirement-kind", kind))
+                    div.row { button.primary type="submit" { "Add requirement" } }
+                }
+            }
+        }
+    }
+}
+
+fn link_row(data: &IdeaData, link: &IdeaLink) -> Markup {
+    let key = &data.project.key;
+    let number = data.idea.idea.number;
+    let outward = link.from == number;
+    let other = if outward { link.to } else { link.from };
+    let found: Option<&Idea> = data.all.iter().find(|idea| idea.number == other);
+    html! {
+        li.rule-card data-link=(link.id) {
+            p {
+                (link_label(link.kind, outward)) " "
+                a href={ "/p/" (key) "/ideas/" (other) } {
+                    "#" (other)
+                    @if let Some(idea) = found { " " (idea.title) }
+                }
+                @if let Some(idea) = found {
+                    " " span.chip.idea-stage { (stage_label(idea.stage)) }
+                }
+            }
+            @if data.may_edit {
+                (button_form(&format!("/p/{key}/ideas/{number}/links/{}/remove", link.id), None,
+                    "Remove link", ""))
+            }
+        }
+    }
+}
+
+fn link_section(data: &IdeaData) -> Markup {
+    let key = &data.project.key;
+    let number = data.idea.idea.number;
+    let others: Vec<&Idea> = data.all.iter().filter(|i| i.number != number).collect();
+    html! {
+        section #links aria-labelledby="links-h" {
+            h2 #links-h { "Links to other ideas" }
+            @if data.idea.links.is_empty() {
+                p.empty { "No links yet." }
+            } @else {
+                ul.rule-list {
+                    @for link in &data.idea.links { (link_row(data, link)) }
+                }
+            }
+            @if data.may_edit && !others.is_empty() {
+                form.agent-form method="post" action={ "/p/" (key) "/ideas/" (number) "/links" }
+                    data-busy="Saving\u{2026}" {
+                    (request_field())
+                    div.field {
+                        label for="link-kind" { "This idea" }
+                        select #link-kind name="kind" {
+                            @for kind in LINK_KINDS {
+                                option value=(kind.as_str()) { (link_label(kind, true)) }
+                            }
+                        }
+                    }
+                    div.field {
+                        label for="link-to" { "Other idea" }
+                        select #link-to name="to" {
+                            @for other in &others {
+                                option value=(other.number) { "#" (other.number) " " (other.title) }
+                            }
+                        }
+                    }
+                    div.row { button.primary type="submit" { "Link ideas" } }
+                }
+            }
+        }
+    }
+}

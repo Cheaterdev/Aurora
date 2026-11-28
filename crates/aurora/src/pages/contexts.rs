@@ -140,7 +140,7 @@ pub fn preview_text(name: &str, instructions: &str) -> String {
 
 /// The same text with the line ends a browser form sends turned into `\n`,
 /// so an unchanged text is not an edit.
-fn normalize(text: &str) -> String {
+pub(super) fn normalize(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 

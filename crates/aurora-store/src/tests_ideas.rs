@@ -129,6 +129,61 @@ fn is_refused<T>(result: &Result<T, StoreError>) -> bool {
 }
 
 #[tokio::test]
+async fn requirements_keep_the_order_people_give_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("test.db")).await;
+    seed(&store).await;
+    create(&store, "TRK", "Ordered").await;
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three"] {
+        let added = write(&store, move |tx| {
+            let new = NewRequirement {
+                text: text.into(),
+                kind: RequirementKind::Must,
+                status: None,
+            };
+            ideas::add_requirement(tx, 11, &test_actor(tx), "TRK", 1, new)
+        })
+        .await
+        .unwrap();
+        ids.push(added.id);
+    }
+    let shift = async |actor: Option<Principal>, id: i64, up: bool| {
+        write(&store, move |tx| {
+            let actor = actor.unwrap_or_else(|| test_actor(tx));
+            ideas::move_requirement(tx, 12, &actor, "TRK", 1, id, up)
+        })
+        .await
+    };
+    let order = async || {
+        let idea = read_idea(&store, 1).await;
+        let texts: Vec<String> = idea.requirements.into_iter().map(|r| r.text).collect();
+        (texts, idea.idea.version)
+    };
+
+    shift(None, ids[2], true).await.unwrap();
+    assert_eq!(order().await.0, ["one", "three", "two"]);
+    shift(None, ids[0], false).await.unwrap();
+    let moved = order().await;
+    assert_eq!(moved.0, ["three", "one", "two"]);
+    // Past either end nothing changes, not even the version.
+    shift(None, ids[2], true).await.unwrap();
+    shift(None, ids[1], false).await.unwrap();
+    assert_eq!(order().await, moved);
+
+    request_stage(&store, None, Stage::Approved, None)
+        .await
+        .unwrap();
+    assert!(is_forbidden(&shift(Some(ROBOT), ids[0], true).await));
+    assert_eq!(order().await, moved);
+    let kinds = idea_kinds(&store).await;
+    let moves = kinds.iter().filter(|k| *k == "idea.requirement_moved");
+    assert_eq!(moves.count(), 2);
+    replay::replay(&log(&store).await).unwrap();
+    store.close().await;
+}
+
+#[tokio::test]
 async fn stages_follow_the_rules_and_approval_records_the_version() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir.path().join("test.db")).await;

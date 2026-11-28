@@ -890,6 +890,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.requirement_added"
         | "idea.requirement_updated"
         | "idea.requirement_removed"
+        | "idea.requirement_moved"
         | "idea.link_added"
         | "idea.link_removed"
         | "idea.document_added"

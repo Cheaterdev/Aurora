@@ -176,7 +176,7 @@ pub struct IdeaLink {
 pub struct IdeaDetail {
     #[serde(flatten)]
     pub idea: Idea,
-    /// Oldest first.
+    /// In the order people gave them; a new one goes last.
     pub requirements: Vec<Requirement>,
     /// Links from and to this idea.
     pub links: Vec<IdeaLink>,
@@ -386,7 +386,7 @@ pub fn list_links(conn: &Connection, project_key: &str) -> Result<Vec<IdeaLink>,
 
 fn detail(conn: &Connection, idea: Idea) -> Result<IdeaDetail, StoreError> {
     let mut stmt = conn.prepare(&format!(
-        "{REQUIREMENT_SELECT} WHERE idea_id = ?1 ORDER BY id"
+        "{REQUIREMENT_SELECT} WHERE idea_id = ?1 ORDER BY position, id"
     ))?;
     let requirements = stmt
         .query_map([idea.id], requirement_row)?
@@ -431,6 +431,11 @@ pub fn get_idea(
 
 fn forbidden(reason: &str) -> StoreError {
     Rejection::Forbidden(reason.to_string()).into()
+}
+
+/// Whether the actor may change the idea, so a page offers only what works.
+pub fn may_edit(actor: &Principal, idea: &Idea) -> bool {
+    check_edit(actor, idea).is_ok()
 }
 
 /// Refuses an agent that wants to change an idea which is past `proposed`.
@@ -739,8 +744,9 @@ pub fn add_requirement(
     let author = AuthorKind::of(actor);
     tx.execute(
         "INSERT INTO idea_requirement
-             (idea_id, text, kind, status, author_id, author_kind, created, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+             (idea_id, text, kind, status, author_id, author_kind, created, updated, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7,
+             (SELECT COALESCE(MAX(position), 0) + 1 FROM idea_requirement WHERE idea_id = ?1))",
         params![
             idea.id,
             new.text,
@@ -821,6 +827,58 @@ pub fn update_requirement(
         }),
     )?;
     find_requirement(tx, idea.id, id)
+}
+
+/// Swaps a requirement with the one above (`up`) or below it. At the end of
+/// the list nothing changes.
+pub fn move_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    id: i64,
+    up: bool,
+) -> Result<(), StoreError> {
+    let (_, idea) = resolve(tx, project_key, number)?;
+    check_edit(actor, &idea)?;
+    find_requirement(tx, idea.id, id)?;
+    let ordered = tx
+        .prepare(
+            "SELECT id, position FROM idea_requirement WHERE idea_id = ?1
+             ORDER BY position, id",
+        )?
+        .query_map([idea.id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(at) = ordered.iter().position(|(other, _)| *other == id) else {
+        return Err(not_found("requirement"));
+    };
+    let beside = if up { at.checked_sub(1) } else { Some(at + 1) };
+    let Some(&(other, other_position)) = beside.and_then(|index| ordered.get(index)) else {
+        return Ok(());
+    };
+    for (row, position) in [(id, other_position), (other, ordered[at].1)] {
+        tx.execute(
+            "UPDATE idea_requirement SET position = ?1, updated = ?2 WHERE id = ?3",
+            [position, now, row],
+        )?;
+    }
+    let version = bump(tx, now, idea.id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.requirement_moved",
+        &json!({
+            "number": number,
+            "version": version,
+            "requirement_id": id,
+            "swapped_with": other,
+        }),
+    )
 }
 
 pub fn remove_requirement(

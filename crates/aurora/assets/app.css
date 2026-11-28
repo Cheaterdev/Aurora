@@ -385,6 +385,16 @@ main {
   font-size: var(--text-small);
 }
 
+/* Requirements are plain text: the line breaks people typed stay. */
+.requirement-text {
+  white-space: pre-wrap;
+}
+
+.idea-page select {
+  max-width: 100%;
+  min-height: var(--target);
+}
+
 .notice {
   background: var(--surface-alt);
   border-radius: var(--radius-small);
