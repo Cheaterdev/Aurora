@@ -50,6 +50,7 @@ use crate::events::{self, Event, EventFilter, Start};
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, emit_as};
 use crate::runs;
+use crate::workflow_auto_pause;
 use crate::workflow_limits;
 use crate::workflows::{self, BatchMode, Link, LinkAction, Node, Workflow};
 
@@ -715,7 +716,11 @@ fn issue_of(conn: &Connection, event: &Event) -> Result<Option<i64>, StoreError>
 }
 
 /// Whether the card carries the workflow's hold label.
-fn held(conn: &Connection, issue_id: i64, workflow: &Workflow) -> Result<bool, StoreError> {
+pub(crate) fn held(
+    conn: &Connection,
+    issue_id: i64,
+    workflow: &Workflow,
+) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM issue_label WHERE issue_id = ?1 AND label_id = ?2)",
         params![issue_id, workflow.definition.hold_label],
@@ -792,15 +797,19 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             return Ok(());
         }
     }
+    let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
+        r.get(0)
+    })?;
+    // Before matching, so that the event which pauses a workflow is held too.
+    for workflow in workflows::enabled_workflows(tx, &key)? {
+        workflow_auto_pause::check(tx, now, &workflow, event)?;
+    }
     let Some(issue_id) = issue_of(tx, event)? else {
         return Ok(());
     };
     let Some(card) = card(tx, issue_id)? else {
         return Ok(());
     };
-    let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
-        r.get(0)
-    })?;
     for workflow in workflows::enabled_workflows(tx, &key)? {
         let since: i64 = tx.query_row(
             "SELECT since_event FROM workflow WHERE id = ?1",

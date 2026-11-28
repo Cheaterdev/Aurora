@@ -42,7 +42,7 @@ fn view(user: &User, list: &[Notification]) -> Markup {
         html! {
             section.page {
                 h1 { "Notifications" }
-                p.hint { "Runs and workflow links that are waiting for a person." }
+                p.hint { "Runs, workflow links and paused workflows that are waiting for a person." }
                 @if list.is_empty() {
                     p.empty { "No notifications yet." }
                 } @else {
@@ -63,6 +63,8 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                                     }
                                 } @else if n.kind == "workflow_limit" {
                                     span.chip { "Workflow limit" }
+                                } @else if n.kind == "workflow_paused" {
+                                    span.chip { "Workflow paused" }
                                 } @else {
                                     span.chip { "Confirmation" }
                                 }

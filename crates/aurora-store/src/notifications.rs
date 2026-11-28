@@ -1,8 +1,8 @@
 //! What a person is told about without asking: a run that ended `needs_person`
-//! or `limit_reached`, and a workflow link waiting for confirmation or stopped
-//! at a limit. One row per person and run, or firing and kind, so repeating the
-//! write adds nothing. There are
-//! no per-project memberships, so the people who can act are every enabled owner
+//! or `limit_reached`, a workflow link waiting for confirmation or stopped at a
+//! limit, and a workflow that paused itself. One row per person and run, firing
+//! and kind, or pause, so repeating the write adds nothing. There are no
+//! per-project memberships, so the people who can act are every enabled owner
 //! and member; the issue's assignee comes first.
 
 use rusqlite::{Connection, Transaction, params};
@@ -16,13 +16,14 @@ pub const MAX_LISTED: i64 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notification {
     pub id: i64,
-    /// `needs_person`, `limit_reached`, `confirmation` or `workflow_limit`.
+    /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit` or
+    /// `workflow_paused`.
     pub kind: String,
-    /// Absent for the two workflow kinds, as is `outcome`.
+    /// Absent for the three workflow kinds, as is `outcome`.
     pub run_id: Option<i64>,
-    /// The workflow firing of the two workflow kinds.
+    /// The workflow firing of `confirmation` and `workflow_limit`.
     pub firing_id: Option<i64>,
-    /// `KEY-n`.
+    /// `KEY-n`; empty for a pause that no card set off.
     pub issue: String,
     pub outcome: Option<RunOutcome>,
     pub reason: Option<String>,
@@ -67,13 +68,36 @@ pub(crate) fn add_for_firing(
     Ok(())
 }
 
+/// Tells every enabled owner and member, who may resume it, that a workflow
+/// paused itself. `pause_event` is the pause's event, `card` the card whose
+/// change set it off.
+pub(crate) fn add_for_pause(
+    tx: &Transaction<'_>,
+    now: i64,
+    pause_event: i64,
+    card: Option<i64>,
+    message: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO notification
+             (user_id, pause_event_id, issue_id, message, kind, created)
+         SELECT u.id, ?1, ?2, ?3, 'workflow_paused', ?4 FROM user u
+         WHERE u.role IN ('owner', 'member') AND u.disabled = 0
+         ORDER BY u.id",
+        params![pause_event, card, message, now],
+    )?;
+    Ok(())
+}
+
 /// The person's notifications, newest first. The reason of a confirmation says
 /// what became of it.
 pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT n.id, n.kind, n.run_id, n.firing_id, p.key || '-' || i.number,
+        "SELECT n.id, n.kind, n.run_id, n.firing_id,
+                COALESCE(p.key || '-' || i.number, ''),
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
-                CASE WHEN n.run_id IS NOT NULL THEN r.outcome_reason
+                CASE WHEN n.kind = 'workflow_paused' THEN n.message
+                     WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
                           || CASE
                                  WHEN n.kind = 'workflow_limit' THEN
@@ -95,8 +119,8 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
          FROM notification n
          LEFT JOIN run r ON r.id = n.run_id
          LEFT JOIN workflow_firing f ON f.id = n.firing_id
-         JOIN issue i ON i.id = COALESCE(r.issue_id, f.issue_id)
-         JOIN project p ON p.id = i.project_id
+         LEFT JOIN issue i ON i.id = COALESCE(r.issue_id, f.issue_id, n.issue_id)
+         LEFT JOIN project p ON p.id = i.project_id
          WHERE n.user_id = ?1 ORDER BY n.id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![user_id, MAX_LISTED], |row| {

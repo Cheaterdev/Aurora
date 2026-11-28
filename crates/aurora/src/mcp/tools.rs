@@ -205,7 +205,7 @@ fn link_to_schema() -> Value {
 fn definition() -> (&'static str, Value) {
     (
         "definition",
-        json!({"type": "object", "description": "The workflow: {name, description?, round_limit?, budget, caps?, hold_label?, nodes, links}"}),
+        json!({"type": "object", "description": "The workflow: {name, description?, round_limit?, budget, caps?, hold_label?, burst? {changes, window_seconds}, plan_document?, nodes, links}"}),
     )
 }
 
@@ -1052,7 +1052,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "resume_workflow",
-            "End the pause of a workflow. Answers with the held link actions and queued runs; each action is then decided against the board as it is.",
+            "End the pause of a workflow. Answers with the held link actions, queued runs and the changes made while paused; each action is then decided against the board as it is.",
             object(
                 vec![project(), ("name", string("Workflow name"))],
                 &["project", "name"],
@@ -3536,10 +3536,11 @@ async fn resume_workflow(
         let resumed = workflows::resume(tx, now_millis(), &p, &project, &name)?;
         Ok(made(
             format!(
-                "Workflow {} is not paused; it held {} action(s) and {} queued run(s)",
+                "Workflow {} is not paused; it held {} action(s) and {} queued run(s); {} change(s) were made meanwhile",
                 workflow_line(&resumed.workflow),
                 resumed.held.len(),
-                resumed.held_runs.len()
+                resumed.held_runs.len(),
+                resumed.changes.len() as i64 + resumed.omitted_changes
             ),
             js(&resumed),
         ))

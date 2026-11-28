@@ -594,7 +594,9 @@ REST call.
 
 ### `resume_workflow`
 
-`project`, `name`. `{"workflow": ..., "held": [...], "held_runs": [...]}`.
+`project`, `name`. `{"workflow": ..., "held": [...], "held_runs": [...],
+"changes": [...], "omitted_changes": 0}`, as over [REST](api.md#agent-workflows).
+Also ends a pause the workflow [made itself](workflows.md#automatic-pauses).
 
 ### `delete_workflow`
 

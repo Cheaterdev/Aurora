@@ -48,6 +48,8 @@ It is not the dependency graph, which shows which issues block which.
 | `budget` | At least one of `max_runs_per_day`, `max_cost_micros_per_day`, `max_runs_per_workflow_run`, `max_cost_micros_per_workflow_run` (cost in millionths of a dollar). | required |
 | `caps` | Most cards and links that nodes may create, per run and per day (0-10000). | 10, 50, 20, 100 |
 | `hold_label` | Id of a label of the project. A card carrying it is [held](#held-cards). | none |
+| `burst` | `{changes, window_seconds}`: this many changes by people to the board within this time [pause](#automatic-pauses) the workflow (`changes` 1-1000, `window_seconds` 1-86400). | 10, 300 |
+| `plan_document` | Id of a document of the project the workflow works from. A person's edit of it [pauses](#automatic-pauses) the workflow. | none |
 | `nodes` | 1-30 roles. | required |
 | `links` | At most 60. | empty |
 
@@ -135,13 +137,43 @@ is stored in the database, so it survives a restart.
   [Rights and scope](#rights-and-scope)), stay `queued`. The pause does not
   count towards the longest queue wait. Such a run is the card's active run
   until it is canceled or the workflow is resumed.
-- Resume answers with the held firings and runs. Each firing is then decided like
-  any due firing, against the board as it is: a card closed, moved or reassigned
-  since the newest matched event is skipped. One whose settle time has not passed
-  waits it out.
+- Resume answers with the held firings and runs, and with what changed since the
+  pause began: the changes of cards (created, edited, moved, archived or
+  unarchived) and of the plan document, by anyone, the newest 200. Each firing is
+  then decided like any due firing, against the board as it is: a card closed,
+  moved or reassigned since the newest matched event is skipped. One whose settle
+  time has not passed waits it out.
 - Pausing a paused workflow changes nothing. Turning it off keeps the pause, and
   a paused workflow cannot be deleted (`409`).
 - Events: `workflow.paused` and `workflow.resumed`.
+
+### Automatic pauses
+
+A workflow that is on pauses itself when:
+
+- **people are busy:** `burst.changes` changes by people to the cards of the
+  project (created, edited, moved, archived or unarchived) fall within
+  `burst.window_seconds`. Comments, links and documents do not count;
+- **the plan changes:** a person edits or restores a revision of
+  `plan_document`;
+- **a card in flight is taken away:** a person moves it into a completed or
+  canceled column, or changes its assignee, while a run of the workflow on it is
+  queued or going. A pending firing is not in flight: it goes stale as usual.
+  Held cards are ignored, and archiving counts only towards a burst.
+
+Only what people do counts, not what agents, automations, extensions or imports
+do. The engine notices as it reads the event log, so nothing pauses while it is
+off. The change that sets a pause off is held like any later one.
+
+The pause is like one a person makes, except that it has no author. Its reason
+starts with `automatic:` and says what happened; the `workflow.paused` event also
+has `automatic` (`burst`, `plan_document`, `card_closed`, `card_canceled` or
+`card_reassigned`) and `changes`, the ids of the events behind it. Every enabled
+owner and member is notified. Runs that are going are not canceled.
+
+A paused workflow is never paused again: its reason stays and nobody is told
+twice. After a resume only newer changes count. Whoever may resume a pause may
+resume this one.
 
 ### Held cards
 

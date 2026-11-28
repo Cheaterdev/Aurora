@@ -1767,7 +1767,9 @@ Which agents of a project do what, and in which order. The definition, what is
 refused and who may do what are in `docs/workflows.md`; this section is the
 endpoint reference. A workflow is `{id, project, enabled, version, definition,
 created_by, updated_by, created, updated, paused}`, where `paused` is `null` or
-`{by, by_id, at, reason}`; `{name}` is its name, ignoring case.
+`{by, by_id, at, reason}` (`by` and `by_id` are null when the workflow
+[paused itself](workflows.md#automatic-pauses)); `{name}` is its name, ignoring
+case.
 Owners and members may call everything; a registered agent only with
 `manage_workflows` and in its projects (else `403`, also for reading). Changes
 take a request id. The MCP tools are `list_workflows`, `get_workflow`,
@@ -1848,10 +1850,14 @@ off. Extensions get `403`.
 
 ### `POST /api/v1/projects/{key}/workflows/{name}/resume`
 
-Ends the pause. No body. `200` with `{workflow, held, held_runs}`: `held` lists
-the pending firings, in the shape of the activity, and `held_runs` the ids of the
-queued runs, as they were when the pause ended. Both are empty, and nothing
-changes, when the workflow was not paused. Extensions get `403`.
+Ends the pause. No body. `200` with `{workflow, held, held_runs, changes,
+omitted_changes}`: `held` lists the pending firings, in the shape of the
+activity, and `held_runs` the ids of the queued runs, as they were when the pause
+ended. `changes` lists what changed on the project's board, and in the plan
+document, since the pause began: `{event_id, kind, issue, by, at}`, oldest first,
+`issue` null for the document; at most the newest 200, `omitted_changes` counting
+the rest. All are empty or 0, and nothing changes, when the workflow was not
+paused. Extensions get `403`.
 
 ### `POST /api/v1/projects/{key}/workflows/firings/{id}/confirm`
 
@@ -2261,10 +2267,13 @@ The caller's own notifications: `{"unread": n, "notifications": [{id, kind,
 run_id, firing_id, issue, outcome, reason, created, read_at}]}`, newest first,
 at most 100. One is made for every enabled owner and member when a run ends
 `needs_person` or `limit_reached` (`kind` is that outcome, with `run_id`), when
-a workflow link waits for confirmation (`kind` is `confirmation`) and when one
-stops at a limit and marks its card (`kind` is `workflow_limit`). The two
-workflow kinds have a `firing_id`, null `run_id` and `outcome`, and a `reason`
-that says whether the link or marker still waits. Agents get none.
+a workflow link waits for confirmation (`kind` is `confirmation`), when one
+stops at a limit and marks its card (`kind` is `workflow_limit`) and when a
+workflow pauses itself (`kind` is `workflow_paused`). The three workflow kinds
+have a null `run_id` and `outcome`. The first two have a `firing_id` and a
+`reason` that says whether the link or marker still waits. A pause has a null
+`firing_id`, the words of the pause as its `reason`, and an `issue` that is empty
+when no card set it off. Agents get none.
 
 ### `POST /api/v1/notifications/read`
 

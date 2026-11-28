@@ -235,6 +235,28 @@ fn always() -> Value {
     json!({})
 }
 
+/// How many changes by people to the board, within how long, pause a workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Burst {
+    pub changes: i64,
+    pub window_seconds: i64,
+}
+
+impl Default for Burst {
+    fn default() -> Self {
+        Self {
+            changes: DEFAULT_BURST_CHANGES,
+            window_seconds: DEFAULT_BURST_SECONDS,
+        }
+    }
+}
+
+pub const DEFAULT_BURST_CHANGES: i64 = 10;
+pub const DEFAULT_BURST_SECONDS: i64 = 300;
+const MAX_BURST_CHANGES: i64 = 1000;
+const MAX_BURST_SECONDS: i64 = 86_400;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -251,6 +273,12 @@ pub struct Definition {
     /// A card carrying this label is held: the workflow ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_label: Option<i64>,
+    #[serde(default)]
+    pub burst: Burst,
+    /// The document the workflow works from: a person's edit of it pauses the
+    /// workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_document: Option<i64>,
     #[serde(default)]
     pub nodes: Vec<Node>,
     #[serde(default)]
@@ -275,7 +303,7 @@ pub struct Workflow {
 /// Who paused a workflow, when and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Pause {
-    /// The user's name.
+    /// The user's name; absent when the workflow paused itself.
     pub by: Option<String>,
     pub by_id: Option<i64>,
     pub at: i64,
@@ -309,6 +337,11 @@ pub struct Resumed {
     pub held: Vec<crate::workflow_engine::Activity>,
     /// The runs that were queued and may start again.
     pub held_runs: Vec<i64>,
+    /// The changes of the board and the plan document made while paused, oldest
+    /// first; for information, nothing is replayed from them.
+    pub changes: Vec<crate::workflow_auto_pause::Change>,
+    /// How many older changes `changes` leaves out.
+    pub omitted_changes: i64,
 }
 
 /// The body of a create or a validate call.
@@ -364,6 +397,7 @@ pub struct World {
     pub agents: BTreeMap<String, KnownAgent>,
     pub columns: BTreeSet<i64>,
     pub labels: BTreeSet<i64>,
+    pub documents: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -434,6 +468,20 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         p.add(
             "hold_label",
             format!("{label} is not a label of this project"),
+        );
+    }
+    p.range("burst.changes", Some(def.burst.changes), MAX_BURST_CHANGES);
+    p.range(
+        "burst.window_seconds",
+        Some(def.burst.window_seconds),
+        MAX_BURST_SECONDS,
+    );
+    if let Some(document) = def.plan_document
+        && !world.documents.contains(&document)
+    {
+        p.add(
+            "plan_document",
+            format!("{document} is not a document of this project"),
         );
     }
 
@@ -817,6 +865,10 @@ fn world_of(conn: &Connection, project: &Project) -> Result<World, StoreError> {
     world.labels = stmt
         .query_map([project.id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT id FROM document WHERE project_id = ?1")?;
+    world.documents = stmt
+        .query_map([project.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     let mut stmt = conn.prepare("SELECT id FROM agent ORDER BY id")?;
     let ids: Vec<i64> = stmt
         .query_map([], |r| r.get(0))?
@@ -962,9 +1014,10 @@ fn bodies<T: serde::de::DeserializeOwned>(
 }
 
 fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, StoreError> {
-    let (mut workflow, budget, caps) = conn.query_row(
+    let (mut workflow, budget, caps, burst) = conn.query_row(
         "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
-                created_by, updated_by, created, updated, hold_label
+                created_by, updated_by, created, updated, hold_label, plan_document,
+                burst_json
          FROM workflow WHERE id = ?1",
         [id],
         |r| {
@@ -981,6 +1034,8 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                         budget: Budget::default(),
                         caps: Caps::default(),
                         hold_label: r.get(11)?,
+                        burst: Burst::default(),
+                        plan_document: r.get(12)?,
                         nodes: Vec::new(),
                         links: Vec::new(),
                     },
@@ -992,9 +1047,11 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                 },
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, String>(13)?,
             ))
         },
     )?;
+    workflow.definition.burst = parsed(&burst)?;
     workflow.paused = conn
         .query_row(
             "SELECT u.name, w.paused_by, w.paused_at, w.pause_reason
@@ -1221,8 +1278,9 @@ pub fn create_workflow(
     free_name(tx, &project, &def.name, 0)?;
     tx.execute(
         "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
-                               caps_json, created_by, updated_by, created, updated, hold_label)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8, ?9)",
+                               caps_json, created_by, updated_by, created, updated, hold_label,
+                               burst_json, plan_document)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8, ?9, ?10, ?11)",
         params![
             project.id,
             def.name,
@@ -1232,7 +1290,9 @@ pub fn create_workflow(
             serde_json::to_string(&def.caps)?,
             actor.user_id,
             now,
-            def.hold_label
+            def.hold_label,
+            serde_json::to_string(&def.burst)?,
+            def.plan_document
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -1271,7 +1331,8 @@ pub fn update_workflow(
     tx.execute(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
                              caps_json = ?5, version = version + 1, updated_by = ?6,
-                             updated = ?7, hold_label = ?9
+                             updated = ?7, hold_label = ?9, burst_json = ?10,
+                             plan_document = ?11
          WHERE id = ?8",
         params![
             def.name,
@@ -1282,7 +1343,9 @@ pub fn update_workflow(
             actor.user_id,
             now,
             current.id,
-            def.hold_label
+            def.hold_label,
+            serde_json::to_string(&def.burst)?,
+            def.plan_document
         ],
     )?;
     write_parts(tx, current.id, &def)?;
@@ -1404,8 +1467,16 @@ pub fn pause(
     let newly = current.paused.is_none();
     if newly {
         tx.execute(
-            "UPDATE workflow SET paused_at = ?1, paused_by = ?2, pause_reason = ?3 WHERE id = ?4",
-            params![now, actor.user_id, reason, current.id],
+            "UPDATE workflow
+             SET paused_at = ?1, paused_by = ?2, pause_reason = ?3, paused_after = ?4
+             WHERE id = ?5",
+            params![
+                now,
+                actor.user_id,
+                reason,
+                crate::events::latest_event_id(tx)?,
+                current.id
+            ],
         )?;
     }
     let mut stopped_runs = Vec::new();
@@ -1455,8 +1526,21 @@ pub fn resume(
             workflow: current,
             held: Vec::new(),
             held_runs: Vec::new(),
+            changes: Vec::new(),
+            omitted_changes: 0,
         });
     }
+    let after: i64 = tx.query_row(
+        "SELECT paused_after FROM workflow WHERE id = ?1",
+        [current.id],
+        |r| r.get(0),
+    )?;
+    let changes = crate::workflow_auto_pause::changes_since(
+        tx,
+        project.id,
+        current.definition.plan_document,
+        after,
+    )?;
     let held = crate::workflow_engine::pending(tx, current.id)?;
     let held_runs = runs_in(tx, current.id, "'queued'")?;
     // Held runs wait in the queue from now, so the pause does not count towards
@@ -1465,10 +1549,12 @@ pub fn resume(
         "UPDATE run SET queued_at = ?1 WHERE workflow_id = ?2 AND status = 'queued'",
         [now, current.id],
     )?;
+    // What happened before this, read by the engine or not, pauses nothing.
     tx.execute(
-        "UPDATE workflow SET paused_at = NULL, paused_by = NULL, pause_reason = ''
-         WHERE id = ?1",
-        [current.id],
+        "UPDATE workflow
+         SET paused_at = NULL, paused_by = NULL, pause_reason = '', auto_after = ?1
+         WHERE id = ?2",
+        [crate::events::latest_event_id(tx)?, current.id],
     )?;
     emit_as(
         tx,
@@ -1488,6 +1574,8 @@ pub fn resume(
         workflow: load(tx, &project, current.id)?,
         held,
         held_runs,
+        changes: changes.listed,
+        omitted_changes: changes.omitted,
     })
 }
 
@@ -1509,6 +1597,7 @@ mod tests {
             ]),
             columns: BTreeSet::from([1]),
             labels: BTreeSet::from([7]),
+            documents: BTreeSet::from([3]),
         }
     }
 
