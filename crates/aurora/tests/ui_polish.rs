@@ -475,6 +475,9 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/p/WEB/initiatives".to_string(),
         "/p/WEB/automations".to_string(),
         "/p/WEB/webhooks".to_string(),
+        "/p/WEB/workflows".to_string(),
+        "/p/WEB/workflow-new".to_string(),
+        "/p/WEB/workflow-import".to_string(),
         "/search?q=First".to_string(),
     ]
 }

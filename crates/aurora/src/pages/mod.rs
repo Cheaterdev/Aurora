@@ -31,6 +31,10 @@ pub(crate) mod time;
 mod view;
 mod webhooks;
 mod webhooks_view;
+mod workflow_canvas;
+mod workflow_editor;
+mod workflow_editor_view;
+mod workflow_fields;
 mod workflows;
 
 use aurora_store::auth::{self as store_auth, Principal};
@@ -99,6 +103,13 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/areas", get(area_map::page))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/webhooks", get(webhooks::page))
+        .route("/p/{key}/workflows", get(workflow_editor::list))
+        .route("/p/{key}/workflows/{name}", get(workflow_editor::edit_page))
+        .route("/p/{key}/workflow-new", get(workflow_editor::new_page))
+        .route(
+            "/p/{key}/workflow-import",
+            get(workflow_editor::import_page),
+        )
         .route("/p/{key}/runs/{id}", get(run_page))
         .route("/p/{key}/runs/{id}/live", get(run_fragment))
         .route("/p/{key}/{number}", get(issue_page))
@@ -117,6 +128,13 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/p/{key}/automations/{id}/toggle",
             post(automations::toggle),
+        )
+        .route("/p/{key}/workflow-new", post(workflow_editor::create))
+        .route("/p/{key}/workflow-import", post(workflow_editor::import))
+        .route("/p/{key}/workflows/{name}", post(workflow_editor::save))
+        .route(
+            "/p/{key}/workflows/{name}/toggle",
+            post(workflow_editor::toggle),
         )
         .route("/p/{key}/webhooks/new", post(webhooks::create))
         .route("/p/{key}/webhooks/{id}/save", post(webhooks::save))

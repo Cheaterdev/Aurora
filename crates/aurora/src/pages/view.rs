@@ -153,6 +153,8 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                                 aria-current=[current(frame.page, &["areas"])] { "Areas" }
                             a href={ "/p/" (project.key) "/automations" }
                                 aria-current=[current(frame.page, &["automations"])] { "Automations" }
+                            a href={ "/p/" (project.key) "/workflows" }
+                                aria-current=[current(frame.page, &["workflows"])] { "Workflows" }
                             a href={ "/p/" (project.key) "/webhooks" }
                                 aria-current=[current(frame.page, &["webhooks"])] { "Webhooks" }
                             a href="/?list=1" { "All projects" }

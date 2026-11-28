@@ -10,6 +10,32 @@ written as one document over the REST API and MCP.
 
 It is not the dependency graph, which shows which issues block which.
 
+## The pages
+
+Each project has a **Workflows** page (`/p/{key}/workflows`), for people. It
+lists the workflows with their on/off switch and pause, and leads to a new
+workflow and to importing a template.
+
+A workflow's own page shows the on/off switch, who paused it and why, a link
+that downloads it as a [template](#templates), the picture of its nodes and
+links, the fields of the workflow, of each node and of each link, and the
+definition as text.
+
+- The fields and the picture are drawn from the text, and a changed field is
+  written into the text. With the script every change is checked at once;
+  without it, press **Check**. Checking saves nothing.
+- Every problem is listed with its path, as under
+  [What is refused](#what-is-refused).
+- **Save** applies the same checks, versions and permissions as the API. A
+  definition with problems is not saved.
+- If the text and a field were both changed since the last check, the post is
+  refused so that neither is lost.
+- The import page takes a template file, or `starter`, and one `Role = agent`
+  line per role. For an [update](#updates) it shows the differences; sending the
+  form again applies it.
+
+Nodes and links are added and removed in the text.
+
 ## The definition
 
 ```json

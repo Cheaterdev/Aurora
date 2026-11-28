@@ -1277,6 +1277,21 @@ pub fn check_draft(
     examine(conn, &project, &draft.definition)
 }
 
+/// The agents a node of the project may name.
+pub fn agent_names(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+) -> Result<Vec<String>, StoreError> {
+    let project = managed(conn, actor, project_key)?;
+    Ok(world_of(conn, &project)?
+        .agents
+        .into_iter()
+        .filter(|(_, agent)| agent.projects.contains(&project.key))
+        .map(|(name, _)| name)
+        .collect())
+}
+
 // ---- writing ----
 
 fn free_name(

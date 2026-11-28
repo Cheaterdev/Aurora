@@ -1490,9 +1490,61 @@
     if (scroll.clientWidth && natural.w > scroll.clientWidth && scroll.clientWidth < 700) { fit(); }
   }
 
+  // ---- workflow editor ----
+
+  // Every change is checked at once: the server answers with the page for the
+  // draft, and its text, picture, fields and messages replace the ones shown.
+  // Without the script the Check button does the same.
+  function startWorkflowEditor() {
+    var form = $('#wf-editor');
+    if (!form) { return; }
+    var latest = 0;
+    function check() {
+      var ticket = ++latest;
+      var data = new URLSearchParams(new FormData(form));
+      data.set('op', 'check');
+      fetch(form.action, { method: 'POST', credentials: 'same-origin', body: data })
+        .then(function (res) { return res.ok || res.status === 422 ? res.text() : Promise.reject(res.status); })
+        .then(function (html) {
+          // Typed on meanwhile: the next change checks it.
+          if (ticket !== latest) { return; }
+          var doc = new DOMParser().parseFromString(html, 'text/html');
+          var next = doc.getElementById('wf-draft');
+          var now = $('#wf-draft');
+          if (!next || !now) { return; }
+          var refusal = $('.flash.error', doc);
+          if (refusal) {
+            // Nothing was taken over; keep what is typed and say why.
+            $('#wf-messages').textContent = refusal.textContent;
+            return;
+          }
+          var open = $$('details[open]', now).map(function (item) { return item.id; });
+          var focused = document.activeElement && now.contains(document.activeElement) ? document.activeElement.id : '';
+          var fresh = document.importNode(next, true);
+          open.forEach(function (id) {
+            var item = fresh.querySelector('[id="' + id + '"]');
+            if (item) { item.open = true; }
+          });
+          now.replaceWith(fresh);
+          var target = focused && document.getElementById(focused);
+          if (target) { target.focus({ preventScroll: true }); }
+        })
+        .catch(function () { toast('The definition could not be checked.', 'error'); });
+    }
+    form.addEventListener('change', check);
+    form.addEventListener('input', function () { latest++; });
+    // A link of the picture opens the fields it points to.
+    form.addEventListener('click', function (event) {
+      var link = event.target.closest && event.target.closest('.wf-canvas a');
+      var item = link && document.getElementById(link.getAttribute('href').slice(1));
+      if (item) { item.open = true; }
+    });
+  }
+
   // ---- start ----
 
   startGraph();
+  startWorkflowEditor();
   startContextPreview();
   colorize(document);
   localizeTimes(document);

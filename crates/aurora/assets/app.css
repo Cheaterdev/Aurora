@@ -1936,6 +1936,77 @@ a.button.danger {
   overflow: auto;
 }
 
+/* ---- workflow editor ---- */
+
+.wf-canvas {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.wf-canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.wf-node {
+  fill: var(--surface-alt);
+  stroke: var(--border);
+}
+
+.wf-canvas a:hover .wf-node,
+.wf-canvas a:focus-visible .wf-node,
+.wf-canvas a:focus-visible .wf-edge {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.wf-node-key {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+.wf-node-agent,
+.wf-edge-text {
+  fill: var(--muted);
+  font-size: var(--text-small);
+}
+
+.wf-edge {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.wf-head {
+  fill: var(--muted);
+}
+
+.wf-problems,
+.wf-paused {
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin: 0 0 var(--gap);
+  background: var(--danger-bg);
+  overflow-wrap: anywhere;
+}
+
+.wf-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0 var(--gap);
+}
+
+.wf-fields input,
+.wf-fields select,
+.wf-fields textarea {
+  width: 100%;
+}
+
 .approval {
   border: 1px solid var(--danger);
   border-radius: var(--radius);
