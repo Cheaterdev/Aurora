@@ -124,7 +124,9 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
         ["projects", key, "automations" | "automation-firings", ..] => {
             Call::new("manage_automations", Some(key), Reach::Wide)
         }
-        ["projects", key, "workflows", ..] => Call::new("manage_workflows", Some(key), Reach::Wide),
+        ["projects", key, "workflows" | "workflow-templates", ..] => {
+            Call::new("manage_workflows", Some(key), Reach::Wide)
+        }
         ["projects", _, "webhooks", ..] => return None,
         ["projects", key, ..] if read => Call::new("read", Some(key), Reach::Wide),
         [
@@ -210,6 +212,8 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "list_workflow_activity"
         | "validate_workflow"
         | "create_workflow"
+        | "export_workflow_template"
+        | "import_workflow_template"
         | "update_workflow"
         | "enable_workflow"
         | "disable_workflow"

@@ -323,6 +323,16 @@ fn api_tables() -> (Table, Table) {
             get(workflows::activity),
         )
         .route(
+            "/projects/{key}/workflows/{name}/template",
+            &["GET"],
+            get(workflows::export_template),
+        )
+        .route(
+            "/projects/{key}/workflow-templates/import",
+            &["POST"],
+            post(workflows::import_template),
+        )
+        .route(
             "/projects/{key}/workflows/{name}/enable",
             &["POST"],
             post(workflows::enable),

@@ -458,6 +458,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/workflows/validate` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/workflows/{name}/activity` | Person; an agent with `manage_workflows` | workflows.manage |
+| GET | `/projects/{key}/workflows/{name}/template` | Person; an agent with `manage_workflows` | workflows.manage |
+| POST | `/projects/{key}/workflow-templates/import` | Person; an agent with `manage_workflows`. Registering an agent in it: owner | workflows.manage |
 | PUT | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
 | DELETE | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows`, while off | workflows.manage |
 | POST | `/projects/{key}/workflows/{name}/enable` | Person | - |
@@ -1778,7 +1780,22 @@ Owners and members may call everything; a registered agent only with
 take a request id. The MCP tools are `list_workflows`, `get_workflow`,
 `list_workflow_activity`, `validate_workflow`, `create_workflow`,
 `update_workflow`, `enable_workflow`, `disable_workflow`, `pause_workflow`,
-`resume_workflow` and `delete_workflow`.
+`resume_workflow`, `delete_workflow`, `export_workflow_template` and
+`import_workflow_template`.
+
+### `GET /api/v1/projects/{key}/workflows/{name}/template`
+
+The workflow as a [template](workflows.md#templates). Query: `name`, `version`,
+`description`, each optional. Changes nothing. `422` when the workflow names
+something a template cannot carry.
+
+### `POST /api/v1/projects/{key}/workflow-templates/import`
+
+Body `{template, roles, name?, plan_document?}`, see
+[Templates](workflows.md#templates). `201` with `{workflow, template,
+template_version, created_agents}`. `422` while a role has no agent, or when the
+file or the resulting definition is refused; `403` for registering an agent
+without being the owner; `409` for a name already used in the project.
 
 ### `GET /api/v1/projects/{key}/workflows`
 

@@ -854,6 +854,19 @@ fn workflow(name: &str, description: &str) -> Value {
     })
 }
 
+fn template(name: &str) -> Value {
+    let mut body = workflow(name, "");
+    if let Some(map) = body.as_object_mut() {
+        map.remove("name");
+        map.remove("description");
+    }
+    if let Some(node) = body["nodes"][0].as_object_mut() {
+        node.remove("agent");
+    }
+    json!({"format": "aurora.workflow-template", "format_version": 1,
+           "name": name, "version": 1, "workflow": body})
+}
+
 fn sample(method: &'static str, template: &'static str, path: &str, status: u16) -> Sample {
     Sample {
         method,
@@ -991,6 +1004,16 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"definition": workflow("flow-new", "")}),
             json!({"definition": workflow("flow-newer", "")}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflow-templates/import",
+            "/projects/TRK/workflow-templates/import",
+            201,
+        )
+        .body(
+            json!({"template": template("taken-in"), "roles": {"Builder": "bot-runs"}}),
+            json!({"template": template("taken-in-other"), "roles": {"Builder": "bot-runs"}}),
         ),
         sample(
             "PUT",
@@ -2259,6 +2282,13 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "create_workflow",
             json!({"project": "TRK", "definition": workflow("by-mcp", "")}),
             json!({"project": "TRK", "definition": workflow("by-mcp-other", "")}),
+        ),
+        (
+            "import_workflow_template",
+            json!({"project": "TRK", "template": template("imported"),
+                   "roles": {"Builder": "bot-runs"}}),
+            json!({"project": "TRK", "template": template("imported-other"),
+                   "roles": {"Builder": "bot-runs"}}),
         ),
         (
             "update_workflow",

@@ -543,12 +543,81 @@ raises the version; an edit names the version it started from and is refused
 (`409`) if the workflow has changed since. Turning a workflow on or off keeps the
 version.
 
+## Templates
+
+A workflow can be taken to another project as a template: one JSON file.
+
+`GET /api/v1/projects/{key}/workflows/{name}/template` (MCP
+`export_workflow_template`) writes it. The query may set `name`, `version`
+(1-1000000000) and `description`; otherwise they are the workflow's own. Over
+MCP the name is `template_name`.
+
+```json
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "build",
+  "version": 2,
+  "description": "Build, then check",
+  "roles": ["Builder", "Validator"],
+  "workflow": { "budget": {}, "nodes": [], "links": [] }
+}
+```
+
+`workflow` is the definition without its name, description and `plan_document`.
+Nodes have their `role` and no `agent`. What names something of the project is
+written as a reference:
+
+| In the definition | In the file |
+|---|---|
+| a column id | `{"$column": {"state_type": "started", "nth": 0}}`: the first column of that state type, counting from 0 in board order |
+| a label id | `{"$label": "name"}` |
+| an issue type id, in a condition | `{"$type": "name"}` |
+| `run_agent`, `run_agent_id`, `assignee_id` or `actor_id` naming an agent of a node | `{"$agent": "role"}`, `{"$agent_id": "role"}`, `{"$agent_user": "role"}` |
+| the project in a node's `scope.projects` | `"$own"` |
+
+The export reads no keys, agent settings, runs or activity. Text shaped like an
+Aurora API key is replaced by `aur_[redacted]`; **other secrets typed into a
+message, a comment or a title are not recognised**, and text is otherwise copied
+as written, issue keys and mentions included, so read a file before sharing it.
+The export is refused, naming the place, for a card or another project in a
+scope, a condition naming a person or an agent that fills no node, and a number
+compared with a `payload.` field.
+
+`POST /api/v1/projects/{key}/workflow-templates/import` (MCP
+`import_workflow_template`) saves the file as a workflow of a project:
+
+```json
+{ "template": {}, "name": "build", "plan_document": 7,
+  "roles": { "Builder": "builder-bot",
+             "Validator": { "create": { "name": "check-bot", "command": "agent" } } } }
+```
+
+- `roles` gives every role of the nodes (ignoring case) an agent of the project,
+  or registers one: `create` takes the fields of
+  [registering an agent](api.md), adds the project to its list, and is the
+  owner's alone. Nodes with the same role get the same agent.
+- With a role left out the import is refused, listing the unmapped roles and the
+  project's agents.
+- A column is the `nth` of its state type, or the last one when there are fewer.
+  Labels and issue types are found by name; a missing one refuses the import.
+- A node with a `context` gets `create_context: true`.
+- `plan_document` is required when the template has a `plan_label`.
+- `name` defaults to the template's, and must be free in the project.
+
+It answers `201` with `{workflow, template, template_version, created_agents}`.
+The workflow is new, off, at version 1, checked like any other, and the
+project's own: it keeps no tie to the file, and editing it changes no other
+workflow. A refused import registers no agent. A newer version of a template is
+not offered as an update yet: importing it makes another workflow.
+
 ## Who may do what
 
 | | Person (owner, member) | Agent with `manage_workflows`, its projects | Extension with `workflows.manage` |
 |---|---|---|---|
-| read, check | yes | yes | yes |
-| create | yes | yes | yes |
+| read, check, export a template | yes | yes | yes |
+| create, import a template | yes | yes | yes |
+| register an agent in an import | owner only | no | no |
 | edit or delete while off | yes | yes | yes |
 | edit or delete while on | yes | no | no |
 | turn on | yes | no | no |

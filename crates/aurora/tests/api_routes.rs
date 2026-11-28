@@ -120,11 +120,15 @@ fn doc_name(method: &str, path: &str) -> String {
 
 #[tokio::test]
 async fn the_router_answers_exactly_the_methods_in_the_route_table() {
-    let server = Server::start().await;
     let endpoints = api_endpoints();
     let paths: BTreeSet<&str> = endpoints.iter().map(|e| e.path).collect();
     assert!(paths.len() > 40, "the table looks empty: {}", paths.len());
-    for path in paths {
+    let mut server = Server::start().await;
+    for (i, path) in paths.into_iter().enumerate() {
+        // A fresh server before one key's requests reach its rate limit.
+        if i > 0 && i % 100 == 0 {
+            server = Server::start().await;
+        }
         for method in METHODS {
             let declared = endpoints
                 .iter()

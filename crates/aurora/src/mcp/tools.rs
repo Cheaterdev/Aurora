@@ -29,6 +29,7 @@ use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
 use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
+use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
 use serde::Serialize;
@@ -1001,6 +1002,51 @@ fn build_specs() -> Vec<Spec> {
             false,
             false,
         ),
+        read_spec(
+            "export_workflow_template",
+            "A workflow as a template, one JSON document to import into any project: agents are left as roles, ids become names, and no keys, runs or ids of this project are in it (see docs/workflows.md).",
+            object(
+                vec![
+                    project(),
+                    ("name", string("Workflow name")),
+                    (
+                        "template_name",
+                        string("Template name; default: the workflow's"),
+                    ),
+                    (
+                        "version",
+                        integer("Template version; default: the workflow's"),
+                    ),
+                    ("description", string("Default: the workflow's")),
+                ],
+                &["project", "name"],
+            ),
+        ),
+        write_spec(
+            "import_workflow_template",
+            "Save a workflow template as a new workflow of a project, turned off. Refused until every role of the template has an agent.",
+            object(
+                vec![
+                    project(),
+                    (
+                        "template",
+                        json!({"type": "object", "description": "The document export_workflow_template gave"}),
+                    ),
+                    (
+                        "roles",
+                        json!({"type": "object", "description": "By role: an agent's name, or {\"create\": {name, command, ..}} to register one (owner only)"}),
+                    ),
+                    ("name", string("Workflow name; default: the template's")),
+                    (
+                        "plan_document",
+                        integer("Planning document id; needed when the template has a plan"),
+                    ),
+                ],
+                &["project", "template"],
+            ),
+            false,
+            false,
+        ),
         write_spec(
             "update_workflow",
             "Replace the definition of a workflow. `version` is the version you read; the edit is refused if it changed since. Only a person may edit a workflow that is on.",
@@ -1767,6 +1813,8 @@ async fn run(
         "get_workflow" => get_workflow(store, p, args).await,
         "validate_workflow" => validate_workflow(store, p, args).await,
         "create_workflow" => create_workflow(store, p, args, key).await,
+        "export_workflow_template" => export_workflow_template(store, p, args).await,
+        "import_workflow_template" => import_workflow_template(store, p, args, key).await,
         "update_workflow" => update_workflow(store, p, args, key).await,
         "enable_workflow" => set_workflow_enabled(store, p, args, key, true).await,
         "disable_workflow" => set_workflow_enabled(store, p, args, key, false).await,
@@ -3448,6 +3496,73 @@ async fn create_workflow(
         Ok(made(
             format!("Created workflow {}", workflow_line(&workflow)),
             js(&workflow),
+        ))
+    })
+    .await
+}
+
+async fn export_workflow_template(store: &Store, p: Principal, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    let options = ExportOptions {
+        name: args.opt_str("template_name")?,
+        version: args.opt_i64("version")?,
+        description: args.opt_str("description")?,
+    };
+    args.finish()?;
+    let template = store
+        .read(move |c| workflow_templates::export(c, &p, &project, &name, options))
+        .await
+        .map_err(describe)?;
+    done(
+        format!(
+            "Template {:?} version {} with the roles {}",
+            template.name,
+            template.version,
+            template.roles.join(", ")
+        ),
+        js(&template),
+    )
+}
+
+async fn import_workflow_template(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let template = match args.take("template") {
+        Some(value @ Value::Object(_)) => value,
+        Some(_) => return Err(expected("template", "an object")),
+        None => return Err("argument `template` is required".into()),
+    };
+    let roles = match args.take("roles") {
+        None | Some(Value::Null) => Default::default(),
+        Some(value) => serde_json::from_value(value).map_err(|_| {
+            expected(
+                "roles",
+                "an object of agent names or {\"create\": {..}} objects",
+            )
+        })?,
+    };
+    let import = Import {
+        template,
+        roles,
+        name: args.opt_str("name")?,
+        plan_document: args.opt_i64("plan_document")?,
+    };
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let imported = workflow_templates::import(tx, now_millis(), &p, &project, import)?;
+        Ok(made(
+            format!(
+                "Imported workflow {} from template {:?} version {}",
+                workflow_line(&imported.workflow),
+                imported.template,
+                imported.template_version
+            ),
+            js(&imported),
         ))
     })
     .await

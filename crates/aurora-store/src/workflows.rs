@@ -1079,7 +1079,11 @@ fn require_manager(
     .into())
 }
 
-fn managed(conn: &Connection, actor: &Principal, key: &str) -> Result<Project, StoreError> {
+pub(crate) fn managed(
+    conn: &Connection,
+    actor: &Principal,
+    key: &str,
+) -> Result<Project, StoreError> {
     let project = get_project(conn, key)?;
     require_manager(conn, actor, &project)?;
     Ok(project)

@@ -132,7 +132,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 63 tools. The table lists every one with all its arguments; required
+There are 65 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -196,6 +196,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_workflow_activity` | **project**, **name**, before, limit | yes | - |
 | `validate_workflow` | **project**, **definition** | yes | - |
 | `create_workflow` | **project**, **definition**, request_id | no | - |
+| `export_workflow_template` | **project**, **name**, template_name, version, description | yes | - |
+| `import_workflow_template` | **project**, **template**, roles, name, plan_document, request_id | no | - |
 | `update_workflow` | **project**, **name**, **version**, **definition**, request_id | no | - |
 | `enable_workflow` | **project**, **name**, request_id | no | - |
 | `disable_workflow` | **project**, **name**, request_id | no | - |
@@ -573,6 +575,19 @@ workflow's links did or wait to do, newest first, as in the
 ### `create_workflow`
 
 `project`, `definition`. Saves a new workflow, off, at version 1.
+
+### `export_workflow_template`
+
+`project`, `name`, optionally `template_name`, `version`, `description`. The
+workflow as a [template](workflows.md#templates). Changes nothing.
+
+### `import_workflow_template`
+
+`project`, `template`, `roles` (role to agent name or `{"create": {...}}`),
+optionally `name` and `plan_document`. Saves the
+[template](workflows.md#templates) as a new workflow, off; refused until every
+role has an agent. `{"workflow": ..., "template": "...", "template_version": 1,
+"created_agents": []}`.
 
 ### `update_workflow`
 

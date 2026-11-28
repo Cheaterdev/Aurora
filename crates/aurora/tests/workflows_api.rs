@@ -184,6 +184,115 @@ fn definitions_keep_their_permissions_and_survive_a_kill() {
     assert_eq!(events(&db), before + 1);
 }
 
+fn tool(addr: &str, key: &str, name: &str, arguments: Value) -> Value {
+    let reply = ok(
+        addr,
+        key,
+        "POST",
+        "/mcp",
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}})),
+    );
+    reply["result"].clone()
+}
+
+#[test]
+fn a_template_goes_to_another_project_over_the_api_and_mcp() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db);
+    let addr = server.addr.clone();
+    for (key, name) in [("TRK", "Tracker"), ("OTH", "Other")] {
+        ok(
+            &addr,
+            &owner,
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"key": key, "name": name})),
+        );
+    }
+    let made = ok(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "bot", "command": "secret-command", "projects": ["TRK"],
+                    "create_key": true}),
+        ),
+    );
+    let bot = made["key"].as_str().expect("a key").to_string();
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        ALL,
+        Some(json!({"definition": definition("first")})),
+    );
+
+    // An agent without the flag takes nothing out.
+    let export = format!("{ONE}/template?version=4");
+    assert_eq!(call(&addr, &bot, "GET", &export, None).0, 403);
+    let template = ok(&addr, &owner, "GET", &export, None);
+    assert_eq!(template["version"], 4, "{template}");
+    assert_eq!(template["roles"], json!(["Builder"]));
+    let text = template.to_string();
+    assert!(
+        !text.contains("secret-command") && !text.contains(&bot),
+        "{text}"
+    );
+    let reply = tool(
+        &addr,
+        &owner,
+        "export_workflow_template",
+        json!({"project": "TRK", "name": "build", "version": 4}),
+    );
+    assert_eq!(reply["structuredContent"], template, "{reply}");
+
+    let import = "/api/v1/projects/OTH/workflow-templates/import";
+    let (status, why) = call(
+        &addr,
+        &owner,
+        "POST",
+        import,
+        Some(json!({"template": template})),
+    );
+    assert_eq!(status, 422, "{why}");
+    assert!(why.to_string().contains("not mapped: Builder"), "{why}");
+    let refused = tool(
+        &addr,
+        &owner,
+        "import_workflow_template",
+        json!({"project": "OTH", "template": template}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM workflow"), 1);
+
+    let made = ok(
+        &addr,
+        &owner,
+        "POST",
+        import,
+        Some(json!({"template": template,
+                    "roles": {"Builder": {"create": {"name": "other-bot", "command": "x"}}}})),
+    );
+    assert_eq!(made["created_agents"], json!(["other-bot"]), "{made}");
+    assert_eq!(made["workflow"]["project"], "OTH");
+    assert_eq!(made["workflow"]["enabled"], false);
+    let reply = tool(
+        &addr,
+        &owner,
+        "import_workflow_template",
+        json!({"project": "OTH", "name": "second", "template": template,
+               "roles": {"Builder": "other-bot"}}),
+    );
+    assert_eq!(reply["isError"], false, "{reply}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM workflow"), 3);
+    drop(server);
+    assert_checks_green(&db, "after the imports");
+}
+
 fn start_armed(db: &Path, failpoint: &str) -> Server {
     let mut server = Server::spawn(db, Some(failpoint));
     server.wait_ready(READY).expect("ready");

@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use aurora_store::auth::Principal;
+use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, AcceptPlan, Draft, Edit, PauseRequest};
 use aurora_store::{Store, now_millis, workflow_engine};
 use axum::extract::{Path, State};
@@ -56,6 +57,43 @@ pub(crate) async fn activity(
         })
         .await?;
     Ok(Json(list).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportQuery {
+    name: Option<String>,
+    version: Option<i64>,
+    description: Option<String>,
+}
+
+pub(crate) async fn export_template(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, name)): Path<(String, String)>,
+    ApiQuery(query): ApiQuery<ExportQuery>,
+) -> ApiResult<Response> {
+    let options = ExportOptions {
+        name: query.name,
+        version: query.version,
+        description: query.description,
+    };
+    let template = store
+        .read(move |c| workflow_templates::export(c, &principal, &key, &name, options))
+        .await?;
+    Ok(Json(template).into_response())
+}
+
+pub(crate) async fn import_template(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(request): ApiJson<Import>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        workflow_templates::import(tx, now_millis(), &principal, &key, request)
+    })
+    .await
 }
 
 /// Changes nothing, so it needs no request id.
@@ -236,6 +274,7 @@ mod tests {
             (Method::POST, "/validate"),
             (Method::GET, "/build"),
             (Method::GET, "/build/activity"),
+            (Method::GET, "/build/template"),
             (Method::PUT, "/build"),
             (Method::DELETE, "/build"),
             (Method::POST, "/build/disable"),
@@ -246,6 +285,13 @@ mod tests {
                 "{method} {rest}"
             );
         }
+        assert_eq!(
+            rest_verdict(
+                &Method::POST,
+                "/api/v1/projects/TRK/workflow-templates/import"
+            ),
+            Verdict::Needs("workflows.manage")
+        );
         for rest in [
             "/build/enable",
             "/build/pause",
