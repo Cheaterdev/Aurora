@@ -225,8 +225,25 @@ run.
   (else any agent's), cut if long.
 - Every item's firing becomes `fired` with that run, which counts once in the
   budgets and takes the highest round of its items.
-- The run's own end is an event of the card it runs on only. Its answer is not
-  yet read per item, and `failed_link` is not yet followed.
+- The first message ends by asking for one line per item, as the last lines of
+  the final answer: `ITEM <number>: DONE` or `ITEM <number>: FAILED <why>`. The
+  number is the item's in that message.
+- When the run has ended, each item is marked done or failed, in its firing's
+  reason and as a `workflow.item_done` or `workflow.item_failed` event. A failed
+  line wins over a done line for the same item. An item without a line is failed,
+  and so is every item of a run that did not succeed (canceled and interrupted
+  ones included), whatever it printed. Items are marked when the engine reads
+  the run's end.
+- Each failed item goes back along `failed_link`, on its own card: a firing of
+  that link, decided like any other when due, so its condition, settle time,
+  limits and confirmation apply, and a card closed during the batch run is left
+  alone. Card and run fields of its condition mean the item's card and the batch
+  run. The link's `on` is ignored: only a failed item follows it. Without a
+  `failed_link`, a failed item is only marked.
+- A done item is only marked. The run's own end is an event of the card it runs
+  on only: the node's other links match it there if that card's item is done, and
+  match nothing if it failed. What the node's agent does during the run matches
+  as usual.
 - `delegate` links to a batching node are refused.
 - Turning the workflow off ends the waiting items as `skipped_stale`; removing
   the node's batching starts them one by one.

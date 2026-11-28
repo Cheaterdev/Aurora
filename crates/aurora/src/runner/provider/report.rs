@@ -11,6 +11,7 @@
 //!   path, the host of an address; never arguments or contents.
 
 use aurora_store::outcome::{MAX_REFUSED, MAX_REFUSED_CHARS, Refused};
+use aurora_store::workflow_marks::ItemMark;
 use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::{Map, Value};
 
@@ -40,16 +41,17 @@ pub struct FinalReport {
     pub refused: Vec<Refused>,
     /// What the last line says about a workflow's plan.
     pub verdict: Option<PlanVerdict>,
+    /// What the last lines say about the items of a batch.
+    pub items: Vec<ItemMark>,
 }
 
 pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
     if object.get("type").and_then(Value::as_str) != Some("result") {
         return None;
     }
-    let last = object
-        .get("result")
-        .and_then(Value::as_str)
-        .and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()));
+    let text = object.get("result").and_then(Value::as_str);
+    let last = text.and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()));
+    let items = text.map(ItemMark::at_end).unwrap_or_default();
     let question = last.and_then(question_in);
     let verdict = last.and_then(PlanVerdict::in_line);
     let refused = object
@@ -61,6 +63,7 @@ pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
         question,
         refused,
         verdict,
+        items,
     })
 }
 

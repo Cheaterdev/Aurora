@@ -839,6 +839,10 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     for workflow in workflows::enabled_workflows(tx, &key)? {
         workflow_auto_pause::check(tx, now, &workflow, event)?;
     }
+    // Before matching, which asks how the run marked the card it ran on.
+    if event.kind == "run.finished" {
+        batch::settle(tx, now, &key, event)?;
+    }
     // A plan check is the engine's own business: its run sets no link off.
     if event.entity_kind == "run" {
         let check: bool = tx.query_row(
@@ -869,10 +873,11 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             .definition
             .links
             .iter()
-            .filter(|l| l.on == event.kind)
+            .filter(|l| l.on == event.kind && !batch::is_failed_link(&workflow, l))
         {
             if let Some(from) = &link.from
-                && !comes_from(tx, &workflow, from, event, issue_id)?
+                && (!comes_from(tx, &workflow, from, event, issue_id)?
+                    || batch::failed_here(tx, event, issue_id)?)
             {
                 continue;
             }
@@ -1238,6 +1243,16 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     })
 }
 
+/// The run whose end `event` tells of: a run's own event, or the mark of a
+/// batch item (the only workflow event a firing can come from).
+fn ended_run(event: &Event) -> Option<i64> {
+    match event.entity_kind.as_str() {
+        "run" => Some(event.entity_id),
+        "workflow" => event.payload["run_id"].as_i64(),
+        _ => None,
+    }
+}
+
 /// The card is in a completed or canceled column and its last move was by a
 /// person, in an event newer than `after`.
 fn closed_by_a_person(conn: &Connection, issue_id: i64, after: i64) -> Result<bool, StoreError> {
@@ -1295,19 +1310,16 @@ fn act(
     // The card may have been closed before the engine read the event (after a
     // restart, say), and a card closed while a run was still going is unchanged
     // since the run ended: the comparison above sees neither.
-    let closed_after = if event.entity_kind == "run" {
-        0
-    } else {
-        event.id
-    };
+    let ended = ended_run(event);
+    let closed_after = if ended.is_some() { 0 } else { event.id };
     if closed_by_a_person(tx, due.issue_id, closed_after)? {
         return stale("a person closed the card");
     }
-    if event.entity_kind == "run" {
+    if let Some(run) = ended {
         let newer: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2
                             AND workflow_link IS NOT '')",
-            params![due.issue_id, event.entity_id],
+            params![due.issue_id, run],
             |r| r.get(0),
         )?;
         if newer {
@@ -1429,7 +1441,7 @@ fn act(
                 body: &body,
                 due,
                 number: card.number,
-                run_id: (event.entity_kind == "run").then_some(event.entity_id),
+                run_id: ended_run(event),
             },
         )?;
         if let Some(own) = own {

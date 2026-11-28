@@ -793,6 +793,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // The engine's log of what a link did; the definition does not change.
         "workflow.fired"
         | "workflow.batched"
+        | "workflow.item_done"
+        | "workflow.item_failed"
         | "workflow.refused"
         | "workflow.skipped"
         | "workflow.waiting"

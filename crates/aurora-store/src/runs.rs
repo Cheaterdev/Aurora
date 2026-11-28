@@ -143,6 +143,7 @@ use crate::notifications;
 use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
 use crate::workflow_engine::{RunStep, step_columns, step_row};
+use crate::workflow_marks::ItemMark;
 use crate::workflow_plan::PlanVerdict;
 
 /// The name of the cursor of the consumer that starts the runs events ask for.
@@ -1897,6 +1898,8 @@ pub struct Outcome {
     pub refused: Vec<Refused>,
     /// What the agent's last line said about a workflow's plan.
     pub plan_verdict: Option<PlanVerdict>,
+    /// What the agent's last lines said about the items of a batch.
+    pub item_marks: Vec<ItemMark>,
 }
 
 /// The state of a finished transcript file.
@@ -1930,6 +1933,7 @@ impl Outcome {
             question: None,
             refused: Vec::new(),
             plan_verdict: None,
+            item_marks: Vec::new(),
         }
     }
 
@@ -2096,6 +2100,20 @@ pub fn finish_run(
                 detail.insert("plan_reasons".into(), json!(reasons));
             }
             None => {}
+        }
+        if !outcome.item_marks.is_empty() {
+            let marks: Vec<_> = outcome
+                .item_marks
+                .iter()
+                .map(|mark| ItemMark {
+                    reason: clip(
+                        &redact_keys(&mark.reason.replace('\0', "")),
+                        outcome::MAX_QUESTION_CHARS,
+                    ),
+                    ..mark.clone()
+                })
+                .collect();
+            detail.insert("batch_marks".into(), json!(marks));
         }
         if let Some(stop) = outcome.budget_stop {
             detail.insert(

@@ -4,18 +4,23 @@
 //! in `workflow_batch_item`, still `pending`. A batch starts when the node has no
 //! batch run queued or going and either its count is waiting or the window of the
 //! oldest item has ended. Each item is checked again then; one that fails leaves
-//! the batch and is decided like any due firing.
+//! the batch and is decided like any due firing. When the run has ended, each
+//! item is marked done or failed and leaves the table.
 
-use rusqlite::{OptionalExtension, Transaction, params};
-use serde_json::json;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
 
-use super::{Body, Done, Due, Mark, NodeStarter, StartNode, Step, act, load_due, round_of};
+use super::{
+    Body, Done, Due, Mark, NodeStarter, StartNode, Step, act, card, load_due, record, round_of,
+};
 use crate::StoreError;
-use crate::events::{self, EventFilter};
+use crate::events::{self, Event, EventFilter};
 use crate::outcome::RepoEvidence;
 use crate::projects::emit_as;
-use crate::workflows::{self, Batch, BatchMode, Workflow};
-use crate::{workflow_check, workflow_plan};
+use crate::runs::RunStatus;
+use crate::workflow_marks::ItemMark;
+use crate::workflows::{self, Batch, BatchMode, Link, Workflow};
+use crate::{automations, workflow_check, workflow_plan};
 
 /// The handoffs of one batch share this many characters, within the bounds below.
 const HANDOFF_CHARS: usize = 40_000;
@@ -298,10 +303,17 @@ fn start(
          SELECT 0, '', id, ?1 FROM event WHERE id > ?2",
         params![host.id, before],
     )?;
-    for due in &items {
+    for (at, due) in items.iter().enumerate() {
         tx.execute(
             "UPDATE workflow_batch_item SET run_id = ?1 WHERE firing_id = ?2",
             params![run_id, due.id],
+        )?;
+        // The number the first message gives the item, which its mark names.
+        tx.execute(
+            "UPDATE workflow_firing
+             SET body_json = json_set(body_json, '$.item', json_object('number', ?1))
+             WHERE id = ?2",
+            params![at as i64 + 1, due.id],
         )?;
         decide(tx, now, due, "fired", "", Some(run_id))?;
     }
@@ -429,5 +441,208 @@ fn list(tx: &Transaction<'_>, items: &[Due]) -> Result<String, StoreError> {
             }
         }
     }
+    out.push_str(
+        "\nEnd your answer with one line per item and nothing after them, either \
+         `ITEM <number>: DONE` or `ITEM <number>: FAILED <why>`. An item without its line counts \
+         as failed, and so does every item if the run does not succeed.\n",
+    );
     Ok(out)
+}
+
+/// Whether `link` is the one failed items of its batching node go back along.
+/// Only a failed item follows it, whatever events it names.
+pub(super) fn is_failed_link(workflow: &Workflow, link: &Link) -> bool {
+    link.from
+        .as_deref()
+        .and_then(|node| setting(workflow, node))
+        .is_some_and(|b| b.failed_link.as_deref() == Some(link.key.as_str()))
+}
+
+/// Whether the run `event` is about marked an item of this card as failed: its
+/// end then says nothing good about the card.
+pub(super) fn failed_here(
+    conn: &Connection,
+    event: &Event,
+    issue_id: i64,
+) -> Result<bool, StoreError> {
+    if event.entity_kind != "run" {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_firing
+                        WHERE run_id = ?1 AND issue_id = ?2
+                          AND json_extract(body_json, '$.item.mark') = 'failed')",
+        [event.entity_id, issue_id],
+        |r| r.get(0),
+    )?)
+}
+
+struct Ended {
+    firing: i64,
+    workflow_id: i64,
+    node: String,
+    project_id: i64,
+    issue_id: i64,
+    number: Option<i64>,
+    succeeded: bool,
+    detail: Option<String>,
+}
+
+/// Marks each item of the batch run that `event` ends, as its answer says, and
+/// sends every failed one along the node's `failed_link` on the item's own card.
+/// All in the transaction that takes the event, so it happens once.
+pub(super) fn settle(
+    tx: &Transaction<'_>,
+    now: i64,
+    project: &str,
+    event: &Event,
+) -> Result<(), StoreError> {
+    let items = {
+        let mut stmt = tx.prepare(
+            "SELECT f.id, i.workflow_id, i.node, f.project_id, f.issue_id,
+                    json_extract(f.body_json, '$.item.number'), r.status = ?2, r.outcome_detail
+             FROM workflow_batch_item i
+             JOIN workflow_firing f ON f.id = i.firing_id
+             JOIN run r ON r.id = i.run_id
+             WHERE i.run_id = ?1 ORDER BY i.added, i.firing_id",
+        )?;
+        stmt.query_map(params![event.entity_id, RunStatus::Succeeded], |r| {
+            Ok(Ended {
+                firing: r.get(0)?,
+                workflow_id: r.get(1)?,
+                node: r.get(2)?,
+                project_id: r.get(3)?,
+                issue_id: r.get(4)?,
+                number: r.get(5)?,
+                succeeded: r.get(6)?,
+                detail: r.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    for item in items {
+        let failed = why_failed(&item)?;
+        let (mark, kind) = match failed {
+            None => ("done", "workflow.item_done"),
+            Some(_) => ("failed", "workflow.item_failed"),
+        };
+        let reason = match &failed {
+            None => "batch item done".to_string(),
+            Some(why) => format!("batch item failed: {why}"),
+        };
+        tx.execute(
+            "UPDATE workflow_firing
+             SET reason = ?1, body_json = json_set(body_json, '$.item.mark', ?2)
+             WHERE id = ?3",
+            params![reason, mark, item.firing],
+        )?;
+        tx.execute(
+            "DELETE FROM workflow_batch_item WHERE firing_id = ?1",
+            [item.firing],
+        )?;
+        // The agent's words stay on the run and the firing.
+        emit_as(
+            tx,
+            now,
+            None,
+            Some(item.project_id),
+            "workflow",
+            item.workflow_id,
+            kind,
+            &json!({
+                "firing_id": item.firing,
+                "node": item.node,
+                "run_id": event.entity_id,
+                "issue_id": item.issue_id,
+            }),
+        )?;
+        let marked = events::latest_event_id(tx)?;
+        // Written by the item's firing: what follows is on that item's way.
+        tx.execute(
+            "INSERT INTO workflow_firing_event (workflow_id, link_key, event_id, firing_id)
+             VALUES (0, '', ?1, ?2)",
+            [marked, item.firing],
+        )?;
+        if failed.is_some() {
+            send_back(tx, now, project, event.id, marked, &item)?;
+        }
+    }
+    Ok(())
+}
+
+fn why_failed(item: &Ended) -> Result<Option<String>, StoreError> {
+    if !item.succeeded {
+        return Ok(Some("the run did not succeed".into()));
+    }
+    let marks: Vec<ItemMark> = match &item.detail {
+        Some(raw) => {
+            let mut detail: Value = serde_json::from_str(raw)?;
+            match detail["batch_marks"].take() {
+                Value::Null => Vec::new(),
+                found => serde_json::from_value(found)?,
+            }
+        }
+        None => Vec::new(),
+    };
+    let mine = || marks.iter().filter(|m| Some(m.item) == item.number);
+    // Of two lines for one item, a failure wins.
+    Ok(match mine().find(|m| m.failed) {
+        Some(mark) => Some(mark.reason.clone()),
+        None if mine().next().is_some() => None,
+        None => Some("the answer did not mark it".into()),
+    })
+}
+
+/// A pending firing of the failed link for the item's card, decided like any
+/// other when due.
+fn send_back(
+    tx: &Transaction<'_>,
+    now: i64,
+    project: &str,
+    ended: i64,
+    marked: i64,
+    item: &Ended,
+) -> Result<(), StoreError> {
+    let Some(workflow) = workflows::enabled_workflows(tx, project)?
+        .into_iter()
+        .find(|w| w.id == item.workflow_id)
+    else {
+        return Ok(());
+    };
+    // As for any event: nothing from before the workflow was last turned on.
+    let since: i64 = tx.query_row(
+        "SELECT since_event FROM workflow WHERE id = ?1",
+        [workflow.id],
+        |r| r.get(0),
+    )?;
+    let Some(link) = workflow
+        .definition
+        .links
+        .iter()
+        .find(|l| l.from.as_ref() == Some(&item.node) && is_failed_link(&workflow, l))
+    else {
+        return Ok(());
+    };
+    let found = events::read_events(tx, marked - 1, Some(1), &EventFilter::default())?;
+    let (Some(event), Some(card)) = (found.first(), card(tx, item.issue_id)?) else {
+        return Ok(());
+    };
+    if ended <= since
+        || matches!(
+            automations::condition_holds(tx, &link.condition, event),
+            Ok(false)
+        )
+    {
+        return Ok(());
+    }
+    record(
+        tx,
+        now,
+        item.project_id,
+        &workflow,
+        link,
+        event,
+        item.issue_id,
+        &card,
+    )
 }

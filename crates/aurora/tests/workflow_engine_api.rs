@@ -1229,3 +1229,92 @@ fn a_kill_in_the_middle_of_a_chain_loses_and_repeats_no_run() {
     drop(again);
     assert_checks_green(&db, "after the restart");
 }
+
+#[test]
+fn a_kill_in_the_middle_of_collecting_a_batch_loses_and_repeats_no_item() {
+    const ITEMS: &str = "SELECT COUNT(*) FROM workflow_batch_item";
+    const SENT_BACK: &str = "SELECT COUNT(*) FROM comment WHERE body = 'back to you'";
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    // Dies with the first item stored and not yet committed.
+    let mut server = start(&db, Some("workflow_mid_fire:1"));
+    project(&server.addr, &owner, &[]);
+    ok(
+        &server.addr,
+        &owner,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "a-bot", "command": fake_agent().display().to_string(),
+                    "args": ["--say", "ITEM 1: DONE", "--say", "ITEM 2: FAILED no test"],
+                    "projects": ["TRK"]}),
+        ),
+    );
+    enable(
+        &server.addr,
+        &owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 20},
+            "nodes": [{"key": "check", "role": "Tester", "agent": "a-bot",
+                       "rights": ["read", "comment"],
+                       "batch": {"mode": "count", "count": 2, "failed_link": "again"}}],
+            "links": [
+                {"key": "ready", "on": "issue.created", "action": {"kind": "start_node"},
+                 "to": "check", "settle_seconds": 1},
+                {"key": "again", "from": "check", "on": "run.finished", "settle_seconds": 0,
+                 "action": {"kind": "comment", "text": "back to you"}},
+            ],
+        }),
+    );
+    card(&server.addr, &owner);
+    assert!(
+        server.wait_exit(Duration::from_secs(60)).is_some(),
+        "the failpoint never hit"
+    );
+    drop(server);
+    assert_eq!(count(&db, ITEMS), 0);
+
+    // Now with the first item kept, and dying while the second is stored.
+    let mut server = start(&db, Some("workflow_mid_fire:2"));
+    wait_for(&db, ITEMS, 1);
+    card(&server.addr, &owner);
+    assert!(
+        server.wait_exit(Duration::from_secs(60)).is_some(),
+        "the failpoint never hit"
+    );
+    drop(server);
+    assert_eq!(count(&db, ITEMS), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 0);
+
+    let again = start(&db, None);
+    wait_for(&db, SENT_BACK, 1);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(count(&db, SENT_BACK), 1);
+    assert_eq!(count(&db, ITEMS), 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1);
+    for kind in ["batched", "item_done", "item_failed"] {
+        let sql = format!("SELECT COUNT(*) FROM event WHERE kind = 'workflow.{kind}'");
+        let want = if kind == "batched" { 2 } else { 1 };
+        assert_eq!(count(&db, &sql), want, "{kind}");
+    }
+    // The failed item's own card got it, with the agent's reason on record.
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM comment c JOIN issue i ON i.id = c.issue_id
+             WHERE c.body = 'back to you' AND i.number = 2"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM workflow_firing WHERE reason = 'batch item failed: no test'"
+        ),
+        1
+    );
+    drop(again);
+    assert_checks_green(&db, "after the batch");
+}

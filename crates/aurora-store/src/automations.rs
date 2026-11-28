@@ -637,6 +637,14 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
             Some((issue_id, run)) => (Some(issue_id), Some(run)),
             None => (None, None),
         },
+        // A failed batch item: its own card, and the run which marked it.
+        "workflow" if event.kind == "workflow.item_failed" => {
+            let run = match event.payload["run_id"].as_i64() {
+                Some(id) => run_facts(conn, id)?.map(|(_, run)| run),
+                None => None,
+            };
+            (event.payload["issue_id"].as_i64(), run)
+        }
         _ => (None, None),
     };
     let issue = if let Some(issue_id) = issue_id {

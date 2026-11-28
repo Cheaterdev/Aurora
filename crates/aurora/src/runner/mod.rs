@@ -1680,6 +1680,7 @@ impl Runner {
         outcome.question = report.question;
         outcome.refused = report.refused;
         outcome.plan_verdict = report.verdict;
+        outcome.item_marks = report.items;
         outcome.exit_code = code.map(i64::from);
         outcome.output_tail = output_tail;
         outcome.truncated = truncated;

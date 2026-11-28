@@ -55,6 +55,7 @@ pub mod workflow_auto_pause;
 pub(crate) mod workflow_check;
 pub mod workflow_engine;
 pub mod workflow_limits;
+pub mod workflow_marks;
 pub mod workflow_plan;
 pub mod workflows;
 
