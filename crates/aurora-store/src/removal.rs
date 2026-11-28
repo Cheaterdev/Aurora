@@ -11,14 +11,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::StoreError;
-use crate::auth::{Principal, Role};
+use crate::auth::{Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::issues::{self, IssuePatch, MoveTarget};
 use crate::links::{self, LinkKind};
-use crate::projects::{self, Project, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::projects::{
+    self, Project, StateType, conflict, emit, emit_as, get_project, invalid, not_found,
+};
+use crate::runs::{self, Outcome, RunStatus};
 use crate::{Rejection, intake};
 
 const MAX_REASON_CHARS: usize = 1000;
+/// How long an unanswered request waits before people hear of it, again and again.
+pub(crate) const REMIND_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,24 +41,54 @@ impl Action {
     }
 }
 
+/// What a removing option does about runs in flight (queued ones too).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runs {
+    /// Carry the choice out once the removed cards have no run in flight.
+    #[default]
+    Wait,
+    /// Cancel them in the transaction that removes the cards.
+    Stop,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Choice {
     /// Remove this card only; its dependents wait for its blockers instead.
-    CancelReconnect,
+    CancelReconnect {
+        #[serde(default)]
+        runs: Runs,
+    },
     /// Remove this card together with the listed cards that depend on it.
     CancelCascade {
         with: Vec<i64>,
+        #[serde(default)]
+        runs: Runs,
     },
     /// Remove this card and hand its comments, links and subtasks to another.
     Merge {
         into: i64,
+        #[serde(default)]
+        runs: Runs,
     },
     /// Keep the card, in a backlog column.
     Park,
     Keep {
         reason: String,
     },
+}
+
+impl Choice {
+    /// `None` for an option that removes nothing.
+    fn runs(&self) -> Option<Runs> {
+        match self {
+            Choice::CancelReconnect { runs }
+            | Choice::CancelCascade { runs, .. }
+            | Choice::Merge { runs, .. } => Some(*runs),
+            Choice::Park | Choice::Keep { .. } => None,
+        }
+    }
 }
 
 /// What an option changes; cards are named by number.
@@ -102,6 +137,9 @@ pub struct Request {
     pub decision: Option<String>,
     /// When the removed cards were brought back.
     pub restored: Option<i64>,
+    /// The runs this step canceled, whose processes the caller must stop.
+    #[serde(skip)]
+    pub stopped_runs: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -160,6 +198,7 @@ pub(crate) fn latest(conn: &Connection, issue_id: i64) -> Result<Option<Request>
                         chosen: row.get(9)?,
                         decision: row.get(10)?,
                         restored: row.get(11)?,
+                        stopped_runs: Vec::new(),
                     },
                     row.get::<_, String>(6)?,
                 ))
@@ -268,10 +307,58 @@ pub(crate) fn hold(
     if canceled {
         return Ok(false);
     }
+    if withdrawable(tx, actor, project_id, issue_id)? {
+        emit(
+            tx,
+            now,
+            actor,
+            project_id,
+            "issue",
+            issue_id,
+            "issue.removal_withdrawn",
+            &json!({ "action": action }),
+        )?;
+        return Ok(false);
+    }
     if open(tx, issue_id)?.is_none() {
         record(tx, now, actor, project_id, issue_id, action, column_id, "")?;
     }
     Ok(true)
+}
+
+/// Whether the actor created this card, it still waits in the wanted column,
+/// and it has no links and no history: no comment, run, move, earlier request
+/// or change by anybody else.
+fn withdrawable(
+    conn: &Connection,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+) -> Result<bool, StoreError> {
+    let Some(wanted) = intake::settings_of(conn, project_id)?.wanted_column_id else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM issue i
+             WHERE i.id = ?1 AND i.column_id = ?2
+               AND i.parent_id IS NULL AND i.initiative_id IS NULL
+               AND EXISTS (SELECT 1 FROM event e
+                           WHERE e.entity_kind = 'issue' AND e.entity_id = i.id
+                             AND e.kind = 'issue.created' AND e.actor_id = ?3)
+               AND NOT EXISTS (SELECT 1 FROM event e
+                               WHERE e.entity_kind = 'issue' AND e.entity_id = i.id
+                                 AND (e.actor_id <> ?3 OR e.kind = 'issue.moved'))
+               AND NOT EXISTS (SELECT 1 FROM issue c WHERE c.parent_id = i.id)
+               AND NOT EXISTS (SELECT 1 FROM issue_link l
+                               WHERE l.from_issue_id = i.id OR l.to_issue_id = i.id)
+               AND NOT EXISTS (SELECT 1 FROM document_link d WHERE d.issue_id = i.id)
+               AND NOT EXISTS (SELECT 1 FROM comment m WHERE m.issue_id = i.id)
+               AND NOT EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id)
+               AND NOT EXISTS (SELECT 1 FROM removal_request q WHERE q.issue_id = i.id))",
+        params![issue_id, wanted, actor.user_id],
+        |row| row.get(0),
+    )?)
 }
 
 struct Card {
@@ -496,9 +583,9 @@ fn plan(
 ) -> Result<Plan, StoreError> {
     let mut plan = Plan::default();
     let with: &[i64] = match choice {
-        Choice::CancelReconnect => &[],
-        Choice::CancelCascade { with } => with,
-        Choice::Merge { into } => return merge_plan(conn, project, number, *into),
+        Choice::CancelReconnect { .. } => &[],
+        Choice::CancelCascade { with, .. } => with,
+        Choice::Merge { into, .. } => return merge_plan(conn, project, number, *into),
         Choice::Park => {
             let wanted = intake::settings_of(conn, project.id)?.wanted_column_id;
             let column = projects::list_columns(conn, &project.key)?
@@ -586,9 +673,16 @@ fn plan(
     Ok(plan)
 }
 
-fn words(key: &str, action: Action, plan: &Plan) -> Vec<String> {
+fn words(key: &str, action: Action, runs: Option<Runs>, plan: &Plan) -> Vec<String> {
     let verb = action.name();
     let mut said: Vec<String> = Vec::new();
+    said.extend(runs.map(|runs| {
+        match runs {
+            Runs::Wait => "wait until the removed cards have no run in flight",
+            Runs::Stop => "stop the runs in flight on the removed cards",
+        }
+        .to_string()
+    }));
     said.extend(plan.remove.iter().map(|n| format!("{verb} {key}-{n}")));
     if plan.park_in.is_some() {
         said.push("move the card to the backlog".into());
@@ -631,19 +725,6 @@ fn carry_out(
     plan: &Plan,
 ) -> Result<(), StoreError> {
     let key = &project.key;
-    for &card in &plan.remove {
-        let running: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM run
-                            WHERE issue_id = ?1 AND status IN ('starting', 'running'))",
-            [card_id(tx, project, card)?],
-            |row| row.get(0),
-        )?;
-        if running {
-            return Err(conflict(format!(
-                "{key}-{card} has a run in flight: wait for it or cancel it, then choose again"
-            )));
-        }
-    }
     for &(link_id, ..) in &plan.unlink {
         links::remove_link(tx, now, actor, key, link_id)?;
     }
@@ -708,6 +789,235 @@ fn carry_out(
         }
     }
     Ok(())
+}
+
+/// The runs in flight, queued ones included, on the cards a plan removes.
+fn runs_in_flight(
+    conn: &Connection,
+    project: &Project,
+    plan: &Plan,
+) -> Result<Vec<i64>, StoreError> {
+    let mut found = Vec::new();
+    for &card in &plan.remove {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM run
+             WHERE issue_id = ?1 AND status IN ('queued', 'starting', 'running') ORDER BY id",
+        )?;
+        let rows = stmt.query_map([card_id(conn, project, card)?], |row| row.get(0))?;
+        for run in rows {
+            found.push(run?);
+        }
+    }
+    Ok(found)
+}
+
+/// Closes a request with what was decided.
+#[allow(clippy::too_many_arguments)]
+fn close(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    request_id: i64,
+    chosen: Option<i64>,
+    decision: &str,
+    stopped_runs: &[i64],
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE removal_request
+         SET decided_by = ?1, decided = ?2, chosen = ?3, decision = ?4 WHERE id = ?5",
+        params![actor.user_id, now, chosen, decision, request_id],
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project_id,
+        "issue",
+        issue_id,
+        "issue.removal_decided",
+        &json!({
+            "request_id": request_id,
+            "chosen": chosen,
+            "decision": decision,
+            "stopped_runs": stopped_runs,
+        }),
+    )
+}
+
+fn decision_of(offer: &Offer) -> String {
+    match &offer.choice {
+        Choice::Keep { reason } => reason.clone(),
+        _ => offer.changes.join("; "),
+    }
+}
+
+/// Tells every enabled owner and member about an open request.
+fn tell(tx: &Transaction<'_>, now: i64, issue_id: i64, message: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO notification (user_id, issue_id, message, kind, created)
+         SELECT u.id, ?1, ?2, 'removal_reminder', ?3 FROM user u
+         WHERE u.role IN ('owner', 'member') AND u.disabled = 0
+         ORDER BY u.id",
+        params![issue_id, message, now],
+    )?;
+    Ok(())
+}
+
+/// Carries out a choice that waited for runs, as the person who made it.
+fn carry_out_waiting(tx: &Transaction<'_>, now: i64, issue_id: i64) -> Result<bool, StoreError> {
+    let (project_key, number): (String, i64) = tx.query_row(
+        "SELECT p.key, i.number FROM issue i JOIN project p ON p.id = i.project_id
+         WHERE i.id = ?1",
+        [issue_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let project = get_project(tx, &project_key)?;
+    let Some(request) = open(tx, issue_id)? else {
+        return Ok(false);
+    };
+    let (Some(offer), Some(user_id)) = (
+        request
+            .options
+            .iter()
+            .find(|o| Some(o.id) == request.chosen),
+        request.decided_by,
+    ) else {
+        return Ok(false);
+    };
+    if !runs_in_flight(tx, &project, &offer.plan)?.is_empty() {
+        return Ok(false);
+    }
+    let chooser: Option<String> = tx
+        .query_row(
+            "SELECT role FROM user WHERE id = ?1 AND disabled = 0",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let actor = Principal {
+        user_id,
+        role: chooser
+            .as_deref()
+            .and_then(Role::parse)
+            .unwrap_or(Role::Agent),
+        scope: Scope::Write,
+    };
+    // A refusal half way through must leave no part of the removal behind.
+    tx.execute_batch("SAVEPOINT removal")?;
+    let done = (|| {
+        if actor.role == Role::Agent {
+            return Err(conflict("whoever chose can no longer decide"));
+        }
+        // The run waited for may have moved its card: that changes where a
+        // restore goes back to, and nothing that was shown.
+        let fresh = plan(tx, &project, number, &offer.choice)?;
+        let mut shown = fresh.clone();
+        shown.columns.clone_from(&offer.plan.columns);
+        if shown != offer.plan {
+            return Err(conflict("the cards changed while the removal waited"));
+        }
+        let mut options = request.options.clone();
+        for o in options.iter_mut().filter(|o| o.id == offer.id) {
+            o.plan.clone_from(&fresh);
+        }
+        tx.execute(
+            "UPDATE removal_request SET options = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&options)?, request.id],
+        )?;
+        carry_out(tx, now, &actor, &project, number, &request, &fresh)?;
+        close(
+            tx,
+            now,
+            &actor,
+            project.id,
+            issue_id,
+            request.id,
+            Some(offer.id),
+            &decision_of(offer),
+            &[],
+        )
+    })();
+    let refused = match done {
+        Ok(()) => {
+            tx.execute_batch("RELEASE removal")?;
+            return Ok(true);
+        }
+        Err(err @ StoreError::Sqlite(_)) => return Err(err),
+        Err(err) => err.to_string(),
+    };
+    tx.execute_batch("ROLLBACK TO removal; RELEASE removal")?;
+    tx.execute(
+        "UPDATE removal_request SET chosen = NULL, decided_by = NULL, reminded = ?1
+         WHERE id = ?2",
+        params![now, request.id],
+    )?;
+    tell(
+        tx,
+        now,
+        issue_id,
+        &format!("a removal could not be carried out, look at its options again: {refused}"),
+    )?;
+    emit_as(
+        tx,
+        now,
+        None,
+        Some(project.id),
+        "issue",
+        issue_id,
+        "issue.removal_wait_ended",
+        &json!({ "request_id": request.id, "reason": refused }),
+    )?;
+    Ok(false)
+}
+
+/// The periodic pass: carries out the choices whose runs have ended, and
+/// reminds people of requests nobody answered. It never chooses anything.
+/// Returns how many removals it carried out and how many reminders it sent.
+pub fn sweep(tx: &Transaction<'_>, now: i64) -> Result<(usize, usize), StoreError> {
+    let ids = |sql: &str, at: i64| -> Result<Vec<(i64, i64)>, StoreError> {
+        let mut stmt = tx.prepare(sql)?;
+        let rows = stmt.query_map([at], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let mut carried = 0;
+    for (_, issue_id) in ids(
+        "SELECT id, issue_id FROM removal_request
+         WHERE decided IS NULL AND chosen IS NOT NULL AND requested <= ?1 ORDER BY id",
+        now,
+    )? {
+        carried += usize::from(carry_out_waiting(tx, now, issue_id)?);
+    }
+    let due = ids(
+        "SELECT id, issue_id FROM removal_request
+         WHERE decided IS NULL AND chosen IS NULL
+           AND COALESCE(reminded, requested) <= ?1 ORDER BY id LIMIT 100",
+        now - REMIND_AFTER_MS,
+    )?;
+    for &(request_id, issue_id) in &due {
+        let project_id: i64 = tx.query_row(
+            "SELECT project_id FROM issue WHERE id = ?1",
+            [issue_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE removal_request SET reminded = ?1 WHERE id = ?2",
+            params![now, request_id],
+        )?;
+        tell(tx, now, issue_id, "a removal request waits for a decision")?;
+        emit_as(
+            tx,
+            now,
+            None,
+            Some(project_id),
+            "issue",
+            issue_id,
+            "issue.removal_reminder",
+            &json!({ "request_id": request_id }),
+        )?;
+    }
+    Ok((carried, due.len()))
 }
 
 /// Undoes a carried-out removal. Links somebody added or took away since are
@@ -793,6 +1103,7 @@ pub fn apply(
     let current = latest(tx, issue_id)?;
     let forbidden = |text: &str| -> StoreError { Rejection::Forbidden(text.into()).into() };
     let request = current.as_ref().filter(|r| r.decided.is_none());
+    let mut stopped_runs = Vec::new();
     match step {
         Step::Request { reason } => {
             let reason = reason_text(&reason)?;
@@ -850,14 +1161,16 @@ pub fn apply(
                 let plan = plan(tx, &project, number, &choice)?;
                 offers.push(Offer {
                     id,
-                    changes: words(&project.key, request.action, &plan),
+                    changes: words(&project.key, request.action, choice.runs(), &plan),
                     choice,
                     plan,
                 });
             }
             if offers != request.options {
                 tx.execute(
-                    "UPDATE removal_request SET options = ?1 WHERE id = ?2",
+                    // A choice that still waited was of the old options.
+                    "UPDATE removal_request
+                     SET options = ?1, chosen = NULL, decided_by = NULL WHERE id = ?2",
                     params![serde_json::to_string(&offers)?, request.id],
                 )?;
                 emit(
@@ -878,6 +1191,7 @@ pub fn apply(
             }
             let (request_id, action, plan, restored) = current
                 .as_ref()
+                .filter(|r| r.decided.is_some())
                 .and_then(|r| {
                     let offer = r.options.iter().find(|o| Some(o.id) == r.chosen)?;
                     (!offer.plan.remove.is_empty())
@@ -930,30 +1244,57 @@ pub fn apply(
                         "the cards changed since the options were attached: attach them again",
                     ));
                 }
-                carry_out(tx, now, actor, &project, number, request, &offer.plan)?;
-                match &offer.choice {
-                    Choice::Keep { reason } => reason.clone(),
-                    _ => offer.changes.join("; "),
+                let in_flight = runs_in_flight(tx, &project, &offer.plan)?;
+                if offer.choice.runs() == Some(Runs::Wait) && !in_flight.is_empty() {
+                    if request.chosen != chosen || request.decided_by != Some(actor.user_id) {
+                        tx.execute(
+                            "UPDATE removal_request SET chosen = ?1, decided_by = ?2
+                             WHERE id = ?3",
+                            params![id, actor.user_id, request.id],
+                        )?;
+                        emit(
+                            tx,
+                            now,
+                            actor,
+                            project.id,
+                            "issue",
+                            issue_id,
+                            "issue.removal_waiting",
+                            &json!({
+                                "request_id": request.id,
+                                "chosen": id,
+                                "runs": in_flight,
+                            }),
+                        )?;
+                    }
+                    return latest(tx, issue_id)?.ok_or_else(|| not_found("removal request"));
                 }
+                for run in in_flight {
+                    let outcome =
+                        Outcome::new(RunStatus::Canceled).error("the card is being removed");
+                    if runs::finish_run(tx, now, Some(actor.user_id), run, outcome)? {
+                        stopped_runs.push(run);
+                    }
+                }
+                carry_out(tx, now, actor, &project, number, request, &offer.plan)?;
+                decision_of(offer)
             } else {
                 decline.unwrap_or_default()
             };
-            tx.execute(
-                "UPDATE removal_request
-                 SET decided_by = ?1, decided = ?2, chosen = ?3, decision = ?4 WHERE id = ?5",
-                params![actor.user_id, now, chosen, decision, request.id],
-            )?;
-            emit(
+            close(
                 tx,
                 now,
                 actor,
                 project.id,
-                "issue",
                 issue_id,
-                "issue.removal_decided",
-                &json!({ "request_id": request.id, "chosen": chosen, "decision": decision }),
+                request.id,
+                chosen,
+                &decision,
+                &stopped_runs,
             )?;
         }
     }
-    latest(tx, issue_id)?.ok_or_else(|| not_found("removal request"))
+    let mut request = latest(tx, issue_id)?.ok_or_else(|| not_found("removal request"))?;
+    request.stopped_runs = stopped_runs;
+    Ok(request)
 }

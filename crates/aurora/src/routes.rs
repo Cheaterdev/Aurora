@@ -1462,13 +1462,30 @@ async fn get_removal(
 async fn step_removal(
     State(store): State<Store>,
     Extension(actor): Extension<Principal>,
+    Extension(runner): Extension<Option<crate::runner::Runner>>,
     Path((key, number)): Path<(String, i64)>,
     ApiJson(body): ApiJson<aurora_store::removal::Step>,
 ) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        aurora_store::removal::apply(tx, now_millis(), &actor, &key, number, body)
+    let stopped = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let found = stopped.clone();
+    let user = actor.user_id;
+    let response = idem::json(&store, StatusCode::OK, move |tx| {
+        let request = aurora_store::removal::apply(tx, now_millis(), &actor, &key, number, body)?;
+        *found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = request.stopped_runs.clone();
+        Ok(request)
     })
-    .await
+    .await?;
+    let stopped = std::mem::take(&mut *stopped.lock().unwrap_or_else(|p| p.into_inner()));
+    if let (Some(runner), false) = (runner, stopped.is_empty()) {
+        // Canceled in the committed transaction; the processes end now.
+        runner.wake();
+        for run in stopped {
+            runner.stop_process(run, Some(user)).await;
+        }
+    }
+    Ok(response)
 }
 
 // ---- completion policy ----

@@ -67,6 +67,8 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                                     span.chip { "Workflow paused" }
                                 } @else if n.kind == "triage_stuck" {
                                     span.chip { "Waiting for triage" }
+                                } @else if n.kind == "removal_reminder" {
+                                    span.chip { "Removal request" }
                                 } @else {
                                     span.chip { "Confirmation" }
                                 }

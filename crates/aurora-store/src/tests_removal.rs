@@ -1,12 +1,14 @@
 use rusqlite::params;
 use serde_json::{Value, json};
 
+use crate::agents::{self, NewAgent};
 use crate::auth::{Principal, Role, Scope};
 use crate::intake::{self, SettingsPatch};
 use crate::issues::{self, IssueDetail, IssuePatch, MoveTarget, NewIssue};
 use crate::links::{self, LinkKind};
 use crate::projects::{self, StateType};
 use crate::removal::{self, Request, Step};
+use crate::runs::{self, NewRun, Outcome, RunReason, RunStatus};
 use crate::{Store, StoreError};
 
 struct Board {
@@ -186,6 +188,7 @@ async fn cancel_with_reconnect_changes_what_it_showed_once() {
     assert_eq!(
         request.options[0].changes,
         [
+            "wait until the removed cards have no run in flight",
             "cancel AA-2",
             "AA-2 no longer blocks AA-3",
             "AA-2 no longer blocks AA-4",
@@ -247,7 +250,7 @@ async fn an_archive_is_carried_out_and_restored() {
         .unwrap();
     let options = json!({"options": [{"kind": "cancel_reconnect"}]});
     let request = b.step(b.owner, 2, options).await.unwrap();
-    assert_eq!(request.options[0].changes[0], "archive AA-2");
+    assert_eq!(request.options[0].changes[1], "archive AA-2");
     b.step(b.owner, 2, json!({"choose": 1})).await.unwrap();
     assert!(b.card(2).await.issue.archived);
     assert_eq!(b.blocks().await, [(1, 2), (1, 3), (1, 4)]);
@@ -358,6 +361,235 @@ async fn park_keep_and_decline_leave_the_links() {
     );
     assert_ne!(b.card(4).await.issue.column_id, b.canceled);
     assert_eq!(b.blocks().await, BEFORE);
+}
+
+/// Queues a run of a new agent on a card and returns its id.
+async fn queue_run(b: &Board, number: i64) -> i64 {
+    let owner = b.owner;
+    b.store
+        .write(move |tx| {
+            let new = NewAgent {
+                name: Some("runner".into()),
+                command: "x".into(),
+                projects: vec!["AA".into()],
+                ..NewAgent::default()
+            };
+            let agent = agents::create_agent(tx, 4, &owner, new)?;
+            let run = NewRun {
+                agent_id: agent.id,
+                project: "AA".into(),
+                number,
+                reason: RunReason::Manual,
+                trigger_event_id: None,
+                message: Some("hello".into()),
+                template_source: Some("inline".into()),
+                template_id: None,
+                edited: true,
+                boot_id: "boot-1".into(),
+                failed: None,
+                worktree_root: None,
+                base_branch: None,
+                comment_id: None,
+                limits: None,
+            };
+            runs::create_run(tx, 4, Some(owner.user_id), run)?;
+            Ok(tx.query_row("SELECT MAX(id) FROM run", [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap()
+}
+
+impl Board {
+    async fn sweep(&self, now: i64) -> (usize, usize) {
+        self.store
+            .write(move |tx| removal::sweep(tx, now))
+            .await
+            .unwrap()
+    }
+
+    async fn healthy(&self) {
+        let report = self
+            .store
+            .write(|tx| Ok(crate::invariants::check(tx)))
+            .await
+            .unwrap();
+        assert!(report.ok(), "{:?}", report.failed());
+    }
+}
+
+#[tokio::test]
+async fn a_stop_option_cancels_the_runs_with_the_removal() {
+    let b = board().await;
+    let run = queue_run(&b, 2).await;
+    b.cancel(b.owner, 2).await;
+    let options = json!({"options": [{"kind": "cancel_reconnect", "runs": "stop"}]});
+    let request = b.step(b.owner, 2, options).await.unwrap();
+    assert_eq!(
+        request.options[0].changes[0],
+        "stop the runs in flight on the removed cards"
+    );
+    let done = b.step(b.owner, 2, json!({"choose": 1})).await.unwrap();
+    assert_eq!(done.stopped_runs, [run]);
+    assert!(done.decided.is_some());
+    assert_eq!(b.card(2).await.issue.column_id, b.canceled);
+    let again = b.step(b.owner, 2, json!({"choose": 1})).await.unwrap();
+    assert!(again.stopped_runs.is_empty());
+    b.healthy().await;
+}
+
+#[tokio::test]
+async fn a_wait_option_is_carried_out_after_the_runs_end() {
+    let b = board().await;
+    let run = queue_run(&b, 2).await;
+    b.cancel(b.owner, 2).await;
+    let options = json!({"options": [{"kind": "cancel_reconnect"}]});
+    b.step(b.owner, 2, options).await.unwrap();
+    for _ in 0..2 {
+        let waiting = b.step(b.owner, 2, json!({"choose": 1})).await.unwrap();
+        assert_eq!((waiting.chosen, waiting.decided), (Some(1), None));
+    }
+    assert!(b.step(b.owner, 2, json!({"restore": {}})).await.is_err());
+    assert_eq!(b.sweep(10).await, (0, 0));
+    assert_eq!(b.blocks().await, BEFORE);
+
+    // The card is somewhere else by the time its run ends.
+    let (owner, column_id) = (b.owner, b.backlog);
+    b.store
+        .write(move |tx| {
+            let target: MoveTarget = serde_json::from_value(json!({"column_id": column_id}))?;
+            issues::move_issue(tx, 10, &owner, "AA", 2, target)?;
+            runs::finish_run(tx, 11, None, run, Outcome::new(RunStatus::Canceled))
+        })
+        .await
+        .unwrap();
+    assert_eq!(b.sweep(12).await, (1, 0));
+    assert_eq!(b.sweep(13).await, (0, 0));
+    assert_eq!(b.card(2).await.issue.column_id, b.canceled);
+    assert_eq!(b.blocks().await, [(1, 2), (1, 3), (1, 4)]);
+    assert_eq!(b.events("issue.removal_waiting").await, 1);
+    assert_eq!(b.events("issue.removal_decided").await, 1);
+    b.step(b.owner, 2, json!({"restore": {}})).await.unwrap();
+    assert_eq!(b.card(2).await.issue.column_id, b.backlog);
+    assert_eq!(b.blocks().await, BEFORE);
+    b.healthy().await;
+}
+
+#[tokio::test]
+async fn a_waiting_choice_ends_when_the_cards_changed() {
+    let b = board().await;
+    let run = queue_run(&b, 2).await;
+    b.cancel(b.owner, 2).await;
+    let options = json!({"options": [{"kind": "cancel_reconnect"}]});
+    b.step(b.owner, 2, options).await.unwrap();
+    b.step(b.owner, 2, json!({"choose": 1})).await.unwrap();
+    let owner = b.owner;
+    b.store
+        .write(move |tx| {
+            let patch: IssuePatch = serde_json::from_value(json!({"parent": null}))?;
+            issues::update_issue(tx, 6, &owner, "AA", 5, patch)?;
+            runs::finish_run(tx, 11, None, run, Outcome::new(RunStatus::Canceled))
+        })
+        .await
+        .unwrap();
+    assert_eq!(b.sweep(12).await, (0, 0));
+    let open = b.card(2).await.removal.unwrap();
+    assert_eq!((open.chosen, open.decided), (None, None));
+    assert_eq!(b.blocks().await, BEFORE);
+    assert_eq!(b.events("issue.removal_wait_ended").await, 1);
+    b.healthy().await;
+}
+
+#[tokio::test]
+async fn an_unanswered_request_reminds_and_never_executes() {
+    const DAY: i64 = removal::REMIND_AFTER_MS;
+    let b = board().await;
+    b.cancel(b.owner, 2).await;
+    let options = json!({"options": [{"kind": "cancel_reconnect", "runs": "stop"}]});
+    b.step(b.owner, 2, options).await.unwrap();
+    assert_eq!(b.sweep(3 + DAY).await, (0, 0));
+    assert_eq!(b.sweep(4 + DAY).await, (0, 1));
+    assert_eq!(b.sweep(4 + DAY).await, (0, 0));
+    assert_eq!(b.sweep(4 + 400 * DAY).await, (0, 1));
+    assert!(b.card(2).await.removal.is_some());
+    assert_ne!(b.card(2).await.issue.column_id, b.canceled);
+    assert_eq!(b.blocks().await, BEFORE);
+    assert_eq!(b.events("issue.removal_reminder").await, 2);
+    let owner = b.owner.user_id;
+    let told = b
+        .store
+        .write(move |tx| crate::notifications::list(tx, owner))
+        .await
+        .unwrap();
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[0].issue, "AA-2");
+    b.healthy().await;
+}
+
+#[tokio::test]
+async fn only_the_creator_withdraws_an_untouched_wanted_card() {
+    let b = board().await;
+    let owner = b.owner;
+    b.store
+        .write(move |tx| {
+            let patch = SettingsPatch {
+                enabled: Some(true),
+                ..SettingsPatch::default()
+            };
+            intake::set_settings(tx, 3, &owner, "AA", patch)?;
+            for number in 6..=8 {
+                let new: NewIssue =
+                    serde_json::from_value(json!({"title": format!("card {number}")}))?;
+                issues::create_issue(tx, 3, &owner, "AA", new)?;
+            }
+            let note = serde_json::from_value(json!({"body": "history"}))?;
+            crate::comments::add_comment(tx, 3, &owner, "AA", 8, note)
+        })
+        .await
+        .unwrap();
+
+    let withdrawn = b.cancel(b.owner, 6).await;
+    assert_eq!(withdrawn.issue.column_id, b.canceled);
+    assert!(withdrawn.removal.is_none());
+    b.cancel(b.owner, 6).await;
+    assert_eq!(b.events("issue.removal_withdrawn").await, 1);
+
+    // Somebody else asks; the request is then part of the card's history.
+    assert!(b.cancel(b.agent, 7).await.removal.is_some());
+    assert!(b.cancel(b.owner, 7).await.removal.is_some());
+    // A comment is history, and a link keeps a card in the plan.
+    assert!(b.cancel(b.owner, 8).await.removal.is_some());
+    assert!(b.cancel(b.owner, 1).await.removal.is_some());
+    assert_eq!(b.events("issue.removal_withdrawn").await, 1);
+    b.healthy().await;
+}
+
+#[tokio::test]
+async fn the_triage_agent_offers_but_never_decides() {
+    let b = board().await;
+    let (owner, agent) = (b.owner, b.agent.user_id);
+    b.store
+        .write(move |tx| {
+            let patch = SettingsPatch {
+                triage_agent_id: Some(Some(agent)),
+                ..SettingsPatch::default()
+            };
+            intake::set_settings(tx, 3, &owner, "AA", patch)
+        })
+        .await
+        .unwrap();
+    b.cancel(b.agent, 2).await;
+    let options = json!({"options": [{"kind": "park"}]});
+    b.step(b.agent, 2, options).await.unwrap();
+    for step in [
+        json!({"choose": 1}),
+        json!({"decline": {"reason": "no"}}),
+        json!({"restore": {}}),
+    ] {
+        let refused = b.step(b.agent, 2, step).await.unwrap_err();
+        assert!(refused.to_string().contains("person"), "{refused}");
+    }
+    assert!(b.card(2).await.removal.is_some());
+    assert_eq!(b.events("issue.removal_decided").await, 0);
 }
 
 #[tokio::test]

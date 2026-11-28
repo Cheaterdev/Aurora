@@ -703,6 +703,16 @@ column, answers `200` with the card unchanged and records a removal request. The
 card then carries `removal` until a person decides. A canceled card can be
 archived without a request.
 
+One removal needs no review: whoever created a card may cancel or archive it
+while it still waits in the wanted column and has no links (blocking or related
+cards, parent, subtasks, documents, initiative) and no history (comments, runs,
+moves, earlier requests, changes by anybody else). It writes
+`issue.removal_withdrawn` with the change.
+
+A request nobody answers stays open and is never carried out by itself. Every 24
+hours the server notifies every enabled owner and member (`kind` is
+`removal_reminder`) and writes `issue.removal_reminder`.
+
 ### `GET /api/v1/projects/{key}/issues/{number}/removal`
 
 `{"request"}`: the newest request about the card, or `null`.
@@ -719,11 +729,21 @@ One step, as the body:
   dependents), `{"kind": "merge", "into": number}` (the other card receives its
   comments, links and subtasks and a comment naming its runs, which stay on the
   removed card), `{"kind": "park"}` (move to a backlog column) or
-  `{"kind": "keep", "reason": "..."}`. The answer shows each option's id, `plan`
-  and `changes`.
+  `{"kind": "keep", "reason": "..."}`. The three removing kinds also take
+  `"runs"`: `"wait"` (the default) or `"stop"`, for the runs in flight (queued,
+  starting or running) on the cards removed. The answer shows each option's id,
+  `plan` and `changes`.
 - `{"choose": id}`: a person has the option carried out, in one transaction.
-  `409` if the cards changed since the options were attached, or a card to be
-  removed has a run in flight.
+  `409` if the cards changed since the options were attached. With `"stop"` the
+  runs are canceled in that transaction and their processes ended after it. With
+  `"wait"` and a run in flight, the request stays open with `chosen` set
+  (`issue.removal_waiting`), and the server carries it out, as the person who
+  chose, within about 30 seconds of the last run ending. Until then the person
+  may decline, choose again or replace the options. If it can no longer be
+  carried out as shown (a run that comments on a card being merged is enough;
+  one that only moves its card is not), the choice is dropped
+  (`issue.removal_wait_ended`, and a notification): attach the options again if
+  the cards changed, then choose.
 - `{"decline": {"reason": "..."}}`: a person closes the request.
 - `{"restore": {}}`: a person brings back every card the chosen option removed,
   with the links and parents it changed. Use it on the card the request was
@@ -732,7 +752,7 @@ One step, as the body:
 `200` with the request, `403`, `404`, `409`, `422`. Repeating a step already done
 changes nothing. Events: `issue.removal_requested`, `issue.removal_explained`,
 `issue.removal_options`, `issue.removal_decided`, `issue.removal_restored`,
-`issue.comments_moved`, plus those of the changes.
+`issue.comments_moved`, the ones named above, plus those of the changes.
 
 ## Intake gate
 
@@ -2507,7 +2527,9 @@ at most 100. One is made for every enabled owner and member when a run ends
 a workflow link waits for confirmation (`kind` is `confirmation`), when one
 stops at a limit and marks its card (`kind` is `workflow_limit`), when a
 workflow pauses itself (`kind` is `workflow_paused`) and when a card [waits too
-long for triage](#cards-that-wait-too-long) (`kind` is `triage_stuck`). All but
+long for triage](#cards-that-wait-too-long) (`kind` is `triage_stuck`), and about
+an open [removal request](#removal-gate) (`kind` is `removal_reminder`, with the
+words in `reason`). All but
 the two run kinds have a null `run_id` and `outcome`. `confirmation` and
 `workflow_limit` have a `firing_id` and a `reason` that says whether the link or
 marker still waits. A pause has a null `firing_id`, the words of the pause as its

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use aurora_store::auth::Principal;
-use aurora_store::{Store, StoreError, notifications, now_millis, triage};
+use aurora_store::{Store, StoreError, notifications, now_millis, removal, triage};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -19,8 +19,9 @@ use crate::routes::{ApiJson, ApiResult};
 const STUCK_EVERY: Duration = Duration::from_secs(30);
 
 /// Tells people of cards that wait too long for triage, with or without the
-/// workflow engine. It writes events, so the caller aborts it before the store
-/// closes.
+/// workflow engine, reminds them of unanswered removal requests and carries out
+/// chosen removals whose runs have ended. It writes events, so the caller
+/// aborts it before the store closes.
 pub(crate) fn spawn_stuck(store: Store) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(STUCK_EVERY);
@@ -34,6 +35,16 @@ pub(crate) fn spawn_stuck(store: Store) -> JoinHandle<()> {
                 Err(StoreError::Closed) => return,
                 Err(err) => {
                     tracing::warn!(error = %err, "could not look for cards stuck before triage");
+                }
+            }
+            let swept = store
+                .write_background(|tx| removal::sweep(tx, now_millis()))
+                .await;
+            match swept {
+                Ok(_) => {}
+                Err(StoreError::Closed) => return,
+                Err(err) => {
+                    tracing::warn!(error = %err, "could not look at open removal requests");
                 }
             }
         }
