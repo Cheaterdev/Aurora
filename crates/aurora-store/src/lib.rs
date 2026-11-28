@@ -54,6 +54,7 @@ pub mod webhooks;
 pub mod workflow_auto_pause;
 pub mod workflow_engine;
 pub mod workflow_limits;
+pub mod workflow_plan;
 pub mod workflows;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

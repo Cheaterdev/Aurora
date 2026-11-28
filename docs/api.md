@@ -1769,7 +1769,8 @@ endpoint reference. A workflow is `{id, project, enabled, version, definition,
 created_by, updated_by, created, updated, paused}`, where `paused` is `null` or
 `{by, by_id, at, reason}` (`by` and `by_id` are null when the workflow
 [paused itself](workflows.md#automatic-pauses)); `{name}` is its name, ignoring
-case.
+case. Reading one workflow also gives `plan`, `{version, cards}`, when it names
+a [plan](workflows.md#the-plan).
 Owners and members may call everything; a registered agent only with
 `manage_workflows` and in its projects (else `403`, also for reading). Changes
 take a request id. The MCP tools are `list_workflows`, `get_workflow`,

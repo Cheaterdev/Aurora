@@ -205,7 +205,7 @@ fn link_to_schema() -> Value {
 fn definition() -> (&'static str, Value) {
     (
         "definition",
-        json!({"type": "object", "description": "The workflow: {name, description?, round_limit?, budget, caps?, hold_label?, burst? {changes, window_seconds}, plan_document?, nodes, links}"}),
+        json!({"type": "object", "description": "The workflow: {name, description?, round_limit?, budget, caps?, hold_label?, burst? {changes, window_seconds}, plan_document?, plan_label?, nodes, links}"}),
     )
 }
 

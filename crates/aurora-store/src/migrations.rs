@@ -242,6 +242,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "workflow_automatic_pause",
         sql: include_str!("../migrations/0046_workflow_automatic_pause.sql"),
     },
+    Migration {
+        version: 47,
+        name: "workflow_plan_label",
+        sql: include_str!("../migrations/0047_workflow_plan_label.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

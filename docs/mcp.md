@@ -556,7 +556,8 @@ may not turn a workflow on, or edit or delete one that is on.
 
 ### `get_workflow`
 
-`project`, `name`. One workflow.
+`project`, `name`. One workflow, with its [`plan`](workflows.md#the-plan) when
+it names one.
 
 ### `list_workflow_activity`
 

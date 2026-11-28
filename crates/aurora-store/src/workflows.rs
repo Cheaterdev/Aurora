@@ -279,6 +279,10 @@ pub struct Definition {
     /// workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_document: Option<i64>,
+    /// With `plan_document` it names the workflow's plan: the cards carrying
+    /// this label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_label: Option<i64>,
     #[serde(default)]
     pub nodes: Vec<Node>,
     #[serde(default)]
@@ -298,6 +302,9 @@ pub struct Workflow {
     pub updated: i64,
     /// Set while the workflow is paused.
     pub paused: Option<Pause>,
+    /// The plan as it is now; only [`get_workflow`] reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<crate::workflow_plan::Plan>,
 }
 
 /// Who paused a workflow, when and why.
@@ -483,6 +490,17 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
             "plan_document",
             format!("{document} is not a document of this project"),
         );
+    }
+    if let Some(label) = def.plan_label {
+        if !world.labels.contains(&label) {
+            p.add(
+                "plan_label",
+                format!("{label} is not a label of this project"),
+            );
+        }
+        if def.plan_document.is_none() {
+            p.add("plan_label", "a plan needs a plan_document too");
+        }
     }
 
     let b = &def.budget;
@@ -1017,7 +1035,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
     let (mut workflow, budget, caps, burst) = conn.query_row(
         "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
                 created_by, updated_by, created, updated, hold_label, plan_document,
-                burst_json
+                burst_json, plan_label
          FROM workflow WHERE id = ?1",
         [id],
         |r| {
@@ -1036,6 +1054,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                         hold_label: r.get(11)?,
                         burst: Burst::default(),
                         plan_document: r.get(12)?,
+                        plan_label: r.get(14)?,
                         nodes: Vec::new(),
                         links: Vec::new(),
                     },
@@ -1044,6 +1063,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                     created: r.get(9)?,
                     updated: r.get(10)?,
                     paused: None,
+                    plan: None,
                 },
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
@@ -1126,7 +1146,9 @@ pub fn get_workflow(
     name: &str,
 ) -> Result<Workflow, StoreError> {
     let project = managed(conn, actor, project_key)?;
-    find(conn, &project, name)
+    let mut workflow = find(conn, &project, name)?;
+    workflow.plan = crate::workflow_plan::read(conn, project.id, &workflow.definition)?;
+    Ok(workflow)
 }
 
 pub fn list_workflows(
@@ -1279,8 +1301,8 @@ pub fn create_workflow(
     tx.execute(
         "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
                                caps_json, created_by, updated_by, created, updated, hold_label,
-                               burst_json, plan_document)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8, ?9, ?10, ?11)",
+                               burst_json, plan_document, plan_label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?8, ?9, ?10, ?11, ?12)",
         params![
             project.id,
             def.name,
@@ -1292,7 +1314,8 @@ pub fn create_workflow(
             now,
             def.hold_label,
             serde_json::to_string(&def.burst)?,
-            def.plan_document
+            def.plan_document,
+            def.plan_label
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -1332,7 +1355,7 @@ pub fn update_workflow(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
                              caps_json = ?5, version = version + 1, updated_by = ?6,
                              updated = ?7, hold_label = ?9, burst_json = ?10,
-                             plan_document = ?11
+                             plan_document = ?11, plan_label = ?12
          WHERE id = ?8",
         params![
             def.name,
@@ -1345,7 +1368,8 @@ pub fn update_workflow(
             current.id,
             def.hold_label,
             serde_json::to_string(&def.burst)?,
-            def.plan_document
+            def.plan_document,
+            def.plan_label
         ],
     )?;
     write_parts(tx, current.id, &def)?;

@@ -50,6 +50,7 @@ It is not the dependency graph, which shows which issues block which.
 | `hold_label` | Id of a label of the project. A card carrying it is [held](#held-cards). | none |
 | `burst` | `{changes, window_seconds}`: this many changes by people to the board within this time [pause](#automatic-pauses) the workflow (`changes` 1-1000, `window_seconds` 1-86400). | 10, 300 |
 | `plan_document` | Id of a document of the project the workflow works from. A person's edit of it [pauses](#automatic-pauses) the workflow. | none |
+| `plan_label` | Id of a label of the project. With `plan_document`, which it needs, it names the workflow's [plan](#the-plan). | none |
 | `nodes` | 1-30 roles. | required |
 | `links` | At most 60. | empty |
 
@@ -82,6 +83,26 @@ It is not the dependency graph, which shows which issues block which.
 | `settle_seconds` | How long the link waits before it acts (0-86400). | 120 |
 
 The whole definition is at most 128 KiB.
+
+## The plan
+
+A workflow with `plan_label` and `plan_document` has a plan: the cards of the
+project that carry the label and are not archived, and the planning document.
+Reading one workflow (REST and MCP `get_workflow`) shows it as `plan`:
+`version`, a hash, and `cards`, their keys.
+
+The version differs whenever one of these does:
+
+- which cards are in the plan, and each one's title, description and state
+  type;
+- the blocking links to or from those cards, and the state type and archiving of
+  the cards at both ends, inside the plan or not;
+- the planning document's title, text and archiving;
+- which label and document the workflow names.
+
+Comments, other labels, assignees and the order of cards leave it as it is. A
+plan put back as it was has its earlier version again. Nothing acts on the
+version yet.
 
 ## The engine
 
