@@ -223,6 +223,137 @@ async fn a_review_recommends_one_valid_option_and_the_facts_name_the_links() {
     }
 }
 
+impl Board {
+    async fn comment_bodies(&self, number: i64) -> Vec<String> {
+        let id = self.card(number).await.issue.id;
+        self.store
+            .write(move |tx| {
+                let mut stmt =
+                    tx.prepare("SELECT body FROM comment WHERE issue_id = ?1 ORDER BY id")?;
+                let rows = stmt.query_map([id], |row| row.get(0))?;
+                Ok(rows.collect::<Result<Vec<String>, _>>()?)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_review_warns_and_comments_once_and_its_merge_can_be_chosen() {
+    let b = board().await;
+    let owner = b.owner;
+    b.store
+        .write(move |tx| {
+            let new: NewIssue = serde_json::from_value(json!({"title": "card 6"}))?;
+            issues::create_issue(tx, 3, &owner, "AA", new)?;
+            links::add_link(tx, 3, &owner, "AA", 3, 6, LinkKind::Blocks)
+        })
+        .await
+        .unwrap();
+    let run = queue_run(&b, 2).await;
+    b.cancel(b.owner, 2).await;
+    let options = json!([
+        {"kind": "cancel_reconnect"},
+        {"kind": "cancel_cascade", "with": [3], "runs": "stop"},
+        {"kind": "merge", "into": 4, "runs": "stop"},
+    ]);
+    let review = json!({"review": {"options": options, "recommended": 3, "why": "same work"}});
+    let done = b.step(b.owner, 2, review.clone()).await.unwrap();
+    assert_eq!(
+        done.options[0].warnings,
+        [
+            "drops work AA-3 needs: AA-2 blocks it".to_string(),
+            "drops work AA-4 needs: AA-2 blocks it".to_string(),
+            format!("run {run} is in flight on AA-2: the choice waits for it"),
+        ]
+    );
+    assert_eq!(
+        done.options[1].warnings,
+        [
+            "drops work AA-4 needs: AA-2 blocks it".to_string(),
+            "drops work AA-6 needs: AA-3 blocks it".to_string(),
+            format!("run {run} is in flight on AA-2: the choice stops it"),
+        ]
+    );
+    assert_eq!(
+        done.options[2].warnings,
+        [format!(
+            "run {run} is in flight on AA-2: the choice stops it"
+        )]
+    );
+    b.step(b.owner, 2, review).await.unwrap();
+    let said = b.comment_bodies(2).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    for part in [
+        "1. remove only this card",
+        "2. remove AA-2, AA-3 together",
+        "3. merge this card into AA-4 (recommended: same work)",
+        "Warning: drops work AA-3 needs",
+        "Not possible: merging into AA-6 would make a cycle",
+    ] {
+        assert!(said[0].contains(part), "{part} in {}", said[0]);
+    }
+    // The review's comment moves with the merge.
+    b.step(b.owner, 2, json!({"choose": 3})).await.unwrap();
+    assert_eq!(b.comments(2).await, 0);
+    assert_eq!(b.comments(4).await, 2);
+    b.healthy().await;
+}
+
+#[tokio::test]
+async fn a_dependent_without_a_path_and_a_parent_are_warned_about() {
+    let b = board().await;
+    for (number, expected) in [
+        (
+            1,
+            vec![
+                "drops work AA-2 needs: AA-1 blocks it",
+                "leaves AA-2 without a path to its goal: no card leads to it any more",
+            ],
+        ),
+        (5, vec!["drops work AA-2 needs: AA-5 is its subtask"]),
+        (4, vec![]),
+    ] {
+        b.cancel(b.owner, number).await;
+        let options = json!([{"kind": "cancel_reconnect"}]);
+        let review = json!({"review": {"options": options, "recommended": 1, "why": "fits"}});
+        let done = b.step(b.owner, number, review).await.unwrap();
+        assert_eq!(done.options[0].warnings, expected, "card {number}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_assessed_goes_back_with_the_reason() {
+    let b = board().await;
+    queue_run(&b, 3).await;
+    b.cancel(b.owner, 2).await;
+    let back = |reason: &str| json!({"cannot_assess": {"reason": reason}});
+    assert!(b.step(b.agent, 2, back("unclear")).await.is_err());
+    assert!(b.step(b.owner, 2, back("ask @runner")).await.is_err());
+    for _ in 0..2 {
+        let open = b.step(b.owner, 2, back("unclear")).await.unwrap();
+        assert_eq!((open.decided, open.options.len()), (None, 0));
+    }
+    let said = b.comment_bodies(2).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("could not be assessed: unclear"));
+    assert_eq!(b.events("issue.removal_unassessed").await, 1);
+    let owner = b.owner.user_id;
+    let told = b
+        .store
+        .write(move |tx| crate::notifications::list(tx, owner))
+        .await
+        .unwrap();
+    assert!(
+        told.iter().any(|n| n.issue == "AA-2"),
+        "the owner hears of it"
+    );
+    let options = json!({"options": [{"kind": "keep", "reason": "wanted"}]});
+    b.step(b.owner, 2, options).await.unwrap();
+    assert!(b.step(b.owner, 2, back("later")).await.is_err());
+    b.healthy().await;
+}
+
 #[tokio::test]
 async fn cancel_with_reconnect_changes_what_it_showed_once() {
     let b = board().await;

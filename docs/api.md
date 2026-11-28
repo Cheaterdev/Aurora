@@ -739,6 +739,21 @@ One step, as the body:
   with the `removal_review` right. An option that does not hold for the card
   refuses the call, here and in `options`; so does a cascade that lists no
   dependent. A review also refuses parking a card that is in that column already.
+
+  Each option of the answer may have `warnings`: a card that stays and still
+  waits for a removed one (`drops work ... needs`), one that no card leads to
+  afterwards (`without a path to its goal`), a parent losing a subtask (these
+  three not for a merge, which hands the work on), and each run in flight on a
+  removed card, except the reviewing one. A review that changes the options
+  also writes a comment on the card, as the reviewer: the options, the
+  recommendation, the warnings, and the cards (up to 100 along the `blocks`
+  chains are tried) into which a merge would make a cycle. `why` may not
+  mention an agent.
+- `{"cannot_assess": {"reason": "..."}}`: whoever may `review` gives the open
+  request back to people. It stays open; the card gets a comment with the reason,
+  every enabled owner and member a notification, and the event is
+  `issue.removal_unassessed`. `409` once options are attached; the reason may not
+  mention an agent.
 - `{"choose": id}`: a person has the option carried out, in one transaction.
   `409` if the cards changed since the options were attached. With `"stop"` the
   runs are canceled in that transaction and their processes ended after it. With

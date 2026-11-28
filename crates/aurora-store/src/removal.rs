@@ -19,6 +19,7 @@ use crate::projects::{
     self, Project, StateType, conflict, emit, emit_as, get_project, invalid, not_found,
 };
 use crate::runs::{self, Outcome, RunStatus};
+use crate::workflow_engine::mentions_agent;
 use crate::{Rejection, intake, workflow_plan, workflows};
 
 const MAX_REASON_CHARS: usize = 1000;
@@ -123,6 +124,9 @@ pub struct Offer {
     /// On the one option a review recommends: why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<String>,
+    /// What the person should know before choosing it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -160,6 +164,10 @@ pub enum Step {
         /// The place of the recommended option in `options`, counted from 1.
         recommended: i64,
         why: String,
+    },
+    /// Give the open request back to people: the reviewer cannot assess it.
+    CannotAssess {
+        reason: String,
     },
     Choose(i64),
     Decline {
@@ -1243,25 +1251,242 @@ fn restore(
     Ok(())
 }
 
-/// Whether the agent's active run on the card is of a workflow node that may
+/// What a person should know about an option before choosing it. `own` is the
+/// reviewing run, which ends with the review.
+fn warnings(
+    conn: &Connection,
+    project: &Project,
+    choice: &Choice,
+    plan: &Plan,
+    own: Option<i64>,
+) -> Result<Vec<String>, StoreError> {
+    let Some(runs) = choice.runs() else {
+        return Ok(Vec::new());
+    };
+    let key = &project.key;
+    let cards = cards(conn, project.id)?;
+    let links = blocks(conn, project.id)?;
+    let gone: BTreeSet<i64> = plan.remove.iter().copied().collect();
+    let stays = |n: i64| !gone.contains(&n) && cards.get(&n).is_some_and(|c| c.present);
+    let mut said = Vec::new();
+    // A merge hands the work and the links to another card; nothing is dropped.
+    if plan.merge_into.is_none() {
+        let dependents: BTreeSet<(i64, i64)> = links
+            .iter()
+            .filter(|&&(_, from, to)| {
+                gone.contains(&from) && stays(to) && cards.get(&to).is_some_and(|c| c.waiting)
+            })
+            .map(|&(_, from, to)| (to, from))
+            .collect();
+        for &(to, from) in &dependents {
+            said.push(format!(
+                "drops work {key}-{to} needs: {key}-{from} blocks it"
+            ));
+        }
+        let waiting: BTreeSet<i64> = dependents.iter().map(|d| d.0).collect();
+        for to in waiting {
+            let kept = links.iter().any(|&(id, from, t)| {
+                t == to && stays(from) && !plan.unlink.iter().any(|u| u.0 == id)
+            });
+            let added = plan
+                .link
+                .iter()
+                .any(|&(kind, _, t)| kind == LinkKind::Blocks && t == to);
+            if !kept && !added {
+                said.push(format!(
+                    "leaves {key}-{to} without a path to its goal: no card leads to it any more"
+                ));
+            }
+        }
+        for &n in &gone {
+            if let Some(parent) = cards.get(&n).and_then(|c| c.parent).filter(|p| stays(*p)) {
+                said.push(format!(
+                    "drops work {key}-{parent} needs: {key}-{n} is its subtask"
+                ));
+            }
+        }
+    }
+    for &n in &gone {
+        let one = Plan {
+            remove: vec![n],
+            ..Plan::default()
+        };
+        for run in runs_in_flight(conn, project, &one)? {
+            if Some(run) == own {
+                continue;
+            }
+            let then = match runs {
+                Runs::Wait => "the choice waits for it",
+                Runs::Stop => "the choice stops it",
+            };
+            said.push(format!("run {run} is in flight on {key}-{n}: {then}"));
+        }
+    }
+    Ok(said)
+}
+
+/// The most cards [`cycles`] tries a merge into.
+const MAX_CYCLE_TRIES: usize = 100;
+
+/// Why the card cannot be merged into some of the cards its `blocks` chains
+/// lead to or come from.
+fn cycles(conn: &Connection, project: &Project, number: i64) -> Result<Vec<String>, StoreError> {
+    let links = blocks(conn, project.id)?;
+    let mut chained = BTreeSet::new();
+    for down in [true, false] {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![number];
+        while let Some(at) = pending.pop() {
+            for &(_, from, to) in &links {
+                let (near, far) = if down { (from, to) } else { (to, from) };
+                if near == at && seen.insert(far) {
+                    pending.push(far);
+                }
+            }
+        }
+        chained.extend(seen);
+    }
+    let cards = cards(conn, project.id)?;
+    let tried = chained
+        .into_iter()
+        .filter(|n| *n != number && cards.get(n).is_some_and(|c| c.present))
+        .take(MAX_CYCLE_TRIES);
+    let mut found = Vec::new();
+    for into in tried {
+        match merge_plan(conn, project, number, into) {
+            Err(StoreError::Rejected(Rejection::Conflict(why))) => found.push(why),
+            Err(err @ StoreError::Sqlite(_)) => return Err(err),
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+/// The comment a review leaves on the card for the person who decides.
+fn summary(key: &str, action: Action, offers: &[Offer], not_offered: &[String]) -> String {
+    let mut text = format!(
+        "Removal review: this card was asked to be {}. Nothing has changed yet.\n",
+        match action {
+            Action::Cancel => "canceled",
+            Action::Archive => "archived",
+        }
+    );
+    for offer in offers {
+        let what = match &offer.choice {
+            Choice::CancelReconnect { .. } => "remove only this card".to_string(),
+            Choice::CancelCascade { .. } => {
+                let cards: Vec<String> = offer
+                    .plan
+                    .remove
+                    .iter()
+                    .map(|n| format!("{key}-{n}"))
+                    .collect();
+                format!("remove {} together", cards.join(", "))
+            }
+            Choice::Merge { into, .. } => format!("merge this card into {key}-{into}"),
+            Choice::Park => "park it in the backlog".to_string(),
+            Choice::Keep { .. } => "keep it".to_string(),
+        };
+        text.push_str(&format!("\n{}. {what}", offer.id));
+        if let Some(why) = &offer.recommended {
+            text.push_str(&format!(" (recommended: {why})"));
+        }
+        for warning in &offer.warnings {
+            text.push_str(&format!("\n   Warning: {warning}."));
+        }
+    }
+    if !not_offered.is_empty() {
+        text.push('\n');
+        for why in not_offered {
+            text.push_str(&format!("\nNot possible: {why}."));
+        }
+    }
+    text.push_str("\n\nChoose one of these options, or decline the request.");
+    text
+}
+
+/// A reviewer's words go into a comment, where a mention would start a run.
+fn quiet(conn: &Connection, text: &str) -> Result<(), StoreError> {
+    if mentions_agent(conn, text)? {
+        return Err(invalid("review text may not mention an agent"));
+    }
+    Ok(())
+}
+
+/// Returns an open request without options to people, with the reason.
+#[allow(clippy::too_many_arguments)]
+fn give_back(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    number: i64,
+    issue_id: i64,
+    request: &Request,
+    reason: &str,
+) -> Result<(), StoreError> {
+    let repeated: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM event
+             WHERE entity_kind = 'issue' AND entity_id = ?1
+               AND kind = 'issue.removal_unassessed'
+               AND json_extract(payload_json, '$.request_id') = ?2
+               AND json_extract(payload_json, '$.reason') = ?3)",
+        params![issue_id, request.id, reason],
+        |row| row.get(0),
+    )?;
+    if repeated {
+        return Ok(());
+    }
+    if !request.options.is_empty() {
+        return Err(conflict("options are attached to the request already"));
+    }
+    let body = format!(
+        "Removal review: the request could not be assessed: {reason}\n\nIt is still open and \
+         nothing has changed. A person attaches options or declines it."
+    );
+    let note = NewComment { body, parent: None };
+    comments::add_comment(tx, now, actor, &project.key, number, note)?;
+    tell(
+        tx,
+        now,
+        issue_id,
+        &format!("a removal request could not be assessed: {reason}"),
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "issue",
+        issue_id,
+        "issue.removal_unassessed",
+        &json!({ "request_id": request.id, "reason": reason }),
+    )
+}
+
+/// The agent's active run on the card, if it is of a workflow node that may
 /// review removals.
 fn reviewing(
     conn: &Connection,
     project: &Project,
     issue_id: i64,
     user_id: i64,
-) -> Result<bool, StoreError> {
+) -> Result<Option<i64>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT r.workflow_id, r.workflow_node FROM run r JOIN agent a ON a.id = r.agent_id
+        "SELECT r.workflow_id, r.workflow_node, r.id FROM run r JOIN agent a ON a.id = r.agent_id
          WHERE r.issue_id = ?1 AND a.user_id = ?2 AND r.status IN ('starting', 'running')
            AND r.workflow_id IS NOT NULL",
     )?;
     let runs = stmt
         .query_map([issue_id, user_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (workflow_id, node) in runs {
+    for (workflow_id, node, run_id) in runs {
         let workflow = workflows::by_id(conn, &project.key, workflow_id)?;
         if workflow.is_some_and(|w| {
             w.definition
@@ -1269,10 +1494,18 @@ fn reviewing(
                 .iter()
                 .any(|n| n.key == node && n.rights.iter().any(|r| r == "removal_review"))
         }) {
-            return Ok(true);
+            return Ok(Some(run_id));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+struct Review {
+    /// The id of the recommended option.
+    recommended: i64,
+    why: String,
+    /// The reviewing run; `None` for a person.
+    run: Option<i64>,
 }
 
 /// Replaces the options of an open request; one that does not hold for the card
@@ -1287,32 +1520,46 @@ fn attach(
     issue_id: i64,
     request: &Request,
     choices: Vec<Choice>,
-    recommended: Option<(i64, String)>,
+    review: Option<Review>,
 ) -> Result<(), StoreError> {
-    let mut offers = Vec::new();
-    for (choice, id) in choices.into_iter().zip(1_i64..) {
-        let plan = plan(tx, project, number, &choice)?;
-        if recommended.is_some()
-            && plan.park_in.is_some()
-            && cards(tx, project.id)?
-                .get(&number)
-                .is_some_and(|c| Some(c.column) == plan.park_in)
-        {
-            return Err(invalid("the card is parked in the backlog already"));
+    let build = || -> Result<Vec<Offer>, StoreError> {
+        let mut offers = Vec::new();
+        for (choice, id) in choices.iter().cloned().zip(1_i64..) {
+            let plan = plan(tx, project, number, &choice)?;
+            if review.is_some()
+                && plan.park_in.is_some()
+                && cards(tx, project.id)?
+                    .get(&number)
+                    .is_some_and(|c| Some(c.column) == plan.park_in)
+            {
+                return Err(invalid("the card is parked in the backlog already"));
+            }
+            let own = review.as_ref().and_then(|r| r.run);
+            offers.push(Offer {
+                id,
+                changes: words(&project.key, request.action, choice.runs(), &plan),
+                warnings: warnings(tx, project, &choice, &plan, own)?,
+                choice,
+                plan,
+                recommended: review
+                    .as_ref()
+                    .filter(|r| r.recommended == id)
+                    .map(|r| r.why.clone()),
+            });
         }
-        offers.push(Offer {
-            id,
-            changes: words(&project.key, request.action, choice.runs(), &plan),
-            choice,
-            plan,
-            recommended: recommended
-                .as_ref()
-                .filter(|r| r.0 == id)
-                .map(|r| r.1.clone()),
-        });
-    }
+        Ok(offers)
+    };
+    let mut offers = build()?;
     if offers == request.options {
         return Ok(());
+    }
+    if review.is_some() {
+        let not_offered = cycles(tx, project, number)?;
+        let body = summary(&project.key, request.action, &offers, &not_offered);
+        let note = NewComment { body, parent: None };
+        comments::add_comment(tx, now, actor, &project.key, number, note)?;
+        // Built again: a merge moves this comment too, and its plan has to say so.
+        offers = build()?;
     }
     // A choice that still waited was of the old options.
     tx.execute(
@@ -1330,6 +1577,27 @@ fn attach(
         "issue.removal_options",
         &json!({ "request_id": request.id, "options": offers }),
     )
+}
+
+/// Refuses an agent that is not reviewing this card's removal; the answer is
+/// its reviewing run.
+fn reviewer(
+    conn: &Connection,
+    project: &Project,
+    issue_id: i64,
+    actor: &Principal,
+) -> Result<Option<i64>, StoreError> {
+    if actor.role != Role::Agent {
+        return Ok(None);
+    }
+    reviewing(conn, project, issue_id, actor.user_id)?
+        .map(Some)
+        .ok_or_else(|| {
+            Rejection::Forbidden(
+                "only a person or the removal review run of this card reviews its removal".into(),
+            )
+            .into()
+        })
 }
 
 /// One step of a card's removal. Anyone who may write may ask; people and the
@@ -1412,29 +1680,30 @@ pub fn apply(
             recommended,
             why,
         } => {
-            if actor.role == Role::Agent && !reviewing(tx, &project, issue_id, actor.user_id)? {
-                return Err(forbidden(
-                    "only a person or the removal review run of this card reviews its removal",
-                ));
-            }
+            let run = reviewer(tx, &project, issue_id, actor)?;
             let request = request.ok_or_else(|| conflict("no removal request is open"))?;
             if !usize::try_from(recommended).is_ok_and(|n| (1..=options.len()).contains(&n)) {
                 return Err(invalid(
                     "recommended is the place of one of the options, counted from 1",
                 ));
             }
-            let recommended = Some((recommended, reason_text(&why)?));
-            attach(
-                tx,
-                now,
-                actor,
-                &project,
-                number,
-                issue_id,
-                request,
-                options,
+            let why = reason_text(&why)?;
+            quiet(tx, &why)?;
+            let review = Some(Review {
                 recommended,
+                why,
+                run,
+            });
+            attach(
+                tx, now, actor, &project, number, issue_id, request, options, review,
             )?;
+        }
+        Step::CannotAssess { reason } => {
+            reviewer(tx, &project, issue_id, actor)?;
+            let request = request.ok_or_else(|| conflict("no removal request is open"))?;
+            let reason = reason_text(&reason)?;
+            quiet(tx, &reason)?;
+            give_back(tx, now, actor, &project, number, issue_id, request, &reason)?;
         }
         Step::Restore {} => {
             if actor.role == Role::Agent {

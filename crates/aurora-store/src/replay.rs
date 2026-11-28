@@ -873,6 +873,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "issue.removal_requested"
         | "issue.removal_explained"
         | "issue.removal_options"
+        | "issue.removal_unassessed"
         | "issue.removal_decided"
         | "issue.removal_restored"
         | "issue.removal_waiting"

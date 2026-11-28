@@ -13,6 +13,9 @@
 //! * `--triage <folder>`  call the MCP `triage_issue` tool with the arguments in
 //!   `<folder>/<AURORA_ISSUE>.json`, after waiting its `sleep_seconds`; do
 //!   nothing when there is no such file or nothing else in it
+//! * `--calls <folder>`   make the MCP calls listed in
+//!   `<folder>/<AURORA_ISSUE>.json` as `[{"tool": ..., "arguments": {...}}]`,
+//!   in order, printing `CALL <tool>: <result>` for each
 //! * `--commit`           `git add -A` and `git commit --allow-empty` in the
 //!   working folder, with the repository's own identity configuration
 //! * `--print-cwd`        print `PRINT-CWD: <working folder>`
@@ -62,6 +65,26 @@ fn triage(folder: &str) -> Result<String, String> {
     }
     map.insert("issue".into(), issue.into());
     mcp_call("triage_issue", answer)
+}
+
+/// What `--calls` does for one card: nothing when there is no file for it.
+fn calls(folder: &str) -> Result<(), String> {
+    let issue = std::env::var("AURORA_ISSUE").map_err(|_| "no AURORA_ISSUE")?;
+    let file = std::path::Path::new(folder).join(format!("{issue}.json"));
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok(());
+    };
+    let list: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    for call in list {
+        let tool = call["tool"].as_str().ok_or("a call without a tool")?;
+        let mut arguments = call["arguments"].clone();
+        let map = arguments
+            .as_object_mut()
+            .ok_or("arguments: not an object")?;
+        map.insert("issue".into(), issue.clone().into());
+        println!("CALL {tool}: {}", mcp_call(tool, arguments)?);
+    }
+    Ok(())
 }
 
 fn mcp_comment(text: &str) -> Result<String, String> {
@@ -280,6 +303,11 @@ fn main() {
                 Ok(result) => println!("TRIAGE: {result}"),
                 Err(why) => println!("TRIAGE-FAILED: {why}"),
             },
+            "--calls" => {
+                if let Err(why) = calls(&value) {
+                    println!("CALLS-FAILED: {why}");
+                }
+            }
             "--touch" => match std::fs::write(&value, "written by the fake agent\n") {
                 Ok(()) => println!("TOUCHED: {value}"),
                 Err(why) => println!("TOUCH-FAILED: {why}"),

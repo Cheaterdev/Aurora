@@ -150,7 +150,9 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
             Call::new("triage", Some(key), Reach::Wide)
         }
         // A review only: no node right covers choosing, declining or restoring.
-        ["projects", key, "issues", _, "removal"] if post && only(body, &["review"], &[]) => {
+        ["projects", key, "issues", _, "removal"]
+            if post && only(body, &["review", "cannot_assess"], &[]) =>
+        {
             Call::new("removal_review", Some(key), Reach::Wide)
         }
         // Handing the card on is the only edit a right covers.

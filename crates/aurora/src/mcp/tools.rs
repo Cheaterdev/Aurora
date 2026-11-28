@@ -483,7 +483,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "review_removal",
-            "Attach the options of a card's open removal request and recommend one (people, and the agent of a workflow node that reviews this card's removal). Each option is {kind: cancel_reconnect | cancel_cascade (with: card numbers) | merge (into: card number) | park | keep (reason)}; the removing ones may set runs: wait or stop. An option that does not hold for the card refuses the call. Nothing is carried out: a person chooses.",
+            "Attach the options of a card's open removal request and recommend one (people, and the agent of a workflow node that reviews this card's removal). Each option is {kind: cancel_reconnect | cancel_cascade (with: card numbers) | merge (into: card number) | park | keep (reason)}; the removing ones may set runs: wait or stop. An option that does not hold for the card refuses the call. The review leaves a comment on the card. If the request cannot be assessed, pass cannot_assess with the reason and nothing else. Nothing is carried out: a person chooses.",
             object(
                 with(
                     issue_props(),
@@ -497,9 +497,15 @@ fn build_specs() -> Vec<Spec> {
                             json!({"type": "integer", "description": "The place of the recommended option in options, counted from 1"}),
                         ),
                         ("why", string("Why that option, for the person who decides")),
+                        (
+                            "cannot_assess",
+                            string(
+                                "Instead of the three above: why the request cannot be assessed",
+                            ),
+                        ),
                     ],
                 ),
-                &["options", "recommended", "why"],
+                &[],
             ),
             false,
             true,
@@ -2444,17 +2450,26 @@ async fn review_removal(
 ) -> Outcome {
     let target = take_issue(&mut args)?;
     let (key, number) = (target.key, target.number);
-    // The rest are the fields of the REST body's `review`.
+    // `cannot_assess` stands alone; otherwise the arguments are the fields of
+    // the REST body's `review`.
+    let unassessed = args.map.contains_key("cannot_assess");
+    let body = if unassessed && args.map.len() == 1 {
+        let reason = args.map.remove("cannot_assess");
+        json!({ "cannot_assess": { "reason": reason } })
+    } else {
+        json!({ "review": Value::Object(args.map) })
+    };
     let step: aurora_store::removal::Step =
-        serde_json::from_value(json!({ "review": Value::Object(args.map) }))
-            .map_err(|e| format!("bad arguments: {e}"))?;
+        serde_json::from_value(body).map_err(|e| format!("bad arguments: {e}"))?;
     write_tool(store, request, move |tx| {
         let done = aurora_store::removal::apply(tx, now_millis(), &p, &key, number, step)?;
         let count = done.options.len();
-        Ok(made(
-            format!("Attached {count} option(s) to {key}-{number}"),
-            js(&done),
-        ))
+        let said = if unassessed {
+            format!("Returned the removal request of {key}-{number} to people")
+        } else {
+            format!("Attached {count} option(s) to {key}-{number}")
+        };
+        Ok(made(said, js(&done)))
     })
     .await
 }

@@ -725,15 +725,23 @@ a card moved on meanwhile is left alone. It starts again when a person
 
 The node `removal-review` (role Planner, context `removal-review`) starts when a
 [removal request](api.md#removal-gate) is recorded, after the link's settle time
-(120 seconds). A request decided meanwhile starts nothing.
+(120 seconds). A request decided meanwhile starts nothing. While the card has a
+run in flight the review waits for it to end; if the card is moved or
+reassigned meanwhile, the link is skipped and the request waits for a person.
 
 - Its first message is the node's `message`, edited per project like any other.
   `{{removal.facts}}` gives the request, the linked cards, documents and
   initiative, the runs in flight and ended, and the plan version.
 - It reports with `review_removal`: the options that hold for the card, each
   stored with the cards and links it would change, and the one it recommends
-  with the reason. An option that does not hold refuses the call.
-- Nothing is carried out until a person chooses.
+  with the reason. An option that does not hold refuses the call. The review
+  adds the warnings to the options and writes a comment on the card for the
+  person.
+- If it cannot assess the request, it says so with `cannot_assess` and the
+  reason, and the request goes back to people. A run that ends without either
+  report leaves the request open; people are reminded of it.
+- Nothing is carried out until a person chooses. The node's rights cover no
+  move or archive, so those calls are refused.
 
 ## Who may do what
 

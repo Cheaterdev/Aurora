@@ -373,6 +373,7 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "issue.removal_requested",
     "issue.removal_explained",
     "issue.removal_options",
+    "issue.removal_unassessed",
     "issue.removal_decided",
     "issue.removal_restored",
     "issue.removal_waiting",

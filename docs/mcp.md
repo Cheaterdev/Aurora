@@ -310,9 +310,10 @@ call changes nothing.
 
 ### `review_removal`
 
-`issue` or `project` + `number`, `options`, `recommended` and `why`; optional
-`request_id`. Attaches the options of the card's open removal request and
-recommends one, as the `review` step of
+`issue` or `project` + `number`, then either `options`, `recommended` and `why`,
+or `cannot_assess` (a reason) alone; optional `request_id`. Attaches the options
+of the card's open removal request and recommends one, or gives the request back
+to people, as the `review` and `cannot_assess` steps of
 `POST /api/v1/projects/{key}/issues/{number}/removal` in `docs/api.md`. Nothing
 is carried out.
 

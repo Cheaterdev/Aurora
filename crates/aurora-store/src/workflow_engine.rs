@@ -1093,11 +1093,12 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id
                          AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
-                   -- Triage of a card with an active run waits for it to end, so
-                   -- that a change made while it was going is triaged too.
+                   -- Triage and removal review of a card with an active run wait
+                   -- for it to end: a card has one active run at a time, and a
+                   -- change made while it was going is triaged too.
                    AND NOT (CASE WHEN json_valid(f.body_json) THEN EXISTS (
                            SELECT 1 FROM json_each(f.body_json, '$.node.rights') j
-                           WHERE j.value = 'triage') ELSE 0 END
+                           WHERE j.value IN ('triage', 'removal_review')) ELSE 0 END
                        AND EXISTS (SELECT 1 FROM run r WHERE r.issue_id = f.issue_id
                            AND r.status IN ('queued', 'starting', 'running')))
                  ORDER BY f.due, f.id LIMIT 1"
