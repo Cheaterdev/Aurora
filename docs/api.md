@@ -464,6 +464,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/workflows/{name}/disable` | Person; an agent with `manage_workflows` | workflows.manage |
 | POST | `/projects/{key}/workflows/{name}/pause` | Person; an agent with `manage_workflows` | - |
 | POST | `/projects/{key}/workflows/{name}/resume` | Person; an agent with `manage_workflows` | - |
+| POST | `/projects/{key}/workflows/{name}/plan/accept` | Person | - |
 | POST | `/projects/{key}/workflows/firings/{id}/confirm` | Person | - |
 | POST | `/projects/{key}/workflows/firings/{id}/reject` | Person | - |
 | POST | `/projects/{key}/workflows/firings/{id}/dismiss` | Person | - |
@@ -1769,8 +1770,9 @@ endpoint reference. A workflow is `{id, project, enabled, version, definition,
 created_by, updated_by, created, updated, paused}`, where `paused` is `null` or
 `{by, by_id, at, reason}` (`by` and `by_id` are null when the workflow
 [paused itself](workflows.md#automatic-pauses)); `{name}` is its name, ignoring
-case. Reading one workflow also gives `plan`, `{version, cards}`, when it names
-a [plan](workflows.md#the-plan).
+case. Reading one workflow also gives `plan`, `{version, cards, validated}`,
+when it names a [plan](workflows.md#the-plan); `validated` is `null` or
+`{version, by, by_id, at}`.
 Owners and members may call everything; a registered agent only with
 `manage_workflows` and in its projects (else `403`, also for reading). Changes
 take a request id. The MCP tools are `list_workflows`, `get_workflow`,
@@ -1859,6 +1861,14 @@ document, since the pause began: `{event_id, kind, issue, by, at}`, oldest first
 `issue` null for the document; at most the newest 200, `omitted_changes` counting
 the rest. All are empty or 0, and nothing changes, when the workflow was not
 paused. Extensions get `403`.
+
+### `POST /api/v1/projects/{key}/workflows/{name}/plan/accept`
+
+A person accepts the [plan](workflows.md#the-plan) as validated. Body
+`{version}`, the `plan.version` they read. `200` with the workflow, `plan`
+included; nothing changes when that version was already validated. `409` when the
+workflow names no plan or the plan has changed since that version, `403` for
+agents and extensions. There is no MCP tool for it.
 
 ### `POST /api/v1/projects/{key}/workflows/firings/{id}/confirm`
 

@@ -343,6 +343,11 @@ fn api_tables() -> (Table, Table) {
             post(workflows::resume),
         )
         .route(
+            "/projects/{key}/workflows/{name}/plan/accept",
+            &["POST"],
+            post(workflows::accept_plan),
+        )
+        .route(
             "/projects/{key}/workflows/firings/{id}/confirm",
             &["POST"],
             post(workflows::confirm_firing),

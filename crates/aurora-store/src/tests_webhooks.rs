@@ -1314,7 +1314,7 @@ async fn a_database_with_data_migrates_to_the_webhook_tables() {
         .unwrap();
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 47);
+    assert_eq!(store.schema_version(), 48);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM webhook").await, 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM user").await, 1);
 }

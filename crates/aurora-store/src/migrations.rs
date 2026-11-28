@@ -247,6 +247,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "workflow_plan_label",
         sql: include_str!("../migrations/0047_workflow_plan_label.sql"),
     },
+    Migration {
+        version: 48,
+        name: "workflow_validated_plan",
+        sql: include_str!("../migrations/0048_workflow_validated_plan.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

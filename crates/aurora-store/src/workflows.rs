@@ -327,6 +327,14 @@ pub struct PauseRequest {
     pub stop_runs: bool,
 }
 
+/// The body of accepting a plan.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptPlan {
+    /// The plan version the person looked at.
+    pub version: String,
+}
+
 /// What a pause did.
 #[derive(Debug, Clone, Serialize)]
 pub struct Paused {
@@ -1148,6 +1156,9 @@ pub fn get_workflow(
     let project = managed(conn, actor, project_key)?;
     let mut workflow = find(conn, &project, name)?;
     workflow.plan = crate::workflow_plan::read(conn, project.id, &workflow.definition)?;
+    if let Some(plan) = &mut workflow.plan {
+        plan.validated = crate::workflow_plan::validated(conn, workflow.id)?;
+    }
     Ok(workflow)
 }
 
@@ -1601,6 +1612,61 @@ pub fn resume(
         changes: changes.listed,
         omitted_changes: changes.omitted,
     })
+}
+
+// ---- the plan ----
+
+/// Records the plan as it is now as validated. Only a person, who names the
+/// version they looked at: refused when the plan has changed since. Already
+/// validated: no change, no event.
+pub fn accept_plan(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    name: &str,
+    request: AcceptPlan,
+) -> Result<Workflow, StoreError> {
+    let project = managed(tx, actor, project_key)?;
+    if is_agent(actor) {
+        return Err(Rejection::Forbidden("only a person may accept a plan".into()).into());
+    }
+    let current = get_workflow(tx, actor, project_key, name)?;
+    let Some(plan) = &current.plan else {
+        return Err(conflict("the workflow names no plan"));
+    };
+    if request.version != plan.version {
+        return Err(conflict(
+            "the plan has changed since that version; read it again",
+        ));
+    }
+    if plan
+        .validated
+        .as_ref()
+        .is_some_and(|v| v.version == plan.version)
+    {
+        return Ok(current);
+    }
+    tx.execute(
+        "UPDATE workflow SET validated_plan = ?1, validated_by = ?2, validated_at = ?3
+         WHERE id = ?4",
+        params![plan.version, actor.user_id, now, current.id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        current.id,
+        "workflow.plan_accepted",
+        &json!({
+            "name": current.definition.name,
+            "plan_version": plan.version,
+            "cards": plan.cards,
+        }),
+    )?;
+    get_workflow(tx, actor, project_key, name)
 }
 
 #[cfg(test)]

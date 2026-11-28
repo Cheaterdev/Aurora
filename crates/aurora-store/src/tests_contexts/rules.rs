@@ -676,7 +676,7 @@ async fn migration_adds_rules_to_a_populated_version_twenty_five_database() {
     drop(raw);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 47);
+    assert_eq!(store.schema_version(), 48);
     let run = store.read(|c| get_run(c, 8)).await.unwrap().run;
     assert_eq!(run.context_id, Some(1));
     assert_eq!(run.context_reason, None);

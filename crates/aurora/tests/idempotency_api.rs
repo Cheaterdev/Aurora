@@ -301,6 +301,8 @@ struct World {
     /// the secret, and one that holds a finished delivery for redelivery.
     hooks: Vec<i64>,
     hook_delivery: i64,
+    /// The plan version of the workflow `flow-plan`.
+    plan_version: String,
 }
 
 async fn build_world(s: &Server) -> World {
@@ -633,6 +635,34 @@ async fn build_world(s: &Server) -> World {
     }
     s.ok("POST", "/api/v1/projects/TRK/workflows/flow-2/enable", None)
         .await;
+    // A plan of its own, so no other sample changes its version.
+    let plan_label = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/labels",
+            Some(json!({"name": "planned", "color": "#000000"})),
+        )
+        .await);
+    let plan_document = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/documents",
+            Some(json!({"title": "Plan"})),
+        )
+        .await);
+    let mut planned = workflow("flow-plan", "");
+    planned["plan_label"] = json!(plan_label);
+    planned["plan_document"] = json!(plan_document);
+    s.ok(
+        "POST",
+        "/api/v1/projects/TRK/workflows",
+        Some(json!({"definition": planned})),
+    )
+    .await;
+    let read = s
+        .ok("GET", "/api/v1/projects/TRK/workflows/flow-plan", None)
+        .await;
+    let plan_version = read["plan"]["version"].as_str().unwrap().to_string();
     let mut hooks = Vec::new();
     for n in 0..6 {
         let made = s
@@ -764,6 +794,7 @@ async fn build_world(s: &Server) -> World {
         rules,
         hooks,
         hook_delivery,
+        plan_version,
         ext,
         cols,
         col_order,
@@ -1001,6 +1032,16 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/{key}/workflows/{name}/resume",
             "/projects/TRK/workflows/flow-1/resume",
             200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/{name}/plan/accept",
+            "/projects/TRK/workflows/flow-plan/plan/accept",
+            200,
+        )
+        .body(
+            json!({"version": w.plan_version}),
+            json!({"version": "another"}),
         ),
         sample("POST", "/dashboards", "/dashboards", 201).body(
             dashboard("new-dash", "New"),

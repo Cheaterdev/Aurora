@@ -16,10 +16,40 @@ pub struct Plan {
     pub version: String,
     /// `KEY-n` of its cards, oldest first.
     pub cards: Vec<String>,
+    /// The version last accepted as sound; it may be an older one than `version`.
+    pub validated: Option<Validated>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Validated {
+    pub version: String,
+    /// The name of the user who accepted it.
+    pub by: Option<String>,
+    pub by_id: i64,
+    pub at: i64,
+}
+
+pub fn validated(conn: &Connection, workflow_id: i64) -> Result<Option<Validated>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT w.validated_plan, u.name, w.validated_by, w.validated_at
+             FROM workflow w LEFT JOIN user u ON u.id = w.validated_by
+             WHERE w.id = ?1 AND w.validated_plan IS NOT NULL",
+            [workflow_id],
+            |r| {
+                Ok(Validated {
+                    version: r.get(0)?,
+                    by: r.get(1)?,
+                    by_id: r.get(2)?,
+                    at: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 /// The plan `definition` names in project `project_id` as it is now; `None`
-/// without a plan label or a planning document.
+/// without a plan label or a planning document. `validated` is left empty.
 pub fn read(
     conn: &Connection,
     project_id: i64,
@@ -103,5 +133,6 @@ pub fn read(
     Ok(Some(Plan {
         version,
         cards: keys,
+        validated: None,
     }))
 }

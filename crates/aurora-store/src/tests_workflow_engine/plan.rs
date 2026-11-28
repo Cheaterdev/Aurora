@@ -159,6 +159,61 @@ async fn the_plan_version_follows_what_the_plan_is_made_of() {
     assert_eq!(plan(&store).await.version, version);
 }
 
+async fn accept(
+    store: &Store,
+    actor: Principal,
+    version: &str,
+) -> Result<workflows::Workflow, StoreError> {
+    let request = workflows::AcceptPlan {
+        version: version.into(),
+    };
+    store
+        .write(move |tx| workflows::accept_plan(tx, 30, &actor, "TRK", "build", request))
+        .await
+}
+
+#[tokio::test]
+async fn a_person_accepts_the_plan_version_they_read() {
+    let (_dir, store) = world(0).await;
+    assert!(accept(&store, owner(), "none").await.is_err());
+    name_a_plan(&store).await;
+    let first = plan(&store).await;
+    assert_eq!(first.validated, None);
+
+    let mut agent = owner();
+    agent.role = Role::Agent;
+    assert!(accept(&store, agent, &first.version).await.is_err());
+    assert!(accept(&store, owner(), "stale").await.is_err());
+    assert_eq!(plan(&store).await.validated, None);
+
+    accept(&store, owner(), &first.version).await.unwrap();
+    accept(&store, owner(), &first.version).await.unwrap();
+    let accepted = plan(&store).await.validated.unwrap();
+    assert_eq!(accepted.version, first.version);
+    assert_eq!(accepted.at, 30);
+    let events: i64 = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'workflow.plan_accepted'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+
+    // A change leaves the old acceptance in place, behind the new version.
+    let patch = IssuePatch {
+        title: Some("two".into()),
+        ..Default::default()
+    };
+    patch_card(&store, 1, patch).await;
+    let now = plan(&store).await;
+    assert_ne!(now.version, first.version);
+    assert_eq!(now.validated, Some(accepted));
+}
+
 #[tokio::test]
 async fn a_plan_label_must_be_known_and_come_with_a_document() {
     let (_dir, store) = world(0).await;

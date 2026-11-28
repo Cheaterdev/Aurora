@@ -101,8 +101,16 @@ The version differs whenever one of these does:
 - which label and document the workflow names.
 
 Comments, other labels, assignees and the order of cards leave it as it is. A
-plan put back as it was has its earlier version again. Nothing acts on the
-version yet.
+plan put back as it was has its earlier version again.
+
+A person who has looked at the plan can accept it as validated:
+`POST /api/v1/projects/{key}/workflows/{name}/plan/accept` with the `version`
+they read (see the [API](api.md)). `plan.validated` then shows that version, who
+accepted it and when. It stays when the plan changes, so a `version` other than
+`validated.version` is a plan nobody has accepted. Accepting is a
+`workflow.plan_accepted` event; it does not resume a paused workflow. The engine
+does not look at either version yet: nothing is held back for an unvalidated
+plan.
 
 ## The engine
 
@@ -440,6 +448,7 @@ version.
 | turn off | yes | yes | yes |
 | pause, resume | yes | yes | no |
 | cancel its runs with a pause | yes | no | no |
+| accept its plan | yes | no | no |
 
 Turning a workflow on authorises its agents, so it is left to a person. Everyone
 else gets `403`. The MCP tools are not available to extensions.

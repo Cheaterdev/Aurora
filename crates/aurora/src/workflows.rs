@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use aurora_store::auth::Principal;
-use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
+use aurora_store::workflows::{self, AcceptPlan, Draft, Edit, PauseRequest};
 use aurora_store::{Store, now_millis, workflow_engine};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -165,6 +165,18 @@ pub(crate) async fn resume(
     Ok(response)
 }
 
+pub(crate) async fn accept_plan(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, name)): Path<(String, String)>,
+    ApiJson(request): ApiJson<AcceptPlan>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        workflows::accept_plan(tx, now_millis(), &principal, &key, &name, request)
+    })
+    .await
+}
+
 pub(crate) async fn confirm_firing(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -238,6 +250,7 @@ mod tests {
             "/build/enable",
             "/build/pause",
             "/build/resume",
+            "/build/plan/accept",
             "/firings/1/confirm",
             "/firings/1/reject",
             "/firings/1/dismiss",
