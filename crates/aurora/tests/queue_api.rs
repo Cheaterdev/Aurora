@@ -573,9 +573,12 @@ async fn canceling_a_queued_run_is_immediate_and_safe_to_repeat() {
 
 #[tokio::test]
 async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
+    // The second run must be seen queued before the first one times out. With
+    // one second, a loaded machine promoted it before the test could look.
+    let timeout = Duration::from_secs(5);
     let mut server = Server::start_with(
         RunnerOptions {
-            timeout_override: Some(Duration::from_secs(1)),
+            timeout_override: Some(timeout),
             ..options(1)
         },
         true,
@@ -591,7 +594,7 @@ async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
     assert_eq!(server.run(r2).await["status"], "queued");
 
     let first = server.wait_status(r1, "failed").await;
-    assert_eq!(first["error"], "timed out after 1 s");
+    assert_eq!(first["error"], "timed out after 5 s");
     let text = server
         .api(
             "GET",
@@ -602,14 +605,16 @@ async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
         .await;
     assert!(text.body.contains("run timed out"), "{}", text.body);
     let second = server.wait_status(r2, "failed").await;
-    assert_eq!(second["error"], "timed out after 1 s");
+    assert_eq!(second["error"], "timed out after 5 s");
     assert!(
         second["started"].as_i64().unwrap() >= first["finished"].as_i64().unwrap(),
         "the queued run starts after the stuck one ended"
     );
-    // The wait did not count against the timeout: it ran for about a second.
+    // The wait did not count against the timeout: it ran for the whole of it.
+    // The room above is for ending the process on a loaded machine.
     let ran = second["finished"].as_i64().unwrap() - second["started"].as_i64().unwrap();
-    assert!((900..8000).contains(&ran), "{ran} ms");
+    let limit = i64::try_from(timeout.as_millis()).unwrap();
+    assert!((limit - 100..limit + 15_000).contains(&ran), "{ran} ms");
     let queue = server.queue().await;
     assert_eq!(queue["running"], 0);
     server.shutdown().await;
