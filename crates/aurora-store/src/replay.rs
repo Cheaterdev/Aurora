@@ -884,6 +884,16 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "issue.areas_changed"
         | "project.areas_changed"
         | "run.hold_overridden" => {}
+        // Ideas are not modelled here.
+        "idea.created"
+        | "idea.updated"
+        | "idea.requirement_added"
+        | "idea.requirement_updated"
+        | "idea.requirement_removed"
+        | "idea.link_added"
+        | "idea.link_removed"
+        | "idea.document_added"
+        | "idea.document_removed" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())

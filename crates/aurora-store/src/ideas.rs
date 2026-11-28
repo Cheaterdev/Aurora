@@ -1,0 +1,795 @@
+//! Ideas: free-form items of one project, kept apart from issues, each with its
+//! own requirements, links to other ideas and attached documents.
+//!
+//! Plain functions over a transaction (writes) or a connection (reads), like
+//! [`crate::issues`]. An idea is addressed by project key and number. Every
+//! write appends its event in the same transaction, and a write that changes
+//! nothing appends none.
+//!
+//! The version rises with every change of the title, the text or a requirement.
+//! Links and documents leave it alone.
+//!
+//! Who may do what is not decided here: callers must check that first.
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::StoreError;
+use crate::auth::{Principal, Role};
+use crate::documents::LinkedDocument;
+use crate::projects::{Project, conflict, emit, get_project, invalid, not_found, refusal};
+
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_BODY_CHARS: usize = 100_000;
+pub const MAX_REQUIREMENT_CHARS: usize = 20_000;
+
+/// An enum stored and serialized as the given words.
+macro_rules! words {
+    ($(#[$doc:meta])* $name:ident, $what:literal, { $($variant:ident => $word:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $word),+
+                }
+            }
+
+            pub fn parse(text: &str) -> Option<$name> {
+                match text {
+                    $($word => Some($name::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl ToSql for $name {
+            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+                self.as_str().to_sql()
+            }
+        }
+
+        impl FromSql for $name {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                let text = value.as_str()?;
+                $name::parse(text)
+                    .ok_or_else(|| FromSqlError::Other(format!("{} {text}", $what).into()))
+            }
+        }
+    };
+}
+
+words!(Stage, "idea stage", {
+    Draft => "draft",
+    Proposed => "proposed",
+    Approved => "approved",
+    Planning => "planning",
+    NeedsAnswers => "needs_answers",
+    BreakdownProposed => "breakdown_proposed",
+    InDelivery => "in_delivery",
+    Done => "done",
+    Dropped => "dropped",
+});
+
+words!(AuthorKind, "author kind", {
+    Person => "person",
+    Assistant => "assistant",
+});
+
+words!(RequirementKind, "requirement kind", {
+    Must => "must",
+    Should => "should",
+    Question => "question",
+});
+
+words!(RequirementStatus, "requirement status", {
+    Open => "open",
+    Answered => "answered",
+    Covered => "covered",
+});
+
+words!(
+    /// Read from the first idea to the second: "1 depends on 2".
+    LinkKind, "idea link kind", {
+    DependsOn => "depends_on",
+    PartOf => "part_of",
+    ConflictsWith => "conflicts_with",
+    Refines => "refines",
+});
+
+impl LinkKind {
+    pub fn forbids_cycles(self) -> bool {
+        matches!(self, LinkKind::DependsOn | LinkKind::PartOf)
+    }
+
+    /// Both directions say the same thing.
+    pub fn is_symmetric(self) -> bool {
+        self == LinkKind::ConflictsWith
+    }
+}
+
+impl AuthorKind {
+    fn of(actor: &Principal) -> AuthorKind {
+        if actor.role == Role::Agent {
+            AuthorKind::Assistant
+        } else {
+            AuthorKind::Person
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Idea {
+    pub id: i64,
+    pub project_id: i64,
+    pub number: i64,
+    pub title: String,
+    pub body: String,
+    pub stage: Stage,
+    pub version: i64,
+    /// The version that was approved, if one was.
+    pub approved_version: Option<i64>,
+    pub author_id: i64,
+    pub author_kind: AuthorKind,
+    pub created: i64,
+    pub updated: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Requirement {
+    pub id: i64,
+    pub text: String,
+    pub kind: RequirementKind,
+    pub status: RequirementStatus,
+    pub author_id: i64,
+    pub author_kind: AuthorKind,
+    pub created: i64,
+    pub updated: i64,
+}
+
+/// A link as stored; the numbers are idea numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdeaLink {
+    pub id: i64,
+    pub kind: LinkKind,
+    pub from: i64,
+    pub to: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdeaDetail {
+    #[serde(flatten)]
+    pub idea: Idea,
+    /// Oldest first.
+    pub requirements: Vec<Requirement>,
+    /// Links from and to this idea.
+    pub links: Vec<IdeaLink>,
+    /// The attached documents that are not archived.
+    pub documents: Vec<LinkedDocument>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewIdea {
+    pub title: String,
+    pub body: Option<String>,
+}
+
+/// Only the fields that are present change.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdeaPatch {
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRequirement {
+    pub text: String,
+    pub kind: RequirementKind,
+    /// Defaults to `open`.
+    pub status: Option<RequirementStatus>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequirementPatch {
+    pub text: Option<String>,
+    pub kind: Option<RequirementKind>,
+    pub status: Option<RequirementStatus>,
+}
+
+const SELECT: &str = "SELECT id, project_id, number, title, body, stage, version,
+            approved_version, author_id, author_kind, created, updated
+     FROM idea";
+
+fn idea_row(row: &Row<'_>) -> rusqlite::Result<Idea> {
+    Ok(Idea {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        number: row.get(2)?,
+        title: row.get(3)?,
+        body: row.get(4)?,
+        stage: row.get(5)?,
+        version: row.get(6)?,
+        approved_version: row.get(7)?,
+        author_id: row.get(8)?,
+        author_kind: row.get(9)?,
+        created: row.get(10)?,
+        updated: row.get(11)?,
+    })
+}
+
+const REQUIREMENT_SELECT: &str =
+    "SELECT id, text, kind, status, author_id, author_kind, created, updated
+     FROM idea_requirement";
+
+fn requirement_row(row: &Row<'_>) -> rusqlite::Result<Requirement> {
+    Ok(Requirement {
+        id: row.get(0)?,
+        text: row.get(1)?,
+        kind: row.get(2)?,
+        status: row.get(3)?,
+        author_id: row.get(4)?,
+        author_kind: row.get(5)?,
+        created: row.get(6)?,
+        updated: row.get(7)?,
+    })
+}
+
+fn find(conn: &Connection, project_id: i64, number: i64) -> Result<Idea, StoreError> {
+    conn.query_row(
+        &format!("{SELECT} WHERE project_id = ?1 AND number = ?2"),
+        [project_id, number],
+        idea_row,
+    )
+    .optional()?
+    .ok_or_else(|| not_found("idea"))
+}
+
+fn resolve(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<(Project, Idea), StoreError> {
+    let project = get_project(conn, project_key)?;
+    let idea = find(conn, project.id, number)?;
+    Ok((project, idea))
+}
+
+fn find_requirement(conn: &Connection, idea_id: i64, id: i64) -> Result<Requirement, StoreError> {
+    conn.query_row(
+        &format!("{REQUIREMENT_SELECT} WHERE id = ?1 AND idea_id = ?2"),
+        [id, idea_id],
+        requirement_row,
+    )
+    .optional()?
+    .ok_or_else(|| not_found("requirement"))
+}
+
+fn clean_title(title: &str) -> Result<String, StoreError> {
+    let title = title.trim();
+    if (1..=MAX_TITLE_CHARS).contains(&title.chars().count()) {
+        Ok(title.to_string())
+    } else {
+        Err(invalid(format!(
+            "idea title must be 1-{MAX_TITLE_CHARS} characters"
+        )))
+    }
+}
+
+fn check_body(body: &str) -> Result<(), StoreError> {
+    if body.chars().count() <= MAX_BODY_CHARS {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "idea text must be at most {MAX_BODY_CHARS} characters"
+        )))
+    }
+}
+
+fn check_requirement(text: &str) -> Result<(), StoreError> {
+    if !text.trim().is_empty() && text.chars().count() <= MAX_REQUIREMENT_CHARS {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "requirement text must be 1-{MAX_REQUIREMENT_CHARS} characters and not blank"
+        )))
+    }
+}
+
+fn changed(changes: &mut Map<String, Value>, field: &str, from: Value, to: Value) {
+    changes.insert(field.to_string(), json!({ "from": from, "to": to }));
+}
+
+/// Raises the version of an edited idea and returns the new one.
+fn bump(tx: &Transaction<'_>, now: i64, idea_id: i64) -> Result<i64, StoreError> {
+    Ok(tx.query_row(
+        "UPDATE idea SET version = version + 1, updated = ?1 WHERE id = ?2 RETURNING version",
+        [now, idea_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn record(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    idea: &Idea,
+    kind: &str,
+    payload: &Value,
+) -> Result<(), StoreError> {
+    emit(
+        tx,
+        now,
+        actor,
+        idea.project_id,
+        "idea",
+        idea.id,
+        kind,
+        payload,
+    )
+}
+
+// ---- reads ----
+
+/// Every idea of the project, ordered by number.
+pub fn list_ideas(conn: &Connection, project_key: &str) -> Result<Vec<Idea>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut stmt = conn.prepare(&format!("{SELECT} WHERE project_id = ?1 ORDER BY number"))?;
+    let ideas = stmt
+        .query_map([project.id], idea_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ideas)
+}
+
+const LINK_SELECT: &str = "SELECT l.id, l.kind, f.number, t.number
+     FROM idea_link l JOIN idea f ON f.id = l.from_idea JOIN idea t ON t.id = l.to_idea";
+
+fn link_row(row: &Row<'_>) -> rusqlite::Result<IdeaLink> {
+    Ok(IdeaLink {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        from: row.get(2)?,
+        to: row.get(3)?,
+    })
+}
+
+/// All links between the ideas of the project: the edges of the idea graph.
+pub fn list_links(conn: &Connection, project_key: &str) -> Result<Vec<IdeaLink>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut stmt = conn.prepare(&format!(
+        "{LINK_SELECT} WHERE f.project_id = ?1 ORDER BY l.id"
+    ))?;
+    let links = stmt
+        .query_map([project.id], link_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links)
+}
+
+fn detail(conn: &Connection, idea: Idea) -> Result<IdeaDetail, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "{REQUIREMENT_SELECT} WHERE idea_id = ?1 ORDER BY id"
+    ))?;
+    let requirements = stmt
+        .query_map([idea.id], requirement_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(&format!(
+        "{LINK_SELECT} WHERE l.from_idea = ?1 OR l.to_idea = ?1 ORDER BY l.id"
+    ))?;
+    let links = stmt
+        .query_map([idea.id], link_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(
+        "SELECT d.id, d.title, l.id FROM idea_document l JOIN document d ON d.id = l.document_id
+         WHERE l.idea_id = ?1 AND d.archived = 0 ORDER BY l.id",
+    )?;
+    let documents = stmt
+        .query_map([idea.id], |row| {
+            Ok(LinkedDocument {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                link_id: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(IdeaDetail {
+        idea,
+        requirements,
+        links,
+        documents,
+    })
+}
+
+pub fn get_idea(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<IdeaDetail, StoreError> {
+    let (_, idea) = resolve(conn, project_key, number)?;
+    detail(conn, idea)
+}
+
+// ---- ideas ----
+
+pub fn create_idea(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    new: NewIdea,
+) -> Result<IdeaDetail, StoreError> {
+    let title = clean_title(&new.title)?;
+    let body = new.body.unwrap_or_default();
+    check_body(&body)?;
+    let project = get_project(tx, project_key)?;
+    let number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM idea WHERE project_id = ?1",
+        [project.id],
+        |row| row.get(0),
+    )?;
+    let author = AuthorKind::of(actor);
+    tx.execute(
+        "INSERT INTO idea (project_id, number, title, body, author_id, author_kind, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![project.id, number, title, body, actor.user_id, author, now],
+    )?;
+    let idea = find(tx, project.id, number)?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.created",
+        &json!({
+            "number": number,
+            "title": idea.title,
+            "body": idea.body,
+            "stage": idea.stage,
+            "version": idea.version,
+            "author_kind": author,
+        }),
+    )?;
+    detail(tx, idea)
+}
+
+pub fn update_idea(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    patch: IdeaPatch,
+) -> Result<IdeaDetail, StoreError> {
+    let (_, current) = resolve(tx, project_key, number)?;
+    let mut changes = Map::new();
+    let title = match &patch.title {
+        Some(title) => clean_title(title)?,
+        None => current.title.clone(),
+    };
+    if title != current.title {
+        changed(&mut changes, "title", json!(current.title), json!(title));
+    }
+    let body = patch.body.unwrap_or_else(|| current.body.clone());
+    check_body(&body)?;
+    if body != current.body {
+        changed(&mut changes, "body", json!(current.body), json!(body));
+    }
+    if changes.is_empty() {
+        return detail(tx, current);
+    }
+    tx.execute(
+        "UPDATE idea SET title = ?1, body = ?2 WHERE id = ?3",
+        params![title, body, current.id],
+    )?;
+    let version = bump(tx, now, current.id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &current,
+        "idea.updated",
+        &json!({ "number": number, "version": version, "changes": changes }),
+    )?;
+    detail(tx, find(tx, current.project_id, number)?)
+}
+
+// ---- requirements ----
+
+pub fn add_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    new: NewRequirement,
+) -> Result<Requirement, StoreError> {
+    check_requirement(&new.text)?;
+    let (_, idea) = resolve(tx, project_key, number)?;
+    let status = new.status.unwrap_or(RequirementStatus::Open);
+    let author = AuthorKind::of(actor);
+    tx.execute(
+        "INSERT INTO idea_requirement
+             (idea_id, text, kind, status, author_id, author_kind, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            idea.id,
+            new.text,
+            new.kind,
+            status,
+            actor.user_id,
+            author,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    let version = bump(tx, now, idea.id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.requirement_added",
+        &json!({
+            "number": number,
+            "version": version,
+            "requirement_id": id,
+            "text": new.text,
+            "kind": new.kind,
+            "status": status,
+            "author_kind": author,
+        }),
+    )?;
+    find_requirement(tx, idea.id, id)
+}
+
+pub fn update_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    id: i64,
+    patch: RequirementPatch,
+) -> Result<Requirement, StoreError> {
+    let (_, idea) = resolve(tx, project_key, number)?;
+    let current = find_requirement(tx, idea.id, id)?;
+    let mut changes = Map::new();
+    let text = patch.text.unwrap_or_else(|| current.text.clone());
+    check_requirement(&text)?;
+    if text != current.text {
+        changed(&mut changes, "text", json!(current.text), json!(text));
+    }
+    let kind = patch.kind.unwrap_or(current.kind);
+    if kind != current.kind {
+        changed(&mut changes, "kind", json!(current.kind), json!(kind));
+    }
+    let status = patch.status.unwrap_or(current.status);
+    if status != current.status {
+        changed(&mut changes, "status", json!(current.status), json!(status));
+    }
+    if changes.is_empty() {
+        return Ok(current);
+    }
+    tx.execute(
+        "UPDATE idea_requirement SET text = ?1, kind = ?2, status = ?3, updated = ?4
+         WHERE id = ?5",
+        params![text, kind, status, now, id],
+    )?;
+    let version = bump(tx, now, idea.id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.requirement_updated",
+        &json!({
+            "number": number,
+            "version": version,
+            "requirement_id": id,
+            "changes": changes,
+        }),
+    )?;
+    find_requirement(tx, idea.id, id)
+}
+
+pub fn remove_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    id: i64,
+) -> Result<(), StoreError> {
+    let (_, idea) = resolve(tx, project_key, number)?;
+    let current = find_requirement(tx, idea.id, id)?;
+    tx.execute("DELETE FROM idea_requirement WHERE id = ?1", [id])?;
+    let version = bump(tx, now, idea.id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.requirement_removed",
+        &json!({
+            "number": number,
+            "version": version,
+            "requirement_id": id,
+            "text": current.text,
+            "kind": current.kind,
+            "status": current.status,
+        }),
+    )
+}
+
+// ---- links ----
+
+/// Whether `from` leads to `to` over links of this kind.
+fn reaches(conn: &Connection, kind: LinkKind, from: i64, to: i64) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            "WITH RECURSIVE reached (id) AS (
+                 SELECT ?1
+                 UNION
+                 SELECT l.to_idea FROM idea_link l JOIN reached r ON l.from_idea = r.id
+                 WHERE l.kind = ?2
+             )
+             SELECT 1 FROM reached WHERE id = ?3",
+            params![from, kind, to],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Links idea `number` to idea `to` of the same project. Refused: a link of an
+/// idea to itself (invalid), one that exists already, and one that would close
+/// a cycle in a kind that forbids it (both conflicts).
+pub fn add_link(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    kind: LinkKind,
+    to: i64,
+) -> Result<IdeaLink, StoreError> {
+    let (project, source) = resolve(tx, project_key, number)?;
+    let target = find(tx, project.id, to).map_err(|err| match err {
+        StoreError::Rejected(_) => {
+            invalid(format!("idea {to} not found in project {}", project.key))
+        }
+        other => other,
+    })?;
+    if source.id == target.id {
+        return Err(invalid("an idea cannot be linked to itself"));
+    }
+    if kind.forbids_cycles() && reaches(tx, kind, target.id, source.id)? {
+        return Err(conflict(format!(
+            "idea {to} already leads to idea {number} by {} links, so this link would close a cycle",
+            kind.as_str()
+        )));
+    }
+    let (first, second) = if kind.is_symmetric() && source.id > target.id {
+        (&target, &source)
+    } else {
+        (&source, &target)
+    };
+    tx.execute(
+        "INSERT INTO idea_link (kind, from_idea, to_idea, created, created_by)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![kind, first.id, second.id, now, actor.user_id],
+    )
+    .map_err(|err| refusal(err, || "the ideas are already linked that way".to_string()))?;
+    let link = IdeaLink {
+        id: tx.last_insert_rowid(),
+        kind,
+        from: first.number,
+        to: second.number,
+    };
+    record(tx, now, actor, &source, "idea.link_added", &json!(link))?;
+    Ok(link)
+}
+
+/// Removes a link from or to the idea; any other link is not found.
+pub fn remove_link(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    link_id: i64,
+) -> Result<(), StoreError> {
+    let (_, idea) = resolve(tx, project_key, number)?;
+    let link = tx
+        .query_row(
+            &format!("{LINK_SELECT} WHERE l.id = ?1 AND (l.from_idea = ?2 OR l.to_idea = ?2)"),
+            [link_id, idea.id],
+            link_row,
+        )
+        .optional()?
+        .ok_or_else(|| not_found("link"))?;
+    tx.execute("DELETE FROM idea_link WHERE id = ?1", [link_id])?;
+    record(tx, now, actor, &idea, "idea.link_removed", &json!(link))
+}
+
+// ---- documents ----
+
+/// Attaches a live document of the idea's project.
+pub fn add_document(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    document_id: i64,
+) -> Result<IdeaDetail, StoreError> {
+    let (project, idea) = resolve(tx, project_key, number)?;
+    let archived: bool = tx
+        .query_row(
+            "SELECT archived FROM document WHERE id = ?1 AND project_id = ?2",
+            [document_id, project.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            invalid(format!(
+                "document {document_id} not found in project {}",
+                project.key
+            ))
+        })?;
+    if archived {
+        return Err(conflict("the document is archived"));
+    }
+    tx.execute(
+        "INSERT INTO idea_document (idea_id, document_id, created, created_by)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![idea.id, document_id, now, actor.user_id],
+    )
+    .map_err(|err| refusal(err, || "the document is already attached".to_string()))?;
+    let link_id = tx.last_insert_rowid();
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.document_added",
+        &json!({ "number": number, "link_id": link_id, "document_id": document_id }),
+    )?;
+    detail(tx, idea)
+}
+
+pub fn remove_document(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    link_id: i64,
+) -> Result<(), StoreError> {
+    let (_, idea) = resolve(tx, project_key, number)?;
+    let document_id: i64 = tx
+        .query_row(
+            "DELETE FROM idea_document WHERE id = ?1 AND idea_id = ?2 RETURNING document_id",
+            [link_id, idea.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| not_found("link"))?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.document_removed",
+        &json!({ "number": number, "link_id": link_id, "document_id": document_id }),
+    )
+}
