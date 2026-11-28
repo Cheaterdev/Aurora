@@ -283,7 +283,7 @@ pub(crate) fn follow_run(tx: &Transaction<'_>, run_id: i64, before: i64) -> Resu
     Ok(())
 }
 
-fn is_person(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
+pub(crate) fn is_person(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM user WHERE id = ?1 AND kind = 'human')",
         [user_id],
@@ -1093,6 +1093,13 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id
                          AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
+                   -- Triage of a card with an active run waits for it to end, so
+                   -- that a change made while it was going is triaged too.
+                   AND NOT (CASE WHEN json_valid(f.body_json) THEN EXISTS (
+                           SELECT 1 FROM json_each(f.body_json, '$.node.rights') j
+                           WHERE j.value = 'triage') ELSE 0 END
+                       AND EXISTS (SELECT 1 FROM run r WHERE r.issue_id = f.issue_id
+                           AND r.status IN ('queued', 'starting', 'running')))
                  ORDER BY f.due, f.id LIMIT 1"
             ),
             [now],
@@ -1478,6 +1485,9 @@ fn act(
             "this event already started a run of agent {}",
             node.agent
         ));
+    }
+    if node.rights.iter().any(|r| r == "triage") {
+        crate::triage::handled(tx, due.issue_id)?;
     }
     Ok(Ok(Done::Started(Box::new(created))))
 }

@@ -143,11 +143,20 @@ pub async fn run(
     } else {
         None
     };
-    let timers: Vec<_> = [schedule, drill, retention, automations, webhooks, engine]
-        .into_iter()
-        .flatten()
-        .map(|task| task.abort_handle())
-        .collect();
+    let stuck = Some(crate::notifications::spawn_stuck(store.clone()));
+    let timers: Vec<_> = [
+        schedule,
+        drill,
+        retention,
+        automations,
+        webhooks,
+        engine,
+        stuck,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|task| task.abort_handle())
+    .collect();
     hooks.register("backup-timers", move || async move {
         for timer in timers {
             timer.abort();

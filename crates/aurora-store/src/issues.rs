@@ -24,6 +24,7 @@ use crate::documents::{LinkedDocument, documents_of_issue};
 use crate::intake::{self, Gate, Original, Readiness};
 use crate::links::{IssueLinks, links_of};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::triage::{self, Again};
 use crate::workflow_engine::{CardStep, card_steps};
 
 pub const MAX_TITLE_CHARS: usize = 300;
@@ -746,6 +747,9 @@ pub fn create_issue(
         "issue.created",
         &payload,
     )?;
+    if crossing == Some("entered") {
+        triage::entered(tx, now, id)?;
+    }
     intake::record(tx, now, actor, project.id, id, column_id, &gate)?;
     detail(tx, &project, number)
 }
@@ -909,6 +913,18 @@ pub fn update_issue(
     if next.labels != current.labels {
         set_labels(tx, current.id, &next.labels)?;
     }
+    let rewritten = next.title != current.title || next.description != current.description;
+    let again = if rewritten {
+        triage::text_changed(tx, now, actor, project.id, current.id, current.column_id)?
+    } else {
+        None
+    };
+    let mut payload = json!({ "changes": changes });
+    if again == Some(Again::Waiting)
+        && let Some(map) = payload.as_object_mut()
+    {
+        map.insert("intake".into(), json!("edited"));
+    }
     emit(
         tx,
         now,
@@ -917,10 +933,20 @@ pub fn update_issue(
         "issue",
         current.id,
         "issue.updated",
-        &json!({ "changes": changes }),
+        &payload,
     )?;
-    if next.title != current.title || next.description != current.description {
+    if rewritten {
         intake::person_edited(tx, now, actor, project.id, current.id, current.column_id)?;
+    }
+    if let Some(Again::Return(wanted)) = again {
+        let target = MoveTarget {
+            column_id: wanted,
+            before: None,
+            after: None,
+            position: None,
+            skip_reason: None,
+        };
+        return move_issue(tx, now, actor, &project.key, number, target);
     }
     detail(tx, &project, number)
 }
@@ -1118,6 +1144,9 @@ pub(crate) fn move_issue_with(
     }
     if crossing.is_some() {
         intake::end_triaging(tx, current.id)?;
+    }
+    if crossing == Some("entered") {
+        triage::entered(tx, now, current.id)?;
     }
     emit(
         tx,

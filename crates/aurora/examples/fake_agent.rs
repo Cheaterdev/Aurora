@@ -10,6 +10,9 @@
 //! * `--comment <text>`   call the server's MCP `add_comment` tool on
 //!   `AURORA_ISSUE` with `AURORA_API_KEY`, to prove the per-run key works
 //! * `--touch <file>`     write a small file (relative to the working folder)
+//! * `--triage <folder>`  call the MCP `triage_issue` tool with the arguments in
+//!   `<folder>/<AURORA_ISSUE>.json`, after waiting its `sleep_seconds`; do
+//!   nothing when there is no such file or nothing else in it
 //! * `--commit`           `git add -A` and `git commit --allow-empty` in the
 //!   working folder, with the repository's own identity configuration
 //! * `--print-cwd`        print `PRINT-CWD: <working folder>`
@@ -42,15 +45,41 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+/// What `--triage` does for one card: nothing when there is no file for it.
+fn triage(folder: &str) -> Result<String, String> {
+    let issue = std::env::var("AURORA_ISSUE").map_err(|_| "no AURORA_ISSUE")?;
+    let file = std::path::Path::new(folder).join(format!("{issue}.json"));
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok("nothing".to_string());
+    };
+    let mut answer: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let map = answer.as_object_mut().ok_or("not an object")?;
+    if let Some(seconds) = map.remove("sleep_seconds").and_then(|v| v.as_f64()) {
+        std::thread::sleep(Duration::from_secs_f64(seconds));
+    }
+    if map.is_empty() {
+        return Ok("nothing".to_string());
+    }
+    map.insert("issue".into(), issue.into());
+    mcp_call("triage_issue", answer)
+}
+
 fn mcp_comment(text: &str) -> Result<String, String> {
+    let issue = std::env::var("AURORA_ISSUE").map_err(|_| "no AURORA_ISSUE")?;
+    mcp_call(
+        "add_comment",
+        serde_json::json!({"issue": issue, "body": text}),
+    )
+}
+
+fn mcp_call(tool: &str, arguments: serde_json::Value) -> Result<String, String> {
     let url = std::env::var("AURORA_MCP_URL").map_err(|_| "no AURORA_MCP_URL")?;
     let key = std::env::var("AURORA_API_KEY").map_err(|_| "no AURORA_API_KEY")?;
-    let issue = std::env::var("AURORA_ISSUE").map_err(|_| "no AURORA_ISSUE")?;
     let rest = url.strip_prefix("http://").ok_or("not an http url")?;
     let (host, path) = rest.split_once('/').ok_or("no path")?;
     let body = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "add_comment", "arguments": {"issue": issue, "body": text}}
+        "params": {"name": tool, "arguments": arguments}
     })
     .to_string();
     let mut stream = TcpStream::connect(host).map_err(|e| e.to_string())?;
@@ -246,6 +275,10 @@ fn main() {
             "--comment" => match mcp_comment(&value) {
                 Ok(result) => println!("COMMENT: {result}"),
                 Err(why) => println!("COMMENT-FAILED: {why}"),
+            },
+            "--triage" => match triage(&value) {
+                Ok(result) => println!("TRIAGE: {result}"),
+                Err(why) => println!("TRIAGE-FAILED: {why}"),
             },
             "--touch" => match std::fs::write(&value, "written by the fake agent\n") {
                 Ok(()) => println!("TOUCHED: {value}"),

@@ -282,6 +282,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "duplicate_links",
         sql: include_str!("../migrations/0054_duplicate_links.sql"),
     },
+    Migration {
+        version: 55,
+        name: "triage_again",
+        sql: include_str!("../migrations/0055_triage_again.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

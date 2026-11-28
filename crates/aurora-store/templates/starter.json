@@ -71,6 +71,14 @@
         "settle_seconds": 120
       },
       {
+        "key": "triage-edited",
+        "on": "issue.updated",
+        "condition": { "field": "payload.intake", "op": "eq", "value": "edited" },
+        "action": { "kind": "start_node" },
+        "to": "triage",
+        "settle_seconds": 120
+      },
+      {
         "key": "plan",
         "on": "issue.moved",
         "condition": { "field": "to_state_type", "op": "eq", "value": "unstarted" },

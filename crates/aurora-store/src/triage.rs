@@ -4,7 +4,7 @@
 //! comment with the reason and an `issue.triaged` event. The stored original
 //! text is never touched.
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -15,7 +15,7 @@ use crate::comments::{self, NewComment};
 use crate::intake::{self, MarkPatch};
 use crate::issues::{self, IssueDetail, IssuePatch, MoveTarget, NewIssue};
 use crate::links::{self, LinkKind};
-use crate::projects::{self, StateType, emit, get_project, invalid};
+use crate::projects::{self, StateType, emit, emit_as, get_project, invalid};
 use crate::workflow_engine::mentions_agent;
 
 /// The most cards one split may make.
@@ -131,6 +131,153 @@ fn check_shape(triage: &Triage) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Remembers that triage has started on a card or decided about it.
+pub(crate) fn handled(conn: &Connection, issue_id: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO issue_triage (issue_id, handled) VALUES (?1, 1)
+         ON CONFLICT (issue_id) DO UPDATE SET handled = 1",
+        [issue_id],
+    )?;
+    Ok(())
+}
+
+/// A card entered the wanted column: its wait begins.
+pub(crate) fn entered(conn: &Connection, now: i64, issue_id: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO issue_triage (issue_id, entered) VALUES (?1, ?2)
+         ON CONFLICT (issue_id) DO UPDATE SET entered = excluded.entered, told = 0",
+        params![issue_id, now],
+    )?;
+    Ok(())
+}
+
+/// Whether the project's triage agent is at work on the card.
+pub(crate) fn working_on(
+    conn: &Connection,
+    settings: &intake::Settings,
+    issue_id: i64,
+) -> Result<bool, StoreError> {
+    let Some(agent) = settings.triage_agent_id else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id
+                        WHERE r.issue_id = ?1 AND a.user_id = ?2
+                          AND r.status IN ('starting', 'running'))",
+        params![issue_id, agent],
+        |r| r.get(0),
+    )?)
+}
+
+/// What a person's change of a handled card's text calls for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Again {
+    /// It waits already: the change's event says so, which a link can react to.
+    Waiting,
+    /// It goes back to this wanted column.
+    Return(i64),
+}
+
+/// Judges a change of a card's title or description. Only a person's change
+/// counts, and work that has started or ended is left where it is.
+pub(crate) fn text_changed(
+    conn: &Connection,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    column_id: i64,
+) -> Result<Option<Again>, StoreError> {
+    let settings = intake::settings_of(conn, project_id)?;
+    let Some(wanted) = settings.wanted_column_id.filter(|_| settings.enabled) else {
+        return Ok(None);
+    };
+    if projects::importing() || !crate::workflow_engine::is_person(conn, actor.user_id)? {
+        return Ok(None);
+    }
+    let changed = conn.execute(
+        "UPDATE issue_triage SET edited = ?2 WHERE issue_id = ?1 AND handled = 1",
+        params![issue_id, now],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    if column_id == wanted {
+        return Ok(Some(Again::Waiting));
+    }
+    let open: bool = conn.query_row(
+        "SELECT state_type IN (?2, ?3) FROM \"column\" WHERE id = ?1",
+        params![column_id, StateType::Backlog, StateType::Unstarted],
+        |r| r.get(0),
+    )?;
+    Ok(open.then_some(Again::Return(wanted)))
+}
+
+/// Whether a person changed the text after the agent's run on the card began.
+fn outdated(conn: &Connection, issue_id: i64, agent_user: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r
+                        JOIN agent a ON a.id = r.agent_id
+                        JOIN issue_triage t ON t.issue_id = r.issue_id
+                        WHERE r.issue_id = ?1 AND a.user_id = ?2
+                          AND r.status IN ('starting', 'running') AND r.created < t.edited)",
+        params![issue_id, agent_user],
+        |r| r.get(0),
+    )?)
+}
+
+/// Tells every enabled owner and member of each card that has waited in its
+/// wanted column longer than the project allows, once per stay. Returns how
+/// many cards that were.
+pub fn notify_stuck(tx: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
+    let mut stmt = tx.prepare(
+        "SELECT i.id, i.project_id, p.stuck_after_minutes
+         FROM intake_policy p
+         JOIN issue i ON i.project_id = p.project_id AND i.column_id = p.wanted_column_id
+         LEFT JOIN issue_triage t ON t.issue_id = i.id
+         WHERE p.enabled = 1 AND p.stuck_after_minutes > 0 AND i.archived = 0
+           AND IFNULL(t.told, 0) = 0
+           AND COALESCE(t.entered, i.created) <= ?1 - p.stuck_after_minutes * 60000
+         ORDER BY i.id LIMIT 100",
+    )?;
+    let cards = stmt
+        .query_map([now], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for &(issue_id, project_id, minutes) in &cards {
+        let message = format!("waiting for triage for more than {minutes} minutes");
+        tx.execute(
+            "INSERT INTO notification (user_id, issue_id, message, kind, created)
+             SELECT u.id, i.id, ?2, 'triage_stuck', ?3
+             FROM issue i JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
+             WHERE i.id = ?1
+             ORDER BY u.id IS i.assignee_id DESC, u.id",
+            params![issue_id, message, now],
+        )?;
+        tx.execute(
+            "INSERT INTO issue_triage (issue_id, told) VALUES (?1, 1)
+             ON CONFLICT (issue_id) DO UPDATE SET told = 1",
+            [issue_id],
+        )?;
+        emit_as(
+            tx,
+            now,
+            None,
+            Some(project_id),
+            "issue",
+            issue_id,
+            "issue.triage_stuck",
+            &json!({ "minutes": minutes }),
+        )?;
+    }
+    Ok(cards.len())
+}
+
 /// Applies one outcome to a card in the wanted column. For people and the
 /// project's triage agent.
 pub fn apply(
@@ -158,6 +305,12 @@ pub fn apply(
         ));
     }
     check_shape(&triage)?;
+    if by_agent && outdated(tx, card.issue.id, actor.user_id)? {
+        return Err(projects::conflict(
+            "a person changed the card's text after this run started; leave the card, \
+             it is triaged again",
+        ));
+    }
     // A mention would start an agent, which is not what triage is for.
     if by_agent {
         let mut written = vec![triage.reason.as_str()];
@@ -317,8 +470,9 @@ pub fn apply(
                         links_reviewed: Some(true),
                         ..MarkPatch::default()
                     };
-                    intake::mark(tx, now, actor, project_key, child, marks)?;
+                    let made = intake::mark(tx, now, actor, project_key, child, marks)?;
                     move_to(child, first(StateType::Unstarted)?)?;
+                    handled(tx, made.issue.id)?;
                 }
                 made.push(child);
             }
@@ -360,6 +514,7 @@ pub fn apply(
     if let Some(column_id) = to {
         move_to(number, column_id)?;
     }
+    handled(tx, card.issue.id)?;
     emit(
         tx,
         now,

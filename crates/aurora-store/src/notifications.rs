@@ -1,7 +1,9 @@
 //! What a person is told about without asking: a run that ended `needs_person`
 //! or `limit_reached`, a workflow link waiting for confirmation or stopped at a
-//! limit, and a workflow that paused itself. One row per person and run, firing
-//! and kind, or pause, so repeating the write adds nothing. There are no
+//! limit, a workflow that paused itself, and a card that waits too long for
+//! triage (written by `triage::notify_stuck`). One row per person and run, firing
+//! and kind, pause, or stay of a card, so repeating the write adds nothing.
+//! There are no
 //! per-project memberships, so the people who can act are every enabled owner
 //! and member; the issue's assignee comes first.
 
@@ -16,10 +18,10 @@ pub const MAX_LISTED: i64 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notification {
     pub id: i64,
-    /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit` or
-    /// `workflow_paused`.
+    /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit`,
+    /// `workflow_paused` or `triage_stuck`.
     pub kind: String,
-    /// Absent for the three workflow kinds, as is `outcome`.
+    /// Present for the two run kinds only, as is `outcome`.
     pub run_id: Option<i64>,
     /// The workflow firing of `confirmation` and `workflow_limit`.
     pub firing_id: Option<i64>,
@@ -96,7 +98,7 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
         "SELECT n.id, n.kind, n.run_id, n.firing_id,
                 COALESCE(p.key || '-' || i.number, ''),
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
-                CASE WHEN n.kind = 'workflow_paused' THEN n.message
+                CASE WHEN n.kind IN ('workflow_paused', 'triage_stuck') THEN n.message
                      WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
                           || CASE

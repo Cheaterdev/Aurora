@@ -187,6 +187,88 @@ async fn questions_go_back_to_the_author() {
 }
 
 #[tokio::test]
+async fn only_a_persons_edit_brings_a_handled_card_back() {
+    let b = board().await;
+    let number = b.create("thing", "make it").await;
+    let body = json!({"outcome": "backlog", "reason": "later"});
+    b.triage(b.triage, number, body).await.unwrap();
+    let edit = |actor: Principal, text: &'static str| {
+        let patch: issues::IssuePatch =
+            serde_json::from_value(json!({"description": text})).unwrap();
+        b.store
+            .write(move |tx| issues::update_issue(tx, 4, &actor, "AA", number, patch))
+    };
+    let parked = edit(b.other, "by an agent").await.unwrap();
+    assert_ne!(parked.issue.column_id, b.wanted);
+    let back = edit(b.owner, "by a person").await.unwrap();
+    assert_eq!(back.issue.column_id, b.wanted);
+    assert_eq!(back.original.unwrap().description, "make it");
+    edit(b.owner, "once more").await.unwrap();
+    assert_eq!(
+        b.count(
+            "SELECT COUNT(*) FROM event WHERE kind = 'issue.updated'
+             AND json_extract(payload_json, '$.intake') = 'edited'"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_card_that_waits_too_long_notifies_a_person_once_per_stay() {
+    let b = board().await;
+    let number = b.create("old", "").await;
+    let (owner, wanted) = (b.owner, b.wanted);
+    let told = |now: i64| b.store.write(move |tx| triage::notify_stuck(tx, now));
+    let minutes = |value: i64| {
+        let patch = SettingsPatch {
+            stuck_after_minutes: Some(value),
+            ..SettingsPatch::default()
+        };
+        b.store
+            .write(move |tx| intake::set_settings(tx, 5, &owner, "AA", patch))
+    };
+    // The card entered at 2; the default is a day.
+    assert_eq!(told(2 + 60_000).await.unwrap(), 0);
+    assert!(minutes(-1).await.is_err());
+    minutes(0).await.unwrap();
+    assert_eq!(told(i64::from(u32::MAX)).await.unwrap(), 0);
+    minutes(1).await.unwrap();
+    assert_eq!(told(60_001).await.unwrap(), 0);
+    assert_eq!(told(60_002).await.unwrap(), 1);
+    assert_eq!(told(120_000).await.unwrap(), 0);
+    let list = b
+        .store
+        .write(move |tx| crate::notifications::list(tx, owner.user_id))
+        .await
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].kind, "triage_stuck");
+    assert_eq!(list[0].issue, format!("AA-{number}"));
+
+    // Leaving and entering again starts a new wait.
+    let park = b.triage(
+        owner,
+        number,
+        json!({"outcome": "backlog", "reason": "later"}),
+    );
+    park.await.unwrap();
+    assert_eq!(told(500_000).await.unwrap(), 0);
+    let target: MoveTarget = serde_json::from_value(json!({"column_id": wanted})).unwrap();
+    b.store
+        .write(move |tx| issues::move_issue(tx, 500_000, &owner, "AA", number, target))
+        .await
+        .unwrap();
+    assert_eq!(told(559_999).await.unwrap(), 0);
+    assert_eq!(told(560_000).await.unwrap(), 1);
+    assert_eq!(
+        b.count("SELECT COUNT(*) FROM event WHERE kind = 'issue.triage_stuck'")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
 async fn a_split_makes_linked_cards() {
     let b = board().await;
     let number = b.create("big", "two things").await;

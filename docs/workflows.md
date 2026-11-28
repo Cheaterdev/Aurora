@@ -222,7 +222,8 @@ the engine is unfinished, and not every loop can be traced to its start (see
 - `start_node` starts the node's agent with the node's context and its `message`
   (the `workflow.message` template variable; put in front of a template that does
   not use it). The usual queue, budgets of the agent and area holds apply. A card
-  that already has an active run refuses the start.
+  that already has an active run refuses the start, except of a
+  [triage](#triage) node, which waits.
 - The run records the workflow, version, node, link and round.
 - The other actions change the board as the agent of the link's node (`to`, else
   `from`; a link with neither is refused), with the rules for agents: see
@@ -698,7 +699,17 @@ update as above.
 The node `triage` (role Coordinator, context `triage`) works on cards that wait
 in the wanted column of the [intake gate](api.md#intake-gate). It starts when a
 card is created there or moved there, after the link's settle time (120 seconds);
-a card moved on meanwhile is left alone.
+a card moved on meanwhile is left alone. It starts again when a person
+[changes the text](api.md#triage-again) of a card it has worked on.
+
+- While the triage agent has a run going on a waiting card, the card shows
+  "Being triaged".
+- A link to a node with the `triage` right does not start on a card that has an
+  active run: it waits for that run to end.
+- If a person changes the text while the node works, its outcome is refused and
+  the new text is triaged next.
+- A card that waits [too long](api.md#cards-that-wait-too-long) notifies
+  people, whether or not a workflow is on.
 
 - Set the gate's `triage_agent_id` to the agent that fills the role. Without
   that, the agent cannot triage.

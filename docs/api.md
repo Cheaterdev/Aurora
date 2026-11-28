@@ -669,7 +669,8 @@ and that the command or folder *changed*, never what they are.
 
 The intake gate of the project (see "Intake gate" below): `{"enabled",
 "wanted_column_id", "route_people", "route_agents", "triage_agent_id",
-"checks", "type_checks"}`. A project that never set it has the gate off.
+"checks", "type_checks", "stuck_after_minutes"}`. A project that never set it has
+the gate off.
 
 ### `PATCH /api/v1/projects/{key}/intake`
 
@@ -685,6 +686,9 @@ Owner only (`403` otherwise). Only the fields present change.
   wanted column; `null` clears it.
 - `checks`: the checks of every issue type without a list of its own.
 - `type_checks`: lists by issue type id; `null` removes a type's list.
+- `stuck_after_minutes` (default 1440, at most 525600): how long a card may wait
+  in the wanted column before people are [told](#cards-that-wait-too-long); `0`
+  tells nobody.
 
 `200` with the settings, `403`, `404`, `422`. A change writes `intake.updated`.
 
@@ -723,7 +727,7 @@ page say where a card stands:
 | Status | When |
 |---|---|
 | `needs_answer` | it has an open question |
-| `triaging` | it is in the wanted column and marked as being triaged |
+| `triaging` | it is in the wanted column and the triage agent has a run going on it, or it is marked as being triaged |
 | `waiting` | any other card in the wanted column |
 | `ready` | it is outside the wanted column and passes every check |
 
@@ -732,6 +736,30 @@ check without an open question, have none (`null`). When a person changes the
 title or description of a card in the wanted column, its open question and the
 being-triaged mark are cleared, so it waits for triage again. The mark also
 ends when the card enters or leaves that column.
+
+### Triage again
+
+Once triage has started on a card (a run of a workflow node with the `triage`
+right) or decided about it, a person's change of its title or description has it
+triaged again:
+
+- in the wanted column, the `issue.updated` event carries `"intake": "edited"`,
+  which a workflow link can react to;
+- in an `unstarted` column or another `backlog` column, the card moves back to
+  the wanted column with that change (`issue.moved` with `"intake": "entered"`);
+- a card whose work has started, or a completed or canceled one, stays.
+
+Changes by agents, automations, extensions and imports do not count, and neither
+do changes of other fields.
+
+### Cards that wait too long
+
+The server looks every 30 seconds, with or without the workflow engine, for
+cards that have been in the wanted column longer than `stuck_after_minutes`. For
+each it notifies every enabled owner and member (`kind` is `triage_stuck`), the
+card's assignee first, and writes an `issue.triage_stuck` event (`minutes`), once
+per stay in the column. For a card that was there before this was recorded, the
+stay counts from its creation.
 
 ### The original text
 
@@ -950,7 +978,8 @@ Every outcome adds a comment with it and an `issue.triaged` event (`outcome`,
 `reason`, `duplicate_of`, `cards`). The `original` text never changes. All of it
 happens in one transaction: if any part is refused, the gate included, nothing
 changes. `403` for another agent, `409` for a card that is not in the wanted
-column or does not pass the gate, `422` for fields that do not fit the outcome,
+column or does not pass the gate, and for the triage agent when a person changed
+the text after its run on the card began, `422` for fields that do not fit the outcome,
 or an agent's text that mentions an agent. Answers `200` with the issue detail.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}`
@@ -2434,12 +2463,15 @@ run_id, firing_id, issue, outcome, reason, created, read_at}]}`, newest first,
 at most 100. One is made for every enabled owner and member when a run ends
 `needs_person` or `limit_reached` (`kind` is that outcome, with `run_id`), when
 a workflow link waits for confirmation (`kind` is `confirmation`), when one
-stops at a limit and marks its card (`kind` is `workflow_limit`) and when a
-workflow pauses itself (`kind` is `workflow_paused`). The three workflow kinds
-have a null `run_id` and `outcome`. The first two have a `firing_id` and a
-`reason` that says whether the link or marker still waits. A pause has a null
-`firing_id`, the words of the pause as its `reason`, and an `issue` that is empty
-when no card set it off. Agents get none.
+stops at a limit and marks its card (`kind` is `workflow_limit`), when a
+workflow pauses itself (`kind` is `workflow_paused`) and when a card [waits too
+long for triage](#cards-that-wait-too-long) (`kind` is `triage_stuck`). All but
+the two run kinds have a null `run_id` and `outcome`. `confirmation` and
+`workflow_limit` have a `firing_id` and a `reason` that says whether the link or
+marker still waits. A pause has a null `firing_id`, the words of the pause as its
+`reason`, and an `issue` that is empty when no card set it off. A waiting card
+has a null `firing_id` and says in its `reason` how long it may wait. Agents get
+none.
 
 ### `POST /api/v1/notifications/read`
 

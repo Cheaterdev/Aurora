@@ -1,16 +1,44 @@
 //! A person's own notifications over the API.
 
+use std::time::Duration;
+
 use aurora_store::auth::Principal;
-use aurora_store::{Store, notifications, now_millis};
+use aurora_store::{Store, StoreError, notifications, now_millis, triage};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::task::JoinHandle;
 
 use crate::idem;
 use crate::routes::{ApiJson, ApiResult};
+
+/// How often cards that wait too long for triage are looked for.
+const STUCK_EVERY: Duration = Duration::from_secs(30);
+
+/// Tells people of cards that wait too long for triage, with or without the
+/// workflow engine. It writes events, so the caller aborts it before the store
+/// closes.
+pub(crate) fn spawn_stuck(store: Store) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(STUCK_EVERY);
+        loop {
+            every.tick().await;
+            let told = store
+                .write_background(|tx| triage::notify_stuck(tx, now_millis()))
+                .await;
+            match told {
+                Ok(_) => {}
+                Err(StoreError::Closed) => return,
+                Err(err) => {
+                    tracing::warn!(error = %err, "could not look for cards stuck before triage");
+                }
+            }
+        }
+    })
+}
 
 /// `{"unread": n, "notifications": [...]}`, newest first.
 pub(crate) async fn list(

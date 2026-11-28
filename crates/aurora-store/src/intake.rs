@@ -27,6 +27,8 @@ use crate::projects::{self, Project, StateType, emit, get_project, invalid, not_
 
 pub const WANTED_COLUMN_NAME: &str = "Wanted";
 pub const MAX_REASON_CHARS: usize = 1000;
+pub const MAX_STUCK_MINUTES: i64 = 525_600;
+const DEFAULT_STUCK_MINUTES: i64 = 1440;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +101,8 @@ pub struct Settings {
     pub checks: Vec<Check>,
     /// Lists by issue type id.
     pub type_checks: BTreeMap<i64, Vec<Check>>,
+    /// People are told of a card that waits longer than this; 0 tells nobody.
+    pub stuck_after_minutes: i64,
 }
 
 impl Default for Settings {
@@ -111,6 +115,7 @@ impl Default for Settings {
             triage_agent_id: None,
             checks: Check::ALL.to_vec(),
             type_checks: BTreeMap::new(),
+            stuck_after_minutes: DEFAULT_STUCK_MINUTES,
         }
     }
 }
@@ -144,6 +149,7 @@ pub struct SettingsPatch {
     pub checks: Option<Vec<Check>>,
     /// By issue type id; `null` removes the type's own list.
     pub type_checks: Option<BTreeMap<i64, Option<Vec<Check>>>>,
+    pub stuck_after_minutes: Option<i64>,
 }
 
 pub fn get_settings(conn: &Connection, project_key: &str) -> Result<Settings, StoreError> {
@@ -155,7 +161,7 @@ pub(crate) fn settings_of(conn: &Connection, project_id: i64) -> Result<Settings
     let row = conn
         .query_row(
             "SELECT enabled, wanted_column_id, route_people, route_agents, triage_agent_id,
-                    checks, type_checks
+                    checks, type_checks, stuck_after_minutes
              FROM intake_policy WHERE project_id = ?1",
             [project_id],
             |row| {
@@ -168,6 +174,7 @@ pub(crate) fn settings_of(conn: &Connection, project_id: i64) -> Result<Settings
                         triage_agent_id: row.get(4)?,
                         checks: Vec::new(),
                         type_checks: BTreeMap::new(),
+                        stuck_after_minutes: row.get(7)?,
                     },
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
@@ -286,6 +293,14 @@ pub fn set_settings(
             }
         }
     }
+    if let Some(minutes) = patch.stuck_after_minutes {
+        if !(0..=MAX_STUCK_MINUTES).contains(&minutes) {
+            return Err(invalid(format!(
+                "stuck_after_minutes is 0 to {MAX_STUCK_MINUTES}"
+            )));
+        }
+        next.stuck_after_minutes = minutes;
+    }
     if next.enabled && next.wanted_column_id.is_none() {
         next.wanted_column_id = Some(wanted_column(tx, now, actor, &project)?);
     }
@@ -295,8 +310,8 @@ pub fn set_settings(
     tx.execute(
         "INSERT INTO intake_policy
              (project_id, enabled, wanted_column_id, route_people, route_agents,
-              triage_agent_id, checks, type_checks)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+              triage_agent_id, checks, type_checks, stuck_after_minutes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (project_id) DO UPDATE SET
              enabled = excluded.enabled,
              wanted_column_id = excluded.wanted_column_id,
@@ -304,7 +319,8 @@ pub fn set_settings(
              route_agents = excluded.route_agents,
              triage_agent_id = excluded.triage_agent_id,
              checks = excluded.checks,
-             type_checks = excluded.type_checks",
+             type_checks = excluded.type_checks,
+             stuck_after_minutes = excluded.stuck_after_minutes",
         params![
             project.id,
             next.enabled,
@@ -314,6 +330,7 @@ pub fn set_settings(
             next.triage_agent_id,
             serde_json::to_string(&next.checks)?,
             serde_json::to_string(&next.type_checks)?,
+            next.stuck_after_minutes,
         ],
     )?;
     emit(
@@ -616,7 +633,8 @@ pub fn board_statuses(
         .collect::<Result<Vec<_>, _>>()?;
     for (id, number, column_id, state) in cards {
         let ready = states(conn, &settings, id)?.iter().all(|c| c.passed);
-        let marks = marks_of(conn, id)?;
+        let mut marks = marks_of(conn, id)?;
+        marks.triaging |= crate::triage::working_on(conn, &settings, id)?;
         if let Some(status) = status(&settings, column_id, state, ready, &marks) {
             found.insert(number, status);
         }
@@ -678,7 +696,8 @@ pub(crate) fn readiness_of(
         return Ok(None);
     }
     let checks = states(conn, &settings, issue_id)?;
-    let marks = marks_of(conn, issue_id)?;
+    let mut marks = marks_of(conn, issue_id)?;
+    marks.triaging |= crate::triage::working_on(conn, &settings, issue_id)?;
     let ready = checks.iter().all(|c| c.passed);
     let (_, state) = column(conn, column_id)?;
     Ok(Some(Readiness {
