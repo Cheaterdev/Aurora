@@ -25,6 +25,7 @@ mod data;
 mod forms;
 mod graph;
 mod ideas;
+mod ideas_graph;
 mod ideas_view;
 mod notifications;
 mod stream;
@@ -103,6 +104,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             get(revision_page),
         )
         .route("/p/{key}/ideas", get(ideas::list_page))
+        .route("/p/{key}/ideas/graph", get(ideas_graph::page))
         .route("/p/{key}/ideas/{number}", get(ideas::idea_page))
         .route("/p/{key}/graph", get(graph::page))
         .route("/p/{key}/areas", get(area_map::page))
@@ -130,6 +132,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/notifications", post(notifications::mark_read))
         .route("/p/{key}/ideas", post(ideas::create))
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
+        .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
         .route(
             "/p/{key}/ideas/{number}/requirements",
             post(ideas::add_requirement),

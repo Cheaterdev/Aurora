@@ -21,8 +21,8 @@ use super::forms::flash;
 use super::view::{Frame, layout};
 use super::{PageResult, no_store, ok};
 
-const NODE_W: i64 = 216;
-const NODE_H: i64 = 52;
+pub(super) const NODE_W: i64 = 216;
+pub(super) const NODE_H: i64 = 52;
 const GAP_X: i64 = 88;
 const GAP_Y: i64 = 14;
 const PAD: i64 = 16;
@@ -212,7 +212,7 @@ fn edge_path(from: Placed, from_layer: usize, to: Placed, to_layer: usize) -> St
 
 // ---- view ----
 
-fn shorten(title: &str) -> String {
+pub(super) fn shorten(title: &str) -> String {
     if title.chars().count() <= TITLE_CHARS {
         title.to_string()
     } else {

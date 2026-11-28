@@ -2145,6 +2145,17 @@ a.button.danger {
 }
 
 .garrow { fill: var(--g-line); }
+.gedge-conflict { stroke-dasharray: 5 3; }
+
+/* The outline keeps the word readable where a line runs under it. */
+.gedge-label {
+  fill: var(--text);
+  font-size: 12px;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 4;
+}
+
 .gedge-cycle { stroke: var(--danger); stroke-dasharray: 5 3; }
 .garrow-cycle { fill: var(--danger); }
 

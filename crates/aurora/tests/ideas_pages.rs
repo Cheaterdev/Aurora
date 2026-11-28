@@ -185,6 +185,38 @@ impl Server {
             .unwrap()
     }
 
+    /// A signed-in person who is not the owner: the user id and the cookie.
+    async fn member(&self, name: &'static str) -> (i64, String) {
+        let (id, token) = self
+            .store
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO user (name, kind, role) VALUES (?1, 'human', 'member')",
+                    [name],
+                )?;
+                let id = tx.last_insert_rowid();
+                let session = aurora_store::auth::open_session(tx, aurora_store::now_millis(), id)?;
+                Ok((id, session.token))
+            })
+            .await
+            .unwrap();
+        let (cookie_name, _) = self.cookie.split_once('=').unwrap();
+        (id, format!("{cookie_name}={token}"))
+    }
+
+    /// Stage, version and approved version, as the API reads them.
+    async fn state(&self, number: i64) -> (String, i64, Option<i64>) {
+        let resp = self
+            .page(&format!("/api/v1/projects/WEB/ideas/{number}"))
+            .await;
+        let idea: Value = serde_json::from_str(&resp.body).unwrap();
+        (
+            idea["stage"].as_str().unwrap().to_string(),
+            idea["version"].as_i64().unwrap(),
+            idea["approved_version"].as_i64(),
+        )
+    }
+
     async fn shutdown(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -364,6 +396,217 @@ async fn the_idea_page_edits_requirements_and_links() {
     assert!(cycle.body.contains("would close a cycle"));
     server.done(&format!("{links}/1/remove"), &[]).await;
     assert!(server.page(at).await.body.contains("No links yet"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
+    let server = Server::start().await;
+    server
+        .done("/p/WEB/ideas", &[("title", "Export"), ("body", "")])
+        .await;
+    let at = "/p/WEB/ideas/1";
+    let add = format!("{at}/requirements");
+    server
+        .done(&add, &[("text", "Which format?"), ("kind", "question")])
+        .await;
+    let page = server.page(at).await.body;
+    assert!(page.contains("Approve version 2"), "{page}");
+    assert!(page.contains("Approving records version 2"));
+    assert!(page.contains("Open questions: 1. Approving does not answer them."));
+    assert!(page.contains("name=\"version\" value=\"2\""));
+    assert!(page.contains("Dropping closes the idea"));
+    assert!(!page.contains("Confirm done"));
+
+    // Edited after the page was read.
+    server
+        .done(&add, &[("text", "Writes CSV"), ("kind", "must")])
+        .await;
+    let decide = format!("{at}/decide");
+    let stale = server
+        .post(&decide, &[("stage", "approved"), ("version", "2")])
+        .await;
+    assert_eq!(stale.status, 409);
+    assert!(stale.body.contains("the idea is at version 3, not 2"));
+    assert!(stale.body.contains("Approve version 3"));
+    assert_eq!(server.state(1).await, ("draft".into(), 3, None));
+
+    let approve = [
+        ("stage", "approved"),
+        ("version", "3"),
+        ("request_id", "form-approve-1"),
+    ];
+    for _ in 0..2 {
+        let to = server.done(&decide, &approve).await;
+        assert_eq!(to, "/p/WEB/ideas/1?done=approved");
+    }
+    assert_eq!(server.state(1).await, ("approved".into(), 3, Some(3)));
+    let page = server.page(&format!("{at}?done=approved")).await.body;
+    assert!(page.contains("The idea was approved."));
+    assert!(page.contains("Approved version 3"));
+    assert!(!page.contains("Approve version"));
+    let list = server.page("/p/WEB/ideas").await.body;
+    assert!(list.contains("plan the approved version"));
+
+    let edit = [("title", "Export all"), ("body", "")];
+    server.done(&format!("{at}/save"), &edit).await;
+    let page = server.page(at).await.body;
+    assert!(page.contains("Approve version 4"));
+    assert!(page.contains("Version 3 is approved. The idea has been edited since."));
+    server
+        .done(&decide, &[("stage", "approved"), ("version", "4")])
+        .await;
+    assert_eq!(server.state(1).await, ("approved".into(), 4, Some(4)));
+
+    let confirm = [("stage", "done"), ("version", "4")];
+    assert_eq!(server.post(&decide, &confirm).await.status, 409);
+    server
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE idea SET stage = 'in_delivery'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let page = server.page(at).await.body;
+    assert!(page.contains("Confirm done"));
+    assert!(!page.contains("Approve version"));
+    server.done(&decide, &confirm).await;
+    assert_eq!(server.state(1).await, ("done".into(), 4, Some(4)));
+    assert!(!server.page(at).await.body.contains("/decide"));
+    let drop = [("stage", "dropped"), ("version", "4")];
+    assert_eq!(server.post(&decide, &drop).await.status, 409);
+
+    server
+        .done("/p/WEB/ideas", &[("title", "Import"), ("body", "")])
+        .await;
+    let to = server
+        .done(
+            "/p/WEB/ideas/2/decide",
+            &[("stage", "dropped"), ("version", "1")],
+        )
+        .await;
+    assert_eq!(to, "/p/WEB/ideas/2?done=dropped");
+    assert_eq!(server.state(2).await, ("dropped".into(), 1, None));
+    let page = server.page("/p/WEB/ideas/2").await.body;
+    assert!(!page.contains("/decide"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_the_owner_or_an_approver_decides() {
+    let server = Server::start().await;
+    server
+        .done("/p/WEB/ideas", &[("title", "Export"), ("body", "")])
+        .await;
+    let at = "/p/WEB/ideas/1";
+    let decide = format!("{at}/decide");
+    let (mia, cookie) = server.member("mia").await;
+    let as_mia = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", "http://localhost"),
+        FORM,
+    ];
+    let page = send(server.addr, "GET", at, &as_mia[..1], "").await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("Only the owner or an approver"));
+    assert!(!page.body.contains("/decide"));
+    for stage in ["approved", "dropped", "done"] {
+        let body = encode(&[("stage", stage), ("version", "1")]);
+        let refused = send(server.addr, "POST", &decide, &as_mia, &body).await;
+        assert_eq!(refused.status, 403, "{stage}: {}", refused.body);
+    }
+
+    let user = server.api("/users", json!({"name": "helper-bot"})).await;
+    let key = server
+        .api(
+            "/keys",
+            json!({"name": "bot", "scope": "write", "user_id": user["id"]}),
+        )
+        .await;
+    let bearer = format!("Bearer {}", key["key"].as_str().unwrap());
+    let as_bot = [
+        ("Authorization", bearer.as_str()),
+        ("Origin", "http://localhost"),
+        FORM,
+    ];
+    let body = encode(&[("stage", "approved"), ("version", "1")]);
+    let refused = send(server.addr, "POST", &decide, &as_bot, &body).await;
+    assert!(matches!(refused.status, 401 | 403), "{}", refused.body);
+    assert_eq!(server.state(1).await, ("draft".into(), 1, None));
+
+    let granted = send(
+        server.addr,
+        "PUT",
+        &format!("/api/v1/projects/WEB/idea-approvers/{mia}"),
+        &[("Cookie", &server.cookie), ("X-Requested-With", "aurora")],
+        "",
+    )
+    .await;
+    assert_eq!(granted.status, 200, "{}", granted.body);
+    let page = send(server.addr, "GET", at, &as_mia[..1], "").await;
+    assert!(page.body.contains("Approve version 1"));
+    let approved = send(server.addr, "POST", &decide, &as_mia, &body).await;
+    assert_eq!(approved.status, 303, "{}", approved.body);
+    assert_eq!(server.state(1).await, ("approved".into(), 1, Some(1)));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_idea_graph_shows_links_and_filters_by_stage() {
+    let server = Server::start().await;
+    let graph = "/p/WEB/ideas/graph";
+    let empty = server.page(graph).await;
+    assert_eq!(empty.status, 200);
+    assert!(empty.body.contains("This project has no ideas yet."));
+    assert_eq!(server.page("/p/NOPE/ideas/graph").await.status, 404);
+    assert_eq!(send(server.addr, "GET", graph, &[], "").await.status, 303);
+
+    for title in [HOSTILE, "Sync", "Search"] {
+        server
+            .done("/p/WEB/ideas", &[("title", title), ("body", "")])
+            .await;
+    }
+    server
+        .done(
+            "/p/WEB/ideas/1/links",
+            &[("kind", "depends_on"), ("to", "2")],
+        )
+        .await;
+    server
+        .done(
+            "/p/WEB/ideas/3/links",
+            &[("kind", "conflicts_with"), ("to", "2")],
+        )
+        .await;
+    server
+        .done(
+            "/p/WEB/ideas/2/decide",
+            &[("stage", "approved"), ("version", "1")],
+        )
+        .await;
+
+    for path in [graph.to_string(), format!("{graph}?stage=")] {
+        let page = server.page(&path).await.body;
+        assert!(page.contains("Ideas: 3, links: 2."), "{page}");
+        assert!(page.contains(ESCAPED));
+        assert!(!page.contains("<script>"));
+        assert!(page.contains("depends on"));
+        assert!(page.contains("conflicts with"));
+        assert!(page.contains("gedge-conflict"));
+        assert!(page.contains("href=\"/p/WEB/ideas/3\""));
+    }
+
+    let approved = server.page(&format!("{graph}?stage=approved")).await.body;
+    assert!(approved.contains("Ideas: 1, links: 0."), "{approved}");
+    assert!(approved.contains("Links to ideas the filter hides: 2."));
+    assert!(approved.contains("#2 Sync"));
+    assert!(!approved.contains("#3 Search"));
+    let draft = server.page(&format!("{graph}?stage=draft")).await.body;
+    assert!(draft.contains("Ideas: 2, links: 0."), "{draft}");
+    assert!(!draft.contains("#2 Sync"));
+    let done = server.page(&format!("{graph}?stage=done")).await.body;
+    assert!(done.contains("No ideas are in this stage."));
     server.shutdown().await;
 }
 

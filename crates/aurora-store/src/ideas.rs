@@ -469,6 +469,19 @@ fn check_approver(conn: &Connection, actor: &Principal, project_id: i64) -> Resu
     })
 }
 
+/// Whether the actor may approve, drop and confirm done in the project.
+pub fn may_approve(
+    conn: &Connection,
+    actor: &Principal,
+    project_id: i64,
+) -> Result<bool, StoreError> {
+    match check_approver(conn, actor, project_id) {
+        Ok(()) => Ok(true),
+        Err(StoreError::Rejected(Rejection::Forbidden(_))) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 /// A person the owner has let approve the ideas of a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Approver {

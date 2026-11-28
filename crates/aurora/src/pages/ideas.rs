@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::ideas::{
     self, Idea, IdeaDetail, IdeaPatch, LinkKind, NewIdea, NewRequirement, Requirement,
-    RequirementKind, RequirementPatch, RequirementStatus, Stage,
+    RequirementKind, RequirementPatch, RequirementStatus, Stage, StageMove,
 };
 use aurora_store::projects::{self, Project};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
@@ -66,6 +66,8 @@ pub struct IdeaData {
     /// User names by id.
     pub names: HashMap<i64, String>,
     pub may_edit: bool,
+    /// Whether the person may approve, drop and confirm done.
+    pub may_approve: bool,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
     pub draft: Option<Draft>,
@@ -135,6 +137,9 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "removed" => "The requirement was removed.",
         "linked" => "The ideas were linked.",
         "unlinked" => "The link was removed.",
+        "approved" => "The idea was approved.",
+        "dropped" => "The idea was dropped.",
+        "confirmed" => "The idea was confirmed done.",
         _ => return None,
     })
 }
@@ -184,6 +189,7 @@ fn load_idea(
         user: store_auth::get_user(conn, principal.user_id)?,
         project: projects::get_project(conn, key)?,
         may_edit: ideas::may_edit(principal, &idea.idea),
+        may_approve: ideas::may_approve(conn, principal, idea.idea.project_id)?,
         all: ideas::list_ideas(conn, key)?,
         names: names(conn)?,
         idea,
@@ -587,6 +593,52 @@ pub(super) async fn remove_requirement(
                 ideas::remove_requirement(tx, now_millis(), by, key, number, id)
             },
         )
+        .await
+}
+
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Decision {
+    Approved,
+    Dropped,
+    Done,
+}
+
+#[derive(Deserialize)]
+pub(super) struct DecisionForm {
+    stage: Decision,
+    /// The version the person was shown.
+    version: i64,
+    request_id: Option<String>,
+}
+
+pub(super) async fn decide(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<DecisionForm>,
+) -> Result<Response, ApiError> {
+    let (stage, done) = match form.stage {
+        Decision::Approved => (Stage::Approved, "approved"),
+        Decision::Dropped => (Stage::Dropped, "dropped"),
+        Decision::Done => (Stage::Done, "confirmed"),
+    };
+    let wanted = StageMove {
+        stage,
+        version: Some(form.version),
+    };
+    let fingerprint = serde_json::json!(["decide", form.stage, form.version]);
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id: form.request_id,
+    };
+    change
+        .run(fingerprint, done, "", None, move |tx, by, key, number| {
+            ideas::move_stage(tx, now_millis(), by, key, number, wanted).map(|_| ())
+        })
         .await
 }
 

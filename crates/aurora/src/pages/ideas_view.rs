@@ -64,7 +64,7 @@ fn status_label(status: RequirementStatus) -> &'static str {
 }
 
 /// How the link reads from the idea at its start (`outward`) or at its end.
-fn link_label(kind: LinkKind, outward: bool) -> &'static str {
+pub(super) fn link_label(kind: LinkKind, outward: bool) -> &'static str {
     match (kind, outward) {
         (LinkKind::DependsOn, true) => "Depends on",
         (LinkKind::DependsOn, false) => "Is needed by",
@@ -131,6 +131,7 @@ pub fn list_page(data: &ListData) -> Markup {
             section.page.ideas-page {
                 h1 { "Ideas" }
                 (flash(None, data.error.as_deref()))
+                p { a href={ "/p/" (key) "/ideas/graph" } { "Idea graph" } }
                 @if data.rows.is_empty() {
                     p.empty { "No ideas yet. Write down the first one below." }
                 } @else {
@@ -185,7 +186,11 @@ pub fn idea_page(data: &IdeaData) -> Markup {
         &frame,
         html! {
             section.page.idea-page {
-                p { a href={ "/p/" (key) "/ideas" } { "All ideas" } }
+                p {
+                    a href={ "/p/" (key) "/ideas" } { "All ideas" }
+                    " \u{00b7} "
+                    a href={ "/p/" (key) "/ideas/graph" } { "Idea graph" }
+                }
                 h1 { "#" (idea.number) " " (idea.title) }
                 (flash(data.notice, data.error.as_deref()))
                 p {
@@ -202,9 +207,84 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                 (question_section(data))
                 (requirement_section(data))
                 (link_section(data))
+                (decision_section(data))
             }
         },
     )
+}
+
+/// A decision button. It carries the version on the page, so a decision about
+/// text that has changed since is refused.
+fn decision_form(data: &IdeaData, stage: &str, label: &str, class: &str) -> Markup {
+    let idea = &data.idea.idea;
+    html! {
+        form.agent-form method="post"
+            action={ "/p/" (data.project.key) "/ideas/" (idea.number) "/decide" }
+            data-busy="Working\u{2026}" {
+            (request_field())
+            input type="hidden" name="stage" value=(stage);
+            input type="hidden" name="version" value=(idea.version);
+            div.row { button class=(class) type="submit" { (label) } }
+        }
+    }
+}
+
+/// Approve, drop and confirm done, each only in the stages that allow it.
+fn decision_section(data: &IdeaData) -> Markup {
+    let idea = &data.idea.idea;
+    let edited = idea.stage == Stage::Approved && idea.approved_version != Some(idea.version);
+    let approvable = edited || matches!(idea.stage, Stage::Draft | Stage::Proposed);
+    let droppable = !matches!(idea.stage, Stage::Done | Stage::Dropped);
+    let confirmable = idea.stage == Stage::InDelivery;
+    if !droppable {
+        return html! {};
+    }
+    let questions = open_questions(&data.idea).count();
+    html! {
+        section #decision aria-labelledby="decision-h" {
+            h2 #decision-h { "Decision" }
+            @if !data.may_approve {
+                p.hint {
+                    "Only the owner or an approver of this project can approve, drop or confirm this idea done."
+                }
+            } @else {
+                @if approvable {
+                    p {
+                        "Approving records version " (idea.version) " as the approved one: "
+                        "it says that this title, text and list of requirements are what should be built. "
+                        "A later edit needs a new approval."
+                    }
+                    @if let Some(approved) = idea.approved_version.filter(|_| edited) {
+                        p.notice {
+                            "Version " (approved) " is approved. The idea has been edited since."
+                        }
+                    }
+                    @if questions > 0 {
+                        p.notice {
+                            "Open questions: " (questions) ". Approving does not answer them."
+                        }
+                    }
+                    (decision_form(data, "approved", &format!("Approve version {}", idea.version),
+                        "primary"))
+                }
+                @if confirmable {
+                    p {
+                        "Confirming done says the idea has been delivered as intended and closes it. "
+                        "This cannot be undone."
+                    }
+                    (decision_form(data, "done", "Confirm done", "primary"))
+                }
+                details {
+                    summary { "Drop this idea" }
+                    p {
+                        "Dropping closes the idea without finishing it. It stays listed with its text "
+                        "and requirements, tasks are not changed, and it cannot be reopened."
+                    }
+                    (decision_form(data, "dropped", "Drop idea", "danger"))
+                }
+            }
+        }
+    }
 }
 
 fn text_section(data: &IdeaData) -> Markup {
