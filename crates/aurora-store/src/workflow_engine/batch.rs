@@ -1,0 +1,433 @@
+//! Batching nodes: one run for several results.
+//!
+//! A due firing whose target node batches passes the usual checks and then waits
+//! in `workflow_batch_item`, still `pending`. A batch starts when the node has no
+//! batch run queued or going and either its count is waiting or the window of the
+//! oldest item has ended. Each item is checked again then; one that fails leaves
+//! the batch and is decided like any due firing.
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::json;
+
+use super::{Body, Done, Due, Mark, NodeStarter, StartNode, Step, act, load_due, round_of};
+use crate::StoreError;
+use crate::events::{self, EventFilter};
+use crate::outcome::RepoEvidence;
+use crate::projects::emit_as;
+use crate::workflows::{self, Batch, BatchMode, Workflow};
+use crate::{workflow_check, workflow_plan};
+
+/// The handoffs of one batch share this many characters, within the bounds below.
+const HANDOFF_CHARS: usize = 40_000;
+const MIN_HANDOFF_CHARS: usize = 400;
+const MAX_HANDOFF_CHARS: usize = 4_000;
+
+/// The batch setting of the node as it is now, if it batches.
+pub(super) fn setting<'a>(workflow: &'a Workflow, node: &str) -> Option<&'a Batch> {
+    workflow
+        .definition
+        .nodes
+        .iter()
+        .find(|n| n.key == node)
+        .map(|n| &n.batch)
+        .filter(|b| b.mode != BatchMode::None)
+}
+
+/// Puts a due firing that passed its checks among the waiting items.
+pub(super) fn collect(
+    tx: &Transaction<'_>,
+    now: i64,
+    due: &Due,
+    node: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO workflow_batch_item (firing_id, workflow_id, node, added)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![due.id, due.workflow_id, node, now],
+    )?;
+    tx.execute(
+        "UPDATE workflow_firing SET reason = 'waiting for a batch' WHERE id = ?1",
+        [due.id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        None,
+        Some(due.project_id),
+        "workflow",
+        due.workflow_id,
+        "workflow.batched",
+        &json!({ "firing_id": due.id, "link": due.link_key, "node": node }),
+    )?;
+    crate::failpoints::hit(crate::failpoints::Point::WorkflowMidFire);
+    Ok(())
+}
+
+struct Group {
+    workflow_id: i64,
+    node: String,
+    project: String,
+    waiting: i64,
+    oldest: i64,
+}
+
+/// Starts the first batch that is ready, if any.
+pub(super) fn start_due(
+    tx: &Transaction<'_>,
+    now: i64,
+    starter: &dyn NodeStarter,
+) -> Result<Step, StoreError> {
+    let again = Step {
+        more: true,
+        started: Vec::new(),
+    };
+    // Items of a workflow that is off or gone are decided as due firings.
+    let released = tx.execute(
+        "DELETE FROM workflow_batch_item WHERE run_id IS NULL AND NOT EXISTS (
+             SELECT 1 FROM workflow w WHERE w.id = workflow_id AND w.enabled = 1)",
+        [],
+    )?;
+    if released > 0 {
+        return Ok(again);
+    }
+    let groups = {
+        let mut stmt = tx.prepare(
+            "SELECT i.workflow_id, i.node, p.key, COUNT(*), MIN(i.added)
+             FROM workflow_batch_item i
+             JOIN workflow_firing f ON f.id = i.firing_id
+             JOIN project p ON p.id = f.project_id
+             JOIN workflow w ON w.id = i.workflow_id
+             WHERE i.run_id IS NULL AND f.state = 'pending'
+               AND w.paused_at IS NULL AND w.validating_run IS NULL
+               AND NOT EXISTS (SELECT 1 FROM run r
+                   WHERE r.workflow_id = i.workflow_id AND r.workflow_node = i.node
+                     AND r.workflow_batch IS NOT NULL
+                     AND r.status IN ('queued', 'starting', 'running'))
+             GROUP BY i.workflow_id, i.node
+             ORDER BY MIN(i.added), i.node",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(Group {
+                workflow_id: r.get(0)?,
+                node: r.get(1)?,
+                project: r.get(2)?,
+                waiting: r.get(3)?,
+                oldest: r.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    for group in groups {
+        let Some(workflow) = workflows::enabled_workflows(tx, &group.project)?
+            .into_iter()
+            .find(|w| w.id == group.workflow_id)
+        else {
+            continue;
+        };
+        let Some(batch) = setting(&workflow, &group.node) else {
+            tx.execute(
+                "DELETE FROM workflow_batch_item
+                 WHERE run_id IS NULL AND workflow_id = ?1 AND node = ?2",
+                params![group.workflow_id, group.node],
+            )?;
+            return Ok(again);
+        };
+        let cap = batch.effective_cap();
+        let counted = batch.count.is_some_and(|c| group.waiting >= c.min(cap));
+        let elapsed = batch
+            .window_seconds
+            .is_some_and(|s| group.oldest.saturating_add(s.saturating_mul(1000)) <= now);
+        if !counted && !elapsed {
+            continue;
+        }
+        let step = start(tx, now, starter, &workflow, &group.node, cap)?;
+        if step.more {
+            return Ok(step);
+        }
+    }
+    Ok(Step::default())
+}
+
+/// One run for the oldest `cap` waiting items of the node. Does nothing while
+/// each of their cards has an active run.
+fn start(
+    tx: &Transaction<'_>,
+    now: i64,
+    starter: &dyn NodeStarter,
+    workflow: &Workflow,
+    node_key: &str,
+    cap: i64,
+) -> Result<Step, StoreError> {
+    let again = Step {
+        more: true,
+        started: Vec::new(),
+    };
+    let ids = {
+        let mut stmt = tx.prepare(
+            "SELECT firing_id FROM workflow_batch_item
+             WHERE run_id IS NULL AND workflow_id = ?1 AND node = ?2
+             ORDER BY added, firing_id LIMIT ?3",
+        )?;
+        stmt.query_map(params![workflow.id, node_key, cap], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut items = Vec::with_capacity(ids.len());
+    for id in ids {
+        let due = load_due(tx, id)?;
+        tx.execute_batch("SAVEPOINT workflow_item")?;
+        let passes = matches!(act(tx, now, starter, &due), Ok(Ok(Done::Collect(_))));
+        tx.execute_batch("ROLLBACK TO workflow_item")?;
+        tx.execute_batch("RELEASE workflow_item")?;
+        if !passes {
+            tx.execute("DELETE FROM workflow_batch_item WHERE firing_id = ?1", [id])?;
+            return Ok(again);
+        }
+        items.push(due);
+    }
+    let mut host = None;
+    for due in &items {
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1
+                            AND status IN ('queued', 'starting', 'running'))",
+            [due.issue_id],
+            |r| r.get(0),
+        )?;
+        if !busy {
+            host = Some(due);
+            break;
+        }
+    }
+    let Some(host) = host else {
+        return Ok(Step::default());
+    };
+    let number: i64 = tx.query_row(
+        "SELECT number FROM issue WHERE id = ?1",
+        [host.issue_id],
+        |r| r.get(0),
+    )?;
+    let before = events::latest_event_id(tx)?;
+    if let Some(needed) = workflow_check::needed(tx, host.project_id, workflow)? {
+        tx.execute_batch("SAVEPOINT workflow_check")?;
+        return match workflow_check::start(tx, now, starter, &host.project, number, &needed) {
+            Ok(created) => {
+                tx.execute_batch("RELEASE workflow_check")?;
+                Ok(Step {
+                    more: true,
+                    started: vec![created],
+                })
+            }
+            Err(err) => {
+                tx.execute_batch("ROLLBACK TO workflow_check")?;
+                tx.execute_batch("RELEASE workflow_check")?;
+                refuse(tx, now, &items, &err.to_string())?;
+                Ok(again)
+            }
+        };
+    }
+    // The longest way of any item counts: a batch cannot shorten a loop.
+    let mut round = 1;
+    for due in &items {
+        let body: Body = serde_json::from_str(&due.body)?;
+        round = round.max(round_of(workflow.id, &body.origin));
+    }
+    let Some(node) = workflow.definition.nodes.iter().find(|n| n.key == node_key) else {
+        return Ok(Step::default());
+    };
+    let agent: Option<i64> = tx
+        .query_row(
+            "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
+             WHERE u.name = ?1 COLLATE NOCASE",
+            [&node.agent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(agent_id) = agent else {
+        refuse(tx, now, &items, &format!("unknown agent {:?}", node.agent))?;
+        return Ok(again);
+    };
+    let list = list(tx, &items)?;
+    let found = events::read_events(tx, host.event_id - 1, Some(1), &EventFilter::default())?;
+    let actor = found.first().and_then(|e| e.actor);
+    let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
+    tx.execute_batch("SAVEPOINT workflow_batch")?;
+    let started = starter.start_node(
+        tx,
+        now,
+        &StartNode {
+            agent_id,
+            project: &host.project,
+            number,
+            trigger_event_id: Some(host.event_id),
+            actor,
+            context_name: node.context.as_deref(),
+            mark: Mark {
+                workflow_id: workflow.id,
+                version: host.version,
+                node: &node.key,
+                link: &host.link_key,
+                round,
+                message: &node.message,
+                plan_version: validated.as_deref(),
+                batch: Some(&list),
+            },
+        },
+    );
+    let created = match started {
+        Ok(created) if !created.duplicate => {
+            tx.execute_batch("RELEASE workflow_batch")?;
+            created
+        }
+        other => {
+            tx.execute_batch("ROLLBACK TO workflow_batch")?;
+            tx.execute_batch("RELEASE workflow_batch")?;
+            // Only the host's event is a repeat: the others still wait.
+            match other {
+                Ok(_) => {
+                    let why = format!("this event already started a run of agent {}", node.agent);
+                    refuse(tx, now, std::slice::from_ref(host), &why)?;
+                }
+                Err(err) => refuse(tx, now, &items, &err.to_string())?,
+            }
+            return Ok(again);
+        }
+    };
+    let run_id = created.run.id;
+    // The run's own events are on the host's path; the others are found by `run_id`.
+    tx.execute(
+        "INSERT INTO workflow_firing_event (workflow_id, link_key, event_id, firing_id)
+         SELECT 0, '', id, ?1 FROM event WHERE id > ?2",
+        params![host.id, before],
+    )?;
+    for due in &items {
+        tx.execute(
+            "UPDATE workflow_batch_item SET run_id = ?1 WHERE firing_id = ?2",
+            params![run_id, due.id],
+        )?;
+        decide(tx, now, due, "fired", "", Some(run_id))?;
+    }
+    crate::failpoints::hit(crate::failpoints::Point::WorkflowMidFire);
+    Ok(Step {
+        more: true,
+        started: vec![created],
+    })
+}
+
+fn refuse(tx: &Transaction<'_>, now: i64, items: &[Due], why: &str) -> Result<(), StoreError> {
+    for due in items {
+        tx.execute(
+            "DELETE FROM workflow_batch_item WHERE firing_id = ?1",
+            [due.id],
+        )?;
+        decide(tx, now, due, "refused", why, None)?;
+    }
+    Ok(())
+}
+
+fn decide(
+    tx: &Transaction<'_>,
+    now: i64,
+    due: &Due,
+    state: &str,
+    reason: &str,
+    run_id: Option<i64>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE workflow_firing SET state = ?1, reason = ?2, run_id = ?3, decided = ?4
+         WHERE id = ?5",
+        params![state, reason, run_id, now, due.id],
+    )?;
+    let kind = if state == "fired" {
+        "workflow.fired"
+    } else {
+        "workflow.refused"
+    };
+    emit_as(
+        tx,
+        now,
+        None,
+        Some(due.project_id),
+        "workflow",
+        due.workflow_id,
+        kind,
+        &json!({
+            "firing_id": due.id,
+            "link": due.link_key,
+            "event_id": due.event_id,
+            "state": state,
+            "reason": reason,
+            "run_id": run_id,
+        }),
+    )?;
+    Ok(())
+}
+
+/// The items as the run's first message lists them: card, commit and handoff.
+/// The commit is that of the run whose end set the item off, else of the card's
+/// latest run that recorded one; the handoff is the last comment of that run's
+/// agent on the card, else of any agent.
+fn list(tx: &Transaction<'_>, items: &[Due]) -> Result<String, StoreError> {
+    let limit = (HANDOFF_CHARS / items.len().max(1)).clamp(MIN_HANDOFF_CHARS, MAX_HANDOFF_CHARS);
+    let mut out = format!(
+        "## Batch\nThis run takes {} result(s) at once.\n",
+        items.len()
+    );
+    for (at, due) in items.iter().enumerate() {
+        let (number, title): (i64, String) = tx.query_row(
+            "SELECT number, title FROM issue WHERE id = ?1",
+            [due.issue_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let source: Option<(i64, Option<String>)> = tx
+            .query_row(
+                "SELECT r.id, r.repo_evidence FROM run r
+                 WHERE r.issue_id = ?1 AND (
+                     r.id = (SELECT entity_id FROM event WHERE id = ?2 AND entity_kind = 'run')
+                     OR (NOT EXISTS (SELECT 1 FROM event WHERE id = ?2 AND entity_kind = 'run')
+                         AND r.repo_evidence IS NOT NULL))
+                 ORDER BY r.id DESC LIMIT 1",
+                params![due.issue_id, due.event_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let commit = source
+            .as_ref()
+            .and_then(|(_, raw)| raw.as_deref())
+            .and_then(|raw| serde_json::from_str::<RepoEvidence>(raw).ok())
+            .and_then(|e| {
+                let subject = e.last_subject.unwrap_or_default();
+                e.last_commit.map(|c| format!("{c} {subject}"))
+            });
+        let handoff: Option<String> = tx
+            .query_row(
+                "SELECT c.body FROM comment c JOIN user u ON u.id = c.author_id
+                 WHERE c.issue_id = ?1 AND c.deleted IS NULL AND u.kind = 'agent'
+                 ORDER BY c.author_id IS (SELECT a.user_id FROM run r
+                              JOIN agent a ON a.id = r.agent_id WHERE r.id = ?2) DESC,
+                          c.id DESC LIMIT 1",
+                params![due.issue_id, source.as_ref().map(|s| s.0)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        out.push_str(&format!(
+            "\n### {}. {}-{number}: {title}\nCommit: {}\n",
+            at + 1,
+            due.project,
+            commit.as_deref().map_or("none recorded", str::trim),
+        ));
+        match handoff {
+            None => out.push_str("Handoff: none\n"),
+            Some(text) => {
+                out.push_str("Handoff:\n");
+                let cut: String = text.chars().take(limit).collect();
+                // Quoted, so that a handoff cannot pose as a part of the list.
+                for line in cut.lines() {
+                    out.push_str(&format!("> {line}\n"));
+                }
+                if cut.len() < text.len() {
+                    out.push_str("(cut; read the card for the rest)\n");
+                }
+            }
+        }
+    }
+    Ok(out)
+}

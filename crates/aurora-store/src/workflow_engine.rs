@@ -11,7 +11,7 @@
 //!
 //! `start_node` starts a run. The other actions change the board as the agent
 //! of the link's node (`to`, else `from`), so the rules for agents apply to
-//! them. Batching nodes are refused.
+//! them. A start for a batching node waits for its batch: see `batch`.
 //!
 //! # Confirmation
 //!
@@ -54,7 +54,9 @@ use crate::workflow_auto_pause;
 use crate::workflow_check;
 use crate::workflow_limits;
 use crate::workflow_plan;
-use crate::workflows::{self, BatchMode, Link, LinkAction, Node, Workflow};
+use crate::workflows::{self, Link, LinkAction, Node, Workflow};
+
+mod batch;
 
 /// The name of the engine's cursor.
 pub const CONSUMER: &str = "workflow-engine";
@@ -95,6 +97,8 @@ pub struct Mark<'a> {
     /// The validated plan version the run starts from; for a plan check, the
     /// version to check.
     pub plan_version: Option<&'a str>,
+    /// The items of a batch run, shown after the node's message.
+    pub batch: Option<&'a str>,
 }
 
 /// Starts runs inside the firing's transaction. The caller launches the runs
@@ -215,7 +219,9 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
 /// The firing run `?1` is on: the one that started it, else the one behind the
 /// event which did (a delegation, say).
 const FIRING_OF_RUN: &str = "COALESCE(
-    (SELECT id FROM workflow_firing WHERE run_id = ?1),
+    -- A batch run has several: the longest way counts.
+    (SELECT id FROM workflow_firing WHERE run_id = ?1
+     ORDER BY json_array_length(body_json, '$.origin.path') DESC, id LIMIT 1),
     (SELECT w.firing_id FROM run r
      JOIN workflow_firing_event w
        ON w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = r.trigger_event_id
@@ -620,7 +626,7 @@ pub fn mark_run(tx: &Transaction<'_>, run_id: i64, mark: &Mark<'_>) -> Result<()
     tx.execute(
         "UPDATE run SET workflow_id = ?1, workflow_version = ?2, workflow_node = ?3,
                         workflow_link = ?4, workflow_round = ?5, workflow_message = ?6,
-                        plan_version = ?8
+                        plan_version = ?8, workflow_batch = ?9
          WHERE id = ?7",
         params![
             mark.workflow_id,
@@ -630,10 +636,23 @@ pub fn mark_run(tx: &Transaction<'_>, run_id: i64, mark: &Mark<'_>) -> Result<()
             mark.round,
             mark.message,
             run_id,
-            mark.plan_version
+            mark.plan_version,
+            mark.batch
         ],
     )?;
     Ok(())
+}
+
+/// The list of items of a batch run.
+pub fn batch_message(conn: &Connection, run_id: i64) -> Result<Option<String>, StoreError> {
+    let list: Option<Option<String>> = conn
+        .query_row(
+            "SELECT workflow_batch FROM run WHERE id = ?1",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(list.flatten())
 }
 
 /// The first-message layer of the node that started the run, if it has one.
@@ -913,20 +932,27 @@ fn record(
         [workflow.id],
         |r| r.get(0),
     )?;
-    let waiting: Option<(i64, String)> = if settle == 0 && workflow.paused.is_none() && !checking {
-        None
-    } else {
-        tx.query_row(
-            "SELECT id, body_json FROM workflow_firing
+    // A card waits for a batch at most once per link.
+    let batched = link.action == LinkAction::StartNode
+        && link
+            .to
+            .as_ref()
+            .is_some_and(|to| batch::setting(workflow, to).is_some());
+    let waiting: Option<(i64, String)> =
+        if settle == 0 && workflow.paused.is_none() && !checking && !batched {
+            None
+        } else {
+            tx.query_row(
+                "SELECT id, body_json FROM workflow_firing
              WHERE workflow_id = ?1 AND link_key = ?2 AND issue_id = ?3 AND state = 'pending'
                -- What a person confirmed is not changed by later events.
                AND json_extract(body_json, '$.confirmed_by') IS NULL
              ORDER BY id LIMIT 1",
-            params![workflow.id, link.key, issue_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-    };
+                params![workflow.id, link.key, issue_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+        };
     // Joined events keep the longest way: a later one cannot shorten a loop.
     if let Some((_, earlier)) = &waiting {
         let earlier = serde_json::from_str::<Body>(earlier)?.origin;
@@ -1010,6 +1036,7 @@ enum No {
     Limit(String),
     /// The link needs a person's confirmation first.
     Ask,
+
     /// The plan has to be checked first: the firing stays pending.
     Check(Box<workflow_check::Needed>),
 }
@@ -1023,40 +1050,53 @@ enum Done {
     /// A move refused because a person has to confirm the card: the card is
     /// marked ready for them, and that is kept.
     AskedPerson(String),
+    /// A start of this batching node: the firing joins its waiting items.
+    Collect(String),
+}
+
+const DUE: &str = "SELECT f.id, f.workflow_id, f.link_key, f.project_id, p.key, f.issue_id,
+        f.latest_event_id, f.column_id, f.assignee_id, f.body_json, f.workflow_version
+    FROM workflow_firing f JOIN project p ON p.id = f.project_id";
+
+fn due_row(r: &Row<'_>) -> rusqlite::Result<Due> {
+    Ok(Due {
+        id: r.get(0)?,
+        workflow_id: r.get(1)?,
+        link_key: r.get(2)?,
+        project_id: r.get(3)?,
+        project: r.get(4)?,
+        issue_id: r.get(5)?,
+        event_id: r.get(6)?,
+        column_id: r.get(7)?,
+        assignee: r.get(8)?,
+        body: r.get(9)?,
+        version: r.get(10)?,
+    })
+}
+
+fn load_due(conn: &Connection, firing: i64) -> Result<Due, StoreError> {
+    Ok(conn.query_row(&format!("{DUE} WHERE f.id = ?1"), [firing], due_row)?)
 }
 
 fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
     let due = tx
         .query_row(
-            "SELECT f.id, f.workflow_id, f.link_key, f.project_id, p.key, f.issue_id,
-                    f.latest_event_id, f.column_id, f.assignee_id, f.body_json,
-                    f.workflow_version
-             FROM workflow_firing f JOIN project p ON p.id = f.project_id
-             WHERE f.state = 'pending' AND f.due <= ?1
-               AND NOT EXISTS (SELECT 1 FROM workflow w
-                               WHERE w.id = f.workflow_id
-                                 AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
-             ORDER BY f.due, f.id LIMIT 1",
+            &format!(
+                "{DUE}
+                 WHERE f.state = 'pending' AND f.due <= ?1
+                   AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
+                   AND NOT EXISTS (SELECT 1 FROM workflow w
+                       WHERE w.id = f.workflow_id
+                         AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
+                 ORDER BY f.due, f.id LIMIT 1"
+            ),
             [now],
-            |r| {
-                Ok(Due {
-                    id: r.get(0)?,
-                    workflow_id: r.get(1)?,
-                    link_key: r.get(2)?,
-                    project_id: r.get(3)?,
-                    project: r.get(4)?,
-                    issue_id: r.get(5)?,
-                    event_id: r.get(6)?,
-                    column_id: r.get(7)?,
-                    assignee: r.get(8)?,
-                    body: r.get(9)?,
-                    version: r.get(10)?,
-                })
-            },
+            due_row,
         )
         .optional()?;
+    // Every due firing first, so that a batch takes all that is there.
     let Some(due) = due else {
-        return Ok(Step::default());
+        return batch::start_due(tx, now, starter);
     };
     let before = events::latest_event_id(tx)?;
     tx.execute_batch("SAVEPOINT workflow_fire")?;
@@ -1066,6 +1106,13 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         tx.execute_batch("ROLLBACK TO workflow_fire")?;
     }
     tx.execute_batch("RELEASE workflow_fire")?;
+    if let Ok(Ok(Done::Collect(node))) = &decision {
+        batch::collect(tx, now, &due, node)?;
+        return Ok(Step {
+            more: true,
+            started: Vec::new(),
+        });
+    }
     if let Ok(Err(No::Check(needed))) = &decision {
         let number: i64 = tx.query_row(
             "SELECT number FROM issue WHERE id = ?1",
@@ -1114,6 +1161,8 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         Ok(Err(No::Ask)) => ("waiting", String::new()),
         // Handled above: it either started the check or became an error.
         Ok(Err(No::Check(_))) => ("failed", "the plan was not checked".to_string()),
+        // Handled above too.
+        Ok(Ok(Done::Collect(_))) => ("failed", "the item was not collected".to_string()),
         Err(StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why))) => {
             ("refused", why)
         }
@@ -1272,8 +1321,9 @@ fn act(
         body.link.action,
         LinkAction::StartNode | LinkAction::Delegate
     );
-    if starts_run && node.batch.mode != BatchMode::None {
-        return refused("batching not supported yet".into());
+    let batches = batch::setting(&workflow, &node.key).is_some();
+    if batches && body.link.action == LinkAction::Delegate {
+        return refused("a batching node takes work from start_node links only".into());
     }
     if let Some(problem) = workflows::problems_now(tx, &workflow)?.first() {
         return refused(format!("{}: {}", problem.path, problem.message));
@@ -1347,6 +1397,10 @@ fn act(
     if body.link.requires_confirmation && body.confirmed_by.is_none() {
         return Ok(Err(No::Ask));
     }
+    // The batch's start asks for the plan check and starts the run.
+    if batches && body.link.action == LinkAction::StartNode {
+        return Ok(Ok(Done::Collect(node.key.clone())));
+    }
     // No work goes out on a plan nobody validated.
     if (starts_run || wakes_agent)
         && let Some(needed) = workflow_check::needed(tx, due.project_id, &workflow)?
@@ -1403,6 +1457,7 @@ fn act(
                 round,
                 message: &node.message,
                 plan_version: validated.as_deref(),
+                batch: None,
             },
         },
     )?;

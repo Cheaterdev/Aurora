@@ -145,9 +145,24 @@ pub struct Batch {
     pub count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_seconds: Option<i64>,
+    /// The most items one batch takes. Absent: see [`Batch::effective_cap`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<i64>,
     /// The link (from this node) a failed item goes back along.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_link: Option<String>,
+}
+
+/// The cap of a batch that names none, unless its count is higher.
+pub const DEFAULT_BATCH_CAP: i64 = 20;
+pub const MAX_BATCH_CAP: i64 = 100;
+
+impl Batch {
+    pub fn effective_cap(&self) -> i64 {
+        self.cap
+            .unwrap_or_else(|| self.count.unwrap_or(0).max(DEFAULT_BATCH_CAP))
+            .clamp(1, MAX_BATCH_CAP)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,6 +708,17 @@ fn check_node(p: &mut Problems, at: &str, node: &Node, def: &Definition, world: 
         batch.window_seconds,
         MAX_WINDOW_SECONDS,
     );
+    p.range(&format!("{at}.batch.cap"), batch.cap, MAX_BATCH_CAP);
+    if batch.mode != BatchMode::None
+        && batch
+            .count
+            .is_some_and(|count| count > batch.cap.unwrap_or(MAX_BATCH_CAP))
+    {
+        p.add(
+            format!("{at}.batch.count"),
+            "a count above the cap is never reached",
+        );
+    }
     if batch.mode == BatchMode::Count && batch.count.is_none() {
         p.add(format!("{at}.batch.count"), "count batching needs a count");
     }

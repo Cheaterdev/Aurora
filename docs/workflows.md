@@ -25,7 +25,8 @@ It is not the dependency graph, which shows which issues block which.
       "context": "main", "message": "Build the card.",
       "rights": ["read", "comment", "move"] },
     { "key": "check", "role": "Validator", "agent": "check-bot",
-      "batch": { "mode": "count", "count": 5, "failed_link": "again" } }
+      "batch": { "mode": "count", "count": 5, "window_seconds": 3600,
+                 "cap": 10, "failed_link": "again" } }
   ],
   "links": [
     { "key": "start", "on": "issue.created",
@@ -66,7 +67,7 @@ It is not the dependency graph, which shows which issues block which.
 | `message` | First-message layer, at most 8000 characters, checked like a prompt template. | empty |
 | `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`. The last three need the same setting on the agent. | `["read"]` |
 | `scope` | `{projects, labels, cards}` narrowing what the node sees: project keys on the agent's list, label ids and issue numbers of this project. An empty list does not narrow. | no narrowing |
-| `batch` | `{mode: none, count or window, count, window_seconds, failed_link}`. `count` needs `count`, `window` needs `window_seconds` (at most 7 days); `failed_link` names a link from this node. | `none` |
+| `batch` | `{mode: none, count or window, count, window_seconds, cap, failed_link}`: see [Batching](#batching). `count` needs `count`, `window` needs `window_seconds` (at most 7 days), and either may also have the other. `cap` is the most items in one batch (1-100, not below `count`; without it 20, or `count` if higher, never above 100). `failed_link` names a link from this node. | `none` |
 | `validator` | This node [checks the plan](#the-validator). At most one. | false |
 
 ### Links
@@ -189,12 +190,46 @@ the engine is unfinished, and not every loop can be traced to its start (see
   [Board actions](#board-actions).
 - A link with `requires_confirmation` waits for a person: see
   [Confirmation](#confirmation).
-- Not supported yet, and refused with a reason: batching nodes.
+- A `start_node` link to a batching node adds to its next batch instead: see
+  [Batching](#batching).
 - A node's `rights` and `scope` limit its run and the engine's actions: see
   [Rights and scope](#rights-and-scope).
 - Each decision is a `workflow.fired`, `workflow.skipped`, `workflow.refused` or
   `workflow.waiting` event. A stop at a limit is a `workflow.refused` event with
   the state `stopped_limit`.
+
+### Batching
+
+A node whose `batch.mode` is `count` or `window` takes several results in one
+run.
+
+- A due `start_node` firing that passes the checks (the board, the node's scope,
+  the limits, a confirmation) waits for the batch. It stays `pending` with the
+  reason "waiting for a batch" (a `workflow.batched` event), stored in the
+  database, so a restart keeps it. Later matches of the link on the card join
+  the waiting item, unless a person confirmed it: then they make another.
+- A batch starts when `count` items are waiting, or when `window_seconds` have
+  passed since the oldest began to wait and at least one is there. Without a
+  window, fewer than `count` items wait without a time limit.
+- While a batch run of the node is queued or going, new results wait for the next
+  batch. A batch takes the oldest items, never more than the cap.
+- Each item is checked again when the batch is about to start. One that no longer
+  passes (say its card was closed, moved, reassigned or held) leaves the batch
+  and is recorded like any firing that did not act. A [plan
+  check](#the-validator) is asked for here.
+- One run starts, on the card of the oldest item that has no active run; while
+  every card has one, the batch waits. Its first message is the node's `message`
+  followed by each item's card, commit and handoff. The commit is the newest one
+  recorded by the run whose end set the item off (else by the card's latest run
+  with a working copy); the handoff is that agent's last comment on the card
+  (else any agent's), cut if long.
+- Every item's firing becomes `fired` with that run, which counts once in the
+  budgets and takes the highest round of its items.
+- The run's own end is an event of the card it runs on only. Its answer is not
+  yet read per item, and `failed_link` is not yet followed.
+- `delegate` links to a batching node are refused.
+- Turning the workflow off ends the waiting items as `skipped_stale`; removing
+  the node's batching starts them one by one.
 
 ### Pausing
 

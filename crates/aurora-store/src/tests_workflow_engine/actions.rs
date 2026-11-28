@@ -457,6 +457,7 @@ async fn delegations_count_against_run_budgets_even_before_their_runs_start() {
 #[tokio::test]
 async fn a_refused_board_action_comments_although_a_run_start_was_refused_alike() {
     let (_dir, store) = world(0).await;
+    second_card(&store).await;
     run_engine(&store, 10).await;
     store
         .write(|tx| {
@@ -467,7 +468,7 @@ async fn a_refused_board_action_comments_although_a_run_start_was_refused_alike(
                 "name": "build",
                 "budget": {"max_runs_per_day": 50},
                 "nodes": [{"key": "build", "role": "Builder", "agent": "bot",
-                           "rights": acting(), "batch": {"mode": "count", "count": 2}}],
+                           "rights": acting(), "scope": {"cards": [2]}}],
                 "links": [start, hand],
             });
             let edit = workflows::Edit {
@@ -481,10 +482,8 @@ async fn a_refused_board_action_comments_although_a_run_start_was_refused_alike(
         .unwrap();
     retitle(&store, "two").await;
     run_engine(&store, 100).await;
-    assert_eq!(
-        reasons(&store).await,
-        ["batching not supported yet", "batching not supported yet"]
-    );
+    let outside = "the card is outside the scope of node \"build\"";
+    assert_eq!(reasons(&store).await, [outside, outside]);
     assert_eq!(number(&store, ALL_COMMENTS).await, 1);
     retitle(&store, "three").await;
     run_engine(&store, 200).await;

@@ -265,10 +265,25 @@ pub fn render_prompt_with(
         Some(id) => crate::workflow_engine::node_message(conn, id)?,
         None => None,
     };
+    let batch = match request.run_id {
+        Some(id) => crate::workflow_engine::batch_message(conn, id)?,
+        None => None,
+    };
+    let mut layer_text = None;
     if let Some(message) = &node_message {
         let parsed = lang::parse(message)
             .map_err(|err| invalid(format!("the workflow node's message: {err}")))?;
-        let text = lang::render(&parsed, &context.vars).text;
+        layer_text = Some(lang::render(&parsed, &context.vars).text);
+    }
+    // A batch's list holds other agents' text: it is never read as a template.
+    if let Some(list) = batch {
+        layer_text = Some(match layer_text {
+            Some(text) => format!("{}\n\n{list}", text.trim_end()),
+            None => list,
+        });
+    }
+    let has_layer = layer_text.is_some();
+    if let Some(text) = layer_text {
         context
             .vars
             .extend([("workflow.message".to_string(), text.into())]);
@@ -291,7 +306,7 @@ pub fn render_prompt_with(
     let used = template.variables_used();
     let places_layer = used.iter().any(|name| name.starts_with("context."));
     // Added first, so that the context layer ends up in front of it.
-    if node_message.is_some() && !used.iter().any(|name| name == "workflow.message") {
+    if has_layer && !used.iter().any(|name| name == "workflow.message") {
         let block = lang::parse(NODE_LAYER)
             .map_err(|err| invalid(format!("the built-in workflow layer: {err}")))?;
         let front = lang::render(&block, &context.vars);

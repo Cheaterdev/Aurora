@@ -126,6 +126,7 @@ pub(crate) fn start(
                 round: 0,
                 message: message.trim_start(),
                 plan_version: Some(version),
+                batch: None,
             },
         },
     )?;
