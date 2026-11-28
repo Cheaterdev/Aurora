@@ -506,9 +506,12 @@ async fn the_starter_template_imports_once_its_roles_are_mapped() {
     let made = import(&w.store, member(), body).await.unwrap();
     assert_eq!(
         (made.template.as_str(), made.template_version),
-        ("starter", 2)
+        ("starter", 3)
     );
-    assert_eq!(made.workflow.definition.nodes.len(), 7);
+    assert_eq!(made.workflow.definition.nodes.len(), 8);
+    let review = &made.workflow.definition.nodes[7];
+    assert_eq!(review.context.as_deref(), Some("removal-review"));
+    assert_eq!(review.rights, ["read", "removal_review"]);
     let triage = &made.workflow.definition.nodes[0];
     assert_eq!(triage.context.as_deref(), Some("triage"));
     assert!(triage.rights.iter().any(|r| r == "triage"));

@@ -19,7 +19,7 @@ use crate::projects::{
     self, Project, StateType, conflict, emit, emit_as, get_project, invalid, not_found,
 };
 use crate::runs::{self, Outcome, RunStatus};
-use crate::{Rejection, intake};
+use crate::{Rejection, intake, workflow_plan, workflows};
 
 const MAX_REASON_CHARS: usize = 1000;
 /// How long an unanswered request waits before people hear of it, again and again.
@@ -120,6 +120,9 @@ pub struct Offer {
     pub plan: Plan,
     /// The plan in words.
     pub changes: Vec<String>,
+    /// On the one option a review recommends: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -151,6 +154,13 @@ pub enum Step {
     },
     /// Replace the options of the open request.
     Options(Vec<Choice>),
+    /// Replace the options and recommend one of them.
+    Review {
+        options: Vec<Choice>,
+        /// The place of the recommended option in `options`, counted from 1.
+        recommended: i64,
+        why: String,
+    },
     Choose(i64),
     Decline {
         reason: String,
@@ -616,6 +626,11 @@ fn plan(
             "card {stray} does not depend on card {number} through the listed cards"
         )));
     }
+    if matches!(choice, Choice::CancelCascade { .. }) && gone.len() == 1 {
+        return Err(invalid(
+            "a cascade lists at least one card that depends on this one",
+        ));
+    }
     let mut added = BTreeSet::new();
     for &(id, from, to) in &links {
         if !gone.contains(&from) || gone.contains(&to) {
@@ -809,6 +824,148 @@ fn runs_in_flight(
         }
     }
     Ok(found)
+}
+
+/// The most lines one list of [`facts`] has.
+const MAX_FACTS: usize = 100;
+
+/// What the reviewer of an open removal request is told, as text; empty without
+/// an open request. `run_id` is the reviewing run, which is not listed.
+pub(crate) fn facts(
+    conn: &Connection,
+    project: &Project,
+    issue_id: i64,
+    run_id: Option<i64>,
+) -> Result<String, StoreError> {
+    let Some(request) = open(conn, issue_id)? else {
+        return Ok(String::new());
+    };
+    let key = &project.key;
+    let asked_by: String = conn.query_row(
+        "SELECT name FROM user WHERE id = ?1",
+        [request.requested_by],
+        |row| row.get(0),
+    )?;
+    let reason = match request.reason.as_str() {
+        "" => "none given",
+        reason => reason,
+    };
+    let mut out = format!(
+        "Removal request {}: {} this card, asked by {asked_by} at {}.\nReason: {reason}\n",
+        request.id,
+        request.action.name(),
+        crate::prompt::iso8601(request.requested),
+    );
+    let mut section = |title: &str, mut lines: Vec<String>| {
+        if lines.len() > MAX_FACTS {
+            lines.truncate(MAX_FACTS);
+            lines.push("(more are left out)".into());
+        }
+        if lines.is_empty() {
+            lines.push("none".into());
+        }
+        out.push_str(&format!("{title}:\n- {}\n", lines.join("\n- ")));
+    };
+    let card = |l: &links::LinkedIssue| {
+        let archived = if l.archived { ", archived" } else { "" };
+        format!(
+            "{} \"{}\" ({}{archived})",
+            l.identifier,
+            l.title,
+            l.state_type.as_str()
+        )
+    };
+    let linked = links::links_of(conn, key, issue_id)?;
+    for (title, list) in [
+        ("Blocks", &linked.blocks),
+        ("Blocked by", &linked.blocked_by),
+        ("Related", &linked.related),
+        ("Duplicate of", &linked.duplicates),
+        ("Duplicated by", &linked.duplicated_by),
+    ] {
+        section(title, list.iter().map(card).collect());
+    }
+    let lines = |sql: &str, id: i64| -> Result<Vec<String>, StoreError> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params![id, run_id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    section(
+        "Parent",
+        lines(
+            "SELECT p.key || '-' || i.number || ' \"' || i.title || '\"'
+             FROM issue c JOIN issue i ON i.id = c.parent_id
+             JOIN project p ON p.id = i.project_id
+             WHERE c.id = ?1 AND ?2 IS NOT -1",
+            issue_id,
+        )?,
+    );
+    section(
+        "Subtasks",
+        lines(
+            "SELECT p.key || '-' || i.number || ' \"' || i.title || '\" (' || c.state_type
+                    || iif(i.archived, ', archived', '') || ')'
+             FROM issue i JOIN project p ON p.id = i.project_id
+             JOIN \"column\" c ON c.id = i.column_id
+             WHERE i.parent_id = ?1 AND ?2 IS NOT -1 ORDER BY i.number LIMIT 101",
+            issue_id,
+        )?,
+    );
+    section(
+        "Linked documents",
+        crate::documents::documents_of_issue(conn, issue_id)?
+            .into_iter()
+            .map(|d| format!("\"{}\" (document {})", d.title, d.id))
+            .collect(),
+    );
+    section(
+        "Initiative",
+        lines(
+            "SELECT n.name FROM issue i JOIN initiative n ON n.id = i.initiative_id
+             WHERE i.id = ?1 AND ?2 IS NOT -1",
+            issue_id,
+        )?,
+    );
+    // The cards a removal touches first: this one, its subtasks and dependents.
+    const NEAR: &str = "r.id IS NOT ?2 AND (r.issue_id = ?1
+        OR r.issue_id IN (SELECT to_issue_id FROM issue_link
+                          WHERE from_issue_id = ?1 AND kind = 'blocks')
+        OR r.issue_id IN (SELECT id FROM issue WHERE parent_id = ?1))";
+    let runs = |which: &str| {
+        lines(
+            &format!(
+                "SELECT 'run ' || r.id || ' on ' || p.key || '-' || i.number || ' by ' || u.name
+                        || ': ' || r.status || ifnull(', outcome ' || r.outcome, '')
+                        || ifnull(' (' || r.outcome_reason || ')', '')
+                 FROM run r JOIN issue i ON i.id = r.issue_id
+                 JOIN project p ON p.id = i.project_id
+                 JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+                 WHERE {NEAR} AND r.status {which} ('queued', 'starting', 'running')
+                 ORDER BY r.id DESC LIMIT 101"
+            ),
+            issue_id,
+        )
+    };
+    section("Runs in flight", runs("IN")?);
+    section("Ended runs, newest first", runs("NOT IN")?);
+    let workflow: Option<i64> = conn
+        .query_row("SELECT workflow_id FROM run WHERE id = ?1", [run_id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten();
+    let plan = match workflow {
+        Some(id) => match workflows::by_id(conn, key, id)? {
+            Some(w) => workflow_plan::read(conn, project.id, &w.definition)?,
+            None => None,
+        },
+        None => None,
+    };
+    out.push_str(&match plan {
+        Some(plan) => format!("Plan version: {}\n", plan.version),
+        None => "Plan version: no plan is named\n".to_string(),
+    });
+    Ok(out)
 }
 
 /// Closes a request with what was decided.
@@ -1086,8 +1243,98 @@ fn restore(
     Ok(())
 }
 
+/// Whether the agent's active run on the card is of a workflow node that may
+/// review removals.
+fn reviewing(
+    conn: &Connection,
+    project: &Project,
+    issue_id: i64,
+    user_id: i64,
+) -> Result<bool, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.workflow_id, r.workflow_node FROM run r JOIN agent a ON a.id = r.agent_id
+         WHERE r.issue_id = ?1 AND a.user_id = ?2 AND r.status IN ('starting', 'running')
+           AND r.workflow_id IS NOT NULL",
+    )?;
+    let runs = stmt
+        .query_map([issue_id, user_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (workflow_id, node) in runs {
+        let workflow = workflows::by_id(conn, &project.key, workflow_id)?;
+        if workflow.is_some_and(|w| {
+            w.definition
+                .nodes
+                .iter()
+                .any(|n| n.key == node && n.rights.iter().any(|r| r == "removal_review"))
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Replaces the options of an open request; one that does not hold for the card
+/// refuses them all.
+#[allow(clippy::too_many_arguments)]
+fn attach(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    number: i64,
+    issue_id: i64,
+    request: &Request,
+    choices: Vec<Choice>,
+    recommended: Option<(i64, String)>,
+) -> Result<(), StoreError> {
+    let mut offers = Vec::new();
+    for (choice, id) in choices.into_iter().zip(1_i64..) {
+        let plan = plan(tx, project, number, &choice)?;
+        if recommended.is_some()
+            && plan.park_in.is_some()
+            && cards(tx, project.id)?
+                .get(&number)
+                .is_some_and(|c| Some(c.column) == plan.park_in)
+        {
+            return Err(invalid("the card is parked in the backlog already"));
+        }
+        offers.push(Offer {
+            id,
+            changes: words(&project.key, request.action, choice.runs(), &plan),
+            choice,
+            plan,
+            recommended: recommended
+                .as_ref()
+                .filter(|r| r.0 == id)
+                .map(|r| r.1.clone()),
+        });
+    }
+    if offers == request.options {
+        return Ok(());
+    }
+    // A choice that still waited was of the old options.
+    tx.execute(
+        "UPDATE removal_request
+         SET options = ?1, chosen = NULL, decided_by = NULL WHERE id = ?2",
+        params![serde_json::to_string(&offers)?, request.id],
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "issue",
+        issue_id,
+        "issue.removal_options",
+        &json!({ "request_id": request.id, "options": offers }),
+    )
+}
+
 /// One step of a card's removal. Anyone who may write may ask; people and the
-/// project's triage agent attach options; only people decide and restore.
+/// project's triage agent attach options, and an agent whose workflow node
+/// reviews removals reviews its card; only people decide and restore.
 /// Repeating a step that is already done changes nothing.
 pub fn apply(
     tx: &Transaction<'_>,
@@ -1156,34 +1403,38 @@ pub fn apply(
                 ));
             }
             let request = request.ok_or_else(|| conflict("no removal request is open"))?;
-            let mut offers = Vec::new();
-            for (choice, id) in choices.into_iter().zip(1_i64..) {
-                let plan = plan(tx, &project, number, &choice)?;
-                offers.push(Offer {
-                    id,
-                    changes: words(&project.key, request.action, choice.runs(), &plan),
-                    choice,
-                    plan,
-                });
+            attach(
+                tx, now, actor, &project, number, issue_id, request, choices, None,
+            )?;
+        }
+        Step::Review {
+            options,
+            recommended,
+            why,
+        } => {
+            if actor.role == Role::Agent && !reviewing(tx, &project, issue_id, actor.user_id)? {
+                return Err(forbidden(
+                    "only a person or the removal review run of this card reviews its removal",
+                ));
             }
-            if offers != request.options {
-                tx.execute(
-                    // A choice that still waited was of the old options.
-                    "UPDATE removal_request
-                     SET options = ?1, chosen = NULL, decided_by = NULL WHERE id = ?2",
-                    params![serde_json::to_string(&offers)?, request.id],
-                )?;
-                emit(
-                    tx,
-                    now,
-                    actor,
-                    project.id,
-                    "issue",
-                    issue_id,
-                    "issue.removal_options",
-                    &json!({ "request_id": request.id, "options": offers }),
-                )?;
+            let request = request.ok_or_else(|| conflict("no removal request is open"))?;
+            if !usize::try_from(recommended).is_ok_and(|n| (1..=options.len()).contains(&n)) {
+                return Err(invalid(
+                    "recommended is the place of one of the options, counted from 1",
+                ));
             }
+            let recommended = Some((recommended, reason_text(&why)?));
+            attach(
+                tx,
+                now,
+                actor,
+                &project,
+                number,
+                issue_id,
+                request,
+                options,
+                recommended,
+            )?;
         }
         Step::Restore {} => {
             if actor.role == Role::Agent {

@@ -28,7 +28,8 @@ A rule:
 ## Triggers
 
 `issue.created`, `issue.updated`, `issue.moved`, `issue.archived`,
-`issue.unarchived`, `comment.created`, `link.added`, `link.removed`, and the run
+`issue.unarchived`, `issue.removal_requested`, `comment.created`, `link.added`,
+`link.removed`, and the run
 events `run.finished` and `run.limit_hit`. A rule looks at events of its own
 project only. Events about automations themselves never trigger a rule. For a
 run event the issue fields below describe the issue the run works on, so the

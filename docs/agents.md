@@ -203,6 +203,7 @@ Variables you will use most:
 | `blockers` | Open blockers (`key`, `title`). |
 | `project.rules` | The project's rules text. |
 | `project.readiness_checks` | The intake gate's checks for the card, one per line. |
+| `removal.facts` | The open removal request of the card and what is linked to it; empty without one. |
 | `coordinator`, `project.notes` | Coordinator runs only: the pinned notes (at most 32 KiB; a longer text ends with a marker and the document link). |
 | `handoffs`, `board.counts`, `board.needs_person` | Coordinator runs only: the last agent comment on each finished card (newest 20), the cards per state type, and the open cards that need a person. |
 | `trigger`, `trigger.comment`, `trigger.actor` | Why the run started. |

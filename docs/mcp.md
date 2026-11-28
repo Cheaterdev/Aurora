@@ -308,6 +308,14 @@ outcomes and fields are those of
 `POST /api/v1/projects/{key}/issues/{number}/triage` in `docs/api.md`. A refused
 call changes nothing.
 
+### `review_removal`
+
+`issue` or `project` + `number`, `options`, `recommended` and `why`; optional
+`request_id`. Attaches the options of the card's open removal request and
+recommends one, as the `review` step of
+`POST /api/v1/projects/{key}/issues/{number}/removal` in `docs/api.md`. Nothing
+is carried out.
+
 In a project with the [removal gate](api.md#removal-gate), `archive_issue` and a
 `move_issue` into a canceled column leave the card where it is and record a
 removal request; the summary says so and the card in the answer carries

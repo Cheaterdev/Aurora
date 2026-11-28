@@ -179,6 +179,51 @@ async fn canceling_and_archiving_only_record_one_request() {
 }
 
 #[tokio::test]
+async fn a_review_recommends_one_valid_option_and_the_facts_name_the_links() {
+    let b = board().await;
+    b.cancel(b.owner, 2).await;
+    let review = |options: Value, recommended: i64| json!({"review": {"options": options, "recommended": recommended, "why": "fits"}});
+    let keep = json!({"kind": "keep", "reason": "wanted"});
+    let simple = json!([{"kind": "cancel_reconnect"}, keep]);
+    // No run of a reviewing node: the agent may not.
+    assert!(b.step(b.agent, 2, review(simple.clone(), 1)).await.is_err());
+    assert!(b.step(b.owner, 2, review(simple.clone(), 3)).await.is_err());
+    for invalid in [
+        json!({"kind": "cancel_cascade", "with": []}),
+        json!({"kind": "cancel_cascade", "with": [1]}),
+        json!({"kind": "merge", "into": 2}),
+        // The card is in the backlog column already.
+        json!({"kind": "park"}),
+    ] {
+        let options = json!([keep, invalid]);
+        assert!(b.step(b.owner, 2, review(options, 1)).await.is_err());
+    }
+    let done = b.step(b.owner, 2, review(simple, 2)).await.unwrap();
+    let marked: Vec<_> = done.options.iter().map(|o| o.recommended.clone()).collect();
+    assert_eq!(marked, [None, Some("fits".to_string())]);
+
+    let id = b.card(2).await.issue.id;
+    let facts = b
+        .store
+        .write(move |tx| {
+            let project = projects::get_project(tx, "AA")?;
+            removal::facts(tx, &project, id, None)
+        })
+        .await
+        .unwrap();
+    for part in [
+        "cancel this card, asked by olive",
+        "Blocks:\n- AA-3 \"card 3\"",
+        "Blocked by:\n- AA-1 \"card 1\"",
+        "Subtasks:\n- AA-5 \"card 5\"",
+        "Runs in flight:\n- none",
+        "Plan version: no plan is named",
+    ] {
+        assert!(facts.contains(part), "{part} in {facts}");
+    }
+}
+
+#[tokio::test]
 async fn cancel_with_reconnect_changes_what_it_showed_once() {
     let b = board().await;
     b.cancel(b.owner, 2).await;

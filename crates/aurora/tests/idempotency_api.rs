@@ -2209,7 +2209,21 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         }
     }
 
+    s.ok(
+        "POST",
+        "/api/v1/projects/TRG/issues/1/removal",
+        Some(json!({"request": {"reason": "not needed"}})),
+    )
+    .await;
+
     let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "review_removal",
+            json!({"issue": "TRG-1", "recommended": 1, "why": "still wanted",
+                "options": [{"kind": "keep", "reason": "wanted"}]}),
+            json!({"issue": "TRG-1", "recommended": 1, "why": "other",
+                "options": [{"kind": "keep", "reason": "wanted"}]}),
+        ),
         (
             "create_issue",
             json!({"project": "TRK", "title": "From MCP", "type": "Task"}),

@@ -1311,6 +1311,10 @@ fn act(
     let Some(event) = found.first().filter(|e| e.id == due.event_id) else {
         return stale("the event is no longer kept");
     };
+    if event.kind == "issue.removal_requested" && crate::removal::open(tx, due.issue_id)?.is_none()
+    {
+        return stale("the removal request was decided");
+    }
     if !crate::automations::condition_holds(tx, &body.link.condition, event)? {
         return stale("the link's condition no longer holds");
     }

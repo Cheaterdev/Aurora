@@ -270,6 +270,11 @@ pub const VARIABLES: &[Variable] = &[
         "One line per readiness check of the card's issue type: its name and what the card needs. Empty while the project's intake gate is off.",
         "- done_when: a \"Done when:\" line or section in the description",
     ),
+    text(
+        "removal.facts",
+        "While the card has an open removal request: the request, the cards linked to it, its documents and initiative, the runs and the plan version, as lines of text. Empty otherwise.",
+        "Removal request 4: cancel this card, asked by Ada at 2026-03-01T09:30:00Z.",
+    ),
     flag(
         "coordinator",
         "True when the agent's role is coordinator and it is registered for the project, so the notes, handoffs and board state below are filled in.",

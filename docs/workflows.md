@@ -104,7 +104,7 @@ Each of these changes the text of the draft and saves nothing.
 | `context` | Name of a context of that agent. | none |
 | `create_context` | The context may be missing now and is to be made on first use. A `single` agent that already has another context cannot. | false |
 | `message` | First-message layer, at most 8000 characters, checked like a prompt template. | empty |
-| `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`, `triage`. The three `manage_` rights need the same setting on the agent. | `["read"]` |
+| `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`, `triage`, `removal_review`. The three `manage_` rights need the same setting on the agent. | `["read"]` |
 | `scope` | `{projects, labels, cards}` narrowing what the node sees: project keys on the agent's list, label ids and issue numbers of this project. An empty list does not narrow. | no narrowing |
 | `batch` | `{mode: none, count or window, count, window_seconds, cap, failed_link}`: see [Batching](#batching). `count` needs `count`, `window` needs `window_seconds` (at most 7 days), and either may also have the other. `cap` is the most items in one batch (1-100, not below `count`; without it 20, or `count` if higher, never above 100). `failed_link` names a link from this node. | `none` |
 | `validator` | This node [checks the plan](#the-validator). At most one. | false |
@@ -414,6 +414,7 @@ the workflow or the node is deleted the run may only ask who it is
 | `create_cards` | Creating a card. |
 | `delegate` | Changing a card's assignee, and nothing else in the same call. Also needed for a new card with an assignee, and for a comment, note or description that mentions an agent. |
 | `triage` | The [triage](#triage) call on a card, which edits, links, creates and moves what its outcome says. Only for the project's triage agent, and not for a node with a card or label scope. |
+| `removal_review` | The `review` step of a card's [removal](#removal-review), which only attaches options. Not for a node with a card or label scope. |
 | `manage_automations`, `manage_workflows`, `manage_contexts` | The calls on automations, workflows and contexts (reading those of automations and workflows included). |
 
 Every other call is refused, whatever the rights: editing a card's title,
@@ -719,6 +720,20 @@ a card moved on meanwhile is left alone. It starts again when a person
 - It reports one outcome with `triage_issue`: ready, questions, split,
   duplicate, backlog or reject, always with a reason (see the
   [API](api.md)). The card's original text is kept.
+
+## Removal review
+
+The node `removal-review` (role Planner, context `removal-review`) starts when a
+[removal request](api.md#removal-gate) is recorded, after the link's settle time
+(120 seconds). A request decided meanwhile starts nothing.
+
+- Its first message is the node's `message`, edited per project like any other.
+  `{{removal.facts}}` gives the request, the linked cards, documents and
+  initiative, the runs in flight and ended, and the plan version.
+- It reports with `review_removal`: the options that hold for the card, each
+  stored with the cards and links it would change, and the one it recommends
+  with the reason. An option that does not hold refuses the call.
+- Nothing is carried out until a person chooses.
 
 ## Who may do what
 

@@ -115,6 +115,7 @@ pub const TRIGGERS: &[&str] = &[
     "issue.moved",
     "issue.archived",
     "issue.unarchived",
+    "issue.removal_requested",
     "comment.created",
     "link.added",
     "link.removed",

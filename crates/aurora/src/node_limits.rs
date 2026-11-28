@@ -149,6 +149,10 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
         ["projects", key, "issues", _, "triage"] if post => {
             Call::new("triage", Some(key), Reach::Wide)
         }
+        // A review only: no node right covers choosing, declining or restoring.
+        ["projects", key, "issues", _, "removal"] if post && only(body, &["review"], &[]) => {
+            Call::new("removal_review", Some(key), Reach::Wide)
+        }
         // Handing the card on is the only edit a right covers.
         ["projects", key, "issues", n] if patch && only(body, &["assignee_id"], &[]) => {
             Call::new("delegate", Some(key), Reach::Card(n.parse().ok()?))
@@ -191,6 +195,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         "create_issue" => create_card(project, args),
         "move_issue" => move_card(project, number?, args),
         "triage_issue" => Call::new("triage", project, Reach::Wide),
+        "review_removal" => Call::new("removal_review", project, Reach::Wide),
         "add_comment" => Call::new("comment", project, Reach::Card(number?)).writing(args, "body"),
         "edit_comment" | "delete_comment" => {
             Call::new("comment", project, Reach::Wide).writing(args, "body")

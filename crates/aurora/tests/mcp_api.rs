@@ -307,6 +307,7 @@ async fn tools_list_describes_every_tool() {
         "update_issue",
         "move_issue",
         "triage_issue",
+        "review_removal",
         "archive_issue",
         "unarchive_issue",
         "add_comment",

@@ -80,6 +80,8 @@ pub const RIGHTS: &[&str] = &[
     "manage_workflows",
     // Counts for the project's triage agent only, which the call itself checks.
     "triage",
+    // Attaching options to a removal request of the run's card, nothing more.
+    "removal_review",
 ];
 
 // ---- the model ----

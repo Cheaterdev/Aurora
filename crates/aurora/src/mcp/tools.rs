@@ -482,6 +482,29 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         write_spec(
+            "review_removal",
+            "Attach the options of a card's open removal request and recommend one (people, and the agent of a workflow node that reviews this card's removal). Each option is {kind: cancel_reconnect | cancel_cascade (with: card numbers) | merge (into: card number) | park | keep (reason)}; the removing ones may set runs: wait or stop. An option that does not hold for the card refuses the call. Nothing is carried out: a person chooses.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        (
+                            "options",
+                            json!({"type": "array", "items": {"type": "object"}, "description": "The options to offer; they replace any attached before"}),
+                        ),
+                        (
+                            "recommended",
+                            json!({"type": "integer", "description": "The place of the recommended option in options, counted from 1"}),
+                        ),
+                        ("why", string("Why that option, for the person who decides")),
+                    ],
+                ),
+                &["options", "recommended", "why"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
             "archive_issue",
             "Archive an issue (soft delete: it keeps its number and can be restored with unarchive_issue). A project that reviews removals records a removal request instead.",
             object(issue_props(), &[]),
@@ -1923,6 +1946,7 @@ async fn run(
         "update_issue" => update_issue(store, p, args, key).await,
         "move_issue" => move_issue(store, checks, p, args, key).await,
         "triage_issue" => triage_issue(store, p, args, key).await,
+        "review_removal" => review_removal(store, p, args, key).await,
         "archive_issue" => set_archived(store, p, args, key, true).await,
         "unarchive_issue" => set_archived(store, p, args, key, false).await,
         "add_comment" => add_comment(store, p, args, key).await,
@@ -2408,6 +2432,29 @@ async fn triage_issue(
     write_tool(store, request, move |tx| {
         let detail = aurora_store::triage::apply(tx, now_millis(), &p, &key, number, body)?;
         Ok(issue_made("Triaged", &detail))
+    })
+    .await
+}
+
+async fn review_removal(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let (key, number) = (target.key, target.number);
+    // The rest are the fields of the REST body's `review`.
+    let step: aurora_store::removal::Step =
+        serde_json::from_value(json!({ "review": Value::Object(args.map) }))
+            .map_err(|e| format!("bad arguments: {e}"))?;
+    write_tool(store, request, move |tx| {
+        let done = aurora_store::removal::apply(tx, now_millis(), &p, &key, number, step)?;
+        let count = done.options.len();
+        Ok(made(
+            format!("Attached {count} option(s) to {key}-{number}"),
+            js(&done),
+        ))
     })
     .await
 }

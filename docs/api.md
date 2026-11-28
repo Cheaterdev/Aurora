@@ -323,7 +323,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}/issues/{number}/readiness` | Writer (a card waiting for triage: a person or the triage agent) | - |
 | POST | `/projects/{key}/issues/{number}/triage` | A person or the triage agent | - |
 | GET | `/projects/{key}/issues/{number}/removal` | Any | - |
-| POST | `/projects/{key}/issues/{number}/removal` | Writer (options: a person or the triage agent; decisions: a person) | - |
+| POST | `/projects/{key}/issues/{number}/removal` | Writer (options: a person, the triage agent or a removal review run; decisions: a person) | - |
 | GET | `/projects/{key}/issues/{number}/confirmation` | Any | - |
 | PUT | `/projects/{key}/issues/{number}/confirmation` | Person | - |
 | POST | `/projects/{key}/issues/{number}/confirmation/confirm` | Person | - |
@@ -733,6 +733,12 @@ One step, as the body:
   `"runs"`: `"wait"` (the default) or `"stop"`, for the runs in flight (queued,
   starting or running) on the cards removed. The answer shows each option's id,
   `plan` and `changes`.
+- `{"review": {"options": [...], "recommended": n, "why": "..."}}`: the same,
+  and marks the option at place `n` (from 1) as `recommended`, with the reason.
+  For a person, or an agent whose active run on the card is of a workflow node
+  with the `removal_review` right. An option that does not hold for the card
+  refuses the call, here and in `options`; so does a cascade that lists no
+  dependent. A review also refuses parking a card that is in that column already.
 - `{"choose": id}`: a person has the option carried out, in one transaction.
   `409` if the cards changed since the options were attached. With `"stop"` the
   runs are canceled in that transaction and their processes ended after it. With
@@ -1540,6 +1546,7 @@ templates, and a test checks that every name is listed here.
 | `project.key` | text | The project key. |
 | `project.name` | text | The project name. |
 | `project.readiness_checks` | text | One line per readiness check of the card's issue type; empty while the intake gate is off. |
+| `removal.facts` | text | While the card has an open removal request: the request, linked cards, documents, initiative, runs and plan version; otherwise empty. |
 | `project.rules` | text | The project's rules text (may be empty). |
 | `coordinator` | boolean | True when the agent's role is `coordinator` and it is registered for the project; the five variables below are filled in only then. |
 | `project.notes` | text | Coordinator only: the text of the document the project pinned as its coordinator notes, at most 32 KiB (a longer text is cut and ends with a marker that links the whole document); empty when nothing is pinned. |

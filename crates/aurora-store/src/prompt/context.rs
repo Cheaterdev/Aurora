@@ -450,6 +450,15 @@ pub fn context_for(
             issue.type_id,
         )?),
     );
+    put(
+        "removal.facts",
+        text(crate::removal::facts(
+            conn,
+            &project,
+            issue.id,
+            request.run_id,
+        )?),
+    );
     put("coordinator", json!(layers.coordinator));
     put("project.notes", text(layers.notes));
     put("handoffs", Value::Array(layers.handoffs));
