@@ -4,7 +4,10 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use aurora_store::Store;
+use aurora_store::auth::{Principal, Role, Scope};
+use aurora_store::idea_planning::{self, Breakdown, Coverage, Size, Task};
+use aurora_store::ideas::{self, RequirementKind};
+use aurora_store::{Store, idea_delivery, projects};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -231,6 +234,49 @@ impl Server {
     }
 }
 
+/// Accepts a one-task breakdown of idea 1 for its must requirement, which no
+/// request can propose yet.
+async fn deliver(server: &Server) {
+    server
+        .store
+        .write(|tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            if projects::list_issue_types(tx, "WEB")?.is_empty() {
+                projects::create_issue_type(tx, 1, &owner, "WEB", "Task")?;
+            }
+            let idea = ideas::get_idea(tx, "WEB", 1)?;
+            let must = idea
+                .requirements
+                .iter()
+                .find(|r| r.kind == RequirementKind::Must)
+                .map(|r| r.id)
+                .expect("a must requirement");
+            let breakdown = Breakdown {
+                tasks: vec![Task {
+                    key: "csv".into(),
+                    title: "Write the file".into(),
+                    goal: "A goal".into(),
+                    done_when: "It works".into(),
+                    size: Size::Small,
+                    depends_on: Vec::new(),
+                }],
+                coverage: vec![Coverage {
+                    requirement_id: must,
+                    tasks: vec!["csv".into()],
+                }],
+            };
+            let version = idea.idea.version;
+            let proposal = idea_planning::propose(tx, 2, &owner, "WEB", 1, version, breakdown)?;
+            idea_delivery::accept(tx, 3, &owner, "WEB", 1, proposal.id)
+        })
+        .await
+        .unwrap();
+}
+
 /// Where `first` and `second` start in `page`, which must hold both.
 fn order(page: &str, first: &str, second: &str) -> bool {
     page.find(first).expect(first) < page.find(second).expect(second)
@@ -316,7 +362,9 @@ async fn ideas_are_created_and_listed_with_stage_next_actor_and_progress() {
         .await
         .unwrap();
     let list = server.page("/p/WEB/ideas").await.body;
-    assert!(list.contains("1 of 2 requirements covered"), "{list}");
+    let progress = "0 of 1 must requirements covered by finished tasks \u{00b7} \
+                    0 of 2 requirements have a task";
+    assert!(list.contains(progress), "{list}");
     assert!(list.contains("Open questions: 1"));
     assert!(list.contains("finish the tasks"));
     let idea = server.page("/p/WEB/ideas/1").await.body;
@@ -460,17 +508,33 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
 
     let confirm = [("stage", "done"), ("version", "4")];
     assert_eq!(server.post(&decide, &confirm).await.status, 409);
+    deliver(&server).await;
+    let page = server.page(at).await.body;
+    assert!(page.contains("Covering tasks:"), "{page}");
+    assert!(page.contains("Confirming done becomes possible"));
+    assert!(!page.contains("Confirm done</button>"));
+    assert!(!page.contains("Approve version"));
+    let task = server.page("/p/WEB/1").await.body;
+    assert!(task.contains("Requirements served"), "{task}");
+    assert!(task.contains("planned from version 4"), "{task}");
+
     server
         .store
         .write(|tx| {
-            tx.execute("UPDATE idea SET stage = 'in_delivery'", [])?;
+            tx.execute(
+                "UPDATE issue SET column_id = (SELECT c.id FROM \"column\" c
+                     WHERE c.project_id = issue.project_id AND c.state_type = 'completed')",
+                [],
+            )?;
             Ok(())
         })
         .await
         .unwrap();
+    let list = server.page("/p/WEB/ideas").await.body;
+    assert!(list.contains("confirm that the idea is done"), "{list}");
     let page = server.page(at).await.body;
-    assert!(page.contains("Confirm done"));
-    assert!(!page.contains("Approve version"));
+    assert!(page.contains("Offered as done"));
+    assert!(page.contains("Confirm done</button>"));
     server.done(&decide, &confirm).await;
     assert_eq!(server.state(1).await, ("done".into(), 4, Some(4)));
     assert!(!server.page(at).await.body.contains("/decide"));

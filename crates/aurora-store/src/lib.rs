@@ -29,6 +29,7 @@ pub mod fsio;
 pub mod graph;
 pub mod idea_delivery;
 pub mod idea_planning;
+pub mod idea_tracing;
 pub mod ideas;
 pub mod import;
 pub mod initiatives;
@@ -1102,6 +1103,8 @@ mod tests_extensions;
 mod tests_graph;
 #[cfg(test)]
 mod tests_idea_planning;
+#[cfg(test)]
+mod tests_idea_tracing;
 #[cfg(test)]
 mod tests_ideas;
 #[cfg(test)]

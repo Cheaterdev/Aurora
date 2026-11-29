@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::documents::{LinkedDocument, documents_of_issue};
+use crate::idea_tracing::{self, Served};
 use crate::intake::{self, Gate, Original, Readiness};
 use crate::links::{IssueLinks, links_of};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
@@ -140,6 +141,9 @@ pub struct IssueDetail {
     /// The open request to remove the card.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal: Option<removal::Request>,
+    /// The idea requirements the card was planned to cover.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub serves: Vec<Served>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -329,7 +333,9 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
     let readiness = intake::readiness_of(conn, project.id, issue.id, issue.column_id)?;
     let original = intake::original_of(conn, issue.id)?;
     let removal = removal::open(conn, issue.id)?;
+    let serves = idea_tracing::served(conn, issue.id)?;
     Ok(IssueDetail {
+        serves,
         removal,
         issue,
         children,

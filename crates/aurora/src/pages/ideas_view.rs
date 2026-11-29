@@ -1,6 +1,7 @@
 //! Markup of the ideas pages (see `ideas.rs`). Every value is escaped by maud;
 //! the free text of an idea goes through the Markdown renderer.
 
+use aurora_store::idea_tracing::{Progress, TaskState};
 use aurora_store::ideas::{
     AuthorKind, Idea, IdeaLink, LinkKind, Requirement, RequirementKind, RequirementStatus, Stage,
 };
@@ -8,9 +9,7 @@ use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
 use super::forms::{flash, label_text};
-use super::ideas::{
-    Draft, IdeaData, ListData, Progress, is_planned, next_actor, open_questions, progress,
-};
+use super::ideas::{Draft, IdeaData, ListData, is_planned, next_actor, open_questions, progress};
 use super::view::{Frame, layout};
 use crate::markdown;
 
@@ -88,9 +87,42 @@ fn author(name: &str, kind: AuthorKind) -> Markup {
 fn progress_text(progress: Option<Progress>) -> String {
     match progress {
         None => "Not planned yet".to_string(),
-        Some(Progress { total: 0, .. }) => "No requirements to cover".to_string(),
-        Some(Progress { covered, total }) => {
-            format!("{covered} of {total} requirements covered")
+        Some(p) => format!(
+            "{} of {} must requirements covered by finished tasks \u{00b7} \
+             {} of {} requirements have a task \u{00b7} {} of {} tasks finished",
+            p.must_finished, p.must, p.covered, p.requirements, p.tasks_finished, p.tasks
+        ),
+    }
+}
+
+/// The cards that cover a requirement, each with where it stands.
+fn covering_tasks(data: &IdeaData, requirement_id: i64) -> Markup {
+    let key = &data.project.key;
+    let tasks = data
+        .idea
+        .tracing
+        .coverage
+        .iter()
+        .find(|c| c.requirement_id == requirement_id)
+        .map_or(&[][..], |c| &c.tasks[..]);
+    html! {
+        @if tasks.is_empty() {
+            p.rule-meta { "Covering tasks: none linked." }
+        } @else {
+            p.rule-meta { "Covering tasks:" }
+            ul.covering-tasks {
+                @for task in tasks {
+                    li data-task=(task.issue) {
+                        a href={ "/p/" (key) "/" (task.number) } { (task.issue) " " (task.title) }
+                        " \u{2013} " (task.column) ", "
+                        @match task.state {
+                            TaskState::Open => "not finished",
+                            TaskState::Finished => "finished",
+                            TaskState::OutOfPlan => "no longer in the plan",
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -137,7 +169,7 @@ pub fn list_page(data: &ListData) -> Markup {
                 } @else {
                     ul.rule-list.idea-list {
                         @for row in &data.rows {
-                            @let (who, what) = next_actor(&row.idea);
+                            @let (who, what) = next_actor(&row.idea, row.offered_done);
                             li.rule-card data-idea=(row.idea.number) {
                                 div.rule-head {
                                     h2.rule-name {
@@ -180,7 +212,7 @@ pub fn idea_page(data: &IdeaData) -> Markup {
     let mut frame = Frame::new(&title, "idea");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
-    let (who, what) = next_actor(idea);
+    let (who, what) = next_actor(idea, data.idea.tracing.offered_done);
     let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
     layout(
         &frame,
@@ -203,6 +235,12 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                 p { "Next: " strong { (who) } " \u{2013} " (what) }
                 p.rule-meta { (author(name(idea.author_id), idea.author_kind)) }
                 p.rule-meta { "Progress: " (progress_text(progress(&data.idea))) }
+                @if data.idea.tracing.offered_done {
+                    p.notice {
+                        "Offered as done: finished tasks cover what this idea requires. "
+                        "It stays open until a person confirms it."
+                    }
+                }
                 (text_section(data))
                 (question_section(data))
                 (requirement_section(data))
@@ -235,7 +273,7 @@ fn decision_section(data: &IdeaData) -> Markup {
     let edited = idea.stage == Stage::Approved && idea.approved_version != Some(idea.version);
     let approvable = edited || matches!(idea.stage, Stage::Draft | Stage::Proposed);
     let droppable = !matches!(idea.stage, Stage::Done | Stage::Dropped);
-    let confirmable = idea.stage == Stage::InDelivery;
+    let confirmable = data.idea.tracing.offered_done;
     if !droppable {
         return html! {};
     }
@@ -273,6 +311,11 @@ fn decision_section(data: &IdeaData) -> Markup {
                         "This cannot be undone."
                     }
                     (decision_form(data, "done", "Confirm done", "primary"))
+                } @else if idea.stage == Stage::InDelivery {
+                    p.hint {
+                        "Confirming done becomes possible once finished tasks cover every must "
+                        "requirement."
+                    }
                 }
                 details {
                     summary { "Drop this idea" }
@@ -399,8 +442,8 @@ fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) ->
             }
             p.requirement-text { (requirement.text) }
             p.rule-meta { (author(name, requirement.author_kind)) }
-            @if is_planned(idea.stage) && requirement.kind != RequirementKind::Question {
-                p.rule-meta { "Covering tasks: none linked." }
+            @if is_planned(&data.idea) && requirement.kind != RequirementKind::Question {
+                (covering_tasks(data, requirement.id))
             }
             @if data.may_edit {
                 div.row {
@@ -465,7 +508,7 @@ fn requirement_section(data: &IdeaData) -> Markup {
     html! {
         section aria-labelledby="requirements-h" {
             h2 #requirements-h { "Requirements" }
-            @if !is_planned(idea.stage) {
+            @if !is_planned(&data.idea) {
                 p.hint { "The tasks that cover each requirement show here once the idea is planned." }
             }
             @if data.idea.requirements.is_empty() {

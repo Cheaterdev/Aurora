@@ -263,7 +263,8 @@ No arguments. `{"projects": [{id, key, name, created}]}`.
 
 `issue` or `project` + `number`. The issue with `children`, `links`
 (`blocks`, `blocked_by`, `related`, each with `link_id`), `documents`,
-`comments_count`, `label_names` and `column`.
+`comments_count`, `label_names` and `column`. A card that covers requirements
+of an idea also has `serves`, as in `api.md`.
 
 ### `create_issue`
 
@@ -480,7 +481,8 @@ them. Who may change what is the same as in "Ideas" of `api.md`.
 ### `get_idea`
 
 `project`, `number`. Read only. One idea with requirements, links and
-documents.
+documents, plus `coverage` (the cards of each requirement and their state),
+`progress` and `offered_done`, as in `api.md`.
 
 ### `create_idea`
 
@@ -494,6 +496,7 @@ documents.
 
 `project`, `number`, `stage`; optional `version`. Moves between `draft` and
 `proposed`; people with the permission also approve, drop and confirm done.
+Done is refused unless the idea is offered as done (`offered_done`).
 
 ### `add_idea_requirement`
 

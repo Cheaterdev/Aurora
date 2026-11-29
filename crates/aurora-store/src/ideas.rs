@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::documents::LinkedDocument;
+use crate::idea_tracing::{self, Tracing};
 use crate::projects::{
     Project, Rejection, conflict, emit, get_project, invalid, not_found, refusal,
 };
@@ -182,6 +183,9 @@ pub struct IdeaDetail {
     pub links: Vec<IdeaLink>,
     /// The attached documents that are not archived.
     pub documents: Vec<LinkedDocument>,
+    /// The cards that cover each requirement, the progress and the done offer.
+    #[serde(flatten)]
+    pub tracing: Tracing,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -410,11 +414,13 @@ fn detail(conn: &Connection, idea: Idea) -> Result<IdeaDetail, StoreError> {
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let tracing = idea_tracing::trace(conn, &idea, &requirements)?;
     Ok(IdeaDetail {
         idea,
         requirements,
         links,
         documents,
+        tracing,
     })
 }
 
@@ -579,7 +585,9 @@ pub struct StageMove {
 
 /// Moves an idea to another stage. Approving records the current version as the
 /// approved one; approving an approved idea that was edited since records the
-/// new version. Asking for the stage the idea is already in changes nothing.
+/// new version. Done confirms the offer of [`Tracing::offered_done`] and is
+/// refused without it. Asking for the stage the idea is already in changes
+/// nothing.
 pub fn move_stage(
     tx: &Transaction<'_>,
     now: i64,
@@ -632,6 +640,17 @@ pub fn move_stage(
             idea.stage.as_str(),
             to.as_str()
         )));
+    }
+    if to == Stage::Done {
+        let tracing = detail(tx, idea.clone())?.tracing;
+        if !tracing.offered_done {
+            let p = tracing.progress;
+            return Err(conflict(format!(
+                "the idea is not offered as done: {} of {} must requirements are covered by \
+                 finished tasks, and {} of {} tasks are finished",
+                p.must_finished, p.must, p.tasks_finished, p.tasks
+            )));
+        }
     }
     let approved_version = if to == Stage::Approved {
         Some(idea.version)

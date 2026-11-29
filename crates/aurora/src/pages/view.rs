@@ -14,6 +14,8 @@ use aurora_store::comments::{Comment, mention_ranges};
 use aurora_store::dashboard::{Bucket, Dashboard};
 use aurora_store::documents::{DocumentDetail, DocumentLinks, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
+use aurora_store::idea_tracing::Served;
+use aurora_store::ideas::RequirementKind;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView, Progress};
 use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
@@ -3660,6 +3662,29 @@ fn workflow_limits(data: &IssueData) -> Markup {
     }
 }
 
+/// The idea requirements a card serves; nothing for a card from no idea.
+fn served_section(serves: &[Served], key: &str) -> Markup {
+    html! {
+        @if !serves.is_empty() {
+            section.related #serves aria-labelledby="serves-heading" {
+                h2 #serves-heading { "Requirements served" }
+                ul {
+                    @for served in serves {
+                        li data-requirement=(served.requirement_id) {
+                            @if served.kind == RequirementKind::Must { "Must: " } @else { "Should: " }
+                            (served.text) " (from "
+                            a href={ "/p/" (key) "/ideas/" (served.idea) "#req-" (served.requirement_id) } {
+                                "idea #" (served.idea) " " (served.idea_title)
+                            }
+                            ", planned from version " (served.idea_version) ")"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn issue_page(data: &IssueData) -> Markup {
     let issue = &data.detail.issue;
     let key = data.project.key.as_str();
@@ -3752,6 +3777,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             }
                         }
                         (links_section(&data.detail.links, issue.blocked, key, &lookup))
+                        (served_section(&data.detail.serves, key))
                         (areas_section(&data.areas))
                         (documents_section(&data.detail.documents, key))
                         (runs_list(key, &data.runs, &data.usage))

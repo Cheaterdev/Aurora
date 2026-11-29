@@ -249,22 +249,16 @@ async fn stages_follow_the_rules_and_approval_records_the_version() {
         .unwrap();
     assert_eq!(idea_kinds(&store).await.len(), events);
 
-    // Delivery is reached by planning; only then can it be confirmed done.
+    // Delivery without a finished task offers nothing to confirm.
     write(&store, |tx| {
         tx.execute("UPDATE idea SET stage = 'in_delivery'", [])?;
         Ok(())
     })
     .await
     .unwrap();
-    let done = request_stage(&store, None, Stage::Done, None)
-        .await
-        .unwrap();
-    assert_eq!(done.idea.stage, Stage::Done);
     assert!(is_refused(
-        &request_stage(&store, None, Stage::Dropped, None).await
+        &request_stage(&store, None, Stage::Done, None).await
     ));
-    let kinds = idea_kinds(&store).await;
-    assert_eq!(kinds.last().map(String::as_str), Some("idea.done"));
     store.close().await;
 }
 

@@ -1051,7 +1051,9 @@ gate](#intake-gate)). `workflow` is the name now, `null` once the workflow is de
 issue list does not have this field. While the project's [intake
 gate](#intake-gate) is on there is also `readiness`: `{ready, in_wanted,
 checks: [{check, passed, requirement}], standalone_reason, open_question,
-status}`.
+status}`. A card that covers requirements of an [idea](#ideas) has `serves`:
+`{idea, idea_title, idea_stage, idea_version, requirement_id, kind, text}` per
+requirement, where `idea_version` is the version the card was planned from.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}/readiness`
 
@@ -1364,6 +1366,24 @@ list in the order people gave it on the idea's page, new ones last; `kind` is
 (`{id, title, link_id}`). `author_kind` is `person` or `assistant`. `version`
 rises with every change of the title, the text or a requirement.
 
+It also says how far the idea is:
+
+* `coverage`: one entry per `must` and `should` requirement, in their order:
+  `{requirement_id, tasks, covered, finished}`. `tasks` are the cards made from
+  the idea that cover it: `{issue, number, title, column, state, idea_version}`,
+  with `state` `open`, `finished` (in a completed column, archived or not) or
+  `out_of_plan` (canceled, or archived before it was completed). A requirement is
+  `covered` when one of its cards is in the plan, and `finished` when it is
+  covered and all of its cards in the plan are finished.
+* `progress`: `{requirements, covered, finished, must, must_finished, tasks,
+  tasks_finished}`. The requirement counts leave questions out; the task counts
+  cover the idea's cards that are in the plan. The `status` of a requirement is
+  set by people and does not count here.
+* `offered_done`: true while the idea is `in_delivery`, a card of it is
+  finished and every `must` requirement is finished (an idea without a `must`
+  requirement needs all of its cards finished). The offer changes nothing by
+  itself: a person confirms it.
+
 Stages are `draft`, `proposed`, `approved`, `planning`, `needs_answers`,
 `breakdown_proposed`, `in_delivery`, `done` and `dropped`. Anyone who may write
 creates ideas, and edits them and moves them between `draft` and `proposed`
@@ -1419,8 +1439,9 @@ Body, any of `title`, `body`. `200`.
 Body `{"stage", "version"?}`. With `version`, `409` when the idea has been
 edited since that version. `approved` (from `draft` or `proposed`, or again
 after an approved idea was edited) records `approved_version`; `dropped` is
-possible from every stage but `done`; `done` only from `in_delivery`. The
-planning stages are not set by request (`409`). `200`, the idea.
+possible from every stage but `done`; `done` only while `offered_done` is true
+(`409` otherwise). The planning stages are not set by request (`409`). `200`,
+the idea.
 
 ### `POST /api/v1/projects/{key}/ideas/{number}/requirements`
 

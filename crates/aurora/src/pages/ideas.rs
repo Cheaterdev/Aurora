@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::idea_tracing::Progress;
 use aurora_store::ideas::{
     self, Idea, IdeaDetail, IdeaPatch, LinkKind, NewIdea, NewRequirement, Requirement,
     RequirementKind, RequirementPatch, RequirementStatus, Stage, StageMove,
@@ -47,6 +48,7 @@ pub struct Row {
     pub author: String,
     pub open_questions: usize,
     pub progress: Option<Progress>,
+    pub offered_done: bool,
 }
 
 pub struct ListData {
@@ -73,34 +75,14 @@ pub struct IdeaData {
     pub draft: Option<Draft>,
 }
 
-/// Requirements covered out of those that ask for work (questions do not).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Progress {
-    pub covered: usize,
-    pub total: usize,
-}
-
 /// Whether the idea has been broken down into tasks.
-pub fn is_planned(stage: Stage) -> bool {
-    matches!(stage, Stage::InDelivery | Stage::Done)
+pub fn is_planned(detail: &IdeaDetail) -> bool {
+    matches!(detail.idea.stage, Stage::InDelivery | Stage::Done)
+        || detail.tracing.progress.tasks > 0
 }
 
 pub fn progress(detail: &IdeaDetail) -> Option<Progress> {
-    if !is_planned(detail.idea.stage) {
-        return None;
-    }
-    let work = || {
-        detail
-            .requirements
-            .iter()
-            .filter(|r| r.kind != RequirementKind::Question)
-    };
-    Some(Progress {
-        covered: work()
-            .filter(|r| r.status == RequirementStatus::Covered)
-            .count(),
-        total: work().count(),
-    })
+    is_planned(detail).then_some(detail.tracing.progress)
 }
 
 pub fn open_questions(detail: &IdeaDetail) -> impl Iterator<Item = &Requirement> {
@@ -111,8 +93,9 @@ pub fn open_questions(detail: &IdeaDetail) -> impl Iterator<Item = &Requirement>
 }
 
 /// Who is expected to act next, and what is expected of them.
-pub fn next_actor(idea: &Idea) -> (&'static str, &'static str) {
+pub fn next_actor(idea: &Idea, offered_done: bool) -> (&'static str, &'static str) {
     match idea.stage {
+        Stage::InDelivery if offered_done => ("Owner", "confirm that the idea is done"),
         Stage::Draft => ("Author", "keep shaping the idea"),
         Stage::Proposed => ("Approver", "approve or drop it"),
         Stage::Approved if idea.approved_version != Some(idea.version) => {
@@ -164,6 +147,7 @@ fn load_list(conn: &Connection, principal: &Principal, key: &str) -> Result<List
                 author: names.get(&idea.author_id).cloned().unwrap_or_default(),
                 open_questions: open_questions(&detail).count(),
                 progress: progress(&detail),
+                offered_done: detail.tracing.offered_done,
                 idea,
             })
         })
