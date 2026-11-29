@@ -284,7 +284,8 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
 
     let editor = server.page("/p/WEB/workflows/build").await;
     for part in [
-        "<svg",
+        // The canvas; the sidebar's icons start with their class.
+        "<svg viewBox=",
         "name=\"nodes.0.agent\"",
         "name=\"links.0.condition\"",
         "/api/v1/projects/WEB/workflows/build/template",

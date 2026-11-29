@@ -1,0 +1,276 @@
+//! The frame around every page: the icon sidebar and the slim top bar. The
+//! icons are Aurora's own, drawn by the server. Every sidebar entry holds its
+//! name as text, which the stylesheet shows as a tooltip on hover and focus.
+
+use aurora_store::preferences::Theme;
+use maud::{Markup, html};
+
+use super::notifications;
+use super::view::Frame;
+
+/// One entry of the sidebar.
+struct Entry {
+    name: &'static str,
+    /// What follows `/p/{key}` for a project entry, else the whole address.
+    path: &'static str,
+    /// The outline, as the data of one SVG path on a 24 by 24 grid.
+    icon: &'static str,
+    /// The pages that mark this entry as current. The first is the entry's own.
+    pages: &'static [&'static str],
+}
+
+const GLOBAL: [Entry; 6] = [
+    Entry {
+        name: "Dashboard",
+        path: "/dashboard",
+        icon: "M4 4h6v9H4z M14 4h6v5h-6z M14 13h6v7h-6z M4 17h6v3H4z",
+        pages: &["dashboard"],
+    },
+    Entry {
+        name: "Runs",
+        path: "/dashboard#dash-recent-h",
+        icon: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M10 8.5l6 3.5-6 3.5z",
+        pages: &["run"],
+    },
+    Entry {
+        name: "Dashboards",
+        path: "/dashboards",
+        icon: "M4 20h16 M6 20v-7 M12 20V5 M18 20v-10",
+        pages: &["dashboards"],
+    },
+    Entry {
+        name: "Agents",
+        path: "/agents",
+        icon: "M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M12 9V4 M9 13v2 M15 13v2",
+        pages: &["agents", "agent", "contexts"],
+    },
+    Entry {
+        name: "Notifications",
+        path: "/notifications",
+        icon: "M6 17v-6a6 6 0 0 1 12 0v6 M4 17h16 M10 20h4",
+        pages: &["notifications"],
+    },
+    Entry {
+        name: "Appearance",
+        path: "/appearance",
+        icon: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 3v18 M12 8h7.5 M12 12h9 M12 16h7.5",
+        pages: &["appearance"],
+    },
+];
+
+const PROJECT: [Entry; 9] = [
+    Entry {
+        name: "Board",
+        path: "",
+        icon: "M4 4h16v16H4z M9 8v8 M12 8v4 M15 8v6",
+        pages: &["board", "issue", "run"],
+    },
+    Entry {
+        name: "Initiatives",
+        path: "/initiatives",
+        icon: "M6 21V4 M6 4h12l-3 4 3 4H6",
+        pages: &["initiatives", "initiative"],
+    },
+    Entry {
+        name: "Documents",
+        path: "/documents",
+        icon: "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6",
+        pages: &["documents", "document", "history", "revision"],
+    },
+    Entry {
+        name: "Ideas",
+        path: "/ideas",
+        icon: "M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8z M10 21h4",
+        pages: &["ideas", "idea", "idea-graph"],
+    },
+    Entry {
+        name: "Graph",
+        path: "/graph",
+        icon: "M3 4h6v5H3z M15 9.5h6v5h-6z M3 15h6v5H3z M9 6.5c4 0 2 5.5 6 5.5 M9 17.5c4 0 2-5.5 6-5.5",
+        pages: &["graph"],
+    },
+    Entry {
+        name: "Areas",
+        path: "/areas",
+        icon: "M3 7l6-3 6 3 6-3v13l-6 3-6-3-6 3z M9 4v13 M15 7v13",
+        pages: &["areas"],
+    },
+    Entry {
+        name: "Automations",
+        path: "/automations",
+        icon: "M13 3L5 14h6l-1 7 9-12h-6z",
+        pages: &["automations"],
+    },
+    Entry {
+        name: "Workflows",
+        path: "/workflows",
+        icon: "M6 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M18 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M9 6h5a4 4 0 0 1 4 4v5",
+        pages: &["workflows"],
+    },
+    Entry {
+        name: "Webhooks",
+        path: "/webhooks",
+        icon: "M4 12h12 M12 7l5 5-5 5 M20 5v14",
+        pages: &["webhooks"],
+    },
+];
+
+const LOGO: &str = "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z";
+const ALL_PROJECTS: &str = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z";
+
+/// Decoration only: the name beside it is what is read out.
+fn icon(data: &str) -> Markup {
+    html! {
+        svg.icon viewBox="0 0 24 24" aria-hidden="true" focusable="false" {
+            path d=(data) {}
+        }
+    }
+}
+
+fn is_current(frame: &Frame<'_>, entry: &Entry) -> bool {
+    entry.pages.contains(&frame.page)
+}
+
+fn link(frame: &Frame<'_>, entry: &Entry, href: &str) -> Markup {
+    html! {
+        a.rail-link href=(href) aria-current=[is_current(frame, entry).then_some("page")] {
+            (icon(entry.icon))
+            span.rail-name { (entry.name) }
+        }
+    }
+}
+
+fn notifications_link(frame: &Frame<'_>, entry: &Entry) -> Markup {
+    let unread = notifications::unread();
+    html! {
+        a.rail-link.notifications-link href=(entry.path)
+            aria-current=[is_current(frame, entry).then_some("page")] {
+            (icon(entry.icon))
+            span.rail-name {
+                (entry.name)
+                @if unread > 0 {
+                    " " span.chip.unread-count { (unread) " unread" }
+                }
+            }
+            // The number on the icon; the name above already says it.
+            @if unread > 0 {
+                span.rail-badge aria-hidden="true" {
+                    @if unread > 99 { "99+" } @else { (unread) }
+                }
+            }
+        }
+    }
+}
+
+/// Nothing for a page with neither a person nor a project.
+pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
+    html! {
+        @if frame.user.is_some() || frame.project.is_some() {
+            div.rail {
+                a.rail-link.brand href="/" {
+                    (icon(LOGO))
+                    span.rail-name { "Aurora" }
+                }
+                @if frame.user.is_some() {
+                    nav.main-nav aria-label="Main" {
+                        @for entry in &GLOBAL {
+                            @if entry.path == "/notifications" {
+                                (notifications_link(frame, entry))
+                            } @else {
+                                (link(frame, entry, entry.path))
+                            }
+                        }
+                    }
+                }
+                @if let Some(project) = frame.project {
+                    nav.project-nav aria-label="Project" {
+                        @for entry in &PROJECT {
+                            (link(frame, entry, &format!("/p/{}{}", project.key, entry.path)))
+                        }
+                        a.rail-link href="/?list=1" {
+                            (icon(ALL_PROJECTS))
+                            span.rail-name { "All projects" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Project, then the section the page belongs to. The section is a link only
+/// on a page below the section's own.
+fn location(frame: &Frame<'_>) -> Markup {
+    let project_entry = frame.project.and_then(|p| {
+        PROJECT
+            .iter()
+            .find(|e| is_current(frame, e))
+            .map(|e| (p, e))
+    });
+    let global_entry = GLOBAL.iter().find(|e| is_current(frame, e));
+    let section = match (project_entry, global_entry) {
+        (Some((project, entry)), _) => Some((entry, format!("/p/{}{}", project.key, entry.path))),
+        (None, Some(entry)) => Some((entry, entry.path.to_string())),
+        (None, None) => None,
+    };
+    html! {
+        nav.top-crumbs aria-label="Location" {
+            ol {
+                @if let Some(project) = frame.project {
+                    li {
+                        a.project-link href={ "/p/" (project.key) } {
+                            span.key { (project.key) }
+                            " "
+                            (project.name)
+                        }
+                    }
+                }
+                li {
+                    @match &section {
+                        Some((entry, href)) if entry.pages.first() != Some(&frame.page) => {
+                            a href=(href) { (entry.name) }
+                        }
+                        Some((entry, _)) => { span { (entry.name) } }
+                        None => { span { (frame.title) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
+    html! {
+        header.topbar {
+            @if frame.user.is_none() && frame.project.is_none() {
+                a.brand href="/" { "Aurora" }
+            } @else {
+                (location(frame))
+            }
+            @if let Some(actions) = &frame.actions {
+                div.page-actions { (actions) }
+            }
+            @if frame.user.is_some() {
+                form.search method="get" action="/search" role="search" {
+                    label.sr-only for="search-q" { "Search issues, comments and documents" }
+                    input #search-q type="search" name="q" maxlength="200"
+                        value=[frame.search] placeholder="Search (press /)"
+                        autocomplete="off" aria-keyshortcuts="/";
+                    button type="submit" { "Search" }
+                }
+            }
+            @if let Some(user) = frame.user {
+                details.user-menu {
+                    summary { (user.name) }
+                    div.menu {
+                        a href="/appearance" { "Appearance" }
+                        button type="button" data-action="sign-out" { "Sign out" }
+                    }
+                }
+            }
+            @if theme == Theme::Aurora {
+                div.aurora-line aria-hidden="true" {}
+            }
+        }
+    }
+}

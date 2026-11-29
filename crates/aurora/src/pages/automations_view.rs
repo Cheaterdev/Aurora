@@ -136,11 +136,6 @@ pub fn page(data: &PageData) -> Markup {
         &frame,
         html! {
             article.page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { "Automations" }
-                }
                 div.issue-head { h1 { "Automations" } }
                 p.hint {
                     "When something happens, and a condition holds, do something. A rule that is "

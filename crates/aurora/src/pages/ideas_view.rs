@@ -152,6 +152,9 @@ pub fn list_page(data: &ListData) -> Markup {
     let mut frame = Frame::new("Ideas", "ideas");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
+    frame.actions = Some(html! {
+        a.button href={ "/p/" (key) "/ideas/graph" } { "Idea graph" }
+    });
     let draft = match &data.draft {
         Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
         _ => None,
@@ -163,7 +166,6 @@ pub fn list_page(data: &ListData) -> Markup {
             section.page.ideas-page {
                 h1 { "Ideas" }
                 (flash(None, data.error.as_deref()))
-                p { a href={ "/p/" (key) "/ideas/graph" } { "Idea graph" } }
                 @if data.rows.is_empty() {
                     p.empty { "No ideas yet. Write down the first one below." }
                 } @else {

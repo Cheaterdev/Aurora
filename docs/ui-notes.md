@@ -9,9 +9,9 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Accent darkened; new `--control-border` token for buttons and fields. `tests/contrast.rs` checks every text, accent, danger, success, focus and control-border pair in every theme with every accent colour. |
 | Focus | One global `:focus-visible` outline of 3px in `--focus`. | Kept; contrast of `--focus` against surface and background is tested. |
 | Skip link, landmarks, `lang`, viewport | Present on every page through one layout. | Kept; asserted in `tests/pages.rs`. |
-| Navigation | The current section was not marked. | `aria-current="page"` on the main and project nav, with bold underline (not colour alone). Asserted. |
+| Navigation | The current section was not marked. | `aria-current="page"` on the sidebar entry, with a bar at its left edge (not colour alone). Asserted. |
 | Runs | Reached from issues and agents, not from the nav. | A **Runs** entry is in the main navigation. There is no page that lists every run, so it goes to the recent-runs section of the dashboard (`/dashboard#dash-recent-h`); it is marked `aria-current` on a run's page. A page that lists runs with filters is a separate task. |
-| Project nav on narrow screens | Links past the edge were clipped. | The bar scrolls horizontally. |
+| Project links on narrow screens | Links past the edge were clipped. | They are entries of the sidebar, one below the other. Narrow screens have not had their own pass since (open). |
 | Page titles | Each page sets its own title. | Uniqueness across the main pages asserted. |
 | Forms (server-rendered: sign in, setup, rules, webhooks, contexts) | Errors were one message at the top; sign-in lost the typed name. | Required and optional are written in words on the label. A refusal that names a field gets an error summary (links to the field), the text under the field tied with `aria-describedby`, and `aria-invalid`; what was typed is kept (never the password). A refusal that names no field stays one message at the top. Every such form carries `data-busy`: with the script, a second submit does nothing and the button says "Saving…"; without it the form posts as before. Asserted for sign-in, contexts and the markup of every page. |
 | Forms (script-driven: board, issue, documents, agents) | Messages come from the API into a `field-msg` slot under the form; buttons are already disabled while the request runs. | Kept. Moving them to the same summary and per-field pattern needs the API to say which field is wrong; it does not today (open). |
@@ -21,14 +21,38 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Flash messages | Three styles (`field-msg saved`, `form-error`, `notice`). | One `flash` helper: `.flash.saved` (status) or `.flash.error` (alert), at the top of the page under the heading, on automations, webhooks and contexts. Script pages keep toasts for failures of a click and `field-msg` under a form. |
 | Times | Absolute UTC text, localised by the script. | Relative text ("3 hours ago", "just now") with the exact UTC time in `title`; the script replaces the title with the viewer's local time. Pages that already had relative text (automations, webhooks, contexts) keep it. Fixed absolute stamps (a dashboard's "generated at", a version's date) stay `YYYY-MM-DD HH:MM UTC`. |
 | Headings | Not checked. | One `h1` per page and no skipped level on every main page; asserted. |
-| Labels | Not checked. | Every input, select and textarea on the main pages has a label (`for`, wrapping, or `aria-label`); asserted by reading the HTML. Every button has text or `aria-label`; there is no icon-only button today. |
+| Labels | Not checked. | Every input, select and textarea on the main pages has a label (`for`, wrapping, or `aria-label`); asserted by reading the HTML. Every button has text or `aria-label`; there is no icon-only button today. Sidebar links show an icon and hold their name as text. |
 | Tables | Header cells | `th scope` everywhere; asserted. |
 | Reduced motion | The only transition was already inside `prefers-reduced-motion: no-preference`. | A `reduce` block also stops smooth scrolling and any animation or transition. Asserted. |
 
+## The frame around a page
+
+A sidebar of icons stands at the left: the logo (to `/`), the pages that belong
+to no project (Dashboard, Runs, Dashboards, Agents, Notifications with the unread
+count, Appearance) and, inside a project, Board, Initiatives, Documents, Ideas,
+Graph, Areas, Automations, Workflows, Webhooks and All projects. The icons are
+Aurora's own, drawn by the server as inline SVG and hidden from screen readers.
+Each link holds its name as text; the stylesheet shows it beside the icon while
+the link is hovered or focused from the keyboard, without any script. The tooltip
+cannot be dismissed with Escape. Where the window is tall enough for the whole
+sidebar (700px, or 860px where a pointer is a finger) it stays in view;
+otherwise it scrolls with the page, because a scrolling box would cut off the
+names.
+
+The slim bar at the top shows where the page is (project, then section; the
+section is a link on a page below it), links about the whole page, search and the
+menu under the person's name (Appearance, Sign out). Pages with more levels than
+that (an issue, a document, a run, an agent, an initiative, a context, a named
+dashboard, a workflow) keep their own breadcrumbs above the content. Signed-out
+pages have no sidebar.
+
+The keyboard goes through the skip link, the sidebar, the top bar and the page.
+`tests/pages.rs` lists every address the frame links to.
+
 ## Themes
 
-Each person chooses on **Appearance** (`/appearance`, in the menu under their
-name):
+Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the
+menu under their name):
 
 - a theme: `auto` (the default, follows the system between `light` and `dark`),
   `light` (warm ivory), `dark` (near black), `aurora` or `graphite` (a softer,
@@ -36,7 +60,7 @@ name):
 - an accent colour for links, primary buttons and focus rings: `iris` (the
   default), `ember`, `lime`, `sky`, `rose` or `pearl`;
 - the glass sidebar, `on` (the default) or `off`. It is stored and written on the
-  page, but there is no sidebar yet, so it changes nothing visible.
+  page, but the sidebar is not drawn as glass yet, so it changes nothing visible.
 
 The server writes the choices as `data-theme`, `data-accent` and `data-glass` on
 the `html` element, so nothing flashes on load. Signed-out pages use the

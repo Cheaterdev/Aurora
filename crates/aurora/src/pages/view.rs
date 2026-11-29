@@ -21,7 +21,6 @@ use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
-use aurora_store::preferences::Theme;
 use aurora_store::projects::{Column, IssueType, Label, Project};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
 use aurora_store::runs::{Run, RunStatus, UsageTotals, WorktreeState};
@@ -37,7 +36,7 @@ use super::data::{
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, error_summary, field_error, label_text};
-use super::notifications;
+use super::shell;
 use super::theme;
 use super::time::{utc_iso, utc_text, when_tag};
 use crate::markdown;
@@ -72,6 +71,8 @@ pub struct Frame<'a> {
     pub run_id: Option<i64>,
     /// The text the top bar's search box starts with.
     pub search: Option<&'a str>,
+    /// Links about the page as a whole, shown in the top bar.
+    pub actions: Option<Markup>,
 }
 
 impl<'a> Frame<'a> {
@@ -88,13 +89,9 @@ impl<'a> Frame<'a> {
             document_id: None,
             run_id: None,
             search: None,
+            actions: None,
         }
     }
-}
-
-/// `aria-current="page"` when the page belongs to the section, else no attribute.
-fn current(page: &str, section: &[&str]) -> Option<&'static str> {
-    section.contains(&page).then_some("page")
 }
 
 pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
@@ -121,75 +118,13 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 data-document-id=[frame.document_id]
                 data-run-id=[frame.run_id] {
                 a.skip href="#main" { "Skip to content" }
-                header.topbar {
-                    a.brand href="/" { "Aurora" }
-                    @if frame.user.is_some() {
-                        nav.main-nav aria-label="Main" {
-                            a href="/dashboard" aria-current=[current(frame.page, &["dashboard"])] { "Dashboard" }
-                            a href="/dashboard#dash-recent-h" aria-current=[current(frame.page, &["run"])] { "Runs" }
-                            a href="/dashboards" aria-current=[current(frame.page, &["dashboards"])] { "Dashboards" }
-                            a href="/agents" aria-current=[current(frame.page, &["agents", "agent"])] { "Agents" }
-                            a.notifications-link href="/notifications"
-                                aria-current=[current(frame.page, &["notifications"])] {
-                                "Notifications"
-                                @let unread = notifications::unread();
-                                @if unread > 0 {
-                                    " " span.chip.unread-count { (unread) " unread" }
-                                }
-                            }
-                        }
-                    }
-                    @if let Some(project) = frame.project {
-                        nav.project-nav aria-label="Project" {
-                            a.project-link href={ "/p/" (project.key) }
-                                aria-current=[current(frame.page, &["board", "issue", "run"])] {
-                                span.key { (project.key) }
-                                " "
-                                (project.name)
-                            }
-                            a href={ "/p/" (project.key) "/initiatives" }
-                                aria-current=[current(frame.page, &["initiatives", "initiative"])] { "Initiatives" }
-                            a href={ "/p/" (project.key) "/documents" }
-                                aria-current=[current(frame.page, &["documents", "document", "history", "revision"])] { "Documents" }
-                            a href={ "/p/" (project.key) "/ideas" }
-                                aria-current=[current(frame.page, &["ideas", "idea", "idea-graph"])] { "Ideas" }
-                            a href={ "/p/" (project.key) "/graph" }
-                                aria-current=[current(frame.page, &["graph"])] { "Graph" }
-                            a href={ "/p/" (project.key) "/areas" }
-                                aria-current=[current(frame.page, &["areas"])] { "Areas" }
-                            a href={ "/p/" (project.key) "/automations" }
-                                aria-current=[current(frame.page, &["automations"])] { "Automations" }
-                            a href={ "/p/" (project.key) "/workflows" }
-                                aria-current=[current(frame.page, &["workflows"])] { "Workflows" }
-                            a href={ "/p/" (project.key) "/webhooks" }
-                                aria-current=[current(frame.page, &["webhooks"])] { "Webhooks" }
-                            a href="/?list=1" { "All projects" }
-                        }
-                    }
-                    @if frame.user.is_some() {
-                        form.search method="get" action="/search" role="search" {
-                            label.sr-only for="search-q" { "Search issues, comments and documents" }
-                            input #search-q type="search" name="q" maxlength="200"
-                                value=[frame.search] placeholder="Search (press /)"
-                                autocomplete="off" aria-keyshortcuts="/";
-                            button type="submit" { "Search" }
-                        }
-                    }
-                    @if let Some(user) = frame.user {
-                        details.user-menu {
-                            summary { (user.name) }
-                            div.menu {
-                                a href="/appearance"
-                                    aria-current=[current(frame.page, &["appearance"])] { "Appearance" }
-                                button type="button" data-action="sign-out" { "Sign out" }
-                            }
-                        }
-                    }
-                    @if chosen.theme == Theme::Aurora {
-                        div.aurora-line aria-hidden="true" {}
+                div.app {
+                    (shell::sidebar(frame))
+                    div.app-main {
+                        (shell::top_bar(frame, chosen.theme))
+                        main #main { (content) }
                     }
                 }
-                main #main { (content) }
                 div #toasts.toasts role="status" aria-live="polite" {}
             }
         }
@@ -984,7 +919,6 @@ pub fn initiatives_fragment(data: &InitiativesData) -> Markup {
 }
 
 pub fn initiatives_page(data: &InitiativesData) -> Markup {
-    let key = data.project.key.as_str();
     let mut frame = Frame::new("Initiatives", "initiatives");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
@@ -993,11 +927,6 @@ pub fn initiatives_page(data: &InitiativesData) -> Markup {
         &frame,
         html! {
             section.page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { "Initiatives" }
-                }
                 h1 { "Initiatives" }
                 (initiative_list(data))
                 h2 { "New initiative" }
@@ -1215,7 +1144,6 @@ pub fn documents_fragment(data: &DocumentsData) -> Markup {
 }
 
 pub fn documents_page(data: &DocumentsData) -> Markup {
-    let key = data.project.key.as_str();
     let mut frame = Frame::new("Documents", "documents");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
@@ -1224,11 +1152,6 @@ pub fn documents_page(data: &DocumentsData) -> Markup {
         &frame,
         html! {
             section.page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { "Documents" }
-                }
                 h1 { "Documents" }
                 (document_tree(data))
                 h2 { "New document" }

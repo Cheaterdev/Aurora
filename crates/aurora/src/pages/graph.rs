@@ -364,11 +364,6 @@ pub(super) fn view(data: &GraphPage) -> Markup {
         &frame,
         html! {
             article.page.graph-page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { "Dependency graph" }
-                }
                 div.issue-head { h1 { "Dependency graph" } }
                 p.hint {
                     "Each box is an issue and each arrow says the issue at its tail blocks the one at its head, "

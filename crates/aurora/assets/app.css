@@ -467,12 +467,140 @@ main {
   padding: 8px 12px;
 }
 
-/* ---- top bar ---- */
+/* ---- shell: sidebar and top bar ---- */
+
+.app {
+  display: flex;
+  min-height: 100vh;
+}
+
+.app-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.rail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: calc(var(--target) + 16px);
+  padding: var(--space-2) 0;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  /* Above the top bar and the page, so the names shown beside it are not
+     covered. */
+  position: relative;
+  z-index: 30;
+}
+
+.rail nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail .project-nav {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-2);
+}
+
+/* The sidebar stays in view only where all of it fits; a scrolling box of its
+   own would cut off the names shown beside it. */
+@media (min-height: 860px), (min-height: 700px) and (not (any-pointer: coarse)) {
+  .rail {
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    height: 100vh;
+  }
+}
+
+.rail-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--target) + 4px);
+  min-height: var(--target);
+  /* The bar at the left marks the current page by shape, not by colour alone. */
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-small);
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.rail-link:hover {
+  background: var(--chip-bg);
+  color: var(--text);
+}
+
+.rail-link[aria-current="page"] {
+  border-left-color: var(--accent);
+  background: var(--chip-bg);
+  color: var(--text);
+}
+
+.rail-link.brand {
+  color: var(--accent);
+}
+
+.icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The name is always there for screen readers; the eye gets it as a tooltip.
+   It touches its link, so the pointer can move onto it. */
+.rail-name {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 10px;
+  white-space: nowrap;
+  background: var(--popover);
+  color: var(--text);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-small);
+  box-shadow: var(--shadow);
+  font-size: var(--text-small);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rail-link:hover .rail-name,
+.rail-link:focus-visible .rail-name {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rail-badge {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
 
 .topbar {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3);
   min-height: var(--topbar-height);
   padding: 4px 16px;
   background: var(--surface);
@@ -488,19 +616,54 @@ main {
   color: var(--text);
 }
 
-.main-nav a {
-  display: inline-flex;
+.top-crumbs {
+  flex: 1;
+  min-width: 0;
+}
+
+.top-crumbs ol {
+  display: flex;
   align-items: center;
-  min-height: var(--target);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.top-crumbs li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.top-crumbs li + li::before {
+  content: "/";
+  padding: 0 var(--space-2);
+  color: var(--muted);
+}
+
+.top-crumbs a {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: var(--target);
+  color: var(--text);
   text-decoration: none;
 }
 
-.main-nav a[aria-current="page"],
-.project-nav a[aria-current="page"] {
-  font-weight: 700;
+.top-crumbs a:hover {
   text-decoration: underline;
-  text-underline-offset: 6px;
-  text-decoration-thickness: 2px;
+}
+
+.top-crumbs span:not(.key) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+.page-actions {
+  display: flex;
+  gap: var(--space-2);
 }
 
 .agent-list,
@@ -642,28 +805,6 @@ main {
 
 .facts dd {
   margin: 0 0 var(--gap);
-}
-
-.project-nav {
-  display: flex;
-  gap: var(--space-4);
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  white-space: nowrap;
-}
-
-.project-nav a {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--target);
-  text-decoration: none;
-}
-
-.project-link {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .key {
@@ -1463,6 +1604,10 @@ a.button {
 @media (max-width: 700px) {
   .topbar {
     flex-wrap: wrap;
+  }
+
+  .top-crumbs {
+    flex-basis: 12rem;
   }
 
   .search {

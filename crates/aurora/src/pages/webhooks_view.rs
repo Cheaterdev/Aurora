@@ -308,11 +308,6 @@ pub fn page(data: &PageData) -> Markup {
         &frame,
         html! {
             article.page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { "Webhooks" }
-                }
                 div.issue-head { h1 { "Webhooks" } }
                 p.hint {
                     "A webhook sends the events of this project to a URL you run. Each delivery is "

@@ -388,7 +388,7 @@ async fn cost_today_sums_reported_costs_and_says_not_reported_for_the_rest() {
         page.body
     );
     assert!(
-        page.body.contains("<svg"),
+        page.body.contains(r#"<svg class="chart""#),
         "the throughput bars are inline SVG"
     );
     assert!(!page.body.contains("<script>"), "no inline script");

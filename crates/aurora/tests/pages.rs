@@ -1362,11 +1362,11 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     assert!(resp.body.contains(r#"name="target_date" type="date""#));
     assert!(resp.body.contains(r#"href="/p/WEB/initiatives""#));
     let board = get(server.addr, "/p/WEB", Some(&cookie)).await;
+    let sidebar = &board.body[..index_of(&board.body, "<main")];
     assert!(
-        board
-            .body
-            .contains(r#"<a href="/p/WEB/initiatives">Initiatives</a>"#),
-        "the project header links to the initiatives"
+        sidebar.contains(r#"href="/p/WEB/initiatives""#)
+            && sidebar.contains(r#"<span class="rail-name">Initiatives</span>"#),
+        "the sidebar links to the initiatives"
     );
 
     let launch = initiative(
@@ -2397,6 +2397,86 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
     server.shutdown().await;
 }
 
+/// Every `href` in a piece of the page.
+fn hrefs(html: &str) -> std::collections::BTreeSet<&str> {
+    html.split(" href=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect()
+}
+
+/// What the single top bar linked to before the sidebar replaced it, written
+/// out so that a link cannot be dropped without notice.
+#[tokio::test]
+async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+
+    let global = [
+        "/",
+        "/dashboard",
+        "/dashboard#dash-recent-h",
+        "/dashboards",
+        "/agents",
+        "/notifications",
+        "/appearance",
+    ];
+    let project = [
+        "/p/WEB",
+        "/p/WEB/initiatives",
+        "/p/WEB/documents",
+        "/p/WEB/ideas",
+        "/p/WEB/graph",
+        "/p/WEB/areas",
+        "/p/WEB/automations",
+        "/p/WEB/workflows",
+        "/p/WEB/webhooks",
+        "/?list=1",
+    ];
+    for (path, in_project) in [("/dashboard", false), ("/p/WEB/webhooks", true)] {
+        let resp = get(server.addr, path, Some(&cookie)).await;
+        let body = &resp.body;
+        let shell = &body[index_of(body, "<body")..index_of(body, "<main")];
+        let mut expected: std::collections::BTreeSet<&str> = global.into_iter().collect();
+        if in_project {
+            expected.extend(project);
+        }
+        // The skip link comes first, so it is first in the keyboard's order.
+        expected.insert("#main");
+        assert_eq!(hrefs(shell), expected, "{path}");
+        assert!(index_of(shell, "href=\"#main\"") < index_of(shell, "class=\"rail\""));
+        assert!(index_of(shell, "class=\"rail\"") < index_of(shell, "<header"));
+        assert!(shell.contains(r#"action="/search""#), "{path}: search");
+        assert!(
+            shell.contains(r#"data-action="sign-out""#),
+            "{path}: sign out"
+        );
+
+        for link in shell.split("<a class=\"rail-link").skip(1) {
+            let link = link.split("</a>").next().unwrap();
+            assert!(link.contains(r#"aria-hidden="true""#), "{path}: {link}");
+            let name = link.split("<span class=\"rail-name\">").nth(1);
+            assert!(
+                name.is_some_and(|n| !n.starts_with('<')),
+                "{path}: a name in text: {link}"
+            );
+        }
+        // One sidebar entry for each address but the skip link's.
+        assert_eq!(
+            shell.matches("<a class=\"rail-link").count(),
+            expected.len() - 1,
+            "{path}"
+        );
+    }
+    for link in global.into_iter().chain(project) {
+        let address = link.split('#').next().unwrap();
+        let resp = get(server.addr, address, Some(&cookie)).await;
+        assert!([200, 303].contains(&resp.status), "{link}: {}", resp.status);
+    }
+    server.shutdown().await;
+}
+
 /// The `<a class="gnode ...">` element of one issue in the dependency graph.
 fn gnode<'a>(body: &'a str, key: &str, number: i64) -> &'a str {
     let marker = format!("href=\"/p/{key}/{number}\" aria-label");
@@ -2434,7 +2514,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200, "{}", resp.body);
     let body = resp.body;
-    assert!(body.contains("<svg"), "{body}");
+    assert!(body.contains(r#"<svg class="depgraph""#), "{body}");
     assert!(
         body.contains("3 issues, 2 links, 1 ready to start."),
         "{body}"
@@ -2530,7 +2610,8 @@ async fn graph_page_escapes_titles_and_handles_empty_projects() {
     let resp = get(server.addr, "/p/EMP/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
     assert!(resp.body.contains("This project has no issues yet."));
-    assert!(!resp.body.contains("<svg"));
+    // The sidebar has icons of its own; no graph is drawn.
+    assert!(!resp.body.contains("depgraph"));
     let (status, graph) = server
         .api(
             &cookie,

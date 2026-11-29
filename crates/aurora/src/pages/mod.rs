@@ -28,6 +28,7 @@ mod ideas;
 mod ideas_graph;
 mod ideas_view;
 mod notifications;
+mod shell;
 mod stream;
 mod theme;
 pub(crate) mod time;

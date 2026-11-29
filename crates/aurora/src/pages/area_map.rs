@@ -62,11 +62,6 @@ pub(super) fn view(data: &AreaMapPage) -> Markup {
         &frame,
         html! {
             article.page.area-map-page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { "Named areas" }
-                }
                 div.issue-head { h1 { "Named areas" } }
                 p.hint {
                     "A name such as @store stands for folders or files of the repository. "
