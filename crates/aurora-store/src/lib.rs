@@ -27,6 +27,7 @@ pub mod extensions;
 pub mod failpoints;
 pub mod fsio;
 pub mod graph;
+pub mod idea_planning;
 pub mod ideas;
 pub mod import;
 pub mod initiatives;
@@ -1098,6 +1099,8 @@ mod tests_events;
 mod tests_extensions;
 #[cfg(test)]
 mod tests_graph;
+#[cfg(test)]
+mod tests_idea_planning;
 #[cfg(test)]
 mod tests_ideas;
 #[cfg(test)]

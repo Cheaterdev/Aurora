@@ -16,7 +16,7 @@
 //! and moves them between those two stages. After that only people edit. Only
 //! the owner, or a person the owner made an approver of the project, approves,
 //! drops or confirms done; an agent never does. The planning stages are not
-//! set by request.
+//! set by request: see [`crate::idea_planning`].
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -254,7 +254,7 @@ fn requirement_row(row: &Row<'_>) -> rusqlite::Result<Requirement> {
     })
 }
 
-fn find(conn: &Connection, project_id: i64, number: i64) -> Result<Idea, StoreError> {
+pub(crate) fn find(conn: &Connection, project_id: i64, number: i64) -> Result<Idea, StoreError> {
     conn.query_row(
         &format!("{SELECT} WHERE project_id = ?1 AND number = ?2"),
         [project_id, number],
@@ -264,7 +264,7 @@ fn find(conn: &Connection, project_id: i64, number: i64) -> Result<Idea, StoreEr
     .ok_or_else(|| not_found("idea"))
 }
 
-fn resolve(
+pub(crate) fn resolve(
     conn: &Connection,
     project_key: &str,
     number: i64,
@@ -655,6 +655,28 @@ pub fn move_stage(
     detail(tx, find(tx, project.id, number)?)
 }
 
+/// Moves an idea to a stage that only planning sets, with an event `kind` whose
+/// payload is `extra` (an object) and the move.
+pub(crate) fn set_planning_stage(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    idea: &Idea,
+    to: Stage,
+    kind: &str,
+    mut extra: Value,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE idea SET stage = ?1, updated = ?2 WHERE id = ?3",
+        params![to, now, idea.id],
+    )?;
+    extra["number"] = json!(idea.number);
+    extra["from"] = json!(idea.stage);
+    extra["to"] = json!(to);
+    extra["version"] = json!(idea.version);
+    record(tx, now, actor, idea, kind, &extra)
+}
+
 // ---- ideas ----
 
 pub fn create_idea(
@@ -753,6 +775,20 @@ pub fn add_requirement(
     check_requirement(&new.text)?;
     let (_, idea) = resolve(tx, project_key, number)?;
     check_edit(actor, &idea)?;
+    let id = insert_requirement(tx, now, actor, &idea, new)?;
+    crate::idea_planning::resume_when_answered(tx, now, actor, idea.project_id, number)?;
+    find_requirement(tx, idea.id, id)
+}
+
+/// [`add_requirement`] without the permission check, for planning's questions.
+pub(crate) fn insert_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    idea: &Idea,
+    new: NewRequirement,
+) -> Result<i64, StoreError> {
+    check_requirement(&new.text)?;
     let status = new.status.unwrap_or(RequirementStatus::Open);
     let author = AuthorKind::of(actor);
     tx.execute(
@@ -776,10 +812,10 @@ pub fn add_requirement(
         tx,
         now,
         actor,
-        &idea,
+        idea,
         "idea.requirement_added",
         &json!({
-            "number": number,
+            "number": idea.number,
             "version": version,
             "requirement_id": id,
             "text": new.text,
@@ -788,7 +824,7 @@ pub fn add_requirement(
             "author_kind": author,
         }),
     )?;
-    find_requirement(tx, idea.id, id)
+    Ok(id)
 }
 
 pub fn update_requirement(
@@ -839,6 +875,7 @@ pub fn update_requirement(
             "changes": changes,
         }),
     )?;
+    crate::idea_planning::resume_when_answered(tx, now, actor, idea.project_id, number)?;
     find_requirement(tx, idea.id, id)
 }
 
@@ -921,7 +958,8 @@ pub fn remove_requirement(
             "kind": current.kind,
             "status": current.status,
         }),
-    )
+    )?;
+    crate::idea_planning::resume_when_answered(tx, now, actor, idea.project_id, number)
 }
 
 // ---- links ----

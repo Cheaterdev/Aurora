@@ -1366,6 +1366,14 @@ while they are in one of those. Later only people edit them (`403` for an
 agent). Only the owner, or a person the owner made an approver of the project,
 approves, drops or confirms done; an agent never does. Ideas are never deleted.
 
+**Planning is not finished: no API call, tool or workflow plans an idea yet.**
+The data file can already hold planning's questions (open `question`
+requirements, stage `needs_answers`, a notification of `kind` `idea_questions`
+to every enabled owner and the project's approvers) and a proposed breakdown
+(stage `breakdown_proposed`). An idea in `needs_answers` moves to `planning` as
+soon as none of its questions is `open`: a person marks each one `answered`, or
+removes it.
+
 ### `GET /api/v1/projects/{key}/ideas`
 
 Array of ideas, ordered by number.
@@ -2657,7 +2665,8 @@ stops at a limit and marks its card (`kind` is `workflow_limit`), when a
 workflow pauses itself (`kind` is `workflow_paused`) and when a card [waits too
 long for triage](#cards-that-wait-too-long) (`kind` is `triage_stuck`), and about
 an open [removal request](#removal-gate) (`kind` is `removal_reminder`, with the
-words in `reason`). All but
+words in `reason`), and about questions on an [idea](#ideas) (`kind` is
+`idea_questions`, with an empty `issue` and the idea named in `reason`). All but
 the two run kinds have a null `run_id` and `outcome`. `confirmation` and
 `workflow_limit` have a `firing_id` and a `reason` that says whether the link or
 marker still waits. A pause has a null `firing_id`, the words of the pause as its

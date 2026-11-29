@@ -5,7 +5,9 @@
 //! and kind, pause, or stay of a card, so repeating the write adds nothing.
 //! There are no
 //! per-project memberships, so the people who can act are every enabled owner
-//! and member; the issue's assignee comes first.
+//! and member; the issue's assignee comes first. Questions about an idea
+//! (written by `idea_planning::ask`) go to the owners and the project's idea
+//! approvers.
 
 use rusqlite::{Connection, Transaction, params};
 use serde::Serialize;
@@ -19,7 +21,8 @@ pub const MAX_LISTED: i64 = 100;
 pub struct Notification {
     pub id: i64,
     /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit`,
-    /// `workflow_paused`, `triage_stuck` or `removal_reminder`.
+    /// `workflow_paused`, `triage_stuck`, `removal_reminder` or
+    /// `idea_questions`.
     pub kind: String,
     /// Present for the two run kinds only, as is `outcome`.
     pub run_id: Option<i64>,
@@ -99,7 +102,8 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
                 COALESCE(p.key || '-' || i.number, ''),
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
                 CASE WHEN n.kind IN
-                          ('workflow_paused', 'triage_stuck', 'removal_reminder') THEN n.message
+                          ('workflow_paused', 'triage_stuck', 'removal_reminder',
+                           'idea_questions') THEN n.message
                      WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
                           || CASE

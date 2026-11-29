@@ -69,6 +69,8 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                                     span.chip { "Waiting for triage" }
                                 } @else if n.kind == "removal_reminder" {
                                     span.chip { "Removal request" }
+                                } @else if n.kind == "idea_questions" {
+                                    span.chip { "Idea questions" }
                                 } @else {
                                     span.chip { "Confirmation" }
                                 }
