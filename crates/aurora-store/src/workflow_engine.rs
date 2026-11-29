@@ -591,6 +591,26 @@ fn report(
     Ok(())
 }
 
+/// Whether `event` is about a comment [`report`] wrote. Neither links nor
+/// automations may answer it: the note's event is on the stopped path, so a run
+/// started in answer would be one past the limit the note reports.
+pub(crate) fn is_own_note(
+    conn: &Connection,
+    project_id: i64,
+    event: &Event,
+) -> Result<bool, StoreError> {
+    let Some(comment) = event.payload["comment_id"].as_i64() else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_firing
+                        WHERE project_id = ?1 AND state IN ('stopped_limit', 'refused')
+                          AND json_extract(body_json, '$.comment_id') = ?2)",
+        [project_id, comment],
+        |r| r.get(0),
+    )?)
+}
+
 /// Marks the card as waiting for a person and tells people, unless it already
 /// waits for the same workflow and reason.
 fn raise_marker(tx: &Transaction<'_>, now: i64, due: &Due, reason: &str) -> Result<(), StoreError> {
@@ -814,21 +834,18 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     if event.kind.starts_with("workflow.") || crate::projects::is_imported(&event.payload) {
         return Ok(());
     }
-    // The engine's own notes about limits and refusals must not set links off.
+    // The engine's own notes about limits, refusals and plan checks must not
+    // set links off.
+    if is_own_note(tx, project_id, event)? {
+        return Ok(());
+    }
     if let Some(comment) = event.payload["comment_id"].as_i64() {
-        let own: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM workflow_firing
-                            WHERE project_id = ?1 AND state IN ('stopped_limit', 'refused')
-                              AND json_extract(body_json, '$.comment_id') = ?2)",
-            [project_id, comment],
-            |r| r.get(0),
-        )?;
         let check: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM workflow_plan_comment WHERE comment_id = ?1)",
             [comment],
             |r| r.get(0),
         )?;
-        if own || check {
+        if check {
             return Ok(());
         }
     }

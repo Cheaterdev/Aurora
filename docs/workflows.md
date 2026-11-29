@@ -473,7 +473,9 @@ keys, agents, projects, dashboards.
   a card that needs a person's confirmation is marked ready for them.
 - A refused action is `refused` with the reason and is not retried. The card gets
   one comment per reason (for a confirmation, the usual refusal comment, once
-  while the card waits). Later events are decided again.
+  while the card waits). The workflow's own comment sets off no link and no
+  automation rule; the usual refusal comment is not covered by this. Later
+  events are decided again.
 - A board action that changes the card's column or assignee makes other firings
   still waiting on that card stale.
 - `caps.cards_per_run` limits the cards created on one path that grew out of the
@@ -518,8 +520,9 @@ then. A run records its round: the links followed to reach it, itself included.
   far, so a run still going, or one that reports none, adds nothing.
 - At a limit only that path stops: the firing is `stopped_limit`, and the card
   gets one comment per limit, written by the automation user and mentioning a
-  person assigned to the card. The comment sets off no link. Raise the limit to
-  allow later matches; the stopped firing is not retried. See
+  person assigned to the card. The comment sets off no link and no automation
+  rule, so nothing in the server starts a run in answer to it. Raise the limit
+  to allow later matches; the stopped firing is not retried. See
   [Waiting for a person](#waiting-for-a-person).
 - A hand-on is not a link: it adds no round, and no budget refuses it. The
   budgets count its run, so they stop the next link that would start one. Agents

@@ -31,9 +31,10 @@ A rule:
 `issue.unarchived`, `issue.removal_requested`, `comment.created`, `link.added`,
 `link.removed`, and the run
 events `run.finished` and `run.limit_hit`. A rule looks at events of its own
-project only. Events about automations themselves never trigger a rule. For a
-run event the issue fields below describe the issue the run works on, so the
-actions apply to that issue.
+project only. Events about automations themselves never trigger a rule, and
+neither does the comment an [agent workflow](workflows.md#limits) writes about a
+limit or a refused link. For a run event the issue fields below describe the
+issue the run works on, so the actions apply to that issue.
 
 ## Conditions
 

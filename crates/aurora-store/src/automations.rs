@@ -62,7 +62,7 @@
 //!
 //! [`TRIGGERS`]: issue, comment and link events, and the run events
 //! `run.finished` and `run.limit_hit`. A rule only ever sees events of its own
-//! project.
+//! project, and never a workflow's note about a limit or a refusal.
 //!
 //! # Actions
 //!
@@ -1538,7 +1538,7 @@ fn process_with(
         stmt.query_map(params![project_id, event.kind, event.id], |r| r.get(0))?
             .collect::<Result<_, _>>()?
     };
-    if ids.is_empty() {
+    if ids.is_empty() || crate::workflow_engine::is_own_note(tx, project_id, event)? {
         return Ok(());
     }
     let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
