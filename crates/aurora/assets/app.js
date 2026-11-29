@@ -118,6 +118,7 @@
       current.replaceWith(fresh);
       fresh.scrollLeft = left;
       colorize(fresh);
+      tickElapsed();
     });
   }
 
@@ -1309,7 +1310,7 @@
   // The clock starts from the server's time, so a wrong clock on this machine
   // does not show: the offset between the two is measured once per refresh.
   function tickElapsed() {
-    var holder = $('#dashboard');
+    var holder = $('#dashboard') || $('#board');
     if (!holder) { return; }
     if (!holder.dataset.skew) { holder.dataset.skew = String(Number(holder.dataset.now) - Date.now()); }
     var now = Date.now() + Number(holder.dataset.skew);
@@ -1319,9 +1320,10 @@
   }
 
   function startDashboard() {
-    if (page !== 'dashboard') { return; }
+    if (page !== 'dashboard' && page !== 'board') { return; }
     tickElapsed();
     setInterval(tickElapsed, 1000);
+    if (page !== 'dashboard') { return; }
     // The stream tells about runs; the hour and day buckets and today's cost
     // also move with the clock, so the page re-reads now and then regardless.
     setInterval(function () { if (!document.hidden) { refreshDashboard(); } }, 30000);

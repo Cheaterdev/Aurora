@@ -395,6 +395,90 @@ async fn cost_today_sums_reported_costs_and_says_not_reported_for_the_rest() {
     server.shutdown().await;
 }
 
+/// The markup of one card on the board, from its opening tag to the next card.
+fn board_card<'a>(board: &'a str, ident: &str) -> &'a str {
+    board
+        .split("<li class=\"card")
+        .find(|chunk| chunk.contains(&format!(">{ident}</span>")))
+        .unwrap_or_else(|| panic!("no card for {ident}: {board}"))
+}
+
+#[tokio::test]
+async fn a_board_card_with_a_running_run_shows_who_works_on_it_until_the_run_ends() {
+    let mut server = Server::start(1).await;
+    server.project("AA", &["Fix the thing", "Another"]).await;
+    server
+        .send_json(
+            "PATCH",
+            "/projects/AA/issues/2",
+            json!({"priority": "urgent"}),
+        )
+        .await;
+    let (user, _) = server.agent("bot", &["--sleep", LONG], &["AA"]).await;
+    server.assign("AA", 1, user).await;
+
+    let started = Instant::now();
+    let board = loop {
+        let board = server.page("/p/AA/board").await.body;
+        if board.contains("is working") {
+            break board;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "never running: {board}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    let run = server.dashboard().await["active"][0]["run_id"]
+        .as_i64()
+        .unwrap();
+
+    let busy = board_card(&board, "AA-1");
+    assert!(busy.starts_with(" running\""), "{busy}");
+    for text in [
+        "bot is working".to_string(),
+        format!("href=\"/p/AA/runs/{run}\""),
+        "class=\"elapsed\" data-since=".to_string(),
+        "class=\"avatar avatar-agent\"".to_string(),
+        "Assignee: bot (agent)".to_string(),
+    ] {
+        assert!(busy.contains(&text), "missing {text:?}: {busy}");
+    }
+    let idle = board_card(&board, "AA-2");
+    assert!(!idle.starts_with(" running"), "{idle}");
+    assert!(!idle.contains("is working"), "{idle}");
+    assert!(!idle.contains("class=\"avatar"), "{idle}");
+    assert!(
+        idle.contains("class=\"prio\" data-priority=\"urgent\"")
+            && idle.contains("Priority: urgent"),
+        "{idle}"
+    );
+    // The clock on the board counts from the server's time.
+    assert!(board.contains("data-now=\""), "{board}");
+    // Every column has the icon of its state type, with the state in words too.
+    for state in ["backlog", "unstarted", "started", "completed", "canceled"] {
+        let icon = format!("<svg class=\"state-icon\" data-state=\"{state}\"");
+        assert!(board.contains(&icon), "no icon for {state}: {board}");
+        assert!(board.contains(&format!("State: {state}")), "{board}");
+    }
+    assert!(!board.contains("style=\""), "no inline style: {board}");
+    // Without a positioned board, the hidden text of the columns scrolled out of
+    // view widens the page.
+    let css = include_str!("../assets/app.css").replace('\r', "");
+    let rule = css.split("\n.board {").nth(1).expect("a board rule");
+    let rule = rule.split('}').next().unwrap();
+    assert!(rule.contains("position: relative;"), "{rule}");
+
+    server.cancel(run).await;
+    server
+        .until("the run ended", |d| len(d, "active") == 0)
+        .await;
+    let board = server.page("/p/AA/board").await.body;
+    assert!(!board.contains("is working"), "{board}");
+    assert!(!board_card(&board, "AA-1").starts_with(" running"));
+    server.shutdown().await;
+}
+
 /// Reads the event stream until `needle` appears or the time is up.
 async fn read_stream_until(stream: &mut TcpStream, seen: &mut String, needle: &str) -> bool {
     let started = Instant::now();

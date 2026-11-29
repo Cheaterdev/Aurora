@@ -13,7 +13,7 @@ use aurora_store::issues::{self, Issue, IssueDetail, IssueFilter};
 use aurora_store::links::{self, Blocker};
 use aurora_store::projects::{self, Column, IssueType, Label, Project};
 use aurora_store::prompt::{self, PromptTemplate, TemplateSource, VariableInfo};
-use aurora_store::runs::{self, Run, RunDetail, RunFilter, UsageTotals};
+use aurora_store::runs::{self, Run, RunDetail, RunFilter, RunStatus, UsageTotals};
 use aurora_store::rusqlite::Connection;
 use aurora_store::search::{self, Kind, SearchQuery, SearchResults};
 use aurora_store::{Rejection, StoreError, now_millis};
@@ -48,6 +48,10 @@ pub struct BoardData {
     pub notes: aurora_store::notes::NotesInfo,
     /// The documents that can be pinned (not archived), flat.
     pub documents: Vec<DocumentSummary>,
+    /// The runs that are running now, newest first.
+    pub running: Vec<Run>,
+    /// The server's time, which the elapsed times of the running runs count from.
+    pub now: i64,
     /// Read before the rest, so a stream started after it misses nothing.
     pub last_event: i64,
 }
@@ -435,6 +439,16 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         removals: aurora_store::removal::open_cards(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
         documents: documents::list_documents(conn, key, false)?,
+        running: runs::list_runs(
+            conn,
+            &RunFilter {
+                status: Some(RunStatus::Running),
+                allowed_projects: Some(vec![key.to_string()]),
+                limit: Some(200),
+                ..RunFilter::default()
+            },
+        )?,
+        now: now_millis(),
         last_event,
     })
 }

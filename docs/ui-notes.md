@@ -81,6 +81,23 @@ plain page, `tests/contrast.rs` checks text, muted text and accent (4.5:1) and
 control edges and focus rings (3:1), both straight on the page and through the
 glass; on the page also the danger and success colours.
 
+## Board columns and cards
+
+A column's head shows an icon drawn from its state type (the type is also there
+as text for screen readers), the name and the card count.
+
+A card shows its key, a priority marker (rising bars; urgent has its own shape),
+the title, its chips (blocked and other waiting states, type, labels with a colour
+dot, initiative) and the assignee: initials for a person, the agent mark for an
+agent or extension. Aurora has no due dates, so cards show none. Label colours
+are put on by the script from `data-color`; without it the dots are grey.
+
+A card with a running run is outlined and says which agent is working, links to
+the run and shows its elapsed time. The time counts from the server's clock; the
+script keeps it ticking, and without it the page shows the time as it was loaded.
+Queued and starting runs do not mark a card. Run data has no step list, so no
+recent steps are shown.
+
 ## Themes
 
 Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the

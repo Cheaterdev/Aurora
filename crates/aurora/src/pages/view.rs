@@ -21,7 +21,7 @@ use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
-use aurora_store::projects::{Column, IssueType, Label, Project};
+use aurora_store::projects::{Column, IssueType, Label, Project, StateType};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
 use aurora_store::runs::{Run, RunStatus, UsageTotals, WorktreeState};
 use aurora_store::search::{Hit, Kind, Segment};
@@ -611,19 +611,109 @@ fn original_section(data: &IssueData) -> Markup {
     }
 }
 
+/// The icon of a column, drawn from its state type alone.
+fn state_icon(state: StateType) -> Markup {
+    html! {
+        svg.state-icon data-state=(state.as_str()) viewBox="0 0 16 16" aria-hidden="true"
+            focusable="false" {
+            circle.ring cx="8" cy="8" r="6" {}
+            @match state {
+                StateType::Backlog | StateType::Unstarted => {}
+                StateType::Started => { path.fill d="M8 4.5a3.5 3.5 0 0 1 0 7z" {} }
+                StateType::Completed => { path.cut d="M5 8.2l2.1 2.1L11 6.2" {} }
+                StateType::Canceled => { path.cut d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" {} }
+            }
+        }
+    }
+}
+
+/// Bars that rise with the priority; urgent has a shape of its own.
+fn priority_marker(priority: Priority) -> Markup {
+    let name = priority.as_str();
+    let bars = match priority {
+        Priority::Low => 1,
+        Priority::Medium => 2,
+        Priority::High | Priority::Urgent => 3,
+    };
+    html! {
+        span.prio data-priority=(name) title={ "Priority: " (name) } {
+            svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
+                @if priority == Priority::Urgent {
+                    path d="M2 2h12v12H2zM7 4.5v4.5h2V4.5zM7 10.5v2h2v-2z" fill-rule="evenodd" {}
+                } @else {
+                    @for (n, (x, y)) in [(2, 10), (6, 6), (10, 2)].into_iter().enumerate() {
+                        rect.off[n >= bars] x=(x) y=(y) width="3" height=(14 - y) rx="1" {}
+                    }
+                }
+            }
+            span.sr-only { "Priority: " (name) }
+        }
+    }
+}
+
+fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let first = words.next().and_then(|word| word.chars().next());
+    let last = words.next_back().and_then(|word| word.chars().next());
+    first
+        .into_iter()
+        .chain(last)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// A person's initials, or the agent mark for anything that is not a person.
+fn avatar(user: Option<&User>, name: &str) -> Markup {
+    let agent = user.is_some_and(|user| user.kind != "human");
+    html! {
+        span.avatar.avatar-agent[agent] title=(name) {
+            @if agent {
+                svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
+                    path d="M8 2v3M3 5h10v8H3zM6 8v2M10 8v2" {}
+                }
+            } @else {
+                span aria-hidden="true" { (initials(name)) }
+            }
+            span.sr-only { "Assignee: " (name) @if agent { " (agent)" } }
+        }
+    }
+}
+
+/// Who is working on the card and for how long.
+fn work_block(run: &Run, key: &str, now: i64) -> Markup {
+    html! {
+        div.card-work {
+            span.work-dot aria-hidden="true" {}
+            strong { (run.agent) " is working" }
+            span.work-time {
+                a href={ "/p/" (key) "/runs/" (run.id) } draggable="false" { "Run #" (run.id) }
+                " · " (elapsed(now, run.started.unwrap_or(run.created)))
+            }
+        }
+    }
+}
+
 fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Markup {
     let blockers = data
         .blockers
         .get(&issue.id)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    let running: Vec<&Run> = data
+        .running
+        .iter()
+        .filter(|run| run.issue_number == issue.number)
+        .collect();
     html! {
-        li.card.blocked[issue.blocked] draggable="true" data-number=(issue.number)
-            data-column-id=(issue.column_id) {
+        li.card.blocked[issue.blocked].running[!running.is_empty()] draggable="true"
+            data-number=(issue.number) data-column-id=(issue.column_id) {
             a.card-link href={ "/p/" (key) "/" (issue.number) } draggable="false" {
                 span.ident { (issue.identifier) }
                 " "
                 span.card-title { (issue.title) }
+            }
+            @if let Some(priority) = issue.priority {
+                (priority_marker(priority))
             }
             div.card-meta {
                 @if issue.blocked {
@@ -638,24 +728,27 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                     span.chip.chip-blocked { "Removal requested" }
                 }
                 span.chip.chip-type { (lookup.type_name(issue.type_id)) }
-                @if let Some(priority) = issue.priority {
-                    span.chip.chip-priority data-priority=(priority.as_str()) {
-                        (priority.as_str())
-                    }
-                }
                 @for id in &issue.labels {
                     @if let Some(label) = lookup.labels.get(id) {
                         span.chip.chip-label data-color=(label.color) { (label.name) }
                     }
-                }
-                @if let Some(assignee) = issue.assignee_id {
-                    span.chip.chip-assignee { (lookup.user(assignee)) }
                 }
                 @if let Some(initiative) = issue.initiative_id {
                     span.chip.chip-initiative {
                         span.sr-only { "Initiative: " }
                         (lookup.initiative(initiative))
                     }
+                }
+            }
+            @for run in &running {
+                (work_block(run, key, data.now))
+            }
+            @if let Some(assignee) = issue.assignee_id {
+                div.card-foot {
+                    (avatar(
+                        data.users.iter().find(|user| user.id == assignee),
+                        &lookup.user(assignee),
+                    ))
                 }
             }
             label.move-to {
@@ -683,15 +776,16 @@ pub fn board_fragment(data: &BoardData) -> Markup {
     );
     let key = data.project.key.as_str();
     html! {
-        div #board.board data-project=(key) {
+        div #board.board data-project=(key) data-now=(data.now) {
             @for column in &data.columns {
                 @let cards: Vec<&Issue> =
                     data.issues.iter().filter(|i| i.column_id == column.id).collect();
                 section.column data-column-id=(column.id) data-state=(column.state_type.as_str())
                     aria-labelledby={ "column-" (column.id) } {
                     header.column-head {
+                        (state_icon(column.state_type))
                         h2 id={ "column-" (column.id) } { (column.name) }
-                        span.state { (column.state_type.as_str()) }
+                        span.sr-only { "State: " (column.state_type.as_str()) }
                         span.count { (cards.len()) }
                     }
                     ol.cards data-column-id=(column.id) {

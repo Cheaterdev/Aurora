@@ -998,12 +998,16 @@ main {
 
 .board-head,
 .board-page > .notice,
+.board-page > .notes-box,
 .tools {
   margin-left: 16px;
   margin-right: 16px;
 }
 
 .board {
+  /* Holds the absolutely placed screen-reader text of off-screen columns, which
+     would otherwise widen the whole page. */
+  position: relative;
   display: flex;
   gap: var(--gap);
   align-items: flex-start;
@@ -1032,7 +1036,7 @@ main {
 
 .column-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
   padding: 4px 4px 0;
 }
@@ -1044,11 +1048,46 @@ main {
   overflow-wrap: anywhere;
 }
 
-.state {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+.state-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
   color: var(--muted);
+}
+
+.state-icon .ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+.state-icon[data-state="backlog"] .ring {
+  stroke-dasharray: 2.4 2.3;
+}
+
+.state-icon[data-state="started"] {
+  color: var(--accent);
+}
+
+.state-icon[data-state="completed"] {
+  color: var(--success);
+}
+
+.state-icon[data-state="completed"] .ring,
+.state-icon[data-state="canceled"] .ring {
+  fill: currentColor;
+}
+
+.state-icon .fill {
+  fill: currentColor;
+}
+
+.state-icon .cut {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .count {
@@ -1068,6 +1107,7 @@ main {
 }
 
 .card {
+  position: relative;
   background: var(--raised);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1101,10 +1141,99 @@ main {
   color: var(--muted);
 }
 
+/* The key has its own line, with room for the priority marker at its end. */
+.card .ident {
+  display: block;
+  padding-right: 24px;
+}
+
+.prio {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  color: var(--muted);
+}
+
+.prio svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.prio .off {
+  opacity: 0.3;
+}
+
+.prio[data-priority="urgent"] {
+  color: var(--danger);
+}
+
 .card-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.card-work {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.work-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.work-time {
+  grid-column: 2;
+  color: var(--muted);
+}
+
+/* The words "is working" carry the meaning; the ring only reinforces it. */
+.card.running {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow);
+}
+
+.card-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--chip-bg);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.avatar-agent {
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+}
+
+.avatar svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .chip {
@@ -1117,19 +1246,14 @@ main {
   font-weight: 500;
 }
 
-.chip-label {
-  border-left: 8px solid var(--label-color, var(--muted));
-  padding-left: 6px;
-  border-radius: 4px;
-}
-
-.chip-priority[data-priority="urgent"] {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.chip-priority[data-priority="high"] {
-  color: var(--danger);
+.chip-label::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--label-color, var(--muted));
 }
 
 .chip-archived {
