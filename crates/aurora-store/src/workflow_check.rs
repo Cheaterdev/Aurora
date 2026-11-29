@@ -321,13 +321,17 @@ fn needs_replan(
         [&finished.project],
         |r| r.get(0),
     )?;
-    // A pause already there keeps its author and reason.
-    let newly = tx.execute(
-        "UPDATE workflow
-         SET paused_at = ?1, paused_by = NULL, pause_reason = ?2, paused_after = ?3
-         WHERE id = ?4 AND paused_at IS NULL",
-        params![now, reason, events::latest_event_id(tx)?, workflow.id],
-    )? == 1;
+    // A person's pause, or an automatic one, keeps its author and reason.
+    let newly = !crate::workflow_auto_pause::kept_for_people(tx, workflow.id)?;
+    if newly {
+        tx.execute(
+            "UPDATE workflow
+             SET paused_at = ?1, paused_by = NULL, pause_reason = ?2,
+                 paused_after = CASE WHEN paused_at IS NULL THEN ?3 ELSE paused_after END
+             WHERE id = ?4",
+            params![now, reason, events::latest_event_id(tx)?, workflow.id],
+        )?;
+    }
     emit_as(
         tx,
         now,

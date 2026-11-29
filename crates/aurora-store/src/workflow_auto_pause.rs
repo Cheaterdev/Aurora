@@ -2,7 +2,7 @@
 //! changes to the board, when one edits its plan document, or when one closes,
 //! cancels or reassigns a card with a run of it queued or going. The engine
 //! calls [`check`] for every event, before the event is matched, in the same
-//! transaction as its cursor move. A paused workflow is never paused again.
+//! transaction as its cursor move. Only an agent's pause is paused again.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -246,15 +246,26 @@ fn reason_for(
     }
 }
 
+/// Whether the workflow is paused and only a person may end the pause: a person
+/// made it, or the workflow itself.
+pub(crate) fn kept_for_people(conn: &Connection, workflow_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow w LEFT JOIN user u ON u.id = w.paused_by
+                        WHERE w.id = ?1 AND w.paused_at IS NOT NULL AND u.kind IS NOT 'agent')",
+        [workflow_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Pauses `workflow` if `event` gives a reason to, and tells the people who can
-/// resume it.
+/// resume it. An agent's pause is taken over, so that no agent can end it.
 pub(crate) fn check(
     tx: &Transaction<'_>,
     now: i64,
     workflow: &Workflow,
     event: &Event,
 ) -> Result<(), StoreError> {
-    if workflow.paused.is_some() || is_imported(&event.payload) {
+    if is_imported(&event.payload) || kept_for_people(tx, workflow.id)? {
         return Ok(());
     }
     let after: i64 = tx.query_row(
@@ -271,7 +282,8 @@ pub(crate) fn check(
     let reason = format!("automatic: {}", why.words);
     tx.execute(
         "UPDATE workflow
-         SET paused_at = ?1, paused_by = NULL, pause_reason = ?2, paused_after = ?3
+         SET paused_at = ?1, paused_by = NULL, pause_reason = ?2,
+             paused_after = CASE WHEN paused_at IS NULL THEN ?3 ELSE paused_after END
          WHERE id = ?4",
         params![now, reason, event.id, workflow.id],
     )?;

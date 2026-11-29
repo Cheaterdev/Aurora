@@ -1569,8 +1569,9 @@ fn runs_in(conn: &Connection, id: i64, statuses: &str) -> Result<Vec<i64>, Store
 /// Pauses a workflow that is on: until [`resume`] it starts no run and creates
 /// or moves no card, while its events are still collected. Runs that are going
 /// finish, unless `stop_runs` cancels them. A paused workflow stays as it was
-/// paused: no change, no event (`stop_runs` still applies). Allowed for whoever
-/// may manage the workflow, an agent included.
+/// paused: no change, no event (`stop_runs` still applies), except that a person
+/// pausing over an agent's pause makes it theirs. Allowed for whoever may manage
+/// the workflow, an agent included.
 pub fn pause(
     tx: &Transaction<'_>,
     now: i64,
@@ -1593,11 +1594,14 @@ pub fn pause(
     if !current.enabled {
         return Err(conflict("the workflow is off"));
     }
-    let newly = current.paused.is_none();
+    let newly = current.paused.is_none()
+        || (!is_agent(actor) && !crate::workflow_auto_pause::kept_for_people(tx, current.id)?);
     if newly {
+        // A pause taken over still holds everything since it began.
         tx.execute(
             "UPDATE workflow
-             SET paused_at = ?1, paused_by = ?2, pause_reason = ?3, paused_after = ?4
+             SET paused_at = ?1, paused_by = ?2, pause_reason = ?3,
+                 paused_after = CASE WHEN paused_at IS NULL THEN ?4 ELSE paused_after END
              WHERE id = ?5",
             params![
                 now,
@@ -1640,7 +1644,8 @@ pub fn pause(
 }
 
 /// Ends a pause and says what was held. Allowed for whoever may manage the
-/// workflow, an agent included. Not paused: no change, no event.
+/// workflow; an agent only for a pause an agent made. Not paused: no change, no
+/// event.
 pub fn resume(
     tx: &Transaction<'_>,
     now: i64,
@@ -1658,6 +1663,13 @@ pub fn resume(
             changes: Vec::new(),
             omitted_changes: 0,
         });
+    }
+    if is_agent(actor) && crate::workflow_auto_pause::kept_for_people(tx, current.id)? {
+        return Err(Rejection::Forbidden(
+            "only a person may resume this pause: an agent resumes only a pause an agent made"
+                .into(),
+        )
+        .into());
     }
     let after: i64 = tx.query_row(
         "SELECT paused_after FROM workflow WHERE id = ?1",

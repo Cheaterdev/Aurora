@@ -657,8 +657,12 @@ while it was off.
 `next_before`) and `limit`. The firing log, newest first.
 
 The workflow tools manage agent workflows (see `docs/workflows.md`). People may
-use them all; an agent needs `manage_workflows` and the project on its list, and
-may not turn a workflow on, or edit or delete one that is on.
+use them all; an agent needs `manage_workflows` and the project on its list, may
+not turn a workflow on, or edit or delete one that is on, and may resume only a
+pause an agent made. Links act only on a server started with
+`AURORA_WORKFLOW_ENGINE=1` (see [Known gaps](workflows.md#known-gaps)). There are
+no tools to confirm, reject or dismiss a firing or to accept a plan: those are
+for people, over [REST](api.md#agent-workflows).
 
 ### `list_workflows`
 
@@ -722,7 +726,9 @@ REST call.
 
 `project`, `name`. `{"workflow": ..., "held": [...], "held_runs": [...],
 "changes": [...], "omitted_changes": 0}`, as over [REST](api.md#agent-workflows).
-Also ends a pause the workflow [made itself](workflows.md#automatic-pauses).
+For a person it also ends a pause the workflow [made
+itself](workflows.md#automatic-pauses). An agent may end only a pause an agent
+made; otherwise the tool error starts `403:`.
 
 ### `delete_workflow`
 

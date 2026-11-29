@@ -2247,6 +2247,10 @@ take a request id. The MCP tools are `list_workflows`, `get_workflow`,
 `resume_workflow`, `delete_workflow`, `export_workflow_template` and
 `import_workflow_template`.
 
+All of these work whether the engine runs or not, but links act only on a server
+started with `AURORA_WORKFLOW_ENGINE=1`; it is off otherwise. What is still
+missing is listed under [Known gaps](workflows.md#known-gaps).
+
 ### `GET /api/v1/projects/{key}/workflows/{name}/template`
 
 The workflow as a [template](workflows.md#templates). Query: `name`, `version`,
@@ -2297,8 +2301,12 @@ decided}`, one per firing:
   `refused`, `stopped_limit`, `rejected` (by a person) or `failed`; `reason`
   says why when it did not act.
 - `workflow` is the name and `version` the version the firing was matched under;
-  `action` says what the link does, in words.
-- `run_id` is the run a link started, else `null`.
+  `action` says what the link does, in words. Further events that join a pending
+  firing move `version` on but keep the name, so after a rename the old name can
+  stand beside the new version.
+- `run_id` is the run a `start_node` link started, else `null`. It is `null` for
+  every other action, also when a `delegate` or a comment's mention started a
+  run.
 - `marker` is `open`, `dismissed` or `resolved` for a stop at a limit that
   marked the card, else `null`.
 - `decided` is `null` while the firing is pending or waiting.
@@ -2333,8 +2341,9 @@ Turns it off. `200` with the workflow. A pause stays.
 stop_runs?}`: `reason` is 1-500 characters; `stop_runs` (default `false`) also
 cancels the workflow's runs that are starting or running, and is for a person
 only (`403`). `200` with `{workflow, stopped_runs}`. A paused workflow keeps its
-author, time and reason; `stop_runs` still applies. `409` when the workflow is
-off. Extensions get `403`.
+author, time and reason, except that a person pausing over an agent's pause takes
+it over; `stop_runs` still applies. `409` when the workflow is off. Extensions
+get `403`.
 
 ### `POST /api/v1/projects/{key}/workflows/{name}/resume`
 
@@ -2345,7 +2354,8 @@ ended. `changes` lists what changed on the project's board, and in the plan
 document, since the pause began: `{event_id, kind, issue, by, at}`, oldest first,
 `issue` null for the document; at most the newest 200, `omitted_changes` counting
 the rest. All are empty or 0, and nothing changes, when the workflow was not
-paused. Extensions get `403`.
+paused. An agent gets `403` unless an agent made the pause: only a person may end
+a person's or an automatic one. Extensions get `403`.
 
 ### `POST /api/v1/projects/{key}/workflows/{name}/plan/accept`
 

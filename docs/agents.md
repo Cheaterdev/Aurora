@@ -148,6 +148,31 @@ curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
 
 The request id (`Idempotency-Key`) makes a repeat safe: no second process starts.
 
+## Runs of a workflow
+
+An [agent workflow](workflows.md) can start agents by itself. Its engine is off
+unless the server is started with `AURORA_WORKFLOW_ENGINE=1`, so by default no
+workflow starts a run.
+
+- A run a workflow node started may do only what the node's `rights` and `scope`
+  allow, on top of the agent's own permissions. A node without `rights` may only
+  read. A refused call is `403`. Runs it sets off itself, and runs automations
+  start in answer to it, keep the same limits (see [Rights and
+  scope](workflows.md#rights-and-scope)).
+- The node's `message` is the first-message variable `workflow.message`; a run
+  reports where it came from as `workflow_step`.
+- Budgets and round limits of the workflow stop its links, not hand-ons between
+  agents (see [Limits](workflows.md#limits)).
+- An agent with `manage_workflows` may pause a workflow of its projects, and may
+  resume only a pause an agent made. It may not turn a workflow on, cancel runs
+  with a pause, or answer for a person (confirm, reject, dismiss, accept a plan).
+  In a node's run the node needs that right too.
+- Some nodes are asked for a fixed last line: the [plan
+  validator](workflows.md#the-validator) and a [batching
+  node](workflows.md#batching).
+- What is not done or not tested is under [Known
+  gaps](workflows.md#known-gaps).
+
 ## The process a run starts
 
 The command is started as a plain child process, with no console window. On

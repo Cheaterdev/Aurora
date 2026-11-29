@@ -110,6 +110,43 @@ async fn a_changed_plan_is_checked_before_work_goes_out() {
 }
 
 #[tokio::test]
+async fn a_failed_check_takes_over_an_agents_pause_and_keeps_a_persons() {
+    for by_agent in [true, false] {
+        let (_dir, store) = world(0).await;
+        plan::name_a_plan(&store).await;
+        add_validator(&store).await;
+        run_engine(&store, 100).await;
+        store
+            .write(move |tx| {
+                tx.execute("UPDATE agent SET manage_workflows = 1", [])?;
+                let actor = Principal {
+                    user_id: if by_agent { 3 } else { 1 },
+                    role: if by_agent { Role::Agent } else { Role::Owner },
+                    scope: Scope::Write,
+                };
+                let request = workflows::PauseRequest {
+                    reason: "wait".into(),
+                    stop_runs: false,
+                };
+                workflows::pause(tx, 30, &actor, "TRK", "build", request)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        finish(&store, RunStatus::Succeeded, None).await;
+        run_engine(&store, 200).await;
+        let paused = store
+            .read(|c| workflows::get_workflow(c, &owner(), "TRK", "build"))
+            .await
+            .unwrap()
+            .paused
+            .expect("paused");
+        assert_eq!(paused.by_id, (!by_agent).then_some(1));
+        assert_eq!(paused.reason.starts_with("automatic:"), by_agent);
+    }
+}
+
+#[tokio::test]
 async fn a_check_without_a_verdict_pauses() {
     let (_dir, store) = world(0).await;
     plan::name_a_plan(&store).await;

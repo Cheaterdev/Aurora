@@ -212,6 +212,60 @@ async fn an_agent_needs_the_right_to_manage_workflows_and_never_cancels_runs() {
 }
 
 #[tokio::test]
+async fn an_agent_resumes_only_a_pause_an_agent_made() {
+    let (_dir, store) = world(0).await;
+    store
+        .write(|tx| {
+            tx.execute("UPDATE agent SET manage_workflows = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let refused = |error: StoreError| {
+        assert!(
+            matches!(error, StoreError::Rejected(Rejection::Forbidden(_))),
+            "{error}"
+        );
+        assert!(error.to_string().contains("only a person"), "{error}");
+    };
+
+    // A person's pause stays theirs when an agent pauses over it.
+    pause(&store, owner(), "mine", false).await.unwrap();
+    pause(&store, bot(), "other", false).await.unwrap();
+    refused(resume(&store, bot()).await.unwrap_err());
+    resume(&store, owner()).await.unwrap();
+
+    // A person pausing over an agent's pause takes it over, once.
+    pause(&store, bot(), "agent", false).await.unwrap();
+    retitle(&store, "two").await;
+    let taken = pause(&store, owner(), "stay", false).await.unwrap();
+    let shown = taken.workflow.paused.expect("paused");
+    assert_eq!(
+        (shown.by.as_deref(), shown.reason.as_str()),
+        (Some("owner"), "stay")
+    );
+    refused(resume(&store, bot()).await.unwrap_err());
+    let events = "SELECT COUNT(*) FROM event WHERE kind = 'workflow.paused'";
+    assert_eq!(number(&store, events).await, 3);
+    // The resume still lists what changed since the agent's pause began.
+    assert_eq!(resume(&store, owner()).await.unwrap().changes.len(), 1);
+
+    // The workflow's own pause, also when it comes over an agent's.
+    pause(&store, bot(), "agent", false).await.unwrap();
+    for title in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+        retitle(&store, title).await;
+    }
+    run_engine(&store, 100).await;
+    refused(resume(&store, bot()).await.unwrap_err());
+    let resumed = resume(&store, owner()).await.unwrap();
+    assert!(resumed.workflow.paused.is_none());
+    assert_eq!(resumed.changes.len(), 10);
+    let automatic = "SELECT COUNT(*) FROM event WHERE kind = 'workflow.paused'
+                     AND json_extract(payload_json, '$.automatic') = 'burst'";
+    assert_eq!(number(&store, automatic).await, 1);
+}
+
+#[tokio::test]
 async fn a_paused_workflow_cannot_be_deleted_and_stays_paused_when_turned_off() {
     let (_dir, store) = world(0).await;
     pause(&store, owner(), "wait", false).await.unwrap();

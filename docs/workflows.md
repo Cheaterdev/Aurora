@@ -4,9 +4,11 @@ An agent workflow says which agents of a project do what, and in which order.
 It is saved data in the Aurora database (so backups include it), read and
 written as one document over the REST API and MCP.
 
-**The engine that runs workflows is not finished and is off by default.** Without
-`AURORA_WORKFLOW_ENGINE=1` turning a workflow on changes nothing else. See
-[The engine](#the-engine) for what it does and does not do yet.
+**The engine that runs workflows is not finished and is off by default.** It runs
+only when the server is started with `AURORA_WORKFLOW_ENGINE=1`; without that,
+turning a workflow on changes nothing else. See [The engine](#the-engine) for
+what it does and [Known gaps](#known-gaps) for what it does not do or has not
+been tested for.
 
 It is not the dependency graph, which shows which issues block which.
 
@@ -180,9 +182,10 @@ it.
 - `NEEDS_REPLAN` pauses the workflow (`automatic` is `plan_check`) with the
   reasons, comments them on the plan cards they name by key, else on the card
   the check ran on, and notifies every enabled owner and member. These comments
-  set off no link, and `@` is taken out of the reasons. A workflow already
-  paused keeps its pause (`workflow.replan_needed`). The planning document gets
-  no comment: documents have none.
+  set off no link, and `@` is taken out of the reasons. A workflow that a person
+  or the workflow itself has paused keeps that pause (`workflow.replan_needed`);
+  an [agent's pause](#pausing) becomes this one. The planning document gets no
+  comment: documents have none.
 - A run that ends any other way, one without a verdict included, pauses the
   workflow the same way. An interrupted run, as after a server restart, is
   asked again, and so is one canceled while the workflow is paused.
@@ -203,9 +206,10 @@ supported yet.
 
 ## The engine
 
-Start the server with `AURORA_WORKFLOW_ENGINE=1`. It is still off by default:
-the engine is unfinished, and not every loop can be traced to its start (see
-[Limits](#limits)).
+Start the server with `AURORA_WORKFLOW_ENGINE=1`; any other value, or none,
+leaves the engine off. It stays off by default: the engine is unfinished, and
+not every loop can be traced to its start (see [Limits](#limits) and [Known
+gaps](#known-gaps)).
 
 - It reads the event log with its own cursor, and never acts on events written
   before the workflow was last turned on.
@@ -295,8 +299,14 @@ A workflow that is on can be paused, with a reason, and resumed:
 [API](api.md)). Reading the workflow shows who paused it, when and why. The pause
 is stored in the database, so it survives a restart.
 
-- A person may pause and resume, and so may an agent with `manage_workflows` in
-  its projects (a node's run also needs that right). Extensions may not.
+- A person may pause and resume. An agent with `manage_workflows` in its
+  projects may pause, and may resume only a pause an agent made, its own or
+  another agent's (a node's run also needs that right). Resuming a person's pause
+  or an [automatic](#automatic-pauses) one is `403`. Extensions may do neither.
+- People stay in charge: when a person pauses a workflow an agent has paused, or
+  the workflow then pauses itself, the pause takes the new author (none for an
+  automatic one), reason and time, so no agent can end it. It still holds, and a
+  resume still lists, everything since the agent's pause began.
 - While paused the engine decides no firing of the workflow, so it starts no run
   and creates, moves, delegates and comments nothing. Events are still matched:
   those of the same link and card join one pending firing, also for a link with
@@ -313,8 +323,8 @@ is stored in the database, so it survives a restart.
   then decided like any due firing, against the board as it is: a card closed,
   moved or reassigned since the newest matched event is skipped. One whose settle
   time has not passed waits it out.
-- Pausing a paused workflow changes nothing. Turning it off keeps the pause, and
-  a paused workflow cannot be deleted (`409`).
+- Pausing a paused workflow otherwise changes nothing. Turning it off keeps the
+  pause, and a paused workflow cannot be deleted (`409`).
 - Events: `workflow.paused` and `workflow.resumed`.
 
 ### Automatic pauses
@@ -341,9 +351,11 @@ has `automatic` (`burst`, `plan_document`, `card_closed`, `card_canceled` or
 `card_reassigned`) and `changes`, the ids of the events behind it. Every enabled
 owner and member is notified. Runs that are going are not canceled.
 
-A paused workflow is never paused again: its reason stays and nobody is told
-twice (a [plan check](#the-validator) that fails still tells people). After a
-resume only newer changes count. Whoever may resume a pause may resume this one.
+A workflow that a person or the workflow itself has paused is not paused again:
+its reason stays and nobody is told twice (a [plan check](#the-validator) that
+fails still tells people). An agent's pause is [taken over](#pausing), and
+people are told. After a resume only newer changes count. Only a person may
+resume an automatic pause.
 
 A [plan check](#the-validator) pauses too, with `automatic` set to
 `plan_check`.
@@ -560,6 +572,58 @@ Only a person may dismiss: agents and extensions get `403`. A firing of another
 project is `404`, one without an open marker `409`. The call answers `200` with
 `{id, workflow, link, issue, action, state, reason}` and takes a request id.
 
+## Known gaps
+
+The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
+
+**What it does not do**
+
+- `caps.links_per_run` and `caps.links_per_day` are accepted and not enforced.
+  No board action makes a card link, and a node's run may make one only through
+  the [triage](#triage) call, which these caps do not count.
+- No budget refuses a hand-on, and agents that only hand a card to each other are
+  not stopped by the workflow. A handed-on assignment counts only once its run
+  exists, so a link acting in that short gap can miss it.
+- Some loops are not traced: see [Limits](#limits).
+- Automation rules ignore only the comments about limits and refused links. They
+  can still answer the confirmation refusal comment and the plan check's
+  comments, and no budget refuses a run started that way.
+- A pause stops the engine, not the agents: a run that is going can still move or
+  create cards with its own rights, and runs the engine cannot trace to the
+  workflow still start.
+- There is no timed plan check, and the planning document gets no comment.
+- Batching: a done item on another card than the run's is only marked, an agent
+  that gets a card back is not told why in its first message, and failed items
+  are not sent back if the workflow is off when the engine reads the run's end.
+- Removal review: if the card is moved or reassigned while the review waits, no
+  review starts; a run that ends without a report leaves the request open; and a
+  choice to wait for or stop the card's runs, made while the review runs,
+  includes the review.
+- In the activity, a firing that further events joined after a rename shows the
+  old name beside the newer version, and `run_id` is set only for `start_node`
+  links.
+- The pages have no pause or resume button, links cannot be drawn by touch, nodes
+  cannot be placed freely, deleting in the picture asks nothing, and the on/off
+  switch drops unsaved changes.
+
+**What no test covers**
+
+- No test uses a real agent program; the process tests use a stand-in.
+- A label scope refusing the engine's board actions (a card scope is tested).
+- A server kill during a refused board action, during a plan check, while batch
+  items are marked, or around the runs automations start for a node run.
+- In the activity over the API: the states other than `fired` and
+  `stopped_limit`, and a call by a node's run.
+- `workflow_step` in the MCP run tools.
+- An automation answering a board action, and the per-workflow-run budgets
+  counting handed-on runs.
+- The plan validator through the real runner, and the workflow's own changes
+  asking for no new check.
+- `stop_runs` ending a live agent process.
+- A failed batch item whose link meets a pause, a confirmation or a limit.
+- Template updates over the API or MCP, and the starter's chain from planner to
+  tester.
+
 ## What is refused
 
 Every problem is reported with its path, such as `nodes[1].agent`:
@@ -757,7 +821,9 @@ reassigned meanwhile, the link is skipped and the request waits for a person.
 | edit or delete while on | yes | no | no |
 | turn on | yes | no | no |
 | turn off | yes | yes | yes |
-| pause, resume | yes | yes | no |
+| pause | yes | yes | no |
+| resume an agent's pause | yes | yes | no |
+| resume a person's or an automatic pause | yes | no | no |
 | cancel its runs with a pause | yes | no | no |
 | accept its plan | yes | no | no |
 

@@ -1386,7 +1386,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "resume_workflow",
-            "End the pause of a workflow. Answers with the held link actions, queued runs and the changes made while paused; each action is then decided against the board as it is.",
+            "End the pause of a workflow. An agent may end only a pause an agent made, never a person's or an automatic one. Answers with the held link actions, queued runs and the changes made while paused; each action is then decided against the board as it is.",
             object(
                 vec![project(), ("name", string("Workflow name"))],
                 &["project", "name"],
