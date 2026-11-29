@@ -2397,6 +2397,64 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
     server.shutdown().await;
 }
 
+/// On a phone the sidebar stays as a rail that needs no script, and nothing on
+/// a page is allowed to be wider than it. Whether a page really fits is seen
+/// only in a browser; these are the rules and markup it rests on.
+#[tokio::test]
+async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+
+    for path in [
+        "/?list=1",
+        "/dashboard",
+        "/dashboards",
+        "/agents",
+        "/notifications",
+        "/appearance",
+        "/search?q=a",
+        "/p/WEB",
+        "/p/WEB/initiatives",
+        "/p/WEB/documents",
+        "/p/WEB/ideas",
+        "/p/WEB/ideas/graph",
+        "/p/WEB/graph",
+        "/p/WEB/areas",
+        "/p/WEB/automations",
+        "/p/WEB/workflows",
+        "/p/WEB/webhooks",
+    ] {
+        let resp = get(server.addr, path, Some(&cookie)).await;
+        assert_eq!(resp.status, 200, "{path}");
+        for part in [
+            "content=\"width=device-width, initial-scale=1\"",
+            "<div class=\"app\"><div class=\"rail\">",
+            "data-glass=\"on\"",
+        ] {
+            assert!(resp.body.contains(part), "{path}: {part}");
+        }
+    }
+
+    let css = get(server.addr, "/assets/app.css", None).await.body;
+    let css = css.replace('\r', "");
+    let phone = css
+        .split_once("@media (max-width: 480px) {\n  .rail {")
+        .expect("the phone rules")
+        .1;
+    assert!(phone.contains(".user-menu summary"));
+    // The rail is never hidden, so no menu or script is needed to reach a page.
+    assert!(!css.contains(".rail {\n    display: none"));
+    for rule in [
+        "fieldset {\n  min-width: 0;\n}",
+        "main pre {\n  max-width: 100%;\n  overflow: auto;\n}",
+        ".app-main {\n  flex: 1;\n  min-width: 0;\n}",
+    ] {
+        assert!(css.contains(rule), "{rule}");
+    }
+    server.shutdown().await;
+}
+
 /// Every `href` in a piece of the page.
 fn hrefs(html: &str) -> std::collections::BTreeSet<&str> {
     html.split(" href=\"")

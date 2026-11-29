@@ -621,6 +621,37 @@ fn the_theme_wave_runs_once_and_only_where_it_is_wanted_and_supported() {
 }
 
 #[test]
+fn the_glass_setting_draws_the_sidebar_and_previews_at_once() {
+    assert!(
+        preview_script().contains(
+            "if (input.name === 'glass') { root.setAttribute('data-glass', input.value); }"
+        )
+    );
+
+    // Only `on` is glass: off leaves the sidebar solid.
+    let glass: Vec<_> = rules(CSS)
+        .into_iter()
+        .filter(|r| r.selector.contains("data-glass") || uses(r, "backdrop-filter"))
+        .collect();
+    assert_eq!(glass.len(), 1);
+    assert_eq!(glass[0].selector, ":root[data-glass=\"on\"] .rail");
+    assert!(uses(&glass[0], "backdrop-filter"));
+    let solid = rules(CSS)
+        .into_iter()
+        .find(|r| r.selector == ".rail")
+        .unwrap();
+    assert!(
+        solid
+            .declarations
+            .contains(&("background".to_string(), "var(--surface)".to_string()))
+    );
+}
+
+fn uses(rule: &Rule, property: &str) -> bool {
+    rule.declarations.iter().any(|(k, _)| k == property)
+}
+
+#[test]
 fn reduced_motion_removes_the_animation() {
     let block = rules(aurora_block());
     let started = block
@@ -648,6 +679,23 @@ fn the_gradient_decorates_and_never_carries_text() {
             .any(|(_, v)| v.contains("gradient("))
         {
             let selector = rule.selector.as_str();
+            // The glow: an empty box of its own, behind everything and never in
+            // the way. Words do pass over it; `contrast.rs` checks them there.
+            if selector == ".app::before" {
+                for (property, value) in [
+                    ("content", "\"\""),
+                    ("position", "fixed"),
+                    ("z-index", "-1"),
+                    ("pointer-events", "none"),
+                ] {
+                    assert!(
+                        rule.declarations
+                            .contains(&(property.to_string(), value.to_string())),
+                        "the glow needs {property}: {value}"
+                    );
+                }
+                continue;
+            }
             assert!(
                 selector.ends_with(".aurora-line::before")
                     || selector.ends_with("::-webkit-progress-value")

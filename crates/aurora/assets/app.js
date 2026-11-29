@@ -1445,9 +1445,9 @@
 
   // ---- appearance: the preview ----
 
-  // Choosing a theme or accent shows it at once; only Save keeps it. The
-  // preview changes what the server would write for the same choice. A theme
-  // also arrives as a wave of tiles from where it was chosen.
+  // Choosing a theme, accent or the glass sidebar shows it at once; only Save
+  // keeps it. The preview changes what the server would write for the same
+  // choice. A theme also arrives as a wave of tiles from where it was chosen.
   var WAVE_MS = 600;
   var WAVE_STEPS = 12;
   var WAVE_GROW = 0.4; // The share of the wave one tile takes to fill.
@@ -1537,6 +1537,7 @@
     form.addEventListener('change', function (event) {
       var input = event.target;
       if (input.name === 'accent') { root.setAttribute('data-accent', input.value); }
+      if (input.name === 'glass') { root.setAttribute('data-glass', input.value); }
       if (input.name !== 'theme') { return; }
       var box = input.getBoundingClientRect();
       var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };

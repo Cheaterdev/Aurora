@@ -11,13 +11,13 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Skip link, landmarks, `lang`, viewport | Present on every page through one layout. | Kept; asserted in `tests/pages.rs`. |
 | Navigation | The current section was not marked. | `aria-current="page"` on the sidebar entry, with a bar at its left edge (not colour alone). Asserted. |
 | Runs | Reached from issues and agents, not from the nav. | A **Runs** entry is in the main navigation. There is no page that lists every run, so it goes to the recent-runs section of the dashboard (`/dashboard#dash-recent-h`); it is marked `aria-current` on a run's page. A page that lists runs with filters is a separate task. |
-| Project links on narrow screens | Links past the edge were clipped. | They are entries of the sidebar, one below the other. Narrow screens have not had their own pass since (open). |
+| Project links on narrow screens | Links past the edge were clipped. | They are entries of the sidebar, one below the other (see "Narrow screens" below). |
 | Page titles | Each page sets its own title. | Uniqueness across the main pages asserted. |
 | Forms (server-rendered: sign in, setup, rules, webhooks, contexts) | Errors were one message at the top; sign-in lost the typed name. | Required and optional are written in words on the label. A refusal that names a field gets an error summary (links to the field), the text under the field tied with `aria-describedby`, and `aria-invalid`; what was typed is kept (never the password). A refusal that names no field stays one message at the top. Every such form carries `data-busy`: with the script, a second submit does nothing and the button says "Saving…"; without it the form posts as before. Asserted for sign-in, contexts and the markup of every page. |
 | Forms (script-driven: board, issue, documents, agents) | Messages come from the API into a `field-msg` slot under the form; buttons are already disabled while the request runs. | Kept. Moving them to the same summary and per-field pattern needs the API to say which field is wrong; it does not today (open). |
 | Buttons | Wording and weight varied; delete, archive, revoke and remove looked like any other button. | Destructive buttons use `button.danger` (red outline and text, bold). Wording: *Save*, *Create ...*, *Cancel*, *Delete*, *Archive*; a destructive page that asks first ends in `...` and says it cannot be undone. |
 | Empty states | Search had one; others not audited. | Audited every list, table and board column. Each says what is missing in a sentence; where a place to start exists on the same page it links to it (new project, new agent, new rule, new webhook). Board columns say "No issues in <column>." Asserted for every list page with no data in `tests/ui_polish.rs`. |
-| Narrow screens | Not audited page by page. | Every table is inside `.table-wrap` (scrolls sideways) and every header cell has `scope`; buttons and fields are 36px tall, and 44px where any pointer is a finger (`any-pointer: coarse`); `main` wraps long words and URLs (`overflow-wrap: anywhere`). Checkboxes inside a label are 22px but their label is the touch target (open: confirm on a phone). Rules and wrappers are asserted; how it looks at 360px needs a person. |
+| Narrow screens | Not audited page by page. | Every table is inside `.table-wrap` (scrolls sideways) and every header cell has `scope`; buttons and fields are 36px tall, and 44px where any pointer is a finger (`any-pointer: coarse`); `main` wraps long words and URLs (`overflow-wrap: anywhere`). Checkboxes inside a label are 22px but their label is the touch target (open: confirm on a phone). Rules and wrappers are asserted; no sideways page scroll was measured in a browser (see "Narrow screens"); how it looks needs a person. |
 | Flash messages | Three styles (`field-msg saved`, `form-error`, `notice`). | One `flash` helper: `.flash.saved` (status) or `.flash.error` (alert), at the top of the page under the heading, on automations, webhooks and contexts. Script pages keep toasts for failures of a click and `field-msg` under a form. |
 | Times | Absolute UTC text, localised by the script. | Relative text ("3 hours ago", "just now") with the exact UTC time in `title`; the script replaces the title with the viewer's local time. Pages that already had relative text (automations, webhooks, contexts) keep it. Fixed absolute stamps (a dashboard's "generated at", a version's date) stay `YYYY-MM-DD HH:MM UTC`. |
 | Headings | Not checked. | One `h1` per page and no skipped level on every main page; asserted. |
@@ -49,6 +49,38 @@ pages have no sidebar.
 The keyboard goes through the skip link, the sidebar, the top bar and the page.
 `tests/pages.rs` lists every address the frame links to.
 
+### Narrow screens
+
+The sidebar stays as a rail at every width, so every page is reached without a
+script or a menu. Up to 480px the rail is as narrow as its targets allow, the top
+bar is tighter, the project name in it is cut short before the section's, and a
+long name on the user menu is cut short. The search field takes a line of its own
+up to 700px. Wide content scrolls inside its own box (board, tables, graphs,
+preformatted text); fieldsets and fields are never wider than their place.
+
+Measured once in headless Edge as a touch screen, at 360px and 320px wide, with
+long unbroken titles and wide Markdown: 38 signed-in pages, none wider than the
+screen. `tests/pages.rs` checks the markup and rules this rests on, not the
+layout itself, so a new page needs a look at phone width. Not tried: a real
+phone, Firefox or Safari.
+
+### Glow and glass
+
+A soft glow of the accent colour lies behind the top left of every page, in a
+fixed, empty box that takes no pointer events and adds no scrolling. Its strength
+and the colour it is mixed into are theme tokens (`--glow-share`,
+`--glow-base`): on light themes it is a pale tint on white, so it does not darken
+the page under grey text; on dark themes it is faint, so text and control edges
+stay readable. The top bar is solid and covers the glow's upper part.
+
+With the glass setting on (`data-glass="on"`), the sidebar keeps 55% of the
+surface colour (`--glass-share`) and blurs what is behind it; off, it is solid.
+A browser without `backdrop-filter` shows the translucent colour unblurred.
+In every theme with every accent, from the strongest point of the glow to the
+plain page, `tests/contrast.rs` checks text, muted text and accent (4.5:1) and
+control edges and focus rings (3:1), both straight on the page and through the
+glass; on the page also the danger and success colours.
+
 ## Themes
 
 Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the
@@ -59,8 +91,7 @@ menu under their name):
   grey dark);
 - an accent colour for links, primary buttons and focus rings: `iris` (the
   default), `ember`, `lime`, `sky`, `rose` or `pearl`;
-- the glass sidebar, `on` (the default) or `off`. It is stored and written on the
-  page, but the sidebar is not drawn as glass yet, so it changes nothing visible.
+- the glass sidebar, `on` (the default) or `off` (see "Glow and glass").
 
 The server writes the choices as `data-theme`, `data-accent` and `data-glass` on
 the `html` element, so nothing flashes on load. Signed-out pages use the
@@ -68,11 +99,11 @@ the `html` element, so nothing flashes on load. Signed-out pages use the
 sets in that browser, else the defaults. The form works without the script, and a
 choice then shows after **Save**.
 
-With the script, choosing a theme or an accent colour shows it at once on the
-Appearance page. The script sets `data-theme` or `data-accent`, and for a theme
-also the `color-scheme` meta tag (each theme's radio button carries its value in
-`data-scheme`) and the aurora line. Nothing is kept until **Save**: a page loaded
-without it shows the stored choice. The glass setting has no preview.
+With the script, choosing a theme, an accent colour or the glass setting shows it
+at once on the Appearance page. The script sets `data-theme`, `data-accent` or
+`data-glass`, and for a theme also the `color-scheme` meta tag (each theme's
+radio button carries its value in `data-scheme`) and the aurora line. Nothing is
+kept until **Save**: a page loaded without it shows the stored choice.
 
 A previewed theme arrives as a 0.6 second wave of square tiles that starts where
 the pointer was pressed, or at the chosen button when it was chosen with the
@@ -91,7 +122,8 @@ page colour. The font is "Geist" where the viewer has it installed, else the
 system's; no font is served or loaded from elsewhere.
 
 `aurora` is the dark theme with a green, cyan and violet accent line. Text uses
-the dark theme's colours and never sits on the gradient. The gradient is on the
+the dark theme's colours and never sits on that gradient (the accent glow is a
+different one, in every theme). The gradient is on the
 line under the top bar, progress bars and the chip of a running agent run; the
 focus ring is the cyan of the gradient, whatever the accent, and a hovered primary
 button gets a violet ring (an outline cannot take a gradient).

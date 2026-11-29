@@ -245,6 +245,80 @@ fn the_chosen_dark_theme_has_the_values_of_the_system_one() {
     assert_eq!(graph_chosen, graph_system);
 }
 
+/// `share` of the first colour in the second, channel by channel, as
+/// `color-mix(in srgb, ..)` and painting with transparency do.
+fn mix(first: &str, second: &str, share: f64) -> String {
+    let (a, b) = (rgb(first), rgb(second));
+    let channels: String = (0..3)
+        .map(|i| {
+            let value = b[i] + (a[i] - b[i]) * share;
+            format!("{:02x}", (value * 255.0).round() as u8)
+        })
+        .collect();
+    format!("#{channels}")
+}
+
+fn share(tokens: &HashMap<String, String>, name: &str) -> f64 {
+    let percent = tokens[name].strip_suffix('%').expect("a percentage");
+    percent.parse::<f64>().expect("a number") / 100.0
+}
+
+/// The page glows with the accent behind its top left, and the glass sidebar
+/// shows that through itself. Words, control edges and focus rings must stay
+/// readable from the strongest point of the glow to the plain page.
+#[test]
+fn words_stay_readable_over_the_glow_and_through_the_glass_sidebar() {
+    // The rules draw what is computed here.
+    for rule in [
+        "radial-gradient(closest-side, color-mix(in srgb, var(--accent-bright) var(--glow-share), var(--glow-base)), transparent)",
+        "background: color-mix(in srgb, var(--surface) var(--glass-share), transparent);",
+    ] {
+        assert!(CSS.contains(rule), "{rule}");
+    }
+
+    let mut failed = Vec::new();
+    for (theme, dark) in looks() {
+        for accent in Accent::ALL {
+            let page = page_tokens(theme, dark, accent);
+            let peak = mix(
+                &page["accent-bright"],
+                &page["glow-base"],
+                share(&page, "glow-share"),
+            );
+            // A glow nobody can see would pass everything below.
+            assert_ne!(peak, page["bg"]);
+            for step in 0..=20 {
+                let behind = mix(&peak, &page["bg"], f64::from(step) / 20.0);
+                let glass = mix(&page["surface"], &behind, share(&page, "glass-share"));
+                // What is drawn straight on the page, and in the sidebar.
+                for (place, background, words) in [
+                    (
+                        "the glow",
+                        &behind,
+                        &["text", "muted", "accent", "danger", "success"][..],
+                    ),
+                    ("the glass", &glass, &["text", "muted", "accent"][..]),
+                ] {
+                    let edges = ["control-border", "focus"].map(|name| (name, 3.0));
+                    let words = words.iter().map(|name| (*name, 4.5));
+                    for (name, minimum) in words.chain(edges) {
+                        let got = ratio(&page[name], background);
+                        if got < minimum {
+                            failed.push(format!(
+                                "{} ({} system) with {}: {name} on {place} {background} is {got:.2}",
+                                theme.as_str(),
+                                if dark { "dark" } else { "light" },
+                                accent.as_str()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// The words in the dependency graph's boxes sit on the state colours.
 #[test]
 fn graph_words_meet_contrast_on_every_state_colour() {

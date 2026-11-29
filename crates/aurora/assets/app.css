@@ -44,6 +44,13 @@
   --chip-bg: #ebe8e2;
   --drop: #ddd9f2;
   --mark: #ffe9a0;
+  /* The glow behind the page: this much of the accent in the base colour at its
+     strongest. On light pages the base is white, so the glow never darkens the
+     page under grey words. */
+  --glow-share: 16%;
+  --glow-base: #ffffff;
+  /* How much of the surface colour a glass sidebar keeps. */
+  --glass-share: 55%;
 }
 
 /* Touch screens keep targets large enough for a finger. */
@@ -108,6 +115,8 @@
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
     --chip-bg: #222226;
     --drop: #2a2745;
+    --glow-share: 8%;
+    --glow-base: var(--bg);
   }
 }
 
@@ -135,6 +144,8 @@
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
   --chip-bg: #222226;
   --drop: #2a2745;
+  --glow-share: 8%;
+  --glow-base: var(--bg);
 }
 
 /* Graphite: dark, with greyer backgrounds. It must follow the rules above. */
@@ -412,6 +423,23 @@ main {
   overflow-wrap: anywhere;
 }
 
+/* Nothing is wider than its place: fieldsets would otherwise be as wide as
+   their longest content, and preformatted text as its longest line. */
+fieldset {
+  min-width: 0;
+}
+
+input,
+select,
+textarea {
+  max-width: 100%;
+}
+
+main pre {
+  max-width: 100%;
+  overflow: auto;
+}
+
 .table-scroll,
 .table-wrap {
   max-width: 100%;
@@ -504,6 +532,27 @@ main {
 .rail .project-nav {
   border-top: 1px solid var(--border);
   padding-top: var(--space-2);
+}
+
+/* A soft glow of the accent behind the top left of the page. It is fixed, so it
+   never makes the page wider or longer. */
+.app::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  left: -220px;
+  top: -160px;
+  width: 620px;
+  height: 520px;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent-bright) var(--glow-share), var(--glow-base)), transparent);
+  pointer-events: none;
+}
+
+/* The glass sidebar lets the glow show through, blurred. */
+:root[data-glass="on"] .rail {
+  background: color-mix(in srgb, var(--surface) var(--glass-share), transparent);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
 }
 
 /* The sidebar stays in view only where all of it fits; a scrolling box of its
@@ -1619,6 +1668,52 @@ a.button {
   .search input {
     width: 100%;
     max-width: none;
+  }
+}
+
+/* Phones. The sidebar stays as a narrower rail, and the space beside it goes to
+   the page. */
+@media (max-width: 480px) {
+  .rail {
+    width: calc(var(--target) + 4px);
+  }
+
+  .rail-link {
+    width: var(--target);
+  }
+
+  /* No room for the number past the icon's right edge. */
+  .rail-badge {
+    right: 0;
+  }
+
+  .topbar {
+    gap: var(--space-2);
+    padding: 4px var(--space-2);
+  }
+
+  .page-actions {
+    flex-wrap: wrap;
+  }
+
+  /* Where the page is shares the first line with the user menu; the project
+     name gives way before the section's. */
+  .top-crumbs {
+    flex-basis: 8rem;
+  }
+
+  .top-crumbs li + li {
+    flex: none;
+  }
+
+  /* A long name is cut short; the menu under it is not. */
+  .user-menu summary {
+    display: block;
+    max-width: 6rem;
+    line-height: var(--target);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 
