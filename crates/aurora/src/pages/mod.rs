@@ -387,10 +387,10 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
             let user_id = principal.user_id;
             // A look is no reason to refuse a page.
             let chosen = store
-                .read(move |c| preferences::theme(c, user_id))
+                .read(move |c| preferences::appearance(c, user_id))
                 .await
                 .unwrap_or_else(|err| {
-                    tracing::warn!(error = %err, "theme could not be read");
+                    tracing::warn!(error = %err, "appearance could not be read");
                     Default::default()
                 });
             let unread = store

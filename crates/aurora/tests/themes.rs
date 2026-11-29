@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use aurora_store::Store;
-use aurora_store::preferences::{self, Theme};
+use aurora_store::preferences::{self, Accent, Theme};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -237,7 +237,8 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);
     }
-    assert_eq!(form.body.matches(r#"type="radio""#).count(), 4);
+    // Five themes, six accents, glass on or off.
+    assert_eq!(form.body.matches(r#"type="radio""#).count(), 13);
     assert_eq!(form.body.matches("<h1").count(), 1);
 
     let saved = server
@@ -253,7 +254,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
     assert!(cookie.contains("SameSite=Lax"), "{cookie}");
 
     let after = server.get("/appearance?done=saved", &server.cookie).await;
-    assert!(after.body.contains("Your theme was saved."));
+    assert!(after.body.contains("Your appearance was saved."));
     let checked = after
         .body
         .split("<input ")
@@ -357,6 +358,80 @@ async fn bad_values_other_sites_and_signed_out_posts_change_nothing() {
         .unwrap();
     assert_eq!(stored, Theme::Auto);
     assert_eq!(server.changes().await, 0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
+    let server = Server::start().await;
+    let owner = server.cookie.clone();
+    for (number, theme) in Theme::ALL.into_iter().enumerate() {
+        for (other, accent) in Accent::ALL.into_iter().enumerate() {
+            let glass = if (number + other) % 2 == 0 {
+                "off"
+            } else {
+                "on"
+            };
+            let (theme, accent) = (theme.as_str(), accent.as_str());
+            let body = format!(
+                "theme={theme}&accent={accent}&glass={glass}&request_id=look-{theme}-{accent}"
+            );
+            let saved = server.choose(&owner, &body).await;
+            assert_eq!(saved.status, 303, "{body}: {}", saved.body);
+            let cookies = saved
+                .headers
+                .iter()
+                .filter(|(name, _)| name == "set-cookie")
+                .filter_map(|(_, value)| value.split(';').next())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                cookies,
+                [
+                    format!("aurora_theme={theme}"),
+                    format!("aurora_accent={accent}"),
+                    format!("aurora_glass={glass}"),
+                ]
+            );
+            let expected = format!(
+                r#"<html lang="en" data-theme="{theme}" data-accent="{accent}" data-glass="{glass}">"#
+            );
+            let page = server.get("/appearance", &owner).await;
+            assert!(page.body.contains(&expected), "{expected}");
+            // Signed out, the browser's cookies give the same page.
+            let signed_out = server.get("/sign-in", &cookies.join("; ")).await;
+            assert!(signed_out.body.contains(&expected), "{expected}");
+        }
+    }
+
+    // A form that names only the theme keeps the rest.
+    let body = "theme=light&request_id=look-theme-only";
+    assert_eq!(server.choose(&owner, body).await.status, 303);
+    let stored = server
+        .store
+        .read(|c| preferences::appearance(c, 1))
+        .await
+        .unwrap();
+    assert_eq!(stored.theme, Theme::Light);
+    assert_eq!(stored.accent, Accent::Pearl);
+
+    // The same id with another accent is refused.
+    let body = "theme=light&accent=sky&request_id=look-theme-only";
+    assert_eq!(server.choose(&owner, body).await.status, 422);
+
+    let changes = server.changes().await;
+    for (field, body) in [
+        ("accent-iris", "theme=dark&accent=neon"),
+        ("glass-on", "theme=dark&glass=maybe"),
+    ] {
+        let resp = server.choose(&owner, body).await;
+        assert_eq!(resp.status, 422, "{body}: {}", resp.body);
+        assert!(
+            resp.body.contains(&format!(r##"href="#{field}""##)),
+            "{body}"
+        );
+        assert!(resp.header("set-cookie").is_none(), "{body}");
+    }
+    assert_eq!(server.changes().await, changes);
     server.shutdown().await;
 }
 

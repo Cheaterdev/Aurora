@@ -101,11 +101,12 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
     let chosen = theme::current();
     html! {
         (DOCTYPE)
-        html lang="en" data-theme=(chosen.as_str()) {
+        html lang="en" data-theme=(chosen.theme.as_str()) data-accent=(chosen.accent.as_str())
+            data-glass=(theme::glass_word(chosen.glass)) {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="color-scheme" content=(theme::color_scheme(chosen));
+                meta name="color-scheme" content=(theme::color_scheme(chosen.theme));
                 title { (frame.title) " \u{2013} Aurora" }
                 link rel="icon" type="image/svg+xml" href=(assets::icon_url());
                 link rel="stylesheet" href=(assets::css_url());
@@ -184,7 +185,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                             }
                         }
                     }
-                    @if chosen == Theme::Aurora {
+                    @if chosen.theme == Theme::Aurora {
                         div.aurora-line aria-hidden="true" {}
                     }
                 }

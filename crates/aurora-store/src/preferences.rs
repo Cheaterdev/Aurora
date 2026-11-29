@@ -3,7 +3,7 @@
 //! other.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde_json::json;
+use serde_json::{Map, Value};
 
 use crate::StoreError;
 use crate::projects::{emit_as, invalid};
@@ -18,10 +18,18 @@ pub enum Theme {
     Dark,
     /// Dark with an animated accent.
     Aurora,
+    /// A softer, grey dark theme.
+    Graphite,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 4] = [Theme::Auto, Theme::Light, Theme::Dark, Theme::Aurora];
+    pub const ALL: [Theme; 5] = [
+        Theme::Auto,
+        Theme::Light,
+        Theme::Dark,
+        Theme::Aurora,
+        Theme::Graphite,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -29,6 +37,7 @@ impl Theme {
             Theme::Light => "light",
             Theme::Dark => "dark",
             Theme::Aurora => "aurora",
+            Theme::Graphite => "graphite",
         }
     }
 
@@ -37,35 +46,138 @@ impl Theme {
     }
 }
 
-/// The user's theme; [`Theme::Auto`] when they never chose one.
-pub fn theme(conn: &Connection, user_id: i64) -> Result<Theme, StoreError> {
-    let stored: Option<String> = conn
-        .query_row(
-            "SELECT theme FROM user_preference WHERE user_id = ?1",
-            [user_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(stored.as_deref().and_then(Theme::parse).unwrap_or_default())
+/// The colour of links, primary buttons and focus rings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Iris,
+    Ember,
+    Lime,
+    Sky,
+    Rose,
+    Pearl,
 }
 
-/// Stores the user's choice, with the `user.preference_changed` event in the
-/// same transaction. Choosing what is already in effect writes nothing.
-pub fn set_theme(
+impl Accent {
+    pub const ALL: [Accent; 6] = [
+        Accent::Iris,
+        Accent::Ember,
+        Accent::Lime,
+        Accent::Sky,
+        Accent::Rose,
+        Accent::Pearl,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Accent::Iris => "iris",
+            Accent::Ember => "ember",
+            Accent::Lime => "lime",
+            Accent::Sky => "sky",
+            Accent::Rose => "rose",
+            Accent::Pearl => "pearl",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Accent> {
+        Accent::ALL
+            .into_iter()
+            .find(|accent| accent.as_str() == text)
+    }
+}
+
+/// Everything a user chose about how the pages look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Appearance {
+    pub theme: Theme,
+    pub accent: Accent,
+    /// A translucent sidebar.
+    pub glass: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance {
+            theme: Theme::default(),
+            accent: Accent::default(),
+            glass: true,
+        }
+    }
+}
+
+/// The settings to change; a `None` keeps what is stored.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AppearanceChange<'a> {
+    pub theme: Option<&'a str>,
+    pub accent: Option<&'a str>,
+    pub glass: Option<bool>,
+}
+
+/// The user's settings; the defaults when they never chose any.
+pub fn appearance(conn: &Connection, user_id: i64) -> Result<Appearance, StoreError> {
+    let stored: Option<(String, String, bool)> = conn
+        .query_row(
+            "SELECT theme, accent, glass FROM user_preference WHERE user_id = ?1",
+            [user_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(
+        stored.map_or_else(Appearance::default, |(theme, accent, glass)| Appearance {
+            theme: Theme::parse(&theme).unwrap_or_default(),
+            accent: Accent::parse(&accent).unwrap_or_default(),
+            glass,
+        }),
+    )
+}
+
+/// The user's theme; [`Theme::Auto`] when they never chose one.
+pub fn theme(conn: &Connection, user_id: i64) -> Result<Theme, StoreError> {
+    Ok(appearance(conn, user_id)?.theme)
+}
+
+/// Stores the user's choices, with one `user.preference_changed` event naming
+/// what changed, in the same transaction. Choosing what is already in effect
+/// writes nothing, and one refused value refuses the whole change.
+pub fn set_appearance(
     tx: &Transaction<'_>,
     now: i64,
     user_id: i64,
-    choice: &str,
-) -> Result<Theme, StoreError> {
-    let chosen = Theme::parse(choice)
-        .ok_or_else(|| invalid("theme must be one of auto, light, dark or aurora"))?;
-    if theme(tx, user_id)? == chosen {
-        return Ok(chosen);
+    change: AppearanceChange<'_>,
+) -> Result<Appearance, StoreError> {
+    let old = appearance(tx, user_id)?;
+    let mut new = old;
+    if let Some(choice) = change.theme {
+        new.theme = Theme::parse(choice)
+            .ok_or_else(|| invalid("theme must be one of auto, light, dark, aurora or graphite"))?;
+    }
+    if let Some(choice) = change.accent {
+        new.accent = Accent::parse(choice).ok_or_else(|| {
+            invalid("accent must be one of iris, ember, lime, sky, rose or pearl")
+        })?;
+    }
+    if let Some(glass) = change.glass {
+        new.glass = glass;
+    }
+
+    let mut changed = Map::new();
+    if new.theme != old.theme {
+        changed.insert("theme".into(), new.theme.as_str().into());
+    }
+    if new.accent != old.accent {
+        changed.insert("accent".into(), new.accent.as_str().into());
+    }
+    if new.glass != old.glass {
+        changed.insert("glass".into(), new.glass.into());
+    }
+    if changed.is_empty() {
+        return Ok(new);
     }
     tx.execute(
-        "INSERT INTO user_preference (user_id, theme) VALUES (?1, ?2)
-         ON CONFLICT (user_id) DO UPDATE SET theme = excluded.theme",
-        params![user_id, chosen.as_str()],
+        "INSERT INTO user_preference (user_id, theme, accent, glass) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (user_id) DO UPDATE
+         SET theme = excluded.theme, accent = excluded.accent, glass = excluded.glass",
+        params![user_id, new.theme.as_str(), new.accent.as_str(), new.glass],
     )?;
     emit_as(
         tx,
@@ -75,7 +187,21 @@ pub fn set_theme(
         "user",
         user_id,
         "user.preference_changed",
-        &json!({ "theme": chosen.as_str() }),
+        &Value::Object(changed),
     )?;
-    Ok(chosen)
+    Ok(new)
+}
+
+/// [`set_appearance`] for the theme alone.
+pub fn set_theme(
+    tx: &Transaction<'_>,
+    now: i64,
+    user_id: i64,
+    choice: &str,
+) -> Result<Theme, StoreError> {
+    let change = AppearanceChange {
+        theme: Some(choice),
+        ..Default::default()
+    };
+    Ok(set_appearance(tx, now, user_id, change)?.theme)
 }

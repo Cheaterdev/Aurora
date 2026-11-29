@@ -5,8 +5,8 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 
 | Area | Finding | Result |
 | --- | --- | --- |
-| Tokens | Colours, radii, gap, shadow and target size were custom properties; spacing and type were one-off values. | Spacing `--space-1..6` (4, 8, 12, 16, 24, 32), type `--text-small/base/large/title` and one radius (`--radius` and `--radius-small` are both 8px) are tokens, used for headings, the common paddings, margins, gaps and the small and base text. Odd one-off values (for example 0.72rem chips, 2px and 6px paddings) are left, because each is tuned to its element. Asserted in `tests/ui_polish.rs`. |
-| Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Accent darkened; new `--control-border` token for buttons and fields. `tests/contrast.rs` checks every text, accent, danger, success, focus and control-border pair in light, dark and aurora. |
+| Tokens | Colours, radii, gap, shadow and target size were custom properties; spacing and type were one-off values. | Spacing `--space-1..6` (4, 8, 12, 16, 24, 32), type `--text-small/base/large/title` and two radii (`--radius` 13px for surfaces, `--radius-small` 9px for controls) are tokens, used for headings, the common paddings, margins, gaps and the small and base text. Odd one-off values (for example 0.72rem chips, 2px and 6px paddings) are left, because each is tuned to its element. Asserted in `tests/ui_polish.rs`. |
+| Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Accent darkened; new `--control-border` token for buttons and fields. `tests/contrast.rs` checks every text, accent, danger, success, focus and control-border pair in every theme with every accent colour. |
 | Focus | One global `:focus-visible` outline of 3px in `--focus`. | Kept; contrast of `--focus` against surface and background is tested. |
 | Skip link, landmarks, `lang`, viewport | Present on every page through one layout. | Kept; asserted in `tests/pages.rs`. |
 | Navigation | The current section was not marked. | `aria-current="page"` on the main and project nav, with bold underline (not colour alone). Asserted. |
@@ -17,7 +17,7 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Forms (script-driven: board, issue, documents, agents) | Messages come from the API into a `field-msg` slot under the form; buttons are already disabled while the request runs. | Kept. Moving them to the same summary and per-field pattern needs the API to say which field is wrong; it does not today (open). |
 | Buttons | Wording and weight varied; delete, archive, revoke and remove looked like any other button. | Destructive buttons use `button.danger` (red outline and text, bold). Wording: *Save*, *Create ...*, *Cancel*, *Delete*, *Archive*; a destructive page that asks first ends in `...` and says it cannot be undone. |
 | Empty states | Search had one; others not audited. | Audited every list, table and board column. Each says what is missing in a sentence; where a place to start exists on the same page it links to it (new project, new agent, new rule, new webhook). Board columns say "No issues in <column>." Asserted for every list page with no data in `tests/ui_polish.rs`. |
-| Narrow screens | Not audited page by page. | Every table is inside `.table-wrap` (scrolls sideways) and every header cell has `scope`; buttons and fields keep the 44px target; `main` wraps long words and URLs (`overflow-wrap: anywhere`). Checkboxes inside a label are 22px but their label is the touch target (open: confirm on a phone). Rules and wrappers are asserted; how it looks at 360px needs a person. |
+| Narrow screens | Not audited page by page. | Every table is inside `.table-wrap` (scrolls sideways) and every header cell has `scope`; buttons and fields are 36px tall, and 44px where any pointer is a finger (`any-pointer: coarse`); `main` wraps long words and URLs (`overflow-wrap: anywhere`). Checkboxes inside a label are 22px but their label is the touch target (open: confirm on a phone). Rules and wrappers are asserted; how it looks at 360px needs a person. |
 | Flash messages | Three styles (`field-msg saved`, `form-error`, `notice`). | One `flash` helper: `.flash.saved` (status) or `.flash.error` (alert), at the top of the page under the heading, on automations, webhooks and contexts. Script pages keep toasts for failures of a click and `field-msg` under a form. |
 | Times | Absolute UTC text, localised by the script. | Relative text ("3 hours ago", "just now") with the exact UTC time in `title`; the script replaces the title with the viewer's local time. Pages that already had relative text (automations, webhooks, contexts) keep it. Fixed absolute stamps (a dashboard's "generated at", a version's date) stay `YYYY-MM-DD HH:MM UTC`. |
 | Headings | Not checked. | One `h1` per page and no skipped level on every main page; asserted. |
@@ -27,18 +27,36 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 
 ## Themes
 
-Each person chooses a theme on **Appearance** (`/appearance`, in the menu under
-their name): `auto` (the default, follows the system), `light`, `dark` or
-`aurora`. The server writes the choice as `data-theme` on the `html` element, so
-nothing flashes on load. Signed-out pages use the `aurora_theme` cookie, which
-saving the form sets in that browser, else `auto`.
+Each person chooses on **Appearance** (`/appearance`, in the menu under their
+name):
 
-`aurora` is the dark theme with a green, cyan and violet accent. Text uses the
-dark theme's colours and never sits on the gradient. The gradient is on the line
-under the top bar, progress bars and the chip of a running agent run; the focus
-ring is the cyan of the gradient and a hovered primary button gets a violet ring
-(an outline cannot take a gradient). `tests/contrast.rs` checks the usual pairs
-and the accent along the whole gradient.
+- a theme: `auto` (the default, follows the system between `light` and `dark`),
+  `light` (warm ivory), `dark` (near black), `aurora` or `graphite` (a softer,
+  grey dark);
+- an accent colour for links, primary buttons and focus rings: `iris` (the
+  default), `ember`, `lime`, `sky`, `rose` or `pearl`;
+- the glass sidebar, `on` (the default) or `off`. It is stored and written on the
+  page, but there is no sidebar yet, so it changes nothing visible.
+
+The server writes the choices as `data-theme`, `data-accent` and `data-glass` on
+the `html` element, so nothing flashes on load. Signed-out pages use the
+`aurora_theme`, `aurora_accent` and `aurora_glass` cookies, which saving the form
+sets in that browser, else the defaults. The form works without the script, and a
+choice shows after **Save**.
+
+On dark backgrounds the accent is the colour itself; on light ones, text and
+controls use a darker shade of it. Secondary text on light backgrounds is a
+little darker than a plain ivory palette would have it, to keep 4.5:1 on the
+page colour. The font is "Geist" where the viewer has it installed, else the
+system's; no font is served or loaded from elsewhere.
+
+`aurora` is the dark theme with a green, cyan and violet accent line. Text uses
+the dark theme's colours and never sits on the gradient. The gradient is on the
+line under the top bar, progress bars and the chip of a running agent run; the
+focus ring is the cyan of the gradient, whatever the accent, and a hovered primary
+button gets a violet ring (an outline cannot take a gradient).
+`tests/contrast.rs` checks the usual pairs and the gradient along its whole
+length.
 
 Cost when idle, checked by reading the code and by `tests/themes.rs`; processor
 use in a browser has not been measured:

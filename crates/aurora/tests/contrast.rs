@@ -1,8 +1,11 @@
-//! Contrast of the colour tokens in `assets/app.css`: light, dark (from the
-//! system or chosen) and aurora. The values are parsed from the stylesheet, so
-//! a token change that drops a pair below its threshold fails here.
+//! Contrast of the colour tokens in `assets/app.css`, for every theme (light,
+//! dark from the system or chosen, aurora, graphite) with every accent colour.
+//! The values are parsed from the stylesheet, so a token change that drops a
+//! pair below its threshold fails here.
 
 use std::collections::HashMap;
+
+use aurora_store::preferences::{Accent, Theme};
 
 const CSS: &str = include_str!("../assets/app.css");
 
@@ -57,45 +60,34 @@ const PAIRS: &[(&str, &str, f64)] = &[
     ("text", "bg", 4.5),
     ("text", "surface", 4.5),
     ("text", "surface-alt", 4.5),
+    ("text", "raised", 4.5),
+    ("text", "popover", 4.5),
     ("text", "chip-bg", 4.5),
     ("text", "mark", 4.5),
     ("muted", "bg", 4.5),
     ("muted", "surface", 4.5),
     ("muted", "surface-alt", 4.5),
+    ("muted", "raised", 4.5),
+    ("muted", "popover", 4.5),
+    ("muted", "chip-bg", 4.5),
     ("accent", "surface", 4.5),
     ("accent", "bg", 4.5),
+    ("accent", "surface-alt", 4.5),
+    ("accent", "raised", 4.5),
+    ("accent", "popover", 4.5),
+    ("accent", "chip-bg", 4.5),
     ("accent-text", "accent", 4.5),
     ("danger", "surface", 4.5),
+    ("danger", "raised", 4.5),
     ("danger", "danger-bg", 4.5),
     ("success", "surface", 4.5),
     ("success", "bg", 4.5),
     ("focus", "surface", 3.0),
     ("focus", "bg", 3.0),
+    ("focus", "raised", 3.0),
     ("control-border", "surface", 3.0),
     ("control-border", "bg", 3.0),
 ];
-
-fn check(name: &str, tokens: &HashMap<String, String>) {
-    let mut failures = Vec::new();
-    for (fg, bg, minimum) in PAIRS {
-        let (Some(f), Some(b)) = (tokens.get(*fg), tokens.get(*bg)) else {
-            failures.push(format!("{name}: token {fg} or {bg} is missing"));
-            continue;
-        };
-        let got = ratio(f, b);
-        if got < *minimum {
-            failures.push(format!(
-                "{name}: {fg} {f} on {bg} {b} is {got:.2}, needs {minimum}"
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn light_tokens_meet_contrast() {
-    check("light", &tokens(block_after(CSS, ":root {")));
-}
 
 /// The tokens of the first rule after `from` whose selector list holds
 /// `selector`.
@@ -120,21 +112,122 @@ fn chosen_dark() -> HashMap<String, String> {
     rule_after(":root[data-theme=\"dark\"],", ":root[data-theme=\"dark\"],")
 }
 
-fn aurora() -> HashMap<String, String> {
+fn accent_rule(accent: Accent) -> HashMap<String, String> {
+    let selector = format!(":root[data-accent=\"{}\"] {{", accent.as_str());
+    tokens(block_after(CSS, &selector))
+}
+
+/// What a page can look like: the theme, and whether the system is dark.
+fn looks() -> Vec<(Theme, bool)> {
+    Theme::ALL
+        .into_iter()
+        .flat_map(|theme| [(theme, false), (theme, true)])
+        .collect()
+}
+
+/// The tokens a page ends up with, the rules applied in the order the cascade
+/// gives them and `var()` references followed.
+fn page_tokens(theme: Theme, system_is_dark: bool, accent: Accent) -> HashMap<String, String> {
     let mut merged = light();
-    merged.extend(chosen_dark());
-    merged.extend(rule_after(
-        "/* ---- aurora theme ---- */",
-        ":root[data-theme=\"aurora\"] {",
-    ));
+    merged.extend(accent_rule(accent));
+    if system_is_dark && theme != Theme::Light {
+        merged.extend(system_dark());
+    }
+    if matches!(theme, Theme::Dark | Theme::Aurora | Theme::Graphite) {
+        merged.extend(chosen_dark());
+    }
+    match theme {
+        Theme::Graphite => merged.extend(rule_after(
+            "/* Graphite:",
+            ":root[data-theme=\"graphite\"] {",
+        )),
+        Theme::Aurora => merged.extend(rule_after(
+            "/* ---- aurora theme ---- */",
+            ":root[data-theme=\"aurora\"] {",
+        )),
+        _ => {}
+    }
     merged
+        .keys()
+        .map(|name| (name.clone(), follow(&merged, name)))
+        .collect()
+}
+
+fn follow(tokens: &HashMap<String, String>, name: &str) -> String {
+    let value = &tokens[name];
+    match value
+        .strip_prefix("var(--")
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        Some(other) => follow(tokens, other),
+        None => value.clone(),
+    }
+}
+
+fn failures(name: &str, tokens: &HashMap<String, String>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (fg, bg, minimum) in PAIRS {
+        let (Some(f), Some(b)) = (tokens.get(*fg), tokens.get(*bg)) else {
+            failures.push(format!("{name}: token {fg} or {bg} is missing"));
+            continue;
+        };
+        let got = ratio(f, b);
+        if got < *minimum {
+            failures.push(format!(
+                "{name}: {fg} {f} on {bg} {b} is {got:.2}, needs {minimum}"
+            ));
+        }
+    }
+    failures
 }
 
 #[test]
-fn dark_tokens_meet_contrast() {
-    let mut merged = light();
-    merged.extend(system_dark());
-    check("dark", &merged);
+fn every_theme_and_accent_pair_meets_contrast() {
+    let mut failed = Vec::new();
+    for (theme, dark) in looks() {
+        for accent in Accent::ALL {
+            let name = format!(
+                "{} ({} system) with {}",
+                theme.as_str(),
+                if dark { "dark" } else { "light" },
+                accent.as_str()
+            );
+            failed.extend(failures(&name, &page_tokens(theme, dark, accent)));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn the_themes_have_their_colours_and_each_accent_its_own() {
+    let expected = [
+        (Theme::Light, ["#ece9e3", "#f7f5f1", "#ffffff", "#18171a"]),
+        (Theme::Dark, ["#0a0a0b", "#111113", "#141416", "#f2f2f3"]),
+        (Theme::Aurora, ["#0a0a0b", "#111113", "#141416", "#f2f2f3"]),
+        (
+            Theme::Graphite,
+            ["#18191c", "#202125", "#232428", "#ededef"],
+        ),
+    ];
+    for (theme, colours) in expected {
+        // A chosen theme does not follow the system.
+        for system_is_dark in [false, true] {
+            let got = page_tokens(theme, system_is_dark, Accent::Iris);
+            let got = ["bg", "surface", "popover", "text"].map(|name| got[name].clone());
+            assert_eq!(got, colours, "{}", theme.as_str());
+        }
+    }
+    let bright = [
+        "#8f80ff", "#ff6a3d", "#c8f04e", "#4da6ff", "#ff5c8e", "#e4e1da",
+    ];
+    for (accent, colour) in Accent::ALL.into_iter().zip(bright) {
+        assert_eq!(page_tokens(Theme::Dark, false, accent)["accent"], colour);
+        let swatch = format!(
+            ".accent-dot[data-swatch=\"{}\"] {{ background: {colour}; }}",
+            accent.as_str()
+        );
+        assert!(CSS.contains(&swatch), "{swatch}");
+    }
 }
 
 #[test]
@@ -152,9 +245,32 @@ fn the_chosen_dark_theme_has_the_values_of_the_system_one() {
     assert_eq!(graph_chosen, graph_system);
 }
 
+/// The words in the dependency graph's boxes sit on the state colours.
 #[test]
-fn aurora_tokens_meet_the_same_pairs() {
-    check("aurora", &aurora());
+fn graph_words_meet_contrast_on_every_state_colour() {
+    let graph_light = rule_after("/* Dependency graph", ".graph-page {");
+    let graph_dark = rule_after(
+        ":root[data-theme=\"dark\"] .graph-page",
+        ":root[data-theme=\"dark\"] .graph-page",
+    );
+    for theme in [Theme::Light, Theme::Dark, Theme::Aurora, Theme::Graphite] {
+        let page = page_tokens(theme, false, Accent::Iris);
+        let graph = if theme == Theme::Light {
+            &graph_light
+        } else {
+            &graph_dark
+        };
+        for fill in ["g-todo", "g-started", "g-done", "g-canceled"] {
+            for word in ["text", "muted"] {
+                let got = ratio(&page[word], &graph[fill]);
+                assert!(
+                    got >= 4.5,
+                    "{}: {word} on {fill} is {got:.2}",
+                    theme.as_str()
+                );
+            }
+        }
+    }
 }
 
 /// The accent colours edge bars, rings and borders (3:1), over every surface
@@ -162,7 +278,7 @@ fn aurora_tokens_meet_the_same_pairs() {
 /// text sits on the gradient.
 #[test]
 fn the_aurora_accent_stands_out_along_the_whole_gradient() {
-    let tokens = aurora();
+    let tokens = page_tokens(Theme::Aurora, false, Accent::Iris);
     let colour = |name: &str| rgb(&tokens[name]);
     for (from, to) in [("aurora-1", "aurora-2"), ("aurora-2", "aurora-3")] {
         for step in 0..=20 {
@@ -176,7 +292,7 @@ fn the_aurora_accent_stands_out_along_the_whole_gradient() {
                     )
                 })
                 .collect();
-            for background in ["bg", "surface", "surface-alt"] {
+            for background in ["bg", "surface", "surface-alt", "raised"] {
                 let got = ratio(&mixed, &tokens[background]);
                 assert!(
                     got >= 3.0,

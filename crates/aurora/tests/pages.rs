@@ -2358,7 +2358,9 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         assert_eq!(resp.status, 200, "{path}");
         let body = &resp.body;
         assert!(
-            body.contains("<html lang=\"en\" data-theme=\"auto\">"),
+            body.contains(
+                "<html lang=\"en\" data-theme=\"auto\" data-accent=\"iris\" data-glass=\"on\">"
+            ),
             "{path}: lang"
         );
         assert!(body.contains("name=\"viewport\""), "{path}: viewport");

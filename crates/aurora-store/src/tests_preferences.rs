@@ -4,7 +4,9 @@
 use rusqlite::Connection;
 
 use crate::migrations::MIGRATIONS;
-use crate::preferences::{Theme, set_theme, theme};
+use crate::preferences::{
+    Accent, Appearance, AppearanceChange, Theme, appearance, set_appearance, set_theme, theme,
+};
 use crate::{OpenOptions, Rejection, Store, StoreError, snapshot};
 
 async fn changes(store: &Store) -> Vec<(i64, i64, String)> {
@@ -55,6 +57,111 @@ async fn a_populated_version_35_database_gives_every_user_the_automatic_theme() 
     assert_eq!(got, Theme::Aurora);
     let other = store.read(|c| theme(c, 2)).await.unwrap();
     assert_eq!(other, Theme::Auto, "a choice is the user's own");
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_populated_version_63_database_keeps_themes_and_gains_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let old =
+        Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..63]).unwrap();
+    assert_eq!(old.schema_version(), 63);
+    old.close().await;
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO user (id, name, kind, role) VALUES (1, 'Owner', 'human', 'owner');
+         INSERT INTO user_preference (user_id, theme) VALUES (1, 'aurora');",
+    )
+    .unwrap();
+    drop(raw);
+
+    let store = Store::open(&path).unwrap();
+    let got = store.read(|c| appearance(c, 1)).await.unwrap();
+    assert_eq!(
+        got,
+        Appearance {
+            theme: Theme::Aurora,
+            accent: Accent::Iris,
+            glass: true,
+        }
+    );
+    store.close().await;
+}
+
+#[tokio::test]
+async fn every_theme_and_accent_is_stored_with_one_event_of_what_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let store = Store::open(&path).unwrap();
+    store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind, role) VALUES (1, 'o', 'human', 'owner')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // The schema's lists and the code's lists agree.
+    for theme in Theme::ALL {
+        for accent in Accent::ALL {
+            let stored = store
+                .write(move |tx| {
+                    let change = AppearanceChange {
+                        theme: Some(theme.as_str()),
+                        accent: Some(accent.as_str()),
+                        glass: None,
+                    };
+                    set_appearance(tx, 1, 1, change)
+                })
+                .await
+                .unwrap();
+            assert_eq!((stored.theme, stored.accent), (theme, accent));
+        }
+    }
+    let before = changes(&store).await.len();
+    let off = AppearanceChange {
+        glass: Some(false),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        store
+            .write(move |tx| set_appearance(tx, 2, 1, off))
+            .await
+            .unwrap();
+    }
+    let got = changes(&store).await;
+    assert_eq!(got.len(), before + 1);
+    assert_eq!(got.last().unwrap().2, r#"{"glass":false}"#);
+
+    // One bad value refuses the whole change.
+    let err = store
+        .write(|tx| {
+            let change = AppearanceChange {
+                theme: Some("light"),
+                accent: Some("neon"),
+                glass: Some(true),
+            };
+            set_appearance(tx, 3, 1, change)
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Rejected(Rejection::Invalid(_))));
+    store.close().await;
+
+    let store = Store::open(&path).unwrap();
+    let got = store.read(|c| appearance(c, 1)).await.unwrap();
+    assert_eq!(
+        got,
+        Appearance {
+            theme: Theme::Graphite,
+            accent: Accent::Pearl,
+            glass: false,
+        }
+    );
+    assert_eq!(changes(&store).await.len(), before + 1);
     store.close().await;
 }
 

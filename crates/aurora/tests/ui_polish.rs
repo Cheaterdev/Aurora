@@ -920,17 +920,22 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
         "--text-base:",
         "--text-large:",
         "--text-title:",
-        "--target: 44px",
+        "--target: 36px",
+        "@media (any-pointer: coarse) {\n  :root {\n    --target: 44px;",
     ] {
         assert!(css.contains(token), "{token}");
     }
-    // One radius.
+    // Two radii: surfaces and controls.
     let radius = css
         .lines()
         .filter(|l| l.trim_start().starts_with("--radius"))
+        .map(str::trim)
         .collect::<Vec<_>>();
-    assert_eq!(radius.len(), 2);
-    assert!(radius.iter().all(|l| l.contains("8px")), "{radius:?}");
+    assert_eq!(radius, ["--radius: 13px;", "--radius-small: 9px;"]);
+    // Nothing is loaded from another host, fonts included.
+    for outside in ["http:", "https:", "@import", "@font-face"] {
+        assert!(!css.contains(outside), "{outside}");
+    }
     assert!(css.contains("overflow-wrap: anywhere"));
     assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
     assert!(css.contains("@media (max-width: 700px)"));
