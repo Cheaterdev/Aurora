@@ -372,6 +372,11 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | DELETE | `/projects/{key}/ideas/{number}/links/{id}` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/documents` | Writer | - |
 | DELETE | `/projects/{key}/ideas/{number}/documents/{id}` | Writer | - |
+| GET | `/projects/{key}/ideas/{number}/proposal` | Any | - |
+| POST | `/projects/{key}/ideas/{number}/proposal/accept` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/proposal/refuse` | Writer | - |
+| PUT | `/projects/{key}/ideas/{number}/auto-accept` | Writer | - |
+| DELETE | `/projects/{key}/ideas/{number}/auto-accept` | Writer | - |
 | GET | `/projects/{key}/idea-links` | Any | - |
 | GET | `/projects/{key}/idea-approvers` | Any | - |
 | PUT | `/projects/{key}/idea-approvers/{user}` | Writer | - |
@@ -1366,13 +1371,32 @@ while they are in one of those. Later only people edit them (`403` for an
 agent). Only the owner, or a person the owner made an approver of the project,
 approves, drops or confirms done; an agent never does. Ideas are never deleted.
 
-**Planning is not finished: no API call, tool or workflow plans an idea yet.**
-The data file can already hold planning's questions (open `question`
-requirements, stage `needs_answers`, a notification of `kind` `idea_questions`
-to every enabled owner and the project's approvers) and a proposed breakdown
-(stage `breakdown_proposed`). An idea in `needs_answers` moves to `planning` as
-soon as none of its questions is `open`: a person marks each one `answered`, or
-removes it.
+**Planning is not finished: no API call, tool or workflow starts a planner or
+lets one ask or propose yet.** Approving an idea starts nothing. The server
+already holds planning's questions (open `question` requirements, stage
+`needs_answers`, a notification of `kind` `idea_questions` to every enabled
+owner and the project's approvers) and checks and accepts a proposed breakdown.
+An idea in `needs_answers` moves to `planning` as soon as none of its questions
+is `open`: a person marks each one `answered`, or removes it.
+
+A proposal passes the check when every `must` requirement is covered by a task,
+every task covers a `must` or `should` requirement, the dependencies form no
+cycle, no task has the title of another task or of an unfinished card of the
+project, and, while the intake gate is on, every card the tasks would make passes
+the readiness checks of its type. A failing proposal sends the idea back to
+`planning` with the reasons. Failed and refused proposals are counted per version
+of the idea: a proposal that fails the check as the third or a later one of them
+leaves the idea in `breakdown_proposed` for the owner, with a notification of
+`kind` `idea_breakdown`, and no further proposal is taken until the owner refuses
+that one or the idea changes.
+
+Accepting a proposal makes one initiative named after the idea and one card per
+task: type "Task" (else the project's first type), the label `size-S`, `size-M`
+or `size-L`, a description with goal, done-when, the idea and its version and the
+covered requirements, and a `blocks` link per dependency. The links count as
+reviewed. The cards enter like any new card of whoever accepted (the proposer,
+when accepted automatically), so the intake gate routes and holds them as usual.
+The idea moves to `in_delivery`.
 
 ### `GET /api/v1/projects/{key}/ideas`
 
@@ -1427,6 +1451,37 @@ Body `{"document_id"}`, a live document of the project. `201`, the idea.
 ### `DELETE /api/v1/projects/{key}/ideas/{number}/documents/{id}`
 
 `{id}` is the `link_id` of the attached document. `204`.
+
+### `GET /api/v1/projects/{key}/ideas/{number}/proposal`
+
+`{proposal, auto_accept, cards}`. `proposal` is the newest one or `null`: `{id,
+idea_version, breakdown, created, created_by, problems, accepted, accepted_by,
+initiative}`; `problems` is empty when it passed, and `breakdown` is `{tasks:
+[{key, title, goal, done_when, size, depends_on}], coverage: [{requirement_id,
+tasks}]}`. `cards` lists what was made from the idea: `{issue, task,
+idea_version, requirements}`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/proposal/accept`
+
+Body `{"proposal_id"}`. Owner or approver (`403`), never an agent. `409` unless
+it is the current proposal, the idea is in `breakdown_proposed` at the version
+the proposal was made from, and it still passes the check. Repeating it for an
+accepted proposal changes nothing. `200`, the proposal.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/proposal/refuse`
+
+Body `{"proposal_id", "reason"}`. Owner or approver. Adds the reason to the
+proposal's `problems` and moves the idea back to `planning`. `409` unless it is
+the current proposal of an idea in `breakdown_proposed`. `200`, the proposal.
+
+### `PUT /api/v1/projects/{key}/ideas/{number}/auto-accept`
+
+Owner or approver. Trusts the idea: a later proposal that passes the check is
+accepted at once, also after the idea was edited. `200`, `{"auto_accept": true}`.
+
+### `DELETE /api/v1/projects/{key}/ideas/{number}/auto-accept`
+
+Owner or approver. `200`, `{"auto_accept": false}`.
 
 ### `GET /api/v1/projects/{key}/idea-links`
 
@@ -2665,8 +2720,10 @@ stops at a limit and marks its card (`kind` is `workflow_limit`), when a
 workflow pauses itself (`kind` is `workflow_paused`) and when a card [waits too
 long for triage](#cards-that-wait-too-long) (`kind` is `triage_stuck`), and about
 an open [removal request](#removal-gate) (`kind` is `removal_reminder`, with the
-words in `reason`), and about questions on an [idea](#ideas) (`kind` is
-`idea_questions`, with an empty `issue` and the idea named in `reason`). All but
+words in `reason`), and about an [idea](#ideas) with new questions (`kind` is
+`idea_questions`) or one whose planning reached its round limit (`kind` is
+`idea_breakdown`), both with an empty `issue` and the idea named in `reason`. All
+but
 the two run kinds have a null `run_id` and `outcome`. `confirmation` and
 `workflow_limit` have a `firing_id` and a `reason` that says whether the link or
 marker still waits. A pause has a null `firing_id`, the words of the pause as its

@@ -4,6 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use aurora_store::auth::{Principal, Role, Scope};
+use aurora_store::idea_planning::{self, Breakdown, Coverage, Size, Task};
+use aurora_store::ideas::{self, NewIdea, NewRequirement, RequirementKind, Stage, StageMove};
+use aurora_store::{Store, projects};
 use serde_json::{Value, json};
 
 mod common;
@@ -31,6 +35,110 @@ fn tool(addr: &str, key: &str, name: &str, arguments: Value) -> Value {
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": name, "arguments": arguments}});
     call(addr, key, "POST", "/mcp", body).1["result"].clone()
+}
+
+/// Writes an approved idea with a passing proposal into the data file, which no
+/// request can make yet. Returns the proposal's id.
+fn seed_proposal(db: &Path) -> i64 {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let store = Store::open(db).expect("open");
+        let proposal = store
+            .write(|tx| {
+                let actor = Principal {
+                    user_id: 1,
+                    role: Role::Owner,
+                    scope: Scope::Write,
+                };
+                projects::create_project(tx, 1, &actor, "AA", "A", None)?;
+                projects::create_issue_type(tx, 1, &actor, "AA", "Task")?;
+                let new = NewIdea {
+                    title: "Export".into(),
+                    body: None,
+                };
+                ideas::create_idea(tx, 2, &actor, "AA", new)?;
+                let must = NewRequirement {
+                    text: "Exports every card".into(),
+                    kind: RequirementKind::Must,
+                    status: None,
+                };
+                let must = ideas::add_requirement(tx, 3, &actor, "AA", 1, must)?.id;
+                let approved = StageMove {
+                    stage: Stage::Approved,
+                    version: None,
+                };
+                ideas::move_stage(tx, 4, &actor, "AA", 1, approved)?;
+                let task = |key: &str, depends_on: Vec<String>| Task {
+                    key: key.into(),
+                    title: format!("Task {key}"),
+                    goal: "A goal".into(),
+                    done_when: "It works".into(),
+                    size: Size::Small,
+                    depends_on,
+                };
+                let breakdown = Breakdown {
+                    tasks: vec![task("read", vec![]), task("write", vec!["read".into()])],
+                    coverage: vec![Coverage {
+                        requirement_id: must,
+                        tasks: vec!["read".into(), "write".into()],
+                    }],
+                };
+                idea_planning::propose(tx, 5, &actor, "AA", 1, 2, breakdown)
+            })
+            .await
+            .expect("proposed");
+        store.close().await;
+        proposal.id
+    })
+}
+
+#[test]
+fn a_kill_while_accepting_leaves_no_half_made_cards() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let body = json!({"proposal_id": seed_proposal(&db)});
+    let path = format!("{IDEAS}/1/proposal/accept");
+
+    let mut dying = Server::spawn(&db, Some("before_commit"));
+    dying.wait_ready(READY).expect("ready");
+    let lost = request(
+        &dying.addr,
+        &owner,
+        "POST",
+        &path,
+        Some(&body),
+        Some("accept-once"),
+    );
+    assert!(lost.is_err(), "the server dies before it answers");
+    assert!(dying.wait_exit(READY).is_some(), "the failpoint fired");
+    for table in ["issue", "issue_link", "initiative", "idea_card"] {
+        assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM {table}")), 0);
+    }
+
+    let mut server = start(&db);
+    for _ in 0..2 {
+        let reply = request(
+            &server.addr,
+            &owner,
+            "POST",
+            &path,
+            Some(&body),
+            Some("accept-once"),
+        )
+        .expect("answered");
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+    let read = format!("{IDEAS}/1/proposal");
+    let planned = call(&server.addr, &owner, "GET", &read, Value::Null).1;
+    assert_eq!(planned["cards"][1]["issue"], "AA-2", "{planned}");
+    assert_eq!(planned["cards"][1]["idea_version"], 2, "{planned}");
+    server.kill();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM issue"), 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM idea_card"), 2);
+    assert_checks_green(&db, "after accepting across a kill");
 }
 
 #[test]

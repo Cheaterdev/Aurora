@@ -624,6 +624,26 @@ fn api_tables() -> (Table, Table) {
             &["DELETE"],
             delete(ideas::remove_document),
         )
+        .route(
+            "/projects/{key}/ideas/{number}/proposal",
+            &["GET"],
+            get(ideas::proposal),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/proposal/accept",
+            &["POST"],
+            post(ideas::accept),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/proposal/refuse",
+            &["POST"],
+            post(ideas::refuse),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/auto-accept",
+            &["PUT", "DELETE"],
+            put(ideas::auto_accept_on).delete(ideas::auto_accept_off),
+        )
         .route("/projects/{key}/idea-links", &["GET"], get(ideas::links))
         .route(
             "/projects/{key}/idea-approvers",

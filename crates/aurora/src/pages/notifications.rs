@@ -71,6 +71,8 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                                     span.chip { "Removal request" }
                                 } @else if n.kind == "idea_questions" {
                                     span.chip { "Idea questions" }
+                                } @else if n.kind == "idea_breakdown" {
+                                    span.chip { "Idea breakdown" }
                                 } @else {
                                     span.chip { "Confirmation" }
                                 }

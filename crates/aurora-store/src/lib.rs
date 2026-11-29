@@ -27,6 +27,7 @@ pub mod extensions;
 pub mod failpoints;
 pub mod fsio;
 pub mod graph;
+pub mod idea_delivery;
 pub mod idea_planning;
 pub mod ideas;
 pub mod import;

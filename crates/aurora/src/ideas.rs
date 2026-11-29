@@ -3,6 +3,8 @@
 //! the authentication layer.
 
 use aurora_store::auth::Principal;
+use aurora_store::idea_delivery::{self, IdeaCard};
+use aurora_store::idea_planning::{self, Proposal};
 use aurora_store::ideas::{
     self, IdeaPatch, LinkKind, NewIdea, NewRequirement, RequirementPatch, StageMove,
 };
@@ -11,7 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::idem;
 use crate::routes::{ApiJson, ApiResult};
@@ -116,6 +118,98 @@ pub(crate) async fn remove_requirement(
         ideas::remove_requirement(tx, now_millis(), &actor, &key, number, id)
     })
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AcceptBody {
+    proposal_id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RefuseBody {
+    proposal_id: i64,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct Planned {
+    proposal: Option<Proposal>,
+    auto_accept: bool,
+    cards: Vec<IdeaCard>,
+}
+
+pub(crate) async fn proposal(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let planned = store
+        .read(move |c| {
+            Ok(Planned {
+                proposal: idea_planning::current_proposal(c, &key, number)?,
+                auto_accept: idea_planning::auto_accept(c, &key, number)?,
+                cards: idea_delivery::cards(c, &key, number)?,
+            })
+        })
+        .await?;
+    Ok(Json(planned).into_response())
+}
+
+pub(crate) async fn accept(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<AcceptBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        idea_delivery::accept(tx, now_millis(), &actor, &key, number, body.proposal_id)
+    })
+    .await
+}
+
+pub(crate) async fn refuse(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<RefuseBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let (id, reason) = (body.proposal_id, &body.reason);
+        idea_planning::refuse(tx, now_millis(), &actor, &key, number, id, reason)
+    })
+    .await
+}
+
+async fn set_auto_accept(
+    store: Store,
+    actor: Principal,
+    key: String,
+    number: i64,
+    enabled: bool,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let now = now_millis();
+        let set = idea_planning::set_auto_accept(tx, now, &actor, &key, number, enabled)?;
+        Ok(serde_json::json!({ "auto_accept": set }))
+    })
+    .await
+}
+
+pub(crate) async fn auto_accept_on(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    set_auto_accept(store, actor, key, number, true).await
+}
+
+pub(crate) async fn auto_accept_off(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    set_auto_accept(store, actor, key, number, false).await
 }
 
 /// Every link between the ideas of a project: the idea graph.

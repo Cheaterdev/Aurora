@@ -2,13 +2,16 @@
 
 use rusqlite::Transaction;
 
-use crate::auth::Principal;
+use crate::auth::{Principal, Role};
 use crate::events::{self, EventFilter};
-use crate::idea_planning::{self, Breakdown, Coverage, Size, Task};
+use crate::idea_delivery;
+use crate::idea_planning::{self, Breakdown, Coverage, MAX_ROUNDS, Proposal, Size, Task};
 use crate::ideas::{
     self, NewIdea, NewRequirement, RequirementKind, RequirementPatch, RequirementStatus, Stage,
     StageMove,
 };
+use crate::intake::{self, SettingsPatch};
+use crate::issues::{self, NewIssue};
 use crate::projects::Rejection;
 use crate::tests_support::projects::create_project;
 use crate::tests_support::test_actor;
@@ -25,6 +28,7 @@ async fn write<T: Send + 'static>(
 async fn seed(store: &Store) -> i64 {
     write(store, |tx, actor| {
         create_project(tx, 1, "TRK", "Tracker", None)?;
+        crate::projects::create_issue_type(tx, 1, actor, "TRK", "Task")?;
         // The test actor's row has no owner role of its own.
         tx.execute(
             "UPDATE user SET role = 'owner' WHERE id = ?1",
@@ -107,9 +111,244 @@ fn breakdown(requirement_id: i64) -> Breakdown {
         tasks: vec![task("read", &[]), task("write", &["read"])],
         coverage: vec![Coverage {
             requirement_id,
-            tasks: vec!["write".into()],
+            tasks: vec!["read".into(), "write".into()],
         }],
     }
+}
+
+async fn proposal(store: &Store) -> Proposal {
+    store
+        .read(|c| idea_planning::current_proposal(c, "TRK", 1))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn count(store: &Store, sql: &'static str) -> i64 {
+    store
+        .read(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+        .await
+        .unwrap()
+}
+
+/// Cards, links, initiatives and size labels: what accepting makes.
+async fn made(store: &Store) -> [i64; 4] {
+    [
+        count(store, "SELECT COUNT(*) FROM issue").await,
+        count(store, "SELECT COUNT(*) FROM issue_link").await,
+        count(store, "SELECT COUNT(*) FROM initiative").await,
+        count(store, "SELECT COUNT(*) FROM label").await,
+    ]
+}
+
+async fn accept(store: &Store, id: i64) -> Result<Proposal, StoreError> {
+    write(store, move |tx, actor| {
+        idea_delivery::accept(tx, 40, actor, "TRK", 1, id)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_uncovered_requirement_and_a_cycle_go_back_to_the_planner() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+    let before = made(&store).await;
+
+    let mut uncovered = breakdown(must);
+    uncovered.coverage.clear();
+    let id = propose(&store, 2, uncovered).await.unwrap();
+    assert_eq!(stage_and_version(&store).await, (Stage::Planning, 2));
+    let problems = proposal(&store).await.problems;
+    assert_eq!(
+        problems,
+        [
+            format!("must requirement {must} is not covered by any task"),
+            "task \"read\" covers no requirement".to_string(),
+            "task \"write\" covers no requirement".to_string(),
+        ]
+    );
+    assert!(is_conflict(&accept(&store, id).await));
+
+    let mut cycle = breakdown(must);
+    cycle.tasks[0].depends_on = vec!["write".into()];
+    propose(&store, 2, cycle).await.unwrap();
+    assert_eq!(stage_and_version(&store).await.0, Stage::Planning);
+    assert_eq!(
+        proposal(&store).await.problems,
+        ["the dependencies form a cycle through the tasks read, write"]
+    );
+    assert_eq!(made(&store).await, before);
+}
+
+#[tokio::test]
+async fn the_round_limit_hands_the_idea_to_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+    let mut wrong = breakdown(must);
+    wrong.coverage.clear();
+
+    for _ in 1..MAX_ROUNDS {
+        propose(&store, 2, wrong.clone()).await.unwrap();
+        assert_eq!(stage_and_version(&store).await.0, Stage::Planning);
+    }
+    let told = "SELECT COUNT(*) FROM notification WHERE kind = 'idea_breakdown'";
+    assert_eq!(count(&store, told).await, 0);
+    let id = propose(&store, 2, wrong.clone()).await.unwrap();
+    assert_eq!(stage_and_version(&store).await.0, Stage::BreakdownProposed);
+    assert_eq!(count(&store, told).await, 1);
+    assert!(is_conflict(&propose(&store, 2, breakdown(must)).await));
+
+    let refused = write(&store, move |tx, actor| {
+        idea_planning::refuse(tx, 35, actor, "TRK", 1, id, "Cover the export")
+    })
+    .await
+    .unwrap();
+    assert_eq!(refused.problems.last().unwrap(), "Cover the export");
+    assert_eq!(stage_and_version(&store).await.0, Stage::Planning);
+    propose(&store, 2, breakdown(must)).await.unwrap();
+    assert_eq!(stage_and_version(&store).await.0, Stage::BreakdownProposed);
+}
+
+#[tokio::test]
+async fn accepting_makes_the_cards_with_their_links_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let store = Store::open(&path).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+    let before = made(&store).await;
+    let id = propose(&store, 2, breakdown(must)).await.unwrap();
+    // The check tries the cards out and leaves nothing behind.
+    assert_eq!(made(&store).await, before);
+
+    let agent = write(&store, move |tx, actor| {
+        let agent = Principal {
+            role: Role::Agent,
+            ..*actor
+        };
+        idea_delivery::accept(tx, 40, &agent, "TRK", 1, id)
+    })
+    .await;
+    assert!(matches!(
+        agent,
+        Err(StoreError::Rejected(Rejection::Forbidden(_)))
+    ));
+    assert!(is_conflict(&accept(&store, id + 1).await));
+
+    let accepted = accept(&store, id).await.unwrap();
+    assert_eq!(accepted.accepted, Some(40));
+    assert!(accepted.initiative.is_some());
+    assert_eq!(stage_and_version(&store).await.0, Stage::InDelivery);
+    let after = made(&store).await;
+    assert_eq!(accept(&store, id).await.unwrap(), accepted);
+    assert_eq!(made(&store).await, after);
+    assert_eq!(
+        [
+            after[0] - before[0],
+            after[1] - before[1],
+            after[2] - before[2]
+        ],
+        [2, 1, 1]
+    );
+    store.close().await;
+
+    let store = Store::open(&path).unwrap();
+    let (cards, second) = store
+        .read(|c| {
+            Ok((
+                idea_delivery::cards(c, "TRK", 1)?,
+                issues::get_issue(c, "TRK", 2)?,
+            ))
+        })
+        .await
+        .unwrap();
+    let seen: Vec<_> = cards
+        .iter()
+        .map(|c| (c.issue.as_str(), c.task.as_str(), c.idea_version))
+        .collect();
+    assert_eq!(seen, [("TRK-1", "read", 2), ("TRK-2", "write", 2)]);
+    assert!(cards.iter().all(|c| c.requirements == [must]));
+    assert!(
+        second
+            .issue
+            .description
+            .contains("Planned from idea 1 (\"Export\"), version 2.")
+    );
+    let in_initiative = "SELECT COUNT(*) FROM issue WHERE initiative_id IS NOT NULL";
+    assert_eq!(count(&store, in_initiative).await, 2);
+}
+
+#[tokio::test]
+async fn a_trusted_idea_accepts_a_passing_proposal_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+    write(&store, |tx, actor| {
+        idea_planning::set_auto_accept(tx, 25, actor, "TRK", 1, true)
+    })
+    .await
+    .unwrap();
+    let mut wrong = breakdown(must);
+    wrong.coverage.clear();
+    propose(&store, 2, wrong).await.unwrap();
+    assert_eq!(made(&store).await[0], 0);
+
+    propose(&store, 2, breakdown(must)).await.unwrap();
+    assert_eq!(stage_and_version(&store).await.0, Stage::InDelivery);
+    assert_eq!(made(&store).await[0], 2);
+    assert!(proposal(&store).await.accepted.is_some());
+}
+
+#[tokio::test]
+async fn cards_have_to_fit_the_plan_and_pass_the_intake_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+    write(&store, |tx, actor| {
+        let gate = SettingsPatch {
+            enabled: Some(true),
+            ..SettingsPatch::default()
+        };
+        intake::set_settings(tx, 15, actor, "TRK", gate)?;
+        let types = crate::projects::list_issue_types(tx, "TRK")?;
+        let new = NewIssue {
+            title: "task READ".into(),
+            type_id: Some(types[0].id),
+            ..NewIssue::default()
+        };
+        issues::create_issue(tx, 16, actor, "TRK", new)
+    })
+    .await
+    .unwrap();
+    let before = made(&store).await;
+
+    let mut wrong = breakdown(must);
+    wrong.tasks[1].title = "Decision: which format".into();
+    propose(&store, 2, wrong).await.unwrap();
+    let problems = proposal(&store).await.problems;
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(
+        problems[0],
+        "task \"read\" repeats the unfinished card TRK-1"
+    );
+    assert!(problems[1].contains("readiness check decision_marked"));
+    assert_eq!(made(&store).await, before);
+
+    let mut right = breakdown(must);
+    right.tasks[0].title = "Read the cards".into();
+    let id = propose(&store, 2, right).await.unwrap();
+    assert!(proposal(&store).await.problems.is_empty());
+    accept(&store, id).await.unwrap();
+    // A person accepted, so the cards enter through the wanted column.
+    let routed = "SELECT COUNT(*) FROM issue i JOIN intake_policy p
+                  ON p.wanted_column_id = i.column_id WHERE i.number > 1";
+    assert_eq!(count(&store, routed).await, 2);
 }
 
 async fn propose(store: &Store, version: i64, wanted: Breakdown) -> Result<i64, StoreError> {

@@ -449,7 +449,11 @@ fn check_edit(actor: &Principal, idea: &Idea) -> Result<(), StoreError> {
     }
 }
 
-fn check_approver(conn: &Connection, actor: &Principal, project_id: i64) -> Result<(), StoreError> {
+pub(crate) fn check_approver(
+    conn: &Connection,
+    actor: &Principal,
+    project_id: i64,
+) -> Result<(), StoreError> {
     if actor.role == Role::Agent {
         return Err(forbidden(
             "an agent can never approve, drop or confirm an idea done",

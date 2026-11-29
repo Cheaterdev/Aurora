@@ -1115,6 +1115,23 @@ fn clean_mark(field: &str, text: Option<String>) -> Result<Option<String>, Store
     Ok(Some(text))
 }
 
+/// The marks of a card made from an accepted breakdown: its links as they are
+/// now count as reviewed, and `standalone_reason` places a card without links.
+pub(crate) fn mark_accepted(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    standalone_reason: Option<String>,
+) -> Result<(), StoreError> {
+    let mut marks = marks_of(tx, issue_id)?;
+    marks.reviewed_links = Some(link_fingerprint(tx, issue_id)?);
+    marks.standalone_reason = standalone_reason;
+    save_marks(tx, issue_id, &marks)?;
+    emit_marks(tx, now, actor, project_id, issue_id, &marks)
+}
+
 pub fn mark(
     tx: &Transaction<'_>,
     now: i64,

@@ -6,6 +6,9 @@ use std::collections::BTreeSet;
 use aurora::idem;
 use aurora::routes::api_endpoints;
 use aurora_store::Store;
+use aurora_store::auth::{Principal, Role, Scope};
+use aurora_store::idea_planning::{self, Breakdown};
+use aurora_store::ideas;
 use axum::http::Method;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -260,6 +263,8 @@ fn id(value: &Value) -> i64 {
 
 /// The ids of the entities the samples act on.
 struct World {
+    /// Idea number and proposal id of the two planned ideas.
+    proposals: [(i64, i64); 2],
     cols: Vec<i64>,
     col_order: Vec<i64>,
     col_temp: i64,
@@ -828,7 +833,12 @@ async fn build_world(s: &Server) -> World {
         Some(json!({"text": "It works", "kind": "must"})),
     )
     .await;
+    let proposals = [
+        planned_idea(s, "Planned").await,
+        planned_idea(s, "Planned too").await,
+    ];
     World {
+        proposals,
         agent_runs,
         run_cancel,
         run_held,
@@ -907,6 +917,56 @@ fn template(name: &str) -> Value {
     }
     json!({"format": "aurora.workflow-template", "format_version": 1,
            "name": name, "version": 1, "workflow": body})
+}
+
+/// An approved idea of TRK with a proposal that passed, which no request can
+/// make yet. Returns the idea's number and the proposal's id.
+async fn planned_idea(s: &Server, title: &str) -> (i64, i64) {
+    let made = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/ideas",
+            Some(json!({"title": title})),
+        )
+        .await;
+    let number = made["number"].as_i64().unwrap();
+    let path = format!("/api/v1/projects/TRK/ideas/{number}");
+    let must = s
+        .ok(
+            "POST",
+            &format!("{path}/requirements"),
+            Some(json!({"text": "It works", "kind": "must"})),
+        )
+        .await;
+    s.ok(
+        "POST",
+        &format!("{path}/stage"),
+        Some(json!({"stage": "approved"})),
+    )
+    .await;
+    let breakdown: Breakdown = serde_json::from_value(json!({
+        "tasks": [{
+            "key": "a", "title": format!("Task of {title}"), "goal": "g",
+            "done_when": "d", "size": "small"
+        }],
+        "coverage": [{"requirement_id": must["id"], "tasks": ["a"]}]
+    }))
+    .unwrap();
+    let proposal = s
+        .store
+        .write(move |tx| {
+            let actor = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let version = ideas::get_idea(tx, "TRK", number)?.idea.version;
+            idea_planning::propose(tx, 1, &actor, "TRK", number, version, breakdown)
+        })
+        .await
+        .unwrap();
+    assert!(proposal.problems.is_empty(), "{:?}", proposal.problems);
+    (number, proposal.id)
 }
 
 fn sample(method: &'static str, template: &'static str, path: &str, status: u16) -> Sample {
@@ -1635,6 +1695,38 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/{key}/ideas/{number}/documents/{id}",
             &format!("{p}/ideas/1/documents/1"),
             204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/proposal/accept",
+            &format!("{p}/ideas/{}/proposal/accept", w.proposals[0].0),
+            200,
+        )
+        .body(
+            json!({"proposal_id": w.proposals[0].1}),
+            json!({"proposal_id": 0}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/proposal/refuse",
+            &format!("{p}/ideas/{}/proposal/refuse", w.proposals[1].0),
+            200,
+        )
+        .body(
+            json!({"proposal_id": w.proposals[1].1, "reason": "Too big"}),
+            json!({"proposal_id": w.proposals[1].1, "reason": "Too small"}),
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/ideas/{number}/auto-accept",
+            &format!("{p}/ideas/1/auto-accept"),
+            200,
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/ideas/{number}/auto-accept",
+            &format!("{p}/ideas/1/auto-accept"),
+            200,
         ),
         sample(
             "PUT",

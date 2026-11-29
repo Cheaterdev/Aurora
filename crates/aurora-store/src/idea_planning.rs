@@ -2,9 +2,14 @@
 //! `needs_answers` until a person has answered them, and a proposed breakdown
 //! into tasks, which moves it to `breakdown_proposed`.
 //!
+//! Every proposal is checked (see [`crate::idea_delivery`]). One that fails
+//! sends the idea back to `planning` with the reasons. Once [`MAX_ROUNDS`]
+//! proposals of one version of the idea have failed or been refused, a failing
+//! one stays for the owner instead. One that passes is accepted at once when the
+//! idea is trusted.
+//!
 //! Nothing here says who the planner is: whoever exposes [`ask`] and
-//! [`propose`] has to check that. A proposal is stored as made; only its shape
-//! is checked, not whether it covers the idea.
+//! [`propose`] has to check that.
 
 use std::collections::HashSet;
 
@@ -14,15 +19,19 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::Principal;
+use crate::idea_delivery;
 use crate::ideas::{
     self, Idea, IdeaDetail, MAX_REQUIREMENT_CHARS, MAX_TITLE_CHARS, NewRequirement,
     RequirementKind, Stage,
 };
-use crate::projects::{conflict, invalid};
+use crate::projects::{self, conflict, invalid};
 
 pub const MAX_QUESTIONS: usize = 20;
 pub const MAX_TASKS: usize = 50;
 const MAX_KEY_CHARS: usize = 40;
+/// Failed or refused proposals of one version of an idea before the owner has to
+/// act.
+pub const MAX_ROUNDS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +79,14 @@ pub struct Proposal {
     pub breakdown: Breakdown,
     pub created: i64,
     pub created_by: i64,
+    /// What the check, or the owner refusing it, found wrong; empty when it
+    /// passed.
+    pub problems: Vec<String>,
+    /// When its cards were made.
+    pub accepted: Option<i64>,
+    pub accepted_by: Option<i64>,
+    /// The initiative that holds its cards.
+    pub initiative: Option<i64>,
 }
 
 /// Refuses planning work on an idea that is not being planned, or that changed
@@ -138,16 +155,28 @@ pub fn ask(
         idea.title,
         ids.len()
     );
+    notify(tx, now, project.id, "idea_questions", &message)?;
+    ideas::get_idea(tx, project_key, number)
+}
+
+/// Tells the owners and the project's approvers.
+fn notify(
+    tx: &Transaction<'_>,
+    now: i64,
+    project_id: i64,
+    kind: &str,
+    message: &str,
+) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO notification (user_id, message, kind, created)
-         SELECT u.id, ?1, 'idea_questions', ?2 FROM user u
+         SELECT u.id, ?1, ?2, ?3 FROM user u
          WHERE u.disabled = 0
            AND (u.role = 'owner'
-                OR u.id IN (SELECT user_id FROM idea_approver WHERE project_id = ?3))
+                OR u.id IN (SELECT user_id FROM idea_approver WHERE project_id = ?4))
          ORDER BY u.id",
-        params![message, now, project.id],
+        params![message, kind, now, project_id],
     )?;
-    ideas::get_idea(tx, project_key, number)
+    Ok(())
 }
 
 /// Sends an idea that waits for answers back to planning once none of its
@@ -252,8 +281,18 @@ fn check_shape(breakdown: &Breakdown, requirements: &HashSet<i64>) -> Result<(),
     Ok(())
 }
 
-/// Stores a breakdown of the idea as its current proposal. The version of the
-/// idea does not change.
+/// How many proposals of this version of the idea failed or were refused.
+fn failed_rounds(conn: &Connection, idea_id: i64, version: i64) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM idea_proposal
+         WHERE idea_id = ?1 AND idea_version = ?2 AND problems_json <> '[]'",
+        [idea_id, version],
+        |r| r.get(0),
+    )?)
+}
+
+/// Stores a breakdown of the idea as its current proposal and checks it. The
+/// version of the idea does not change.
 pub fn propose(
     tx: &Transaction<'_>,
     now: i64,
@@ -263,28 +302,40 @@ pub fn propose(
     version: i64,
     breakdown: Breakdown,
 ) -> Result<Proposal, StoreError> {
-    let (_, idea) = ideas::resolve(tx, project_key, number)?;
+    let (project, idea) = ideas::resolve(tx, project_key, number)?;
     check_planning(
         &idea,
         version,
         &[Stage::Approved, Stage::Planning, Stage::BreakdownProposed],
     )?;
-    let requirements = ideas::get_idea(tx, project_key, number)?
+    if idea.stage == Stage::BreakdownProposed
+        && failed_rounds(tx, idea.id, version)? >= MAX_ROUNDS
+        && current_proposal(tx, project_key, number)?.is_some_and(|p| !p.problems.is_empty())
+    {
+        return Err(conflict(
+            "planning reached its round limit; the idea waits for the owner",
+        ));
+    }
+    let detail = ideas::get_idea(tx, project_key, number)?;
+    let requirements = detail
         .requirements
         .iter()
         .filter(|r| r.kind != RequirementKind::Question)
         .map(|r| r.id)
         .collect();
     check_shape(&breakdown, &requirements)?;
+    let problems = idea_delivery::check(tx, now, actor, &project, &detail, &breakdown)?;
     tx.execute(
-        "INSERT INTO idea_proposal (idea_id, idea_version, breakdown_json, created, created_by)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO idea_proposal
+             (idea_id, idea_version, breakdown_json, created, created_by, problems_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             idea.id,
             version,
             serde_json::to_string(&breakdown)?,
             now,
-            actor.user_id
+            actor.user_id,
+            serde_json::to_string(&problems)?
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -295,15 +346,142 @@ pub fn propose(
         &idea,
         Stage::BreakdownProposed,
         "idea.breakdown_proposed",
-        json!({ "proposal_id": id, "breakdown": &breakdown }),
+        json!({ "proposal_id": id, "breakdown": &breakdown, "problems": &problems }),
     )?;
-    Ok(Proposal {
-        id,
-        idea_version: version,
-        breakdown,
-        created: now,
-        created_by: actor.user_id,
-    })
+    let proposal = current_proposal(tx, project_key, number)?
+        .ok_or_else(|| projects::not_found("proposal"))?;
+    let proposed = ideas::find(tx, project.id, number)?;
+    if problems.is_empty() {
+        if !is_trusted(tx, idea.id)? {
+            return Ok(proposal);
+        }
+        idea_delivery::deliver(tx, now, actor, &project, &detail, &proposal, true)?;
+        return current_proposal(tx, project_key, number)?
+            .ok_or_else(|| projects::not_found("proposal"));
+    }
+    let round = failed_rounds(tx, idea.id, version)?;
+    if round < MAX_ROUNDS {
+        ideas::set_planning_stage(
+            tx,
+            now,
+            actor,
+            &proposed,
+            Stage::Planning,
+            "idea.breakdown_returned",
+            json!({ "proposal_id": id, "problems": &problems, "round": round }),
+        )?;
+    } else {
+        // The stage stays: the proposal and its problems are the owner's now.
+        ideas::set_planning_stage(
+            tx,
+            now,
+            actor,
+            &proposed,
+            Stage::BreakdownProposed,
+            "idea.round_limit_reached",
+            json!({ "proposal_id": id, "problems": &problems, "round": round }),
+        )?;
+        let message = format!(
+            "Planning idea {number} of {} (\"{}\") reached its round limit after {round} \
+             failed or refused proposals and waits for you.",
+            project.key, idea.title
+        );
+        notify(tx, now, project.id, "idea_breakdown", &message)?;
+    }
+    Ok(proposal)
+}
+
+/// The owner's, or an approver's, refusal of the current proposal: the idea goes
+/// back to `planning` with the reason.
+pub fn refuse(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    proposal_id: i64,
+    reason: &str,
+) -> Result<Proposal, StoreError> {
+    let (project, idea) = ideas::resolve(tx, project_key, number)?;
+    ideas::check_approver(tx, actor, project.id)?;
+    check_text("a reason", reason, MAX_REQUIREMENT_CHARS)?;
+    let mut proposal = current_proposal(tx, project_key, number)?
+        .filter(|p| p.id == proposal_id)
+        .ok_or_else(|| conflict("this is not the current proposal of the idea"))?;
+    if idea.stage != Stage::BreakdownProposed {
+        return Err(conflict(format!(
+            "an idea in the stage {} has no proposal to refuse",
+            idea.stage.as_str()
+        )));
+    }
+    proposal.problems.push(reason.trim().to_string());
+    tx.execute(
+        "UPDATE idea_proposal SET problems_json = ?1 WHERE id = ?2",
+        params![serde_json::to_string(&proposal.problems)?, proposal.id],
+    )?;
+    ideas::set_planning_stage(
+        tx,
+        now,
+        actor,
+        &idea,
+        Stage::Planning,
+        "idea.breakdown_refused",
+        json!({ "proposal_id": proposal.id, "problems": &proposal.problems }),
+    )?;
+    Ok(proposal)
+}
+
+fn is_trusted(conn: &Connection, idea_id: i64) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM idea_trust WHERE idea_id = ?1",
+            [idea_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Whether proposals of the idea that pass the check are accepted at once.
+pub fn auto_accept(conn: &Connection, project_key: &str, number: i64) -> Result<bool, StoreError> {
+    let (_, idea) = ideas::resolve(conn, project_key, number)?;
+    is_trusted(conn, idea.id)
+}
+
+/// Turns automatic acceptance of an idea on or off, for the owner and approvers.
+/// It applies to proposals made from then on.
+pub fn set_auto_accept(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    enabled: bool,
+) -> Result<bool, StoreError> {
+    let (project, idea) = ideas::resolve(tx, project_key, number)?;
+    ideas::check_approver(tx, actor, project.id)?;
+    let changed = if enabled {
+        tx.execute(
+            "INSERT OR IGNORE INTO idea_trust (idea_id, created, created_by)
+             VALUES (?1, ?2, ?3)",
+            [idea.id, now, actor.user_id],
+        )?
+    } else {
+        tx.execute("DELETE FROM idea_trust WHERE idea_id = ?1", [idea.id])?
+    };
+    if changed > 0 {
+        projects::emit(
+            tx,
+            now,
+            actor,
+            project.id,
+            "idea",
+            idea.id,
+            "idea.auto_accept_changed",
+            &json!({ "number": number, "enabled": enabled }),
+        )?;
+    }
+    Ok(enabled)
 }
 
 /// The newest proposal of the idea, if planning has made one.
@@ -315,28 +493,33 @@ pub fn current_proposal(
     let (_, idea) = ideas::resolve(conn, project_key, number)?;
     let row = conn
         .query_row(
-            "SELECT id, idea_version, breakdown_json, created, created_by
+            "SELECT id, idea_version, breakdown_json, created, created_by, problems_json,
+                    accepted, accepted_by, initiative_id
              FROM idea_proposal WHERE idea_id = ?1 ORDER BY id DESC LIMIT 1",
             [idea.id],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                ))
+                let proposal = Proposal {
+                    id: r.get(0)?,
+                    idea_version: r.get(1)?,
+                    breakdown: Breakdown {
+                        tasks: Vec::new(),
+                        coverage: Vec::new(),
+                    },
+                    created: r.get(3)?,
+                    created_by: r.get(4)?,
+                    problems: Vec::new(),
+                    accepted: r.get(6)?,
+                    accepted_by: r.get(7)?,
+                    initiative: r.get(8)?,
+                };
+                Ok((proposal, r.get::<_, String>(2)?, r.get::<_, String>(5)?))
             },
         )
         .optional()?;
-    let Some((id, idea_version, json, created, created_by)) = row else {
+    let Some((mut proposal, breakdown, problems)) = row else {
         return Ok(None);
     };
-    Ok(Some(Proposal {
-        id,
-        idea_version,
-        breakdown: serde_json::from_str(&json)?,
-        created,
-        created_by,
-    }))
+    proposal.breakdown = serde_json::from_str(&breakdown)?;
+    proposal.problems = serde_json::from_str(&problems)?;
+    Ok(Some(proposal))
 }

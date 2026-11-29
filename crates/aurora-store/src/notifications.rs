@@ -21,8 +21,8 @@ pub const MAX_LISTED: i64 = 100;
 pub struct Notification {
     pub id: i64,
     /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit`,
-    /// `workflow_paused`, `triage_stuck`, `removal_reminder` or
-    /// `idea_questions`.
+    /// `workflow_paused`, `triage_stuck`, `removal_reminder`, `idea_questions`
+    /// or `idea_breakdown`.
     pub kind: String,
     /// Present for the two run kinds only, as is `outcome`.
     pub run_id: Option<i64>,
@@ -103,7 +103,7 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
                 CASE WHEN n.kind IN
                           ('workflow_paused', 'triage_stuck', 'removal_reminder',
-                           'idea_questions') THEN n.message
+                           'idea_questions', 'idea_breakdown') THEN n.message
                      WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
                           || CASE
