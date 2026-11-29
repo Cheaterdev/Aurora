@@ -81,7 +81,10 @@ fn calls(folder: &str) -> Result<(), String> {
         let map = arguments
             .as_object_mut()
             .ok_or("arguments: not an object")?;
-        map.insert("issue".into(), issue.clone().into());
+        // A call that names a project, as the idea tools do, is not about the card.
+        if !map.contains_key("project") {
+            map.insert("issue".into(), issue.clone().into());
+        }
         println!("CALL {tool}: {}", mcp_call(tool, arguments)?);
     }
     Ok(())

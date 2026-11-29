@@ -5,6 +5,7 @@ use rusqlite::Transaction;
 use crate::auth::{Principal, Role};
 use crate::events::{self, EventFilter};
 use crate::idea_delivery;
+use crate::idea_planner;
 use crate::idea_planning::{self, Breakdown, Coverage, MAX_ROUNDS, Proposal, Size, Task};
 use crate::ideas::{
     self, NewIdea, NewRequirement, RequirementKind, RequirementPatch, RequirementStatus, Stage,
@@ -351,6 +352,53 @@ async fn cards_have_to_fit_the_plan_and_pass_the_intake_gate() {
     let routed = "SELECT COUNT(*) FROM issue i JOIN intake_policy p
                   ON p.wanted_column_id = i.column_id WHERE i.number > 1";
     assert_eq!(count(&store, routed).await, 2);
+}
+
+#[tokio::test]
+async fn only_an_approver_or_a_planner_run_may_ask_and_propose() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+    // An agent without a planner run, one naming some other run, and a person
+    // nobody made an approver.
+    for (role, run) in [
+        (Role::Agent, None),
+        (Role::Agent, Some(7)),
+        (Role::Member, None),
+    ] {
+        let asked = write(&store, move |tx, actor| {
+            let other = Principal {
+                user_id: actor.user_id,
+                role,
+                scope: actor.scope,
+            };
+            let questions = ["Which format?".to_string()];
+            idea_planner::ask(tx, 20, &other, run, "TRK", 1, 2, &questions)
+        })
+        .await;
+        let proposed = write(&store, move |tx, actor| {
+            let other = Principal {
+                user_id: actor.user_id,
+                role,
+                scope: actor.scope,
+            };
+            idea_planner::propose(tx, 20, &other, run, "TRK", 1, 2, breakdown(must))
+        })
+        .await;
+        for refused in [asked.map(|_| ()), proposed.map(|_| ())] {
+            assert!(
+                matches!(refused, Err(StoreError::Rejected(Rejection::Forbidden(_)))),
+                "{role:?} {run:?}: {refused:?}"
+            );
+        }
+    }
+    write(&store, move |tx, actor| {
+        idea_planner::propose(tx, 21, actor, None, "TRK", 1, 2, breakdown(must))
+    })
+    .await
+    .unwrap();
+    assert_eq!(stage_and_version(&store).await.0, Stage::BreakdownProposed);
 }
 
 async fn propose(store: &Store, version: i64, wanted: Breakdown) -> Result<i64, StoreError> {

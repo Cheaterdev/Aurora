@@ -1416,7 +1416,8 @@ default), approving starts nothing. Questions become open `question`
 requirements, the stage `needs_answers`, and a notification of `kind`
 `idea_questions` to every enabled owner and the project's approvers. An idea in
 `needs_answers` moves to `planning` as soon as none of its questions is `open`:
-a person marks each one `answered`, or removes it.
+a person marks each one `answered`, or removes it. That changes the idea's
+version, so a planner reads the idea again before it answers.
 
 A proposal passes the check when every `must` requirement is covered by a task,
 every task covers a `must` or `should` requirement, the dependencies form no

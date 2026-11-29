@@ -640,8 +640,19 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
   cannot be placed freely, deleting in the picture asks nothing, and the on/off
   switch drops unsaved changes.
 
+- Idea planning: no page shows a proposal, the difference after an edit or the
+  question about a dropped idea's cards (API and MCP only). A planner run that
+  fails, is interrupted or ends without asking or proposing is not started again,
+  and nothing says so on the idea; a person can propose or ask instead. Turning a
+  workflow on does not plan ideas already waiting. A planning card is never moved
+  or closed, automation rules can act on it, and when it cannot be made nothing
+  is recorded. Changed tasks skip the readiness checks, and new tasks cannot
+  depend on existing cards.
+
 **What no test covers**
 
+- Planning again through a planner run after a refusal or an edit of a planned
+  idea; a planner node's key making REST calls; an agent with a single context.
 - No test uses a real agent program; the process tests use a stand-in.
 - A label scope refusing the engine's board actions (a card scope is tested).
 - A server kill during a refused board action, during a plan check, while batch
