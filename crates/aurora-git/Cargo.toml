@@ -2,6 +2,7 @@
 name = "aurora-git"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Aurora extension: links GitHub commits and pull requests to cards"
 
