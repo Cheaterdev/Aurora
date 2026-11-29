@@ -42,7 +42,23 @@ The server writes the choices as `data-theme`, `data-accent` and `data-glass` on
 the `html` element, so nothing flashes on load. Signed-out pages use the
 `aurora_theme`, `aurora_accent` and `aurora_glass` cookies, which saving the form
 sets in that browser, else the defaults. The form works without the script, and a
-choice shows after **Save**.
+choice then shows after **Save**.
+
+With the script, choosing a theme or an accent colour shows it at once on the
+Appearance page. The script sets `data-theme` or `data-accent`, and for a theme
+also the `color-scheme` meta tag (each theme's radio button carries its value in
+`data-scheme`) and the aurora line. Nothing is kept until **Save**: a page loaded
+without it shows the stored choice. The glass setting has no preview.
+
+A previewed theme arrives as a 0.6 second wave of square tiles that starts where
+the pointer was pressed, or at the chosen button when it was chosen with the
+keyboard. The browser's View Transitions hold the old page while the script
+grows the clip path of the new one, tile by tile (`theme-wave` on the root drops
+the browser's own cross-fade). With `prefers-reduced-motion: reduce`, or in a
+browser without View Transitions or `clip-path: path()`, the theme changes at
+once. Accent colours never use the wave. A click made during the wave does not
+reach the page (checked in Edge). No inline style or script is involved, so the
+content security policy is unchanged.
 
 On dark backgrounds the accent is the colour itself; on light ones, text and
 controls use a darker shade of it. Secondary text on light backgrounds is a
@@ -61,7 +77,8 @@ length.
 Cost when idle, checked by reading the code and by `tests/themes.rs`; processor
 use in a browser has not been measured:
 
-- No script is involved: no timer, no frame callback, no canvas.
+- No script moves it: no timer, no frame callback, no canvas. The preview on the
+  Appearance page only adds or removes the line.
 - One element moves, the 3px line, and only its `transform` changes. That needs
   no layout and no repaint.
 - `steps(600)` over 60 seconds makes it change ten times a second, not on every

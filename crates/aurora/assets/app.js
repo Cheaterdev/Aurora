@@ -1443,6 +1443,108 @@
     if (event.persisted && $('form[data-sending]')) { location.reload(); }
   });
 
+  // ---- appearance: the preview ----
+
+  // Choosing a theme or accent shows it at once; only Save keeps it. The
+  // preview changes what the server would write for the same choice. A theme
+  // also arrives as a wave of tiles from where it was chosen.
+  var WAVE_MS = 600;
+  var WAVE_STEPS = 12;
+  var WAVE_GROW = 0.4; // The share of the wave one tile takes to fill.
+
+  // Each step is the new page clipped to one square per tile, growing from the
+  // tile's centre once the wave has reached it. Every step has the same path
+  // commands, which is what lets the browser move from one to the next.
+  function waveSteps(x, y, width, height) {
+    var side = Math.max(64, Math.ceil(Math.max(width, height) / 16));
+    var tiles = [];
+    // One row more than fits: a phone's picture can be taller than the window.
+    for (var top = 0; top < height + side; top += side) {
+      for (var left = 0; left < width; left += side) {
+        var cx = left + side / 2;
+        var cy = top + side / 2;
+        tiles.push({ x: cx, y: cy, far: Math.hypot(cx - x, cy - y) });
+      }
+    }
+    var farthest = Math.max.apply(null, tiles.map(function (tile) { return tile.far; }));
+    var steps = [];
+    function path(moment) {
+      return "path('" + tiles.map(function (tile) {
+        var start = (1 - WAVE_GROW) * tile.far / farthest;
+        var grown = Math.max(0, Math.min(1, (moment - start) / WAVE_GROW));
+        // A pixel over, so that no seam shows between full tiles.
+        var size = grown * (side + 1);
+        return 'M' + (tile.x - size / 2).toFixed(1) + ' ' + (tile.y - size / 2).toFixed(1) +
+          'h' + size.toFixed(1) + 'v' + size.toFixed(1) + 'h' + (-size).toFixed(1) + 'z';
+      }).join('') + "')";
+    }
+    for (var step = 0; step <= WAVE_STEPS; step++) { steps.push(path(step / WAVE_STEPS)); }
+    return steps;
+  }
+
+  function startAppearance() {
+    var form = $('form[data-appearance]');
+    if (!form) { return; }
+    var root = document.documentElement;
+    var pressed = null;
+    var latest = 0;
+
+    function showTheme(input) {
+      root.setAttribute('data-theme', input.value);
+      $('meta[name="color-scheme"]').setAttribute('content', input.dataset.scheme);
+      var line = $('.topbar .aurora-line');
+      if (input.value !== 'aurora') {
+        if (line) { line.remove(); }
+      } else if (!line) {
+        line = document.createElement('div');
+        line.className = 'aurora-line';
+        line.setAttribute('aria-hidden', 'true');
+        $('.topbar').appendChild(line);
+      }
+    }
+
+    function changeTheme(input, at) {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+          !document.startViewTransition ||
+          !CSS.supports('clip-path', "path('M0 0h1v1z')")) {
+        showTheme(input);
+        return;
+      }
+      var ticket = ++latest;
+      var wave = null;
+      // The stylesheet drops the browser's own cross-fade under this class.
+      root.classList.add('theme-wave');
+      var transition = document.startViewTransition(function () { showTheme(input); });
+      // A newer choice skips this transition; its theme is still applied.
+      transition.ready.then(function () {
+        wave = root.animate(
+          { clipPath: waveSteps(at.x, at.y, window.innerWidth, window.innerHeight) },
+          { duration: WAVE_MS, fill: 'both', pseudoElement: '::view-transition-new(root)' }
+        );
+      }).catch(function () {});
+      function done() {
+        if (wave) { wave.cancel(); }
+        if (ticket === latest) { root.classList.remove('theme-wave'); }
+      }
+      transition.finished.then(done, done);
+    }
+
+    // A change does not say where the pointer was; a key press has no place.
+    form.addEventListener('pointerdown', function (event) {
+      pressed = { x: event.clientX, y: event.clientY };
+    });
+    form.addEventListener('keydown', function () { pressed = null; });
+    form.addEventListener('change', function (event) {
+      var input = event.target;
+      if (input.name === 'accent') { root.setAttribute('data-accent', input.value); }
+      if (input.name !== 'theme') { return; }
+      var box = input.getBoundingClientRect();
+      var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      pressed = null;
+      changeTheme(input, at);
+    });
+  }
+
   // ---- dependency graph ----
 
   // The drawing is server-made SVG at its natural size; zooming only changes
@@ -1612,6 +1714,7 @@
 
   // ---- start ----
 
+  startAppearance();
   startGraph();
   startWorkflowEditor();
   startContextPreview();

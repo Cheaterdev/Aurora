@@ -239,6 +239,26 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
     }
     // Five themes, six accents, glass on or off.
     assert_eq!(form.body.matches(r#"type="radio""#).count(), 13);
+    // What the script's preview reads.
+    assert!(form.body.contains("data-appearance"));
+    for (theme, scheme) in [
+        ("auto", "light dark"),
+        ("light", "light"),
+        ("dark", "dark"),
+        ("aurora", "dark"),
+        ("graphite", "dark"),
+    ] {
+        let radio = form
+            .body
+            .split("<input ")
+            .find(|input| input.contains(&format!(r#"id="theme-{theme}""#)))
+            .and_then(|input| input.split('>').next())
+            .unwrap();
+        assert!(
+            radio.contains(&format!(r#"data-scheme="{scheme}""#)),
+            "{radio}"
+        );
+    }
     assert_eq!(form.body.matches("<h1").count(), 1);
 
     let saved = server
@@ -536,9 +556,68 @@ fn only_cheap_properties_are_animated_and_only_in_the_aurora_theme() {
             );
         }
     }
-    // No script drives the theme.
-    assert!(!SCRIPT.contains("aurora-"));
-    assert!(!SCRIPT.contains("data-theme"));
+    // No script drives the line: the preview only puts it there or takes it
+    // away, so a page at rest runs no code for any theme.
+    assert_eq!(
+        SCRIPT.matches("aurora-").count(),
+        SCRIPT.matches("aurora-line").count()
+    );
+    let preview = preview_script();
+    for repeating in ["setTimeout", "setInterval", "requestAnimationFrame"] {
+        assert!(!preview.contains(repeating), "{repeating}");
+    }
+    // Only the preview sets the theme.
+    assert_eq!(SCRIPT.matches("data-theme").count(), 1);
+    assert!(preview.contains("setAttribute('data-theme', input.value)"));
+}
+
+/// The part of the script that previews a choice on the Appearance page.
+fn preview_script() -> &'static str {
+    let (_, rest) = SCRIPT
+        .split_once("// ---- appearance: the preview ----")
+        .unwrap();
+    rest.split_once("// ---- dependency graph ----").unwrap().0
+}
+
+#[test]
+fn the_theme_wave_runs_once_and_only_where_it_is_wanted_and_supported() {
+    let preview = preview_script();
+    // The one thing the script animates: the new page's clip, for one run.
+    assert_eq!(SCRIPT.matches(".animate(").count(), 1);
+    assert!(preview.contains("{ clipPath: waveSteps("));
+    assert!(preview.contains("pseudoElement: '::view-transition-new(root)'"));
+    assert!(!preview.contains("iterations"));
+
+    // Reduced motion or a missing feature changes the theme with no transition.
+    let (before, _) = preview.split_once("document.startViewTransition(").unwrap();
+    for check in [
+        "(prefers-reduced-motion: reduce)",
+        "!document.startViewTransition",
+        "CSS.supports('clip-path'",
+        "showTheme(input);\n        return;",
+    ] {
+        assert!(before.replace('\r', "").contains(check), "{check}");
+    }
+
+    // Nothing the content security policy would have to allow.
+    for inline in [".style", "'style'", "innerHTML", "cssText", "insertRule"] {
+        assert!(!preview.contains(inline), "{inline}");
+    }
+
+    // The stylesheet changes the browser's transition only during the wave.
+    let transition: Vec<_> = rules(CSS)
+        .into_iter()
+        .filter(|r| r.selector.contains("::view-transition"))
+        .collect();
+    assert!(!transition.is_empty());
+    for rule in transition {
+        for selector in rule.selector.split(',') {
+            assert!(
+                selector.trim().starts_with(":root.theme-wave::"),
+                "{selector}"
+            );
+        }
+    }
 }
 
 #[test]

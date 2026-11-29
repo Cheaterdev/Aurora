@@ -1,6 +1,7 @@
 //! The "Appearance" page: a person's own theme, accent colour and sidebar. A
 //! plain form, so it works without the script; it carries a request id, and the
-//! change goes through the store with its event.
+//! change goes through the store with its event. With the script, `assets/app.js`
+//! previews a theme or accent as it is chosen; only the form keeps it.
 
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::preferences::{self, Accent, Appearance, AppearanceChange, Theme};
@@ -87,7 +88,7 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                 @if let Some(((_, id, label), message)) = bad {
                     (error_summary(&[FieldError { id, label, message }]))
                 }
-                form method="post" action="/appearance" data-busy="Saving\u{2026}" {
+                form method="post" action="/appearance" data-busy="Saving\u{2026}" data-appearance {
                     input type="hidden" name="request_id" value=(fresh_request_id());
                     fieldset.theme-choices aria-describedby=[described(THEME_FIELD)] {
                         legend { (label_text(THEME_FIELD.2, true)) }
@@ -98,6 +99,7 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                                 label.check for={ "theme-" (value) } {
                                     input type="radio" id={ "theme-" (value) } name="theme"
                                         value=(value) required checked[choice == chosen.theme]
+                                        data-scheme=(theme::color_scheme(choice))
                                         aria-describedby={ "theme-" (value) "-hint" };
                                     (name)
                                 }

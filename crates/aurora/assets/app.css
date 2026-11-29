@@ -2363,3 +2363,13 @@ a.button.danger {
 }
 
 /* ---- end aurora theme ---- */
+
+/* ---- theme change ---- */
+
+/* While the script changes the theme it reveals the new page over the old one,
+   tile by tile. The browser's cross-fade would fade both under the tiles. */
+:root.theme-wave::view-transition-old(root),
+:root.theme-wave::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
