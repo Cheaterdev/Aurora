@@ -268,6 +268,7 @@ async fn deliver(server: &Server) {
                     requirement_id: must,
                     tasks: vec!["csv".into()],
                 }],
+                ..Breakdown::default()
             };
             let version = idea.idea.version;
             let proposal = idea_planning::propose(tx, 2, &owner, "WEB", 1, version, breakdown)?;

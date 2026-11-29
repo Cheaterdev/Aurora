@@ -5,6 +5,7 @@
 use aurora_store::auth::Principal;
 use aurora_store::idea_delivery::{self, IdeaCard};
 use aurora_store::idea_planning::{self, Proposal};
+use aurora_store::idea_replanning::{self, OpenTasks};
 use aurora_store::ideas::{
     self, IdeaPatch, LinkKind, NewIdea, NewRequirement, RequirementPatch, StageMove,
 };
@@ -116,6 +117,18 @@ pub(crate) async fn remove_requirement(
 ) -> ApiResult<Response> {
     idem::empty(&store, move |tx| {
         ideas::remove_requirement(tx, now_millis(), &actor, &key, number, id)
+    })
+    .await
+}
+
+pub(crate) async fn open_tasks(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<OpenTasks>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        idea_replanning::decide_open_tasks(tx, now_millis(), &actor, &key, number, body)
     })
     .await
 }

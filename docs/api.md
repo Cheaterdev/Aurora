@@ -372,6 +372,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | DELETE | `/projects/{key}/ideas/{number}/links/{id}` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/documents` | Writer | - |
 | DELETE | `/projects/{key}/ideas/{number}/documents/{id}` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/open-tasks` | Writer | - |
 | GET | `/projects/{key}/ideas/{number}/proposal` | Any | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/accept` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/refuse` | Writer | - |
@@ -1383,6 +1384,21 @@ It also says how far the idea is:
   finished and every `must` requirement is finished (an idea without a `must`
   requirement needs all of its cards finished). The offer changes nothing by
   itself: a person confirms it.
+* `difference`, only while the idea changed since the version of the last
+  accepted proposal: `{from_version, to_version, text_changed, requirements,
+  affected}`. `requirements` are the `added`, `changed` (with `was_kind` and
+  `was_text`) and `removed` ones as `{requirement_id, change, kind, text}`;
+  `affected` are the cards covering a changed or removed one: `{issue, number,
+  title, state, requirements}`.
+* `open_tasks`, only for a `dropped` idea: its unfinished cards that nobody has
+  [decided on](#post-apiv1projectskeyideasnumberopen-tasks) yet.
+
+Editing the title or text of an idea in `in_delivery`, or adding, rewording or
+removing a `must` or `should` requirement, moves it back to `planning`. Order
+and `status` changes do not.
+
+An option of a removal request that would leave a requirement of an idea (not a
+dropped one) without a card in the plan says so in its `warnings`.
 
 Stages are `draft`, `proposed`, `approved`, `planning`, `needs_answers`,
 `breakdown_proposed`, `in_delivery`, `done` and `dropped`. Anyone who may write
@@ -1443,6 +1459,14 @@ possible from every stage but `done`; `done` only while `offered_done` is true
 (`409` otherwise). The planning stages are not set by request (`409`). `200`,
 the idea.
 
+### `POST /api/v1/projects/{key}/ideas/{number}/open-tasks`
+
+Body `{"choice", "tasks"?}`: what happens to the unfinished cards of a dropped
+idea (`409` in another stage). `keep` leaves them, `park` moves them to a
+backlog column, `remove` opens a removal request for each. `tasks` are card
+numbers; without it the choice is for every card in `open_tasks`. Cards that
+have an answer already are left alone. Owner or approver. `200`, the idea.
+
 ### `POST /api/v1/projects/{key}/ideas/{number}/requirements`
 
 Body `{"text", "kind", "status"?}`. `201`, the requirement.
@@ -1482,12 +1506,21 @@ initiative}`; `problems` is empty when it passed, and `breakdown` is `{tasks:
 tasks}]}`. `cards` lists what was made from the idea: `{issue, task,
 idea_version, requirements}`.
 
+For an idea that has cards already, `tasks` are only the new ones (none is
+allowed), `coverage` may also name existing cards as `KEY-n`, and the breakdown
+may have `changes: [{card, title?, goal, done_when}]` and `removals: [{card,
+reason}]`, both for unfinished cards of the idea (`card` is the number).
+
 ### `POST /api/v1/projects/{key}/ideas/{number}/proposal/accept`
 
 Body `{"proposal_id"}`. Owner or approver (`403`), never an agent. `409` unless
 it is the current proposal, the idea is in `breakdown_proposed` at the version
-the proposal was made from, and it still passes the check. Repeating it for an
-accepted proposal changes nothing. `200`, the proposal.
+the proposal was made from, and it still passes the check. Accepting records
+that version as `approved_version`. It makes the new cards, links the named
+ones, rewrites the title and description of the changed ones, and opens a
+[removal request](#get-apiv1projectskeyissuesnumberremoval) for each removal,
+also when the project does not review removals; no card is removed by it.
+Repeating it for an accepted proposal changes nothing. `200`, the proposal.
 
 ### `POST /api/v1/projects/{key}/ideas/{number}/proposal/refuse`
 
@@ -1498,7 +1531,8 @@ the current proposal of an idea in `breakdown_proposed`. `200`, the proposal.
 ### `PUT /api/v1/projects/{key}/ideas/{number}/auto-accept`
 
 Owner or approver. Trusts the idea: a later proposal that passes the check is
-accepted at once, also after the idea was edited. `200`, `{"auto_accept": true}`.
+accepted at once, as long as no proposal of the idea was accepted yet; changes
+to existing cards always wait. `200`, `{"auto_accept": true}`.
 
 ### `DELETE /api/v1/projects/{key}/ideas/{number}/auto-accept`
 

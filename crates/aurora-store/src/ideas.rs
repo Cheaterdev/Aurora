@@ -782,6 +782,7 @@ pub fn update_idea(
         "idea.updated",
         &json!({ "number": number, "version": version, "changes": changes }),
     )?;
+    crate::idea_replanning::reopen(tx, now, actor, current.project_id, number)?;
     detail(tx, find(tx, current.project_id, number)?)
 }
 
@@ -798,7 +799,11 @@ pub fn add_requirement(
     check_requirement(&new.text)?;
     let (_, idea) = resolve(tx, project_key, number)?;
     check_edit(actor, &idea)?;
+    let asks_for_work = new.kind != RequirementKind::Question;
     let id = insert_requirement(tx, now, actor, &idea, new)?;
+    if asks_for_work {
+        crate::idea_replanning::reopen(tx, now, actor, idea.project_id, number)?;
+    }
     crate::idea_planning::resume_when_answered(tx, now, actor, idea.project_id, number)?;
     find_requirement(tx, idea.id, id)
 }
@@ -898,6 +903,12 @@ pub fn update_requirement(
             "changes": changes,
         }),
     )?;
+    let rewritten = changes.contains_key("text") || changes.contains_key("kind");
+    let asks_for_work =
+        kind != RequirementKind::Question || current.kind != RequirementKind::Question;
+    if rewritten && asks_for_work {
+        crate::idea_replanning::reopen(tx, now, actor, idea.project_id, number)?;
+    }
     crate::idea_planning::resume_when_answered(tx, now, actor, idea.project_id, number)?;
     find_requirement(tx, idea.id, id)
 }
@@ -982,6 +993,9 @@ pub fn remove_requirement(
             "status": current.status,
         }),
     )?;
+    if current.kind != RequirementKind::Question {
+        crate::idea_replanning::reopen(tx, now, actor, idea.project_id, number)?;
+    }
     crate::idea_planning::resume_when_answered(tx, now, actor, idea.project_id, number)
 }
 

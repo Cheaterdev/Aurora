@@ -906,6 +906,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.breakdown_refused"
         | "idea.breakdown_accepted"
         | "idea.round_limit_reached"
+        | "idea.replanning_opened"
+        | "idea.open_tasks_decided"
         | "idea.auto_accept_changed"
         | "idea.approver_added"
         | "idea.approver_removed" => {}

@@ -5,10 +5,13 @@
 //! Everything here is read from the current links and columns, so nothing has to
 //! be kept up to date when a card moves.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use crate::StoreError;
+use crate::idea_replanning::{self, Difference};
 use crate::ideas::{Idea, Requirement, RequirementKind, Stage};
 use crate::projects::StateType;
 
@@ -80,6 +83,13 @@ pub struct Tracing {
     /// confirm the idea done. Without a must requirement every card has to be
     /// finished.
     pub offered_done: bool,
+    /// What changed since the version the cards were planned from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub difference: Option<Difference>,
+    /// The unfinished cards of a dropped idea that nobody has said yet what
+    /// happens to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_tasks: Vec<CoveringTask>,
 }
 
 /// A requirement a card serves.
@@ -96,11 +106,11 @@ pub struct Served {
     pub text: String,
 }
 
-pub(crate) fn trace(
+/// The cards made from the idea with their ids, by number.
+pub(crate) fn cards_of(
     conn: &Connection,
-    idea: &Idea,
-    requirements: &[Requirement],
-) -> Result<Tracing, StoreError> {
+    idea_id: i64,
+) -> Result<Vec<(i64, CoveringTask)>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT i.id, p.key, i.number, i.title, col.name, col.state_type, i.archived,
                 c.idea_version
@@ -111,7 +121,7 @@ pub(crate) fn trace(
          WHERE c.idea_id = ?1 ORDER BY i.number",
     )?;
     let cards = stmt
-        .query_map([idea.id], |row| {
+        .query_map([idea_id], |row| {
             let key: String = row.get(1)?;
             let number: i64 = row.get(2)?;
             let task = CoveringTask {
@@ -125,6 +135,15 @@ pub(crate) fn trace(
             Ok((row.get::<_, i64>(0)?, task))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(cards)
+}
+
+pub(crate) fn trace(
+    conn: &Connection,
+    idea: &Idea,
+    requirements: &[Requirement],
+) -> Result<Tracing, StoreError> {
+    let cards = cards_of(conn, idea.id)?;
     let mut links = conn.prepare(
         "SELECT 1 FROM idea_card_requirement WHERE issue_id = ?1 AND requirement_id = ?2",
     )?;
@@ -164,7 +183,69 @@ pub(crate) fn trace(
         && progress.tasks_finished > 0
         && progress.must_finished == progress.must
         && (progress.must > 0 || progress.tasks_finished == progress.tasks);
+    tracing.difference = idea_replanning::difference(conn, idea, requirements, &cards)?;
+    if idea.stage == Stage::Dropped {
+        let decided = idea_replanning::decided(conn, idea.id)?;
+        tracing.open_tasks = cards
+            .into_iter()
+            .map(|(_, task)| task)
+            .filter(|t| t.state == TaskState::Open && !decided.contains(&t.number))
+            .collect();
+    }
     Ok(tracing)
+}
+
+/// What to say about each requirement that would have no card left in the plan
+/// without the cards numbered in `gone`. Dropped ideas ask for nothing.
+pub(crate) fn uncovered(
+    conn: &Connection,
+    project_id: i64,
+    gone: &BTreeSet<i64>,
+) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT i.number, q.id, q.kind, q.text, s.number, col.state_type, s.archived
+         FROM idea_card_requirement r
+         JOIN idea_requirement q ON q.id = r.requirement_id
+         JOIN idea i ON i.id = q.idea_id
+         JOIN issue s ON s.id = r.issue_id
+         JOIN \"column\" col ON col.id = s.column_id
+         WHERE i.project_id = ?1 AND i.stage <> ?2 AND q.kind <> ?3
+         ORDER BY i.number, q.position, q.id, s.number",
+    )?;
+    let mut rows = stmt.query(params![
+        project_id,
+        Stage::Dropped,
+        RequirementKind::Question
+    ])?;
+    // Per requirement: what to say, whether it loses a card, whether one stays.
+    let mut found: BTreeMap<(i64, i64), (String, bool, bool)> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let idea: i64 = row.get(0)?;
+        let id: i64 = row.get(1)?;
+        let kind = match row.get(2)? {
+            RequirementKind::Must => "must",
+            _ => "should",
+        };
+        let text: String = row.get::<_, String>(3)?.chars().take(200).collect();
+        if TaskState::of(row.get(5)?, row.get(6)?) == TaskState::OutOfPlan {
+            continue;
+        }
+        let entry = found.entry((idea, id)).or_insert_with(|| {
+            let said =
+                format!("leaves {kind} requirement {id} of idea {idea} (\"{text}\") uncovered");
+            (said, false, false)
+        });
+        if gone.contains(&row.get(4)?) {
+            entry.1 = true;
+        } else {
+            entry.2 = true;
+        }
+    }
+    Ok(found
+        .into_values()
+        .filter(|(_, loses, stays)| *loses && !*stays)
+        .map(|(said, ..)| said)
+        .collect())
 }
 
 /// The requirements the card serves, by idea and then in the idea's order.

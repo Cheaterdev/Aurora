@@ -482,7 +482,8 @@ them. Who may change what is the same as in "Ideas" of `api.md`.
 
 `project`, `number`. Read only. One idea with requirements, links and
 documents, plus `coverage` (the cards of each requirement and their state),
-`progress` and `offered_done`, as in `api.md`.
+`progress`, `offered_done`, `difference` after an edit of a planned idea and
+`open_tasks` of a dropped one, as in `api.md`.
 
 ### `create_idea`
 

@@ -301,6 +301,33 @@ fn record(
     )
 }
 
+/// Asks for a card to be canceled, whether or not the project reviews removals;
+/// for changes that must never remove a card by themselves. Does nothing while
+/// a request is open.
+pub(crate) fn ask(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    reason: &str,
+) -> Result<(), StoreError> {
+    if open(tx, issue_id)?.is_none() {
+        let reason = reason_text(reason)?;
+        record(
+            tx,
+            now,
+            actor,
+            project_id,
+            issue_id,
+            Action::Cancel,
+            None,
+            &reason,
+        )?;
+    }
+    Ok(())
+}
+
 /// Whether the gate holds this removal. If so a request is recorded, unless one
 /// is open already, and the caller must change nothing else.
 pub(crate) fn hold(
@@ -934,6 +961,15 @@ pub(crate) fn facts(
             issue_id,
         )?,
     );
+    let number: i64 = conn.query_row(
+        "SELECT number FROM issue WHERE id = ?1",
+        [issue_id],
+        |row| row.get(0),
+    )?;
+    section(
+        "Idea requirements left uncovered without this card",
+        crate::idea_tracing::uncovered(conn, project.id, &BTreeSet::from([number]))?,
+    );
     // The cards a removal touches first: this one, its subtasks and dependents.
     const NEAR: &str = "r.id IS NOT ?2 AND (r.issue_id = ?1
         OR r.issue_id IN (SELECT to_issue_id FROM issue_link
@@ -1268,7 +1304,7 @@ fn warnings(
     let links = blocks(conn, project.id)?;
     let gone: BTreeSet<i64> = plan.remove.iter().copied().collect();
     let stays = |n: i64| !gone.contains(&n) && cards.get(&n).is_some_and(|c| c.present);
-    let mut said = Vec::new();
+    let mut said = crate::idea_tracing::uncovered(conn, project.id, &gone)?;
     // A merge hands the work and the links to another card; nothing is dropped.
     if plan.merge_into.is_none() {
         let dependents: BTreeSet<(i64, i64)> = links

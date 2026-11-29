@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::idea_delivery;
+use crate::idea_replanning;
 use crate::ideas::{
     self, Idea, IdeaDetail, MAX_REQUIREMENT_CHARS, MAX_TITLE_CHARS, NewRequirement,
     RequirementKind, Stage,
@@ -29,6 +30,7 @@ use crate::projects::{self, conflict, invalid};
 pub const MAX_QUESTIONS: usize = 20;
 pub const MAX_TASKS: usize = 50;
 const MAX_KEY_CHARS: usize = 40;
+const MAX_REASON_CHARS: usize = 1000;
 /// Failed or refused proposals of one version of an idea before the owner has to
 /// act.
 pub const MAX_ROUNDS: i64 = 3;
@@ -63,12 +65,41 @@ pub struct Coverage {
     pub tasks: Vec<String>,
 }
 
+/// New wording for an unfinished card of the idea.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CardChange {
+    /// The card's number.
+    pub card: i64,
+    /// Without one the card keeps its title.
+    #[serde(default)]
+    pub title: Option<String>,
+    pub goal: String,
+    pub done_when: String,
+}
+
+/// An unfinished card of the idea that is no longer needed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardRemoval {
+    pub card: i64,
+    pub reason: String,
+}
+
+/// `changes` and `removals` are only for an idea that has cards already. There
+/// `coverage` may also name those cards, as `KEY-n`, and `tasks` are the new
+/// ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Breakdown {
+    #[serde(default)]
     pub tasks: Vec<Task>,
     #[serde(default)]
     pub coverage: Vec<Coverage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<CardChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<CardRemoval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -225,15 +256,50 @@ fn check_text(what: &str, text: &str, max: usize) -> Result<(), StoreError> {
 }
 
 /// Every key a breakdown names has to be one of its tasks, and every
-/// requirement one of the idea's.
-fn check_shape(breakdown: &Breakdown, requirements: &HashSet<i64>) -> Result<(), StoreError> {
-    if !(1..=MAX_TASKS).contains(&breakdown.tasks.len()) {
-        return Err(invalid(format!("a breakdown needs 1 to {MAX_TASKS} tasks")));
+/// requirement one of the idea's. `cards` are the idea's cards as (number,
+/// identifier); `replanning` says whether it was broken down before.
+fn check_shape(
+    breakdown: &Breakdown,
+    requirements: &HashSet<i64>,
+    cards: &[(i64, String)],
+    replanning: bool,
+) -> Result<(), StoreError> {
+    let least = usize::from(!replanning);
+    if !(least..=MAX_TASKS).contains(&breakdown.tasks.len()) {
+        return Err(invalid(format!(
+            "a breakdown needs {least} to {MAX_TASKS} tasks"
+        )));
     }
+    if !replanning && !(breakdown.changes.is_empty() && breakdown.removals.is_empty()) {
+        return Err(invalid(
+            "a first breakdown has no cards to change or remove",
+        ));
+    }
+    let mut named = HashSet::new();
+    let changed = breakdown.changes.iter().map(|c| c.card);
+    for card in changed.chain(breakdown.removals.iter().map(|r| r.card)) {
+        if !cards.iter().any(|(number, _)| *number == card) {
+            return Err(invalid(format!("card {card} is not a task of this idea")));
+        }
+        if !named.insert(card) {
+            return Err(invalid(format!("card {card} is listed twice")));
+        }
+    }
+    for change in &breakdown.changes {
+        if let Some(title) = &change.title {
+            check_text("a task title", title, MAX_TITLE_CHARS)?;
+        }
+        check_text("a task goal", &change.goal, MAX_REQUIREMENT_CHARS)?;
+        check_text("a task done_when", &change.done_when, MAX_REQUIREMENT_CHARS)?;
+    }
+    for removal in &breakdown.removals {
+        check_text("a removal reason", &removal.reason, MAX_REASON_CHARS)?;
+    }
+    let existing: HashSet<&str> = cards.iter().map(|(_, id)| id.as_str()).collect();
     let mut keys = HashSet::new();
     for task in &breakdown.tasks {
         check_text("a task key", &task.key, MAX_KEY_CHARS)?;
-        if !keys.insert(task.key.as_str()) {
+        if existing.contains(task.key.as_str()) || !keys.insert(task.key.as_str()) {
             return Err(invalid(format!("task key {:?} is used twice", task.key)));
         }
         check_text("a task title", &task.title, MAX_TITLE_CHARS)?;
@@ -272,7 +338,9 @@ fn check_shape(breakdown: &Breakdown, requirements: &HashSet<i64>) -> Result<(),
         }
         let mut seen = HashSet::new();
         for key in &entry.tasks {
-            known(key)?;
+            if !existing.contains(key.as_str()) {
+                known(key)?;
+            }
             if !seen.insert(key) {
                 return Err(invalid(format!("requirement {id} names a task twice")));
             }
@@ -323,7 +391,15 @@ pub fn propose(
         .filter(|r| r.kind != RequirementKind::Question)
         .map(|r| r.id)
         .collect();
-    check_shape(&breakdown, &requirements)?;
+    let cards: Vec<(i64, String)> = idea_delivery::cards(tx, project_key, number)?
+        .into_iter()
+        .filter_map(|c| {
+            let number = c.issue.rsplit('-').next()?.parse().ok()?;
+            Some((number, c.issue))
+        })
+        .collect();
+    let replanning = idea_replanning::planned_version(tx, idea.id)?.is_some();
+    check_shape(&breakdown, &requirements, &cards, replanning)?;
     let problems = idea_delivery::check(tx, now, actor, &project, &detail, &breakdown)?;
     tx.execute(
         "INSERT INTO idea_proposal
@@ -352,7 +428,8 @@ pub fn propose(
         .ok_or_else(|| projects::not_found("proposal"))?;
     let proposed = ideas::find(tx, project.id, number)?;
     if problems.is_empty() {
-        if !is_trusted(tx, idea.id)? {
+        // A change to existing cards always waits for a person.
+        if replanning || !is_trusted(tx, idea.id)? {
             return Ok(proposal);
         }
         idea_delivery::deliver(tx, now, actor, &project, &detail, &proposal, true)?;
@@ -501,10 +578,7 @@ pub fn current_proposal(
                 let proposal = Proposal {
                     id: r.get(0)?,
                     idea_version: r.get(1)?,
-                    breakdown: Breakdown {
-                        tasks: Vec::new(),
-                        coverage: Vec::new(),
-                    },
+                    breakdown: Breakdown::default(),
                     created: r.get(3)?,
                     created_by: r.get(4)?,
                     problems: Vec::new(),

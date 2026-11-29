@@ -108,6 +108,8 @@ fn breakdown(requirement_id: i64) -> Breakdown {
         depends_on: depends_on.iter().map(|k| k.to_string()).collect(),
     };
     Breakdown {
+        changes: Vec::new(),
+        removals: Vec::new(),
         tasks: vec![task("read", &[]), task("write", &["read"])],
         coverage: vec![Coverage {
             requirement_id,

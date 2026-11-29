@@ -16,12 +16,13 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::idea_planning::{self, Breakdown, Proposal, Size, Task};
+use crate::idea_tracing::{self, CoveringTask, TaskState};
 use crate::ideas::{self, Idea, IdeaDetail, RequirementKind, Stage};
 use crate::initiatives::{self, NewInitiative};
-use crate::intake;
-use crate::issues::{self, NewIssue};
+use crate::issues::{self, IssuePatch, NewIssue};
 use crate::links::{self, LinkKind};
 use crate::projects::{self, Project, conflict};
+use crate::{intake, removal};
 
 const SIZE_LABEL_COLOR: &str = "#8a8f98";
 const MAX_INITIATIVE_TITLE_CHARS: usize = 80;
@@ -113,12 +114,38 @@ pub(crate) fn check(
     breakdown: &Breakdown,
 ) -> Result<Vec<String>, StoreError> {
     let mut problems = Vec::new();
+    let existing = idea_tracing::cards_of(tx, idea.idea.id)?;
+    let removed = |number: i64| breakdown.removals.iter().any(|r| r.card == number);
+    // Whether a card there is already stays in the plan under this proposal.
+    let stays = |t: &CoveringTask| t.state != TaskState::OutOfPlan && !removed(t.number);
+    let changed = breakdown.changes.iter().map(|c| c.card);
+    for number in changed.chain(breakdown.removals.iter().map(|r| r.card)) {
+        if existing
+            .iter()
+            .any(|(_, t)| t.number == number && t.state != TaskState::Open)
+        {
+            problems.push(format!(
+                "card {}-{number} is not open, so it cannot be changed or removed",
+                project.key
+            ));
+        }
+    }
     for requirement in &idea.requirements {
-        let covered = breakdown
+        let named = breakdown.coverage.iter().any(|c| {
+            c.requirement_id == requirement.id
+                && c.tasks.iter().any(|key| {
+                    existing
+                        .iter()
+                        .find(|(_, t)| t.issue == *key)
+                        .is_none_or(|(_, t)| stays(t))
+                })
+        });
+        let linked = idea
+            .tracing
             .coverage
             .iter()
-            .any(|c| c.requirement_id == requirement.id && !c.tasks.is_empty());
-        if requirement.kind == RequirementKind::Must && !covered {
+            .any(|c| c.requirement_id == requirement.id && c.tasks.iter().any(stays));
+        if requirement.kind == RequirementKind::Must && !named && !linked {
             problems.push(format!(
                 "must requirement {} is not covered by any task",
                 requirement.id
@@ -298,18 +325,33 @@ fn make_cards(
     project: &Project,
     idea: &IdeaDetail,
     breakdown: &Breakdown,
-) -> Result<(i64, Vec<i64>), StoreError> {
-    let new = NewInitiative {
-        name: initiative_name(tx, project, &idea.idea)?,
-        description: Some(format!(
-            "Delivers idea {}, version {}.",
-            idea.idea.number, idea.idea.version
-        )),
-        ..NewInitiative::default()
+) -> Result<(Option<i64>, Vec<i64>), StoreError> {
+    // Later proposals add to the initiative of the earlier ones.
+    let earlier: Option<i64> = tx
+        .query_row(
+            "SELECT initiative_id FROM idea_proposal
+             WHERE idea_id = ?1 AND accepted IS NOT NULL AND initiative_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            [idea.idea.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let initiative = match earlier {
+        Some(id) => Some(id),
+        None if breakdown.tasks.is_empty() => None,
+        None => {
+            let new = NewInitiative {
+                name: initiative_name(tx, project, &idea.idea)?,
+                description: Some(format!(
+                    "Delivers idea {}, version {}.",
+                    idea.idea.number, idea.idea.version
+                )),
+                ..NewInitiative::default()
+            };
+            let made = initiatives::create_initiative(tx, now, actor, &project.key, new)?;
+            Some(made.initiative.id)
+        }
     };
-    let initiative = initiatives::create_initiative(tx, now, actor, &project.key, new)?
-        .initiative
-        .id;
     let type_id = task_type(tx, project)?;
     let mut numbers = BTreeMap::new();
     let mut made = Vec::new();
@@ -318,7 +360,7 @@ fn make_cards(
             title: task.title.clone(),
             description: Some(description(idea, task, &covered_by(breakdown, &task.key))),
             type_id,
-            initiative: Some(initiative),
+            initiative,
             labels: vec![label(tx, now, actor, project, size_label(task.size))?],
             ..NewIssue::default()
         };
@@ -390,10 +432,15 @@ pub(crate) fn deliver(
         }
         identifiers.push(format!("{}-{number}", project.key));
     }
+    let changed = change_cards(tx, now, actor, project, idea, proposal)?;
+    for removal in &breakdown.removals {
+        let issue_id = issues::get_issue(tx, &project.key, removal.card)?.issue.id;
+        removal::ask(tx, now, actor, project.id, issue_id, &removal.reason)?;
+    }
     tx.execute(
         "UPDATE idea_proposal SET accepted = ?1, accepted_by = ?2, initiative_id = ?3
          WHERE id = ?4",
-        [now, actor.user_id, initiative, proposal.id],
+        params![now, actor.user_id, initiative, proposal.id],
     )?;
     let current = ideas::find(tx, project.id, idea.idea.number)?;
     ideas::set_planning_stage(
@@ -407,9 +454,58 @@ pub(crate) fn deliver(
             "proposal_id": proposal.id,
             "initiative": initiative,
             "cards": identifiers,
+            "changed": changed,
+            "removals_requested": breakdown.removals.iter().map(|r| r.card).collect::<Vec<_>>(),
             "automatic": automatic,
         }),
     )
+}
+
+/// Links the cards there are to the requirements the proposal names them for,
+/// and rewrites the changed ones. Returns the numbers of the latter.
+fn change_cards(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    idea: &IdeaDetail,
+    proposal: &Proposal,
+) -> Result<Vec<i64>, StoreError> {
+    let breakdown = &proposal.breakdown;
+    for (issue_id, card) in idea_tracing::cards_of(tx, idea.idea.id)? {
+        for requirement in covered_by(breakdown, &card.issue) {
+            tx.execute(
+                "INSERT OR IGNORE INTO idea_card_requirement (issue_id, requirement_id)
+                 VALUES (?1, ?2)",
+                [issue_id, requirement],
+            )?;
+        }
+    }
+    let mut numbers = Vec::new();
+    for change in &breakdown.changes {
+        let card = issues::get_issue(tx, &project.key, change.card)?;
+        let requirements: Vec<i64> = card.serves.iter().map(|s| s.requirement_id).collect();
+        let task = Task {
+            key: String::new(),
+            title: change.title.clone().unwrap_or(card.issue.title),
+            goal: change.goal.clone(),
+            done_when: change.done_when.clone(),
+            size: Size::Small,
+            depends_on: Vec::new(),
+        };
+        let patch = IssuePatch {
+            title: Some(task.title.clone()),
+            description: Some(Some(description(idea, &task, &requirements))),
+            ..IssuePatch::default()
+        };
+        issues::update_issue(tx, now, actor, &project.key, change.card, patch)?;
+        tx.execute(
+            "UPDATE idea_card SET idea_version = ?1 WHERE issue_id = ?2",
+            [proposal.idea_version, card.issue.id],
+        )?;
+        numbers.push(change.card);
+    }
+    Ok(numbers)
 }
 
 /// The owner's, or an approver's, one step from a proposal to cards. Accepting
@@ -448,6 +544,11 @@ pub fn accept(
             problems.join("; ")
         )));
     }
+    // Accepting a proposal approves the version it was made from.
+    tx.execute(
+        "UPDATE idea SET approved_version = ?1 WHERE id = ?2",
+        [proposal.idea_version, idea.id],
+    )?;
     deliver(tx, now, actor, &project, &detail, &proposal, false)?;
     idea_planning::current_proposal(tx, project_key, number)?
         .ok_or_else(|| projects::not_found("proposal"))

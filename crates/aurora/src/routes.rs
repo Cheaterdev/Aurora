@@ -625,6 +625,11 @@ fn api_tables() -> (Table, Table) {
             delete(ideas::remove_document),
         )
         .route(
+            "/projects/{key}/ideas/{number}/open-tasks",
+            &["POST"],
+            post(ideas::open_tasks),
+        )
+        .route(
             "/projects/{key}/ideas/{number}/proposal",
             &["GET"],
             get(ideas::proposal),

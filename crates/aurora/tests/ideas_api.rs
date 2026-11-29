@@ -84,6 +84,7 @@ fn seed_proposal(db: &Path) -> i64 {
                         requirement_id: must,
                         tasks: vec!["read".into(), "write".into()],
                     }],
+                    ..Breakdown::default()
                 };
                 idea_planning::propose(tx, 5, &actor, "AA", 1, 2, breakdown)
             })

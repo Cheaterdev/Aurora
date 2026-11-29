@@ -265,6 +265,7 @@ fn id(value: &Value) -> i64 {
 struct World {
     /// Idea number and proposal id of the two planned ideas.
     proposals: [(i64, i64); 2],
+    dropped: i64,
     cols: Vec<i64>,
     col_order: Vec<i64>,
     col_temp: i64,
@@ -837,7 +838,23 @@ async fn build_world(s: &Server) -> World {
         planned_idea(s, "Planned").await,
         planned_idea(s, "Planned too").await,
     ];
+    // A dropped idea with an open card.
+    let (dropped, proposal) = planned_idea(s, "Dropped").await;
+    let path = format!("/api/v1/projects/TRK/ideas/{dropped}");
+    s.ok(
+        "POST",
+        &format!("{path}/proposal/accept"),
+        Some(json!({"proposal_id": proposal})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        &format!("{path}/stage"),
+        Some(json!({"stage": "dropped"})),
+    )
+    .await;
     World {
+        dropped,
         proposals,
         agent_runs,
         run_cancel,
@@ -1696,6 +1713,13 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("{p}/ideas/1/documents/1"),
             204,
         ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/open-tasks",
+            &format!("{p}/ideas/{}/open-tasks", w.dropped),
+            200,
+        )
+        .body(json!({"choice": "keep"}), json!({"choice": "park"})),
         sample(
             "POST",
             "/projects/{key}/ideas/{number}/proposal/accept",
@@ -2747,7 +2771,8 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
 async fn mcp_tool_errors_are_not_remembered_and_bad_ids_are_refused() {
     let s = Server::start().await;
     let w = build_world(&s).await;
-    let call = json!({"issue": "TRK-11", "body": "late comment", "request_id": "mcp-late-0001"});
+    // The card after the last one the world makes.
+    let call = json!({"issue": "TRK-12", "body": "late comment", "request_id": "mcp-late-0001"});
 
     let failed = s.mcp("add_comment", call.clone()).await;
     assert_eq!(failed["isError"], true, "{failed}");
@@ -2755,7 +2780,7 @@ async fn mcp_tool_errors_are_not_remembered_and_bad_ids_are_refused() {
 
     s.mcp(
         "create_issue",
-        json!({"project": "TRK", "title": "Eleven", "type_id": w.task}),
+        json!({"project": "TRK", "title": "Twelve", "type_id": w.task}),
     )
     .await;
     let retry = s.mcp("add_comment", call.clone()).await;

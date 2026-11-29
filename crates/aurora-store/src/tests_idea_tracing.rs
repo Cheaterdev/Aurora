@@ -67,6 +67,7 @@ async fn deliver(store: &Store) -> [i64; 2] {
         let breakdown = Breakdown {
             tasks: vec![task("read"), task("write"), task("bar")],
             coverage: vec![covers(ids[0], &["read", "write"]), covers(ids[1], &["bar"])],
+            ..Breakdown::default()
         };
         let proposal = idea_planning::propose(tx, 13, actor, "TRK", 1, 3, breakdown)?;
         idea_delivery::accept(tx, 14, actor, "TRK", 1, proposal.id)?;
