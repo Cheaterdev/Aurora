@@ -47,6 +47,7 @@ use crate::auth::{Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::completion::{self, Plan, Refusal};
 use crate::events::{self, Event, EventFilter, Start};
+use crate::idea_planner;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, emit_as};
 use crate::runs;
@@ -871,7 +872,29 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             return Ok(());
         }
     }
-    let Some(issue_id) = issue_of(tx, event)? else {
+    let planning = event.entity_kind == "idea" && idea_planner::is_due(&event.kind);
+    let (on, issue_id) = if planning {
+        // The card is made only when a link would use it.
+        let wanted = workflows::enabled_workflows(tx, &key)?.iter().any(|w| {
+            w.definition
+                .links
+                .iter()
+                .any(|l| l.on == idea_planner::TRIGGER)
+        });
+        let card = if wanted {
+            idea_planner::card_for(tx, now, event)?
+        } else {
+            None
+        };
+        (idea_planner::TRIGGER, card)
+    } else {
+        let issue = issue_of(tx, event)?;
+        match issue {
+            Some(id) if idea_planner::is_planning_card(tx, id)? => return Ok(()),
+            _ => (event.kind.as_str(), issue),
+        }
+    };
+    let Some(issue_id) = issue_id else {
         return Ok(());
     };
     let Some(card) = card(tx, issue_id)? else {
@@ -890,7 +913,7 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             .definition
             .links
             .iter()
-            .filter(|l| l.on == event.kind && !batch::is_failed_link(&workflow, l))
+            .filter(|l| l.on == on && !batch::is_failed_link(&workflow, l))
         {
             if let Some(from) = &link.from
                 && (!comes_from(tx, &workflow, from, event, issue_id)?
@@ -1110,12 +1133,13 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id
                          AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
-                   -- Triage and removal review of a card with an active run wait
+                   -- Triage, removal review and planning of a card with an active run wait
                    -- for it to end: a card has one active run at a time, and a
                    -- change made while it was going is triaged too.
                    AND NOT (CASE WHEN json_valid(f.body_json) THEN EXISTS (
                            SELECT 1 FROM json_each(f.body_json, '$.node.rights') j
-                           WHERE j.value IN ('triage', 'removal_review')) ELSE 0 END
+                           WHERE j.value IN ('triage', 'removal_review', 'plan_ideas'))
+                       ELSE 0 END
                        AND EXISTS (SELECT 1 FROM run r WHERE r.issue_id = f.issue_id
                            AND r.status IN ('queued', 'starting', 'running')))
                  ORDER BY f.due, f.id LIMIT 1"
@@ -1355,6 +1379,10 @@ fn act(
             return stale("a newer run exists on the card");
         }
     }
+    let planning = body.link.on == idea_planner::TRIGGER;
+    if planning && !idea_planner::waiting(tx, due.issue_id)? {
+        return stale("the idea no longer waits for its planner");
+    }
     let Some(node) = &body.node else {
         return refused("the link names no node to act as".into());
     };
@@ -1480,6 +1508,15 @@ fn act(
     }
     let round = round_of(workflow.id, &body.origin);
     let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
+    // A planner keeps one context per idea and is told about the idea.
+    let (context, brief) = if planning {
+        (
+            Some(idea_planner::context_name(tx, due.issue_id)?),
+            Some(idea_planner::brief(tx, due.issue_id)?),
+        )
+    } else {
+        (node.context.clone(), None)
+    };
     let created = starter.start_node(
         tx,
         now,
@@ -1489,7 +1526,7 @@ fn act(
             number: card.number,
             trigger_event_id: Some(due.event_id),
             actor: event.actor,
-            context_name: node.context.as_deref(),
+            context_name: context.as_deref(),
             mark: Mark {
                 workflow_id: workflow.id,
                 version: due.version,
@@ -1498,7 +1535,7 @@ fn act(
                 round,
                 message: &node.message,
                 plan_version: validated.as_deref(),
-                batch: None,
+                batch: brief.as_deref(),
             },
         },
     )?;

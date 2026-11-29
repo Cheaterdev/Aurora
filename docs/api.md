@@ -374,6 +374,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | DELETE | `/projects/{key}/ideas/{number}/documents/{id}` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/open-tasks` | Writer | - |
 | GET | `/projects/{key}/ideas/{number}/proposal` | Any | - |
+| POST | `/projects/{key}/ideas/{number}/proposal` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/questions` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/accept` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/refuse` | Writer | - |
 | PUT | `/projects/{key}/ideas/{number}/auto-accept` | Writer | - |
@@ -1407,13 +1409,14 @@ while they are in one of those. Later only people edit them (`403` for an
 agent). Only the owner, or a person the owner made an approver of the project,
 approves, drops or confirms done; an agent never does. Ideas are never deleted.
 
-**Planning is not finished: no API call, tool or workflow starts a planner or
-lets one ask or propose yet.** Approving an idea starts nothing. The server
-already holds planning's questions (open `question` requirements, stage
-`needs_answers`, a notification of `kind` `idea_questions` to every enabled
-owner and the project's approvers) and checks and accepts a proposed breakdown.
-An idea in `needs_answers` moves to `planning` as soon as none of its questions
-is `open`: a person marks each one `answered`, or removes it.
+An approved idea is planned by whoever asks questions about it or proposes a
+breakdown: a [planner node](workflows.md#planning-ideas) that a workflow starts,
+or a person who may approve. Without such a workflow, or with the engine off (the
+default), approving starts nothing. Questions become open `question`
+requirements, the stage `needs_answers`, and a notification of `kind`
+`idea_questions` to every enabled owner and the project's approvers. An idea in
+`needs_answers` moves to `planning` as soon as none of its questions is `open`:
+a person marks each one `answered`, or removes it.
 
 A proposal passes the check when every `must` requirement is covered by a task,
 every task covers a `must` or `should` requirement, the dependencies form no
@@ -1510,6 +1513,24 @@ For an idea that has cards already, `tasks` are only the new ones (none is
 allowed), `coverage` may also name existing cards as `KEY-n`, and the breakdown
 may have `changes: [{card, title?, goal, done_when}]` and `removals: [{card,
 reason}]`, both for unfinished cards of the idea (`card` is the number).
+
+### `POST /api/v1/projects/{key}/ideas/{number}/questions`
+
+Body `{"version", "questions"}` with 1-20 texts, about an idea in `approved`,
+`planning` or `needs_answers` (`409` in another stage, or when `version` is not
+the idea's). The owner, an approver, or an agent with the key of a planner run of
+this idea whose node has the right `plan_ideas` (`403` for anyone else). `201`,
+the idea.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/proposal`
+
+Body `{"version", "tasks"?, "coverage"?, "changes"?, "removals"?}`: a breakdown,
+or the difference for an idea that has cards, as described under the `GET`. Who
+may call it is as for questions. The idea is in `approved`, `planning` or
+`breakdown_proposed` (`409` otherwise, also for a stale `version` or after the
+round limit); `422` when the breakdown names unknown tasks, requirements or
+cards. It is checked at once. `201`, the proposal with its `problems`; a passing
+one of a trusted idea with no cards yet is accepted already.
 
 ### `POST /api/v1/projects/{key}/ideas/{number}/proposal/accept`
 

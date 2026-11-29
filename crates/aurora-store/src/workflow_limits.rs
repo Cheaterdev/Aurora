@@ -44,6 +44,11 @@ pub async fn writing_under<F: Future>(limits: &RunLimits, call: F) -> F::Output 
         .await
 }
 
+/// The run whose key the calling task acts with, when it is a limited one.
+pub fn calling_run() -> Option<i64> {
+    caller().map(|(run, _)| run)
+}
+
 /// The run and the limits [`writing_under`] holds for the calling task.
 pub(crate) fn caller() -> Option<(i64, Value)> {
     CALLER.try_with(Clone::clone).ok()

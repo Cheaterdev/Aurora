@@ -49,6 +49,7 @@ use serde_json::{Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::automations::{TRIGGERS, check_condition};
+use crate::idea_planner;
 use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
 
 pub const MAX_NAME_CHARS: usize = 80;
@@ -82,6 +83,8 @@ pub const RIGHTS: &[&str] = &[
     "triage",
     // Attaching options to a removal request of the run's card, nothing more.
     "removal_review",
+    // Counts on an idea's planning card only, which the call itself checks.
+    "plan_ideas",
 ];
 
 // ---- the model ----
@@ -622,7 +625,9 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 );
             }
         }
-        if !TRIGGERS.contains(&link.on.as_str()) {
+        if link.on == idea_planner::TRIGGER {
+            check_planner_link(&mut p, &at, link, def);
+        } else if !TRIGGERS.contains(&link.on.as_str()) {
             p.add(
                 format!("{at}.on"),
                 format!(
@@ -696,6 +701,34 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
 
     check_graph(&mut p, def);
     p.0
+}
+
+/// A link on [`idea_planner::TRIGGER`] starts a planner and does nothing else.
+fn check_planner_link(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
+    if link.from.is_some() || link.action != LinkAction::StartNode {
+        p.add(
+            format!("{at}.on"),
+            "a link on an approved idea has no `from` and its action is start_node",
+        );
+    }
+    if link.condition.as_object().is_some_and(|c| !c.is_empty()) {
+        p.add(
+            format!("{at}.condition"),
+            "a link on an approved idea takes no condition",
+        );
+    }
+    let to = def.nodes.iter().find(|n| Some(&n.key) == link.to.as_ref());
+    if let Some(node) = to
+        && (!node.rights.iter().any(|r| r == idea_planner::RIGHT)
+            || node.batch.mode != BatchMode::None
+            || node.context.is_some())
+    {
+        p.add(
+            format!("{at}.to"),
+            "a planner node has the right \"plan_ideas\", does not batch and names no context: \
+             each idea has its own",
+        );
+    }
 }
 
 fn check_node(p: &mut Problems, at: &str, node: &Node, def: &Definition, world: &World) {

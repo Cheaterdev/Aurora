@@ -4,12 +4,16 @@
 
 use aurora_store::auth::Principal;
 use aurora_store::idea_delivery::{self, IdeaCard};
-use aurora_store::idea_planning::{self, Proposal};
+use aurora_store::idea_planner;
+use aurora_store::idea_planning::{
+    self, Breakdown, CardChange, CardRemoval, Coverage, Proposal, Task,
+};
 use aurora_store::idea_replanning::{self, OpenTasks};
 use aurora_store::ideas::{
     self, IdeaPatch, LinkKind, NewIdea, NewRequirement, RequirementPatch, StageMove,
 };
-use aurora_store::{Store, now_millis};
+use aurora_store::rusqlite::Connection;
+use aurora_store::{Store, StoreError, now_millis, workflow_limits};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -135,6 +139,71 @@ pub(crate) async fn open_tasks(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct QuestionsBody {
+    /// The version of the idea the questions are about.
+    pub(crate) version: i64,
+    pub(crate) questions: Vec<String>,
+}
+
+/// A breakdown with the version of the idea it was made from.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProposeBody {
+    version: i64,
+    #[serde(default)]
+    tasks: Vec<Task>,
+    #[serde(default)]
+    coverage: Vec<Coverage>,
+    #[serde(default)]
+    changes: Vec<CardChange>,
+    #[serde(default)]
+    removals: Vec<CardRemoval>,
+}
+
+impl ProposeBody {
+    pub(crate) fn split(self) -> (i64, Breakdown) {
+        let breakdown = Breakdown {
+            tasks: self.tasks,
+            coverage: self.coverage,
+            changes: self.changes,
+            removals: self.removals,
+        };
+        (self.version, breakdown)
+    }
+}
+
+pub(crate) async fn ask(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<QuestionsBody>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let (version, questions) = (body.version, &body.questions);
+        let now = now_millis();
+        idea_planner::ask(tx, now, &actor, run, &key, number, version, questions)
+    })
+    .await
+}
+
+pub(crate) async fn propose(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ProposeBody>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let (version, breakdown) = body.split();
+        let now = now_millis();
+        idea_planner::propose(tx, now, &actor, run, &key, number, version, breakdown)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AcceptBody {
     proposal_id: i64,
 }
@@ -147,25 +216,26 @@ pub(crate) struct RefuseBody {
 }
 
 #[derive(Serialize)]
-struct Planned {
+pub(crate) struct Planned {
     proposal: Option<Proposal>,
     auto_accept: bool,
     cards: Vec<IdeaCard>,
+}
+
+/// What planning has made of an idea so far.
+pub(crate) fn planned(c: &Connection, key: &str, number: i64) -> Result<Planned, StoreError> {
+    Ok(Planned {
+        proposal: idea_planning::current_proposal(c, key, number)?,
+        auto_accept: idea_planning::auto_accept(c, key, number)?,
+        cards: idea_delivery::cards(c, key, number)?,
+    })
 }
 
 pub(crate) async fn proposal(
     State(store): State<Store>,
     Path((key, number)): Path<(String, i64)>,
 ) -> ApiResult<Response> {
-    let planned = store
-        .read(move |c| {
-            Ok(Planned {
-                proposal: idea_planning::current_proposal(c, &key, number)?,
-                auto_accept: idea_planning::auto_accept(c, &key, number)?,
-                cards: idea_delivery::cards(c, &key, number)?,
-            })
-        })
-        .await?;
+    let planned = store.read(move |c| planned(c, &key, number)).await?;
     Ok(Json(planned).into_response())
 }
 

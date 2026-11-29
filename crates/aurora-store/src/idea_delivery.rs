@@ -224,7 +224,7 @@ fn unready(
 }
 
 /// The "Task" type of the project, else its first.
-fn task_type(conn: &Connection, project: &Project) -> Result<Option<i64>, StoreError> {
+pub(crate) fn task_type(conn: &Connection, project: &Project) -> Result<Option<i64>, StoreError> {
     let types = projects::list_issue_types(conn, &project.key)?;
     Ok(types
         .iter()

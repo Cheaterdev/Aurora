@@ -265,6 +265,9 @@ fn id(value: &Value) -> i64 {
 struct World {
     /// Idea number and proposal id of the two planned ideas.
     proposals: [(i64, i64); 2],
+    /// Two approved ideas nothing was proposed for: number, requirement id and
+    /// version.
+    unplanned: [(i64, i64, i64); 2],
     dropped: i64,
     cols: Vec<i64>,
     col_order: Vec<i64>,
@@ -853,9 +856,14 @@ async fn build_world(s: &Server) -> World {
         Some(json!({"stage": "dropped"})),
     )
     .await;
+    let unplanned = [
+        approved_idea(s, "To ask about").await,
+        approved_idea(s, "To break down").await,
+    ];
     World {
         dropped,
         proposals,
+        unplanned,
         agent_runs,
         run_cancel,
         run_held,
@@ -936,9 +944,9 @@ fn template(name: &str) -> Value {
            "name": name, "version": 1, "workflow": body})
 }
 
-/// An approved idea of TRK with a proposal that passed, which no request can
-/// make yet. Returns the idea's number and the proposal's id.
-async fn planned_idea(s: &Server, title: &str) -> (i64, i64) {
+/// An approved idea of TRK with one must requirement: its number, the
+/// requirement's id and its version.
+async fn approved_idea(s: &Server, title: &str) -> (i64, i64, i64) {
     let made = s
         .ok(
             "POST",
@@ -955,20 +963,42 @@ async fn planned_idea(s: &Server, title: &str) -> (i64, i64) {
             Some(json!({"text": "It works", "kind": "must"})),
         )
         .await;
-    s.ok(
-        "POST",
-        &format!("{path}/stage"),
-        Some(json!({"stage": "approved"})),
+    let approved = s
+        .ok(
+            "POST",
+            &format!("{path}/stage"),
+            Some(json!({"stage": "approved"})),
+        )
+        .await;
+    (
+        number,
+        must["id"].as_i64().unwrap(),
+        approved["version"].as_i64().unwrap(),
     )
-    .await;
-    let breakdown: Breakdown = serde_json::from_value(json!({
+}
+
+fn tasks(title: &str, requirement: i64) -> Value {
+    json!({
         "tasks": [{
-            "key": "a", "title": format!("Task of {title}"), "goal": "g",
-            "done_when": "d", "size": "small"
+            "key": "a", "title": title, "goal": "g", "done_when": "d", "size": "small"
         }],
-        "coverage": [{"requirement_id": must["id"], "tasks": ["a"]}]
-    }))
-    .unwrap();
+        "coverage": [{"requirement_id": requirement, "tasks": ["a"]}]
+    })
+}
+
+/// The body of a proposal for an idea [`approved_idea`] made.
+fn proposal_of(version: i64, requirement: i64, title: &str) -> Value {
+    let mut body = tasks(title, requirement);
+    body["version"] = json!(version);
+    body
+}
+
+/// An approved idea with a proposal that passed. Returns the idea's number and
+/// the proposal's id.
+async fn planned_idea(s: &Server, title: &str) -> (i64, i64) {
+    let (number, requirement, _) = approved_idea(s, title).await;
+    let breakdown: Breakdown =
+        serde_json::from_value(tasks(&format!("Task of {title}"), requirement)).unwrap();
     let proposal = s
         .store
         .write(move |tx| {
@@ -1739,6 +1769,26 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"proposal_id": w.proposals[1].1, "reason": "Too big"}),
             json!({"proposal_id": w.proposals[1].1, "reason": "Too small"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/questions",
+            &format!("{p}/ideas/{}/questions", w.unplanned[0].0),
+            201,
+        )
+        .body(
+            json!({"version": w.unplanned[0].2, "questions": ["For whom?"]}),
+            json!({"version": w.unplanned[0].2, "questions": ["By when?"]}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/proposal",
+            &format!("{p}/ideas/{}/proposal", w.unplanned[1].0),
+            201,
+        )
+        .body(
+            proposal_of(w.unplanned[1].2, w.unplanned[1].1, "Proposed"),
+            proposal_of(w.unplanned[1].2, w.unplanned[1].1, "Proposed, other"),
         ),
         sample(
             "PUT",
@@ -2698,6 +2748,48 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "detach_idea_document",
             json!({"project": "TRK", "number": 1, "link_id": 1}),
             json!({"project": "TRK", "number": 1, "link_id": 2}),
+        ),
+        (
+            "ask_idea_questions",
+            json!({"project": "TRK", "number": w.unplanned[0].0,
+                   "version": w.unplanned[0].2, "questions": ["For whom?"]}),
+            json!({"project": "TRK", "number": w.unplanned[0].0,
+                   "version": w.unplanned[0].2, "questions": ["By when?"]}),
+        ),
+        (
+            "propose_idea_breakdown",
+            {
+                let (number, requirement, version) = w.unplanned[1];
+                let mut body = proposal_of(version, requirement, "Proposed");
+                body["project"] = json!("TRK");
+                body["number"] = json!(number);
+                body
+            },
+            {
+                let (number, requirement, version) = w.unplanned[1];
+                let mut body = proposal_of(version, requirement, "Proposed, other");
+                body["project"] = json!("TRK");
+                body["number"] = json!(number);
+                body
+            },
+        ),
+        (
+            "accept_idea_proposal",
+            json!({"project": "TRK", "number": w.proposals[0].0,
+                   "proposal_id": w.proposals[0].1}),
+            json!({"project": "TRK", "number": w.proposals[0].0, "proposal_id": 0}),
+        ),
+        (
+            "refuse_idea_proposal",
+            json!({"project": "TRK", "number": w.proposals[1].0,
+                   "proposal_id": w.proposals[1].1, "reason": "Too big"}),
+            json!({"project": "TRK", "number": w.proposals[1].0,
+                   "proposal_id": w.proposals[1].1, "reason": "Too small"}),
+        ),
+        (
+            "decide_idea_open_tasks",
+            json!({"project": "TRK", "number": w.dropped, "choice": "keep"}),
+            json!({"project": "TRK", "number": w.dropped, "choice": "park"}),
         ),
         (
             "set_idea_approver",

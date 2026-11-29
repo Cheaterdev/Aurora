@@ -28,6 +28,7 @@ pub mod failpoints;
 pub mod fsio;
 pub mod graph;
 pub mod idea_delivery;
+pub mod idea_planner;
 pub mod idea_planning;
 pub mod idea_replanning;
 pub mod idea_tracing;

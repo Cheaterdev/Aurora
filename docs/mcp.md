@@ -173,6 +173,12 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_initiatives` | **project**, status | yes | - |
 | `list_ideas` | **project** | yes | - |
 | `get_idea` | **project**, **number** | yes | - |
+| `get_idea_proposal` | **project**, **number** | yes | - |
+| `ask_idea_questions` | **project**, **number**, **version**, **questions**, request_id | no | - |
+| `propose_idea_breakdown` | **project**, **number**, **version**, tasks, coverage, changes, removals, request_id | no | - |
+| `accept_idea_proposal` | **project**, **number**, **proposal_id**, request_id | no | - |
+| `refuse_idea_proposal` | **project**, **number**, **proposal_id**, **reason**, request_id | no | - |
+| `decide_idea_open_tasks` | **project**, **number**, **choice**, tasks, request_id | no | - |
 | `create_idea` | **project**, **title**, body, request_id | no | - |
 | `update_idea` | **project**, **number**, title, body, request_id | no | - |
 | `move_idea` | **project**, **number**, **stage**, version, request_id | no | - |
@@ -484,6 +490,36 @@ them. Who may change what is the same as in "Ideas" of `api.md`.
 documents, plus `coverage` (the cards of each requirement and their state),
 `progress`, `offered_done`, `difference` after an edit of a planned idea and
 `open_tasks` of a dropped one, as in `api.md`.
+
+### `get_idea_proposal`
+
+`project`, `number`. Read only. `{proposal, auto_accept, cards}`, as the `GET`
+of an idea's proposal in `api.md`.
+
+### `ask_idea_questions`
+
+`project`, `number`, `version`, `questions` (1-20 texts). Moves the idea to
+`needs_answers`. For the owner, an approver or the idea's planner run (see
+"Planning ideas" in `workflows.md`).
+
+### `propose_idea_breakdown`
+
+`project`, `number`, `version`; `tasks` and `coverage`, and for an idea that has
+cards also `changes` and `removals`, shaped as in `api.md`. Checked at once. The
+same callers as `ask_idea_questions`.
+
+### `accept_idea_proposal`
+
+`project`, `number`, `proposal_id`. Owner or approver, never an agent.
+
+### `refuse_idea_proposal`
+
+`project`, `number`, `proposal_id`, `reason`. Owner or approver, never an agent.
+
+### `decide_idea_open_tasks`
+
+`project`, `number`, `choice` (`keep`, `park` or `remove`); optional `tasks`
+(card numbers). For a dropped idea. Owner or approver, never an agent.
 
 ### `create_idea`
 

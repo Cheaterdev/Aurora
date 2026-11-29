@@ -8,8 +8,8 @@
 //! one stays for the owner instead. One that passes is accepted at once when the
 //! idea is trusted.
 //!
-//! Nothing here says who the planner is: whoever exposes [`ask`] and
-//! [`propose`] has to check that.
+//! Nothing here says who the planner is: callers from outside go through
+//! [`crate::idea_planner`], which checks it.
 
 use std::collections::HashSet;
 

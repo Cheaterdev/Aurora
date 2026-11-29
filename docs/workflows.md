@@ -106,7 +106,7 @@ Each of these changes the text of the draft and saves nothing.
 | `context` | Name of a context of that agent. | none |
 | `create_context` | The context may be missing now and is to be made on first use. A `single` agent that already has another context cannot. | false |
 | `message` | First-message layer, at most 8000 characters, checked like a prompt template. | empty |
-| `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`, `triage`, `removal_review`. The three `manage_` rights need the same setting on the agent. | `["read"]` |
+| `rights` | Any of `read`, `comment`, `move`, `create_cards`, `delegate`, `manage_contexts`, `manage_automations`, `manage_workflows`, `triage`, `removal_review`, `plan_ideas` (see [Planning ideas](#planning-ideas)). The three `manage_` rights need the same setting on the agent. | `["read"]` |
 | `scope` | `{projects, labels, cards}` narrowing what the node sees: project keys on the agent's list, label ids and issue numbers of this project. An empty list does not narrow. | no narrowing |
 | `batch` | `{mode: none, count or window, count, window_seconds, cap, failed_link}`: see [Batching](#batching). `count` needs `count`, `window` needs `window_seconds` (at most 7 days), and either may also have the other. `cap` is the most items in one batch (1-100, not below `count`; without it 20, or `count` if higher, never above 100). `failed_link` names a link from this node. | `none` |
 | `validator` | This node [checks the plan](#the-validator). At most one. | false |
@@ -117,7 +117,7 @@ Each of these changes the text of the draft and saves nothing.
 |---|---|---|
 | `key` | Unique among the links. | required |
 | `from` | Node whose work the event belongs to. Absent: any event of the project. | none |
-| `on` | Event kind, the same list as [automation triggers](automations.md). A label being added is `issue.updated` with a condition. | required |
+| `on` | Event kind, the same list as [automation triggers](automations.md), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
 | `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
@@ -126,6 +126,40 @@ Each of these changes the text of the draft and saves nothing.
 | `settle_seconds` | How long the link waits before it acts (0-86400). | 120 |
 
 The whole definition is at most 128 KiB.
+
+## Planning ideas
+
+A link `"on": "idea.approved"` starts a planner for the project's
+[ideas](api.md#ideas). It has no `from` and no condition, its action is
+`start_node`, and its node has the right `plan_ideas`, does not batch and names
+no context.
+
+```json
+{ "nodes": [ { "key": "plan", "role": "Planner", "agent": "plan-bot",
+               "rights": ["read", "plan_ideas"] } ],
+  "links": [ { "key": "approved", "on": "idea.approved",
+               "action": { "kind": "start_node" }, "to": "plan" } ] }
+```
+
+- The link is followed whenever an idea comes to wait for its planner: it was
+  approved, its last open question was answered, a proposal failed the check or
+  was refused, or a planned idea was edited. If the idea no longer waits when the
+  firing is due, nothing starts.
+- A run needs a card. Each idea gets one **planning card** ("Plan idea n: ..."),
+  made in the name of the person whose action first set the link off, and reused
+  for every later run. No other link sees what happens to it. A new firing waits
+  while the card has an active run.
+- The agent keeps one context per idea, named `idea-KEY-n`. An agent with a
+  single context uses that one for every idea.
+- The first message is the node's `message`, then the idea (version, text,
+  requirements), what was wrong with the last proposal, what changed since the
+  planned version, the project's unfinished cards and how to answer. The
+  project's rules come with the [first-message template](agents.md).
+- The run asks with `ask_idea_questions` or proposes with
+  `propose_idea_breakdown` ([MCP](mcp.md), [API](api.md)). Other agents cannot,
+  and no agent can accept or refuse.
+- Settle time, limits, budgets, confirmation and pauses apply as for any link.
+  The idea's own limit of three failed proposals per version applies too.
 
 ## The plan
 

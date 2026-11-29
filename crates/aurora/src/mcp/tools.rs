@@ -34,6 +34,7 @@ use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
+use aurora_store::{idea_delivery, idea_planner, idea_planning, idea_replanning, workflow_limits};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -876,6 +877,97 @@ fn build_specs() -> Vec<Spec> {
                 &["stage"],
             ),
             false,
+            true,
+        ),
+        read_spec(
+            "get_idea_proposal",
+            "Read the current proposal of an idea with what the check found wrong, the auto-accept setting and the cards made from the idea.",
+            idea_schema(vec![], &[]),
+        ),
+        write_spec(
+            "ask_idea_questions",
+            "Add open questions to an approved idea, which then waits for answers. For the owner, an approver or the idea's planner run.",
+            idea_schema(
+                vec![
+                    ("version", integer("Version of the idea you read")),
+                    (
+                        "questions",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "1 to 20 questions"}),
+                    ),
+                ],
+                &["version", "questions"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "propose_idea_breakdown",
+            "Propose a breakdown of an approved idea, or the difference for one that has cards. It is checked at once. For the owner, an approver or the idea's planner run.",
+            idea_schema(
+                vec![
+                    ("version", integer("Version of the idea you read")),
+                    (
+                        "tasks",
+                        json!({"type": "array", "items": {"type": "object"}, "description": "New tasks: {key, title, goal, done_when, size: small|medium|large, depends_on?: [key]}"}),
+                    ),
+                    (
+                        "coverage",
+                        json!({"type": "array", "items": {"type": "object"}, "description": "{requirement_id, tasks: [task key or KEY-n]}"}),
+                    ),
+                    (
+                        "changes",
+                        json!({"type": "array", "items": {"type": "object"}, "description": "New wording for cards of the idea: {card, title?, goal, done_when}"}),
+                    ),
+                    (
+                        "removals",
+                        json!({"type": "array", "items": {"type": "object"}, "description": "Cards of the idea no longer needed: {card, reason}"}),
+                    ),
+                ],
+                &["version"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "accept_idea_proposal",
+            "Accept the current proposal of an idea and make its cards. For the owner or an approver, never an agent.",
+            idea_schema(
+                vec![("proposal_id", integer("Proposal id"))],
+                &["proposal_id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "refuse_idea_proposal",
+            "Decline the current proposal of an idea with a reason, sending it back to planning. For the owner or an approver, never an agent.",
+            idea_schema(
+                vec![
+                    ("proposal_id", integer("Proposal id")),
+                    ("reason", string("Why")),
+                ],
+                &["proposal_id", "reason"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "decide_idea_open_tasks",
+            "Answer what happens to the open cards of a dropped idea. For the owner or an approver, never an agent.",
+            idea_schema(
+                vec![
+                    (
+                        "choice",
+                        json!({"type": "string", "enum": ["keep", "park", "remove"]}),
+                    ),
+                    (
+                        "tasks",
+                        json!({"type": "array", "items": {"type": "integer"}, "description": "Card numbers; omit for all"}),
+                    ),
+                ],
+                &["choice"],
+            ),
+            true,
             true,
         ),
         write_spec(
@@ -2160,7 +2252,13 @@ async fn run(
         | "unlink_ideas"
         | "attach_idea_document"
         | "detach_idea_document"
+        | "ask_idea_questions"
+        | "propose_idea_breakdown"
+        | "accept_idea_proposal"
+        | "refuse_idea_proposal"
+        | "decide_idea_open_tasks"
         | "set_idea_approver" => change_idea(store, p, name, args, key).await,
+        "get_idea_proposal" => get_idea_proposal(store, args).await,
         _ => Err(format!("tool {name} is not implemented")),
     }
 }
@@ -3238,6 +3336,17 @@ async fn list_idea_approvers(store: &Store, mut args: Args) -> Outcome {
     )
 }
 
+async fn get_idea_proposal(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let number = args.req_i64("number")?;
+    args.finish()?;
+    let planned = store
+        .read(move |c| crate::ideas::planned(c, &key, number))
+        .await
+        .map_err(describe)?;
+    done(format!("Planning of idea {number}"), js(&planned))
+}
+
 /// The remaining arguments as the body of the matching REST call.
 fn body_of<T: serde::de::DeserializeOwned>(args: Args) -> Result<T, String> {
     serde_json::from_value(Value::Object(args.map)).map_err(|e| format!("bad arguments: {e}"))
@@ -3278,6 +3387,63 @@ async fn change_idea(
     let number = args.req_i64("number")?;
     let said = format!("Changed idea {number}");
     match name {
+        "ask_idea_questions" => {
+            let body: crate::ideas::QuestionsBody = body_of(args)?;
+            let run = workflow_limits::calling_run();
+            write_tool(store, request, move |tx| {
+                let (version, questions) = (body.version, &body.questions);
+                let now = now_millis();
+                let idea = idea_planner::ask(tx, now, &p, run, &key, number, version, questions)?;
+                Ok(made(said, js(&idea)))
+            })
+            .await
+        }
+        "propose_idea_breakdown" => {
+            let body: crate::ideas::ProposeBody = body_of(args)?;
+            let run = workflow_limits::calling_run();
+            write_tool(store, request, move |tx| {
+                let (version, breakdown) = body.split();
+                let now = now_millis();
+                let proposal =
+                    idea_planner::propose(tx, now, &p, run, &key, number, version, breakdown)?;
+                let said = format!(
+                    "Proposal {} of idea {number}: {} problem(s)",
+                    proposal.id,
+                    proposal.problems.len()
+                );
+                Ok(made(said, js(&proposal)))
+            })
+            .await
+        }
+        "accept_idea_proposal" => {
+            let id = args.req_i64("proposal_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let proposal = idea_delivery::accept(tx, now_millis(), &p, &key, number, id)?;
+                Ok(made(said, js(&proposal)))
+            })
+            .await
+        }
+        "refuse_idea_proposal" => {
+            let id = args.req_i64("proposal_id")?;
+            let reason = args.req_str("reason")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                let proposal = idea_planning::refuse(tx, now, &p, &key, number, id, &reason)?;
+                Ok(made(said, js(&proposal)))
+            })
+            .await
+        }
+        "decide_idea_open_tasks" => {
+            let wanted: idea_replanning::OpenTasks = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let idea =
+                    idea_replanning::decide_open_tasks(tx, now_millis(), &p, &key, number, wanted)?;
+                Ok(made(said, js(&idea)))
+            })
+            .await
+        }
         "update_idea" => {
             let patch: ideas::IdeaPatch = body_of(args)?;
             write_tool(store, request, move |tx| {
