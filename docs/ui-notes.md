@@ -17,7 +17,7 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Forms (script-driven: board, issue, documents, agents) | Messages come from the API into a `field-msg` slot under the form; buttons are already disabled while the request runs. | Kept. Moving them to the same summary and per-field pattern needs the API to say which field is wrong; it does not today (open). |
 | Buttons | Wording and weight varied; delete, archive, revoke and remove looked like any other button. | Destructive buttons use `button.danger` (red outline and text, bold). Wording: *Save*, *Create ...*, *Cancel*, *Delete*, *Archive*; a destructive page that asks first ends in `...` and says it cannot be undone. |
 | Empty states | Search had one; others not audited. | Audited every list, table and board column. Each says what is missing in a sentence; where a place to start exists on the same page it links to it (new project, new agent, new rule, new webhook). Board columns say "No issues in <column>." Asserted for every list page with no data in `tests/ui_polish.rs`. |
-| Narrow screens | Not audited page by page. | Every table is inside `.table-wrap` (scrolls sideways) and every header cell has `scope`; buttons and fields are 36px tall, and 44px where any pointer is a finger (`any-pointer: coarse`); `main` wraps long words and URLs (`overflow-wrap: anywhere`). Checkboxes inside a label are 22px but their label is the touch target (open: confirm on a phone). Rules and wrappers are asserted; no sideways page scroll was measured in a browser (see "Narrow screens"); how it looks needs a person. |
+| Narrow screens | Not audited by a person page by page. | Every table is inside `.table-wrap` (scrolls sideways) and every header cell has `scope`; buttons and fields are 36px tall, and 44px where any pointer is a finger (`any-pointer: coarse`); `main` wraps long words and URLs (`overflow-wrap: anywhere`). Checkboxes inside a label are 22px but their label is the touch target (open: confirm on a phone). Rules and wrappers are asserted; no sideways page scroll was measured in a browser (see "Narrow screens"); how it looks needs a person. |
 | Flash messages | Three styles (`field-msg saved`, `form-error`, `notice`). | One `flash` helper: `.flash.saved` (status) or `.flash.error` (alert), at the top of the page under the heading, on automations, webhooks and contexts. Script pages keep toasts for failures of a click and `field-msg` under a form. |
 | Times | Absolute UTC text, localised by the script. | Relative text ("3 hours ago", "just now") with the exact UTC time in `title`; the script replaces the title with the viewer's local time. Pages that already had relative text (automations, webhooks, contexts) keep it. Fixed absolute stamps (a dashboard's "generated at", a version's date) stay `YYYY-MM-DD HH:MM UTC`. |
 | Headings | Not checked. | One `h1` per page and no skipped level on every main page; asserted. |
@@ -58,11 +58,32 @@ long name on the user menu is cut short. The search field takes a line of its ow
 up to 700px. Wide content scrolls inside its own box (board, tables, graphs,
 preformatted text); fieldsets and fields are never wider than their place.
 
-Measured once in headless Edge as a touch screen, at 360px and 320px wide, with
-long unbroken titles and wide Markdown: 38 signed-in pages, none wider than the
-screen. `tests/pages.rs` checks the markup and rules this rests on, not the
-layout itself, so a new page needs a look at phone width. Not tried: a real
-phone, Firefox or Safari.
+Measured in headless Edge as a touch screen, at 360px and 320px wide, with long
+unbroken names and titles and wide Markdown: 33 signed-in pages and the open
+command search, none wider than the screen. `tests/pages.rs` checks the markup
+and rules this rests on, not the layout itself, so a new page needs a look at
+phone width. Not tried: a real phone, Firefox or Safari. An address no page
+route can read (a word where a number belongs) gets the server's plain text,
+which is not laid out for phones.
+
+### Search and the command search
+
+The top bar's search box sends its words to the search page, with or without the
+script; `/` puts the cursor in it.
+
+With the script, Ctrl+K or Cmd+K opens the command search over any signed-in
+page, and so does the **Search** button (or Enter) while the box is empty. It is
+a modal `dialog` that lists the pages in the sidebar, copied from it by the
+script, so a project's pages are offered only inside that project. Typing narrows
+the pages by name and asks `GET /api/v1/search` for up to 8 cards (issues, not
+archived ones) by words or identifier; a last link searches everything for the
+same words. Down and Up move between the box and the results, Enter opens the
+result in focus, or from the box the first one (a matching page comes before the
+cards; with no matching page it waits for the cards). Escape, Close, a click on
+the dimmed page or the shortcut again closes it and returns the focus. The
+shortcut does nothing while the card side panel is open, so typed text is not
+left behind. Without the script, or without `dialog` support, the dialog never
+opens and the button goes to the search page.
 
 ### Glow and glass
 
@@ -133,8 +154,10 @@ The pages beside the board and the card page share one frame: the surface colour
 a thin border and rounded corners around the dashboard's sections, widgets, rules,
 lists of runs, documents and agents, tables, groups of fields, the larger parts of
 an agent's and an idea's page, a document's text, and the sign-in, setup and
-message pages. Only a page's own heading is restyled, never a heading written in
-Markdown.
+message pages; also around the search filters and results, the project list,
+initiatives, the forms that add something to a page, and a run's facts, changed
+files and output. Only a page's own heading is restyled, never a heading written
+in Markdown.
 
 The dashboard starts with four tiles: runs going on now, queued runs, runs that
 ended today (UTC) and today's cost. A cost no run reported says "not reported"

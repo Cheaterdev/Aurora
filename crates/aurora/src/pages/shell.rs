@@ -239,6 +239,33 @@ fn location(frame: &Frame<'_>) -> Markup {
     }
 }
 
+/// The command search. Only the script opens it, and it copies the pages it
+/// offers from the sidebar, so the two cannot differ.
+pub(super) fn command_search() -> Markup {
+    html! {
+        dialog #command-search.command-search aria-label="Jump to a card or page" {
+            div.command-head {
+                label.sr-only for="command-q" { "Card words or number, or a page name" }
+                input #command-q type="search" maxlength="200" autocomplete="off"
+                    placeholder="Search cards or jump to a page";
+                button type="button" data-action="close-command" { "Close" }
+            }
+            p.hint #command-status role="status" {}
+            div.command-results {
+                section #command-pages-part aria-labelledby="command-pages-h" {
+                    h2 #command-pages-h { "Pages" }
+                    ul #command-pages {}
+                }
+                section #command-cards-part aria-labelledby="command-cards-h" hidden {
+                    h2 #command-cards-h { "Cards" }
+                    ul #command-cards {}
+                }
+                p #command-all-part hidden { a #command-all href="/search" {} }
+            }
+        }
+    }
+}
+
 pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
     html! {
         header.topbar {
@@ -256,7 +283,12 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
                     input #search-q type="search" name="q" maxlength="200"
                         value=[frame.search] placeholder="Search (press /)"
                         autocomplete="off" aria-keyshortcuts="/";
-                    button type="submit" { "Search" }
+                    // With the script and an empty box it opens the command search.
+                    button #search-button type="submit" aria-keyshortcuts="Control+K Meta+K"
+                        title="Search. Jump to a card or page with Ctrl+K or Cmd+K" {
+                        "Search"
+                        kbd aria-hidden="true" { "Ctrl K" }
+                    }
                 }
             }
             @if let Some(user) = frame.user {

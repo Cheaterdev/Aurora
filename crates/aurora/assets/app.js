@@ -438,6 +438,8 @@
       hideAddForm(button.closest('form'));
     } else if (action === 'close-panel') {
       closePanel();
+    } else if (action === 'close-command') {
+      closeCommand();
     } else if (action === 'sign-out') {
       api('POST', '/auth/sign-out').then(function () { location.href = '/sign-in'; },
         function (err) { toast(err.message, 'error'); });
@@ -533,11 +535,198 @@
     var target = event.target;
     if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) { return; }
     var box = document.getElementById('search-q');
-    if (!box || panelCard) { return; }
+    if (!box || panelCard || commandOpen()) { return; }
     event.preventDefault();
     box.focus();
     box.select();
   });
+
+  // ---- command search ----
+
+  // Pages are the sidebar's own links; cards come from the search API. The
+  // results are real links, so Enter, Tab and a middle click work on their own.
+  var commandTimer = null;
+  var commandTicket = 0;
+  var commandWaiting = false;
+  var commandEnter = false;
+  var commandReturn = null;
+
+  function commandOpen() {
+    var dialog = $('#command-search');
+    return !!(dialog && dialog.open);
+  }
+
+  function commandItem(href, parts) {
+    var item = document.createElement('li');
+    var link = document.createElement('a');
+    link.href = href;
+    parts.forEach(function (part) {
+      var span = document.createElement('span');
+      span.className = part[0];
+      span.textContent = part[1];
+      link.appendChild(span);
+    });
+    item.appendChild(link);
+    return item;
+  }
+
+  function commandLinks() {
+    return $$('#command-search .command-results a').filter(function (link) {
+      return !link.closest('[hidden]');
+    });
+  }
+
+  function commandPages() {
+    var list = $('#command-pages');
+    if (list.firstChild) { return; }
+    $$('.rail nav a').forEach(function (link) {
+      var name = $('.rail-name', link).cloneNode(true);
+      $$('.chip', name).forEach(function (chip) { chip.remove(); });
+      var place = link.closest('.project-nav') && link.getAttribute('href') !== '/?list=1' ? project : '';
+      list.appendChild(commandItem(link.getAttribute('href'),
+        [['command-name', name.textContent.trim()], ['meta', place]]));
+    });
+    // Outside a project the sidebar has no way to the list of projects.
+    if (!$('.rail .project-nav')) {
+      list.appendChild(commandItem('/?list=1', [['command-name', 'All projects'], ['meta', '']]));
+    }
+    list.appendChild(commandItem('/search', [['command-name', 'Search page'], ['meta', '']]));
+  }
+
+  function commandCards(query, ticket) {
+    fetch('/api/v1/search?kind=issue&limit=8&q=' + encodeURIComponent(query),
+      { credentials: 'same-origin', headers: { 'X-Requested-With': 'aurora' } }).then(function (res) {
+      if (res.status === 401) { goSignIn(); }
+      return res.ok ? res.json() : Promise.reject(res.status);
+    }).then(function (data) {
+      if (ticket !== commandTicket) { return; }
+      var list = $('#command-cards');
+      list.textContent = '';
+      data.hits.forEach(function (hit) {
+        if (!hit.issue) { return; }
+        list.appendChild(commandItem('/p/' + encodeURIComponent(hit.project) + '/' + hit.issue.number,
+          [['key', hit.issue.identifier], ['command-name', hit.issue.title]]));
+      });
+      commandDone(list.children.length, list.children.length ? '' : 'No card found.');
+    }).catch(function () {
+      // Words the search refuses (only punctuation, say) end up here too.
+      if (ticket === commandTicket) { commandDone(0, 'Cards could not be searched.'); }
+    });
+  }
+
+  function commandDone(count, note) {
+    commandWaiting = false;
+    $('#command-cards-part').hidden = count === 0;
+    $('#command-status').textContent = note || count + (count === 1 ? ' card found.' : ' cards found.');
+    if (commandEnter) { commandFollow(); }
+  }
+
+  function commandFollow() {
+    commandEnter = false;
+    var first = commandLinks()[0];
+    if (first) { first.click(); }
+  }
+
+  function commandChanged() {
+    var query = $('#command-q').value.trim();
+    var wanted = query.toLowerCase();
+    var shown = 0;
+    $$('#command-pages li').forEach(function (item) {
+      item.hidden = $('.command-name', item).textContent.toLowerCase().indexOf(wanted) === -1;
+      if (!item.hidden) { shown += 1; }
+    });
+    $('#command-pages-part').hidden = shown === 0;
+    var all = $('#command-all');
+    all.href = '/search?q=' + encodeURIComponent(query);
+    all.textContent = 'Search everything for “' + query + '”';
+    $('#command-all-part').hidden = query === '';
+    // Earlier cards belong to earlier words.
+    $('#command-cards').textContent = '';
+    $('#command-cards-part').hidden = true;
+    $('#command-status').textContent = query === '' ? '' : 'Searching…';
+    clearTimeout(commandTimer);
+    var ticket = ++commandTicket;
+    commandWaiting = query !== '';
+    commandEnter = false;
+    if (commandWaiting) { commandTimer = setTimeout(function () { commandCards(query, ticket); }, 150); }
+  }
+
+  function openCommand() {
+    var dialog = $('#command-search');
+    if (dialog.open) { return; }
+    commandReturn = document.activeElement;
+    commandPages();
+    $('#command-q').value = '';
+    commandChanged();
+    dialog.showModal();
+    $('#command-q').focus();
+  }
+
+  function closeCommand() {
+    if (!commandOpen()) { return; }
+    $('#command-search').close();
+    clearTimeout(commandTimer);
+    commandTicket += 1;
+    if (commandReturn && document.contains(commandReturn)) { commandReturn.focus(); }
+  }
+
+  function startCommandSearch() {
+    var dialog = $('#command-search');
+    if (!dialog || typeof dialog.showModal !== 'function') { return; }
+    var input = $('#command-q');
+    var button = $('#search-button');
+    if (button) { button.setAttribute('aria-haspopup', 'dialog'); }
+    document.addEventListener('keydown', function (event) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
+          String(event.key).toLowerCase() !== 'k') { return; }
+      // The card panel is left to itself: leaving it could lose typed text.
+      if (panelCard) { return; }
+      event.preventDefault();
+      if (commandOpen()) { closeCommand(); } else { openCommand(); }
+    });
+    document.addEventListener('submit', function (event) {
+      var form = event.target;
+      if (!form.classList || !form.classList.contains('search') || form.elements.q.value.trim() !== '') { return; }
+      event.preventDefault();
+      openCommand();
+    });
+    input.addEventListener('input', commandChanged);
+    dialog.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        // A search field would use the first Escape to empty itself.
+        event.preventDefault();
+        closeCommand();
+        return;
+      }
+      if (event.isComposing) { return; }
+      var links = commandLinks();
+      var at = links.indexOf(document.activeElement);
+      if (event.key === 'Enter' && event.target === input) {
+        event.preventDefault();
+        // A page that matches comes first; otherwise wait for the cards.
+        if (commandWaiting && $('#command-pages-part').hidden) { commandEnter = true; } else { commandFollow(); }
+      } else if (event.key === 'ArrowDown' && (event.target === input || at !== -1)) {
+        event.preventDefault();
+        if (links[at + 1]) { links[at + 1].focus(); }
+      } else if (event.key === 'ArrowUp' && at !== -1) {
+        event.preventDefault();
+        (at === 0 ? input : links[at - 1]).focus();
+      }
+    });
+    // A link to a part of this page does not load another one.
+    dialog.addEventListener('click', function (event) {
+      if (event.target === dialog) { closeCommand(); return; }
+      if (event.target.closest('a') && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        dialog.close();
+      }
+    });
+    dialog.addEventListener('cancel', function (event) {
+      event.preventDefault();
+      closeCommand();
+    });
+    // Coming back to a page the browser kept: it is shown without the dialog.
+    window.addEventListener('pagehide', closeCommand);
+  }
 
   function withBusy(form, work) {
     var buttons = $$('button', form);
@@ -1920,5 +2109,6 @@
   syncIssueOutput();
   startDashboard();
   startPanel();
+  startCommandSearch();
   connect();
 }());

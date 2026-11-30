@@ -125,6 +125,9 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                         main #main { (content) }
                     }
                 }
+                @if frame.user.is_some() {
+                    (shell::command_search())
+                }
                 div #toasts.toasts role="status" aria-live="polite" {}
             }
         }

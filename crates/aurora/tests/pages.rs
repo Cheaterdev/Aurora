@@ -2300,6 +2300,81 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
 }
 
 #[tokio::test]
+async fn every_signed_in_page_carries_the_command_search_and_a_button_that_works_without_script() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+
+    for path in [
+        "/?list=1",
+        "/dashboard",
+        "/search",
+        "/p/WEB",
+        "/p/WEB/1",
+        "/p/WEB/initiatives",
+        "/p/WEB/999",
+    ] {
+        let body = get(server.addr, path, Some(&cookie)).await.body;
+        // Without the script the button submits to the search page.
+        assert!(
+            body.contains(r#"<form class="search" method="get" action="/search" role="search">"#),
+            "{path}"
+        );
+        assert!(
+            body.contains(
+                r#"<button id="search-button" type="submit" aria-keyshortcuts="Control+K Meta+K""#
+            ),
+            "{path}"
+        );
+        // The dialog is closed until the script opens it.
+        assert_eq!(
+            body.matches(r#"<dialog class="command-search" id="command-search" aria-label="Jump to a card or page">"#)
+                .count(),
+            1,
+            "{path}"
+        );
+        assert!(body.contains(r#"for="command-q""#), "{path}");
+        assert!(
+            body.contains(r#"id="command-status" role="status""#),
+            "{path}"
+        );
+    }
+    let sign_in = get(server.addr, "/sign-in", None).await.body;
+    assert!(!sign_in.contains("command-search"));
+    assert!(!sign_in.contains("search-button"));
+
+    let js = get(server.addr, "/assets/app.js", None).await.body;
+    for needle in [
+        "startCommandSearch();",
+        "event.ctrlKey || event.metaKey",
+        "toLowerCase() !== 'k'",
+        "/api/v1/search?kind=issue&limit=8&q=",
+        "$$('.rail nav a')",
+        "ArrowDown",
+        "ArrowUp",
+        "span.textContent = part[1];",
+    ] {
+        assert!(js.contains(needle), "app.js lacks {needle}");
+    }
+
+    let css = get(server.addr, "/assets/app.css", None).await.body;
+    for needle in [
+        ".command-search[open]",
+        "width: min(620px, calc(100vw - 24px));",
+        ".search-filters,\n.search-hit,\n.project-list a,\n.initiative-item,",
+        ".run-live > .facts",
+        ".project-list a .key {\n  flex: none;",
+        ".hit-title {\n  display: inline-block;",
+    ] {
+        assert!(
+            css.replace("\r\n", "\n").contains(needle),
+            "app.css lacks {needle}"
+        );
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn search_page_has_empty_and_error_states_and_pages() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
