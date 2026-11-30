@@ -449,6 +449,8 @@ struct Lookup<'a> {
     types: HashMap<i64, &'a str>,
     labels: HashMap<i64, &'a Label>,
     users: HashMap<i64, &'a str>,
+    /// The users that are not people.
+    agents: Vec<i64>,
     initiatives: HashMap<i64, &'a str>,
 }
 
@@ -465,6 +467,11 @@ impl<'a> Lookup<'a> {
             types: types.iter().map(|t| (t.id, t.name.as_str())).collect(),
             labels: labels.iter().map(|l| (l.id, l)).collect(),
             users: users.iter().map(|u| (u.id, u.name.as_str())).collect(),
+            agents: users
+                .iter()
+                .filter(|u| u.kind != "human")
+                .map(|u| u.id)
+                .collect(),
             initiatives: initiatives
                 .iter()
                 .map(|i| (i.id, i.name.as_str()))
@@ -667,14 +674,21 @@ fn avatar(user: Option<&User>, name: &str) -> Markup {
     let agent = user.is_some_and(|user| user.kind != "human");
     html! {
         span.avatar.avatar-agent[agent] title=(name) {
-            @if agent {
-                svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
-                    path d="M8 2v3M3 5h10v8H3zM6 8v2M10 8v2" {}
-                }
-            } @else {
-                span aria-hidden="true" { (initials(name)) }
-            }
+            (avatar_face(agent, name))
             span.sr-only { "Assignee: " (name) @if agent { " (agent)" } }
+        }
+    }
+}
+
+/// What the avatar shows; hidden from screen readers, which get the name.
+fn avatar_face(agent: bool, name: &str) -> Markup {
+    html! {
+        @if agent {
+            svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
+                path d="M8 2v3M3 5h10v8H3zM6 8v2M10 8v2" {}
+            }
+        } @else {
+            span aria-hidden="true" { (initials(name)) }
         }
     }
 }
@@ -874,6 +888,20 @@ fn coordinator_notes_box(data: &BoardData) -> Markup {
     }
 }
 
+/// The empty side panel. The script fills it with the content of a card's own
+/// page. It stays outside `#board`, which live updates replace as a whole.
+fn card_panel() -> Markup {
+    html! {
+        dialog #card-panel.card-panel aria-label="Card" {
+            div.panel-head {
+                a #card-panel-full { "Open full page" }
+                button type="button" data-action="close-panel" { "Close" }
+            }
+            div #card-panel-body.panel-body tabindex="-1" {}
+        }
+    }
+}
+
 pub fn board_page(data: &BoardData) -> Markup {
     let mut frame = Frame::new(&data.project.name, "board");
     frame.user = Some(&data.user);
@@ -893,6 +921,7 @@ pub fn board_page(data: &BoardData) -> Markup {
                     }
                 }
                 (board_fragment(data))
+                (card_panel())
                 details.tools {
                     summary { "Project tools" }
                     div.tools-body {
@@ -2296,6 +2325,10 @@ fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
                             p {
                                 strong { (event.actor.map_or_else(|| "someone".to_string(), |id| lookup.user(id))) }
                                 " "
+                                @if event.actor.is_some_and(|id| lookup.agents.contains(&id)) {
+                                    span.badge { "agent" }
+                                    " "
+                                }
                                 (headline)
                                 " "
                                 (when_tag(event.created))
@@ -2533,11 +2566,15 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
     let may_change = comment.author.id == viewer.id || viewer.role == Role::Owner;
     let top_level = comment.parent.is_none();
     let deleted = comment.deleted.is_some();
+    let agent = comment.author.kind != "human";
     html! {
         li.comment.reply[!top_level] id={ "comment-" (comment.id) } data-comment-id=(comment.id) {
             div.comment-head {
+                span.avatar.avatar-agent[agent] aria-hidden="true" {
+                    (avatar_face(agent, &comment.author.name))
+                }
                 strong { (comment.author.name) }
-                @if comment.author.kind == "agent" { span.chip { "agent" } }
+                @if agent { span.badge { "agent" } }
                 (when_tag(comment.created))
                 @if let (Some(edited), false) = (comment.edited, deleted) {
                     span.comment-edited title=(utc_text(edited)) { "edited" }
@@ -3680,6 +3717,68 @@ fn workflow_limits(data: &IssueData) -> Markup {
     }
 }
 
+/// What the properties column says about a card but nobody picks there: the
+/// workflow it belongs to and the code it touches.
+fn side_facts(data: &IssueData, key: &str) -> Markup {
+    html! {
+        @if let Some((workflow, node)) = &data.created_by_workflow {
+            p.meta #created-by {
+                @if let Some(name) = workflow {
+                    "Created by workflow " (name) ", node " (node)
+                } @else {
+                    "Created by a deleted workflow, node " (node)
+                }
+            }
+        }
+        @for at in &data.detail.workflow_steps {
+            p.meta.workflow-node {
+                @if let Some(name) = &at.step.workflow {
+                    "Workflow " (name)
+                } @else {
+                    "A deleted workflow"
+                }
+                ": at node " (at.step.node)
+                ", started by link " (at.step.link) " ("
+                a href={ "/p/" (key) "/runs/" (at.run_id) } { "run " (at.run_id) }
+                ")"
+            }
+        }
+        p.meta #touches {
+            strong { "Touches: " }
+            @if data.areas.areas.is_empty() {
+                a href="#areas" { "not declared" }
+            } @else {
+                @for (index, area) in data.areas.areas.iter().enumerate() {
+                    @if index > 0 { ", " }
+                    @if let Some(entry) = data.areas.names.iter().find(|n| n.name == *area) {
+                        code title=(entry.prefixes.join(", ")) { (area) }
+                    } @else {
+                        code { (area) }
+                    }
+                }
+            }
+        }
+        @if !data.areas.unknown.is_empty() {
+            p.blocked-note #touches-unknown role="status" {
+                strong { "Warning: " }
+                (data.areas.unknown.join(", "))
+                " is not in the project's named areas, so it counts as touching everything."
+            }
+        }
+        @if !data.areas.names.is_empty() {
+            ul.areas-outside #touches-expansion {
+                @for entry in &data.areas.names {
+                    li {
+                        code { (entry.name) }
+                        " = "
+                        (entry.prefixes.join(", "))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The idea requirements a card serves; nothing for a card from no idea.
 fn served_section(serves: &[Served], key: &str) -> Markup {
     html! {
@@ -3730,6 +3829,9 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     span { (issue.identifier) }
                 }
                 div.issue-head {
+                    @if let Some(column) = data.columns.iter().find(|c| c.id == issue.column_id) {
+                        (state_icon(column.state_type))
+                    }
                     h1 { span.ident { (issue.identifier) } }
                     @if issue.archived { span.chip.chip-archived { "archived" } }
                     @if issue.blocked { span.chip.chip-blocked { "Blocked" } }
@@ -3804,61 +3906,6 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (activity_list(&data.activity, &lookup))
                     }
                     aside.issue-side aria-label="Fields" {
-                        @if let Some((workflow, node)) = &data.created_by_workflow {
-                            p.meta #created-by {
-                                @if let Some(name) = workflow {
-                                    "Created by workflow " (name) ", node " (node)
-                                } @else {
-                                    "Created by a deleted workflow, node " (node)
-                                }
-                            }
-                        }
-                        @for at in &data.detail.workflow_steps {
-                            p.meta.workflow-node {
-                                @if let Some(name) = &at.step.workflow {
-                                    "Workflow " (name)
-                                } @else {
-                                    "A deleted workflow"
-                                }
-                                ": at node " (at.step.node)
-                                ", started by link " (at.step.link) " ("
-                                a href={ "/p/" (key) "/runs/" (at.run_id) } { "run " (at.run_id) }
-                                ")"
-                            }
-                        }
-                        p.meta #touches {
-                            strong { "Touches: " }
-                            @if data.areas.areas.is_empty() {
-                                a href="#areas" { "not declared" }
-                            } @else {
-                                @for (index, area) in data.areas.areas.iter().enumerate() {
-                                    @if index > 0 { ", " }
-                                    @if let Some(entry) = data.areas.names.iter().find(|n| n.name == *area) {
-                                        code title=(entry.prefixes.join(", ")) { (area) }
-                                    } @else {
-                                        code { (area) }
-                                    }
-                                }
-                            }
-                        }
-                        @if !data.areas.unknown.is_empty() {
-                            p.blocked-note #touches-unknown role="status" {
-                                strong { "Warning: " }
-                                (data.areas.unknown.join(", "))
-                                " is not in the project's named areas, so it counts as touching everything."
-                            }
-                        }
-                        @if !data.areas.names.is_empty() {
-                            ul.areas-outside #touches-expansion {
-                                @for entry in &data.areas.names {
-                                    li {
-                                        code { (entry.name) }
-                                        " = "
-                                        (entry.prefixes.join(", "))
-                                    }
-                                }
-                            }
-                        }
                         div.field {
                             label for="f-column" { "Column" }
                             select #f-column data-field="column" {
@@ -3940,6 +3987,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             }
                             p.field-msg role="alert" {}
                         }
+                        (side_facts(data, key))
                         p.meta {
                             "Created "
                             (when_tag(issue.created))

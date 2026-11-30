@@ -1161,7 +1161,7 @@ async fn issue_page_shows_threaded_comments_with_mentions_and_forms() {
     assert!(body.contains("second line @nobody"));
     assert!(body.contains("Hi <span"), "{body}");
     assert!(body.contains(r#"class="comment-text""#));
-    assert!(body.contains(r#"class="chip">agent"#));
+    assert!(body.contains(r#"class="badge">agent"#));
 
     // Threaded: the top comment, then its replies inside the reply list, in order;
     // the placeholder shows for no one else and the lone deleted comment is gone.
@@ -1221,6 +1221,101 @@ async fn issue_page_shows_threaded_comments_with_mentions_and_forms() {
         "mentions are not activity"
     );
 
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn board_panel_and_two_column_card_page() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+
+    // The panel is empty, closed, and outside the board that live updates
+    // replace; the card's link still leads to the full page.
+    let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
+    let at = |body: &str, needle: &str| index_of(body, needle);
+    let panel = r#"<dialog class="card-panel" id="card-panel" aria-label="Card">"#;
+    assert!(
+        at(&board, r#"id="board""#) < at(&board, panel),
+        "the panel follows the board"
+    );
+    assert!(board.contains(r#"data-action="close-panel""#));
+    assert!(board.contains(r#"id="card-panel-full""#));
+    assert!(board.contains(r#"class="card-link" href="/p/WEB/1""#));
+    let fragment = get(server.addr, "/p/WEB/board", Some(&cookie)).await.body;
+    assert!(!fragment.contains("card-panel"), "{fragment}");
+
+    // What the script reads from the card page: one article and the card's ids.
+    let page = get(server.addr, "/p/WEB/1", Some(&cookie)).await.body;
+    assert_eq!(page.matches(r#"<article class="issue">"#).count(), 1);
+    assert!(page.contains(r#"data-issue-number="1""#));
+    assert!(page.contains("data-issue-id="));
+    assert!(!page.contains("card-panel"));
+
+    // Content first, then the properties; what a person picks leads them.
+    let head = at(&page, r#"class="issue-head""#);
+    assert!(head < at(&page, r#"class="state-icon""#));
+    assert!(at(&page, r#"class="state-icon""#) < at(&page, r#"class="issue-main""#));
+    assert!(at(&page, r#"class="issue-main""#) < at(&page, r#"id="comments""#));
+    assert!(at(&page, r#"id="activity""#) < at(&page, r#"class="issue-side""#));
+    assert!(at(&page, r#"class="issue-side""#) < at(&page, r#"id="f-column""#));
+    assert!(at(&page, r#"id="f-column""#) < at(&page, r#"id="touches""#));
+    // Nobody but a person has acted on the card.
+    assert!(!page.contains(r#"class="badge""#), "{page}");
+
+    // An agent's comment and its activity line carry the badge and the mark.
+    let (status, agent) = server
+        .api(
+            &cookie,
+            "POST",
+            "/agents",
+            json!({"name": "robot", "command": "true", "projects": ["WEB"], "create_key": true}),
+        )
+        .await;
+    assert_eq!(status, 201, "{agent}");
+    let bearer = format!("Bearer {}", agent["key"].as_str().unwrap());
+    let resp = send(
+        server.addr,
+        "POST",
+        "/api/v1/projects/WEB/issues/1/comments",
+        &[
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({"body": "done by a machine"}).to_string(),
+    )
+    .await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+    let comments = get(server.addr, "/p/WEB/1/comments", Some(&cookie))
+        .await
+        .body;
+    assert!(comments.contains(r#"<span class="avatar avatar-agent" aria-hidden="true">"#));
+    assert!(comments.contains(r#"<span class="badge">agent</span>"#));
+    let activity = get(server.addr, "/p/WEB/1/activity", Some(&cookie))
+        .await
+        .body;
+    assert_eq!(
+        activity
+            .matches(r#"<span class="badge">agent</span>"#)
+            .count(),
+        1,
+        "{activity}"
+    );
+
+    // The script behaviour a test here can see: it is only text to this setup.
+    let js = get(server.addr, "/assets/app.js", None).await.body;
+    for needle in [
+        "'#board .card-link'",
+        "event.ctrlKey || event.metaKey",
+        "showModal()",
+        "'article.issue'",
+        "'close-panel'",
+        "addEventListener('cancel'",
+        "'#board .card[data-number=\"'",
+        "onCardEvent(data)",
+    ] {
+        assert!(js.contains(needle), "app.js lacks {needle}");
+    }
     server.shutdown().await;
 }
 

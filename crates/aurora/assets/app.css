@@ -1363,6 +1363,79 @@ main {
   border-radius: var(--radius);
   padding: var(--space-3);
   align-self: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.issue-side .field > label,
+.issue-side legend {
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.issue-side .check {
+  color: var(--text);
+}
+
+/* Screen reader text inside a sideways-scrolling box must not widen the page. */
+.issue-main {
+  position: relative;
+  min-width: 0;
+}
+
+/* ---- the card side panel ---- */
+
+.card-panel {
+  position: fixed;
+  inset: 8px 8px 8px auto;
+  width: min(860px, calc(100% - 16px));
+  max-width: none;
+  height: calc(100% - 16px);
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.card-panel[open] {
+  display: grid;
+}
+
+.card-panel::backdrop {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-head a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
+}
+
+.panel-body {
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  background: var(--bg);
+}
+
+.panel-body .crumbs {
+  display: none;
 }
 
 .check {
@@ -1426,13 +1499,41 @@ main {
 }
 
 .activity-list > li {
-  border-left: 3px solid var(--border);
-  padding: 2px 0 2px 10px;
-  margin-bottom: 10px;
+  position: relative;
+  padding: 2px 0 2px 18px;
+  margin-bottom: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.activity-list > li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0.75em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
 }
 
 .activity-list p {
   margin: 0;
+}
+
+.activity-list strong {
+  color: var(--text);
+}
+
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-small);
+  background: var(--chip-bg);
+  border: 1px solid var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1.5;
 }
 
 .changes {
@@ -1538,7 +1639,7 @@ main {
 .comment-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 2px 8px;
 }
 

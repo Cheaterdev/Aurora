@@ -98,6 +98,35 @@ script keeps it ticking, and without it the page shows the time as it was loaded
 Queued and starting runs do not mark a card. Run data has no step list, so no
 recent steps are shown.
 
+## The card page and the side panel
+
+The card page has two columns from 800px: the content on the left and the
+properties on the right, with what a person picks (column, type, priority,
+assignee, initiative, parent, labels) above the workflow and "Touches" notes.
+Below 800px the properties follow the content. The head starts with the column's
+state icon. A comment shows the author's initials or the agent mark; comments and
+activity lines by anyone who is not a person carry an `agent` badge. Comments and
+activity are two lists, each refreshed on its own, not one timeline.
+
+With the script, a plain click (or Enter) on a card of the board opens it in a
+side panel, a modal `dialog` that stands outside the board because live updates
+replace the board as a whole. The script fetches the card's own page and shows
+its content, so the panel and the page cannot differ. A click with a modifier key
+or another button, and every click without the script or without `dialog`
+support, follows the link to the page; the panel also links to it. The address in
+the browser does not change while the panel is open.
+
+Escape, the Close button and a click on the dimmed page close the panel and put
+the focus on the card's link, found again by its number. Escape in a reply or
+edit form closes that form first. Closing asks before it throws away a typed
+comment, reply or areas list; the title and description save as they do on the
+page. In the panel, fields, comments, links, runs and workflow answers act as on
+the page, and comments, activity, runs and a live run's output follow the event
+stream. As on the page, fields changed by someone else show after reopening.
+
+`tests/pages.rs` checks the markup and that the script holds these pieces. No
+test here runs the script.
+
 ## Themes
 
 Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the

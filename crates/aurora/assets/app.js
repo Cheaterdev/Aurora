@@ -92,6 +92,170 @@
     return template.content.firstElementChild;
   }
 
+  // ---- the card side panel ----
+
+  // A card opened from the board is shown in a dialog filled with the content
+  // of its own page. `panelCard` names that card while the dialog is open.
+  var panelCard = null;
+  var panelLoad = 0;
+
+  // The card the issue actions are about: the page's own, or the panel's.
+  function cardNumber() {
+    if (page === 'issue') { return body.dataset.issueNumber; }
+    return panelCard ? panelCard.number : null;
+  }
+
+  function cardShown() { return cardNumber() !== null; }
+
+  // After a change that redraws the whole card.
+  function reloadCard() {
+    if (page !== 'issue' && $('#card-panel')) {
+      if (panelCard) { loadPanel(panelCard); }
+      return;
+    }
+    location.reload();
+  }
+
+  function stopPanelOutput() {
+    var output = $('#card-panel-body #issue-output');
+    if (output && output.outputState) { outputStop(output.outputState); }
+  }
+
+  // Puts the card of a whole card page into the panel; false when the text is
+  // not such a page (signed out, gone, a server error).
+  function showCard(card, html) {
+    var holder = $('#card-panel-body');
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    var article = doc.querySelector('article.issue');
+    if (!article || doc.body.dataset.issueNumber !== card.number) { return false; }
+    var scroll = card.loaded ? holder.scrollTop : 0;
+    var focused = holder.contains(document.activeElement) ? document.activeElement.id : '';
+    stopPanelOutput();
+    var fresh = document.importNode(article, true);
+    holder.textContent = '';
+    holder.appendChild(fresh);
+    card.id = doc.body.dataset.issueId;
+    card.loaded = true;
+    colorize(fresh);
+    localizeTimes(fresh);
+    $$('[data-field]', fresh).forEach(remember);
+    holder.scrollTop = scroll;
+    // The redraw may have taken the focused control with it.
+    var target = (focused && document.getElementById(focused)) ||
+      (!$('#card-panel').contains(document.activeElement) && holder);
+    if (target) { target.focus({ preventScroll: true }); }
+    syncIssueOutput();
+    return true;
+  }
+
+  function loadPanel(card) {
+    var ticket = ++panelLoad;
+    card.loading = true;
+    card.missed = false;
+    return fetchFragment(card.href).then(function (html) {
+      if (ticket !== panelLoad || panelCard !== card) { return; }
+      card.loading = false;
+      if (!html || !showCard(card, html)) {
+        // The full page says what is wrong.
+        location.href = card.href;
+        return;
+      }
+      // Something changed while the page was on its way.
+      if (card.missed) { refreshRuns(); refreshActivity(); scheduleCommentsRefresh(); }
+    });
+  }
+
+  function openPanel(number, href) {
+    var panel = $('#card-panel');
+    panelCard = { number: number, href: href, id: null, loaded: false, loading: false, missed: false };
+    commentsWanted = false;
+    $('#card-panel-body').textContent = 'Loading…';
+    $('#card-panel-full').href = href;
+    panel.setAttribute('aria-label', 'Card ' + project + '-' + number);
+    // A modal dialog covers the rest of the page, messages included.
+    panel.appendChild($('#toasts'));
+    panel.showModal();
+    $('[data-action="close-panel"]', panel).focus();
+    loadPanel(panelCard);
+  }
+
+  // Typed text that closing would throw away. A field with `data-field` saves
+  // itself, so it is not one.
+  function panelDraft() {
+    return $$('#card-panel-body textarea:not([data-field])').some(function (area) {
+      var form = area.closest('form');
+      return !(form && form.hidden) && area.value !== area.defaultValue;
+    });
+  }
+
+  function closePanel() {
+    var panel = $('#card-panel');
+    if (!panel || !panel.open) { return; }
+    // A field saves when it loses the focus.
+    if (document.activeElement && panel.contains(document.activeElement)) { document.activeElement.blur(); }
+    if (panelDraft() && !window.confirm('Close the card and discard what you typed?')) { return; }
+    panel.close();
+    // The `close` event only comes with a later frame: do not wait for it.
+    panelClosed();
+  }
+
+  function panelClosed() {
+    if (!panelCard) { return; }
+    var number = panelCard.number;
+    stopPanelOutput();
+    panelCard = null;
+    commentsWanted = false;
+    $('#card-panel-body').textContent = '';
+    body.appendChild($('#toasts'));
+    // By number: a live update may have replaced the card that was clicked.
+    var link = $('#board .card[data-number="' + number + '"] .card-link');
+    if (link) { link.focus(); }
+    refreshBoard(false);
+  }
+
+  function startPanel() {
+    var panel = $('#card-panel');
+    if (!panel || typeof panel.showModal !== 'function') { return; }
+    var pressedOutside = false;
+    document.addEventListener('click', function (event) {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.altKey) { return; }
+      var link = event.target.closest && event.target.closest('#board .card-link');
+      if (!link) { return; }
+      event.preventDefault();
+      openPanel(link.closest('.card').dataset.number, link.getAttribute('href'));
+    });
+    panel.addEventListener('pointerdown', function (event) { pressedOutside = event.target === panel; });
+    // The dialog itself is hit only outside its content, on the dimmed page.
+    panel.addEventListener('click', function (event) {
+      if (event.target === panel && pressedOutside) { closePanel(); }
+    });
+    panel.addEventListener('cancel', function (event) {
+      event.preventDefault();
+      closePanel();
+    });
+    // For a closing the script did not ask for. A late event of an earlier one
+    // finds the panel open again and must leave it alone.
+    panel.addEventListener('close', function () { if (!panel.open) { panelClosed(); } });
+    // Forms that post to the server would leave the board: send them from here
+    // and show the card page the answer leads to.
+    document.addEventListener('submit', function (event) {
+      var form = event.target;
+      if (event.defaultPrevented || !panelCard || !panel.contains(form) || form.method !== 'post') { return; }
+      event.preventDefault();
+      var card = panelCard;
+      fetch(form.action, { method: 'POST', credentials: 'same-origin', body: new URLSearchParams(new FormData(form)) })
+        .then(function (res) { return res.ok ? res.text() : Promise.reject(res.status); })
+        .then(function (html) {
+          if (panelCard === card && !showCard(card, html)) { loadPanel(card); }
+        })
+        .catch(function () {
+          toast('That could not be saved.', 'error');
+          if (panelCard === card) { loadPanel(card); }
+        });
+    });
+  }
+
   // ---- board: refresh ----
 
   var dragging = null;
@@ -115,8 +279,13 @@
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       var left = current.scrollLeft;
+      var active = document.activeElement;
+      var focused = active && current.contains(active) && active.classList.contains('card-link')
+        ? active.closest('.card').dataset.number : null;
       current.replaceWith(fresh);
       fresh.scrollLeft = left;
+      var link = focused && $('.card[data-number="' + focused + '"] .card-link', fresh);
+      if (link) { link.focus({ preventScroll: true }); }
       colorize(fresh);
       tickElapsed();
     });
@@ -267,6 +436,8 @@
       showAddForm(button);
     } else if (action === 'hide-add') {
       hideAddForm(button.closest('form'));
+    } else if (action === 'close-panel') {
+      closePanel();
     } else if (action === 'sign-out') {
       api('POST', '/auth/sign-out').then(function () { location.href = '/sign-in'; },
         function (err) { toast(err.message, 'error'); });
@@ -352,7 +523,8 @@
     var form = event.target.closest && event.target.closest('.add-form');
     if (form) { hideAddForm(form); return; }
     var commentForm = event.target.closest && event.target.closest('.reply-form, .comment-edit');
-    if (commentForm) { hideCommentForm(commentForm); }
+    // Escape closes the reply or edit form first, not the panel around it.
+    if (commentForm) { event.preventDefault(); hideCommentForm(commentForm); }
   });
 
   // `/` jumps to the search box unless the person is typing somewhere.
@@ -361,7 +533,7 @@
     var target = event.target;
     if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) { return; }
     var box = document.getElementById('search-q');
-    if (!box) { return; }
+    if (!box || panelCard) { return; }
     event.preventDefault();
     box.focus();
     box.select();
@@ -566,9 +738,11 @@
   }
 
   function refreshRuns() {
-    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + body.dataset.issueNumber + '/runs').then(function (html) {
+    var number = cardNumber();
+    if (number === null) { return Promise.resolve(); }
+    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + number + '/runs').then(function (html) {
       var current = $('#runs');
-      if (!html || !current) { return; }
+      if (!html || !current || cardNumber() !== number) { return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       current.replaceWith(fresh);
@@ -585,13 +759,13 @@
     button.disabled = true;
     button.textContent = 'Canceling…';
     api('POST', '/runs/' + button.dataset.runId + '/cancel').then(function () {
-      if (page === 'run') { refreshRun(); } else if (page === 'issue') { refreshRuns(); } else if (page === 'agent') { location.reload(); }
+      if (page === 'run') { refreshRun(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
     }, function (err) {
       button.disabled = false;
       button.textContent = label;
       // The run may have ended on its own meanwhile: show what is true now.
       if (err.status === 409) {
-        if (page === 'run') { refreshRun(); } else if (page === 'issue') { refreshRuns(); } else if (page === 'agent') { location.reload(); }
+        if (page === 'run') { refreshRun(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
       }
       toast(err.message, 'error');
     });
@@ -821,7 +995,7 @@
         to: Number(form.elements.to.value)
       };
       if (choice === 'blocked_by') { payload.direction = 'blocked_by'; }
-      return api('POST', issuePath() + '/links', payload).then(function () { location.reload(); });
+      return api('POST', issuePath() + '/links', payload).then(reloadCard);
     },
     'add-comment': function (form) {
       return postComment(form, {});
@@ -912,7 +1086,7 @@
   // ---- issue page ----
 
   function issuePath() {
-    return '/projects/' + encodeURIComponent(project) + '/issues/' + body.dataset.issueNumber;
+    return '/projects/' + encodeURIComponent(project) + '/issues/' + cardNumber();
   }
 
   function nullableNumber(value) { return value === '' ? null : Number(value); }
@@ -978,18 +1152,20 @@
     }, function (err) {
       revert(holder);
       message(out, err.message, 'error');
+      // The panel may have been closed while the field was being saved.
+      if (!document.contains(holder)) { toast(err.message, 'error'); }
     });
   }
 
   document.addEventListener('change', function (event) {
-    if (page !== 'issue' && page !== 'initiative') { return; }
+    if (page !== 'initiative' && !cardShown()) { return; }
     var holder = event.target.closest && event.target.closest('[data-field]');
     if (holder) { saveField(holder); }
   });
 
   function issueAction(button, action) {
     button.disabled = true;
-    api('POST', issuePath() + '/' + action).then(function () { location.reload(); }, function (err) {
+    api('POST', issuePath() + '/' + action).then(reloadCard, function (err) {
       button.disabled = false;
       message($('#page-msg'), err.message, 'error');
     });
@@ -999,7 +1175,7 @@
     button.disabled = true;
     message($('#links-msg'), '');
     api('DELETE', '/projects/' + encodeURIComponent(project) + '/links/' + button.dataset.linkId)
-      .then(function () { location.reload(); }, function (err) {
+      .then(reloadCard, function (err) {
         button.disabled = false;
         message($('#links-msg'), err.message, 'error');
       });
@@ -1013,8 +1189,8 @@
       .filter(function (line) { return line !== ''; });
     button.disabled = true;
     message($('#areas-msg'), '');
-    api('PUT', '/projects/' + encodeURIComponent(project) + '/issues/' + body.dataset.issueNumber + '/areas', { areas: areas })
-      .then(function () { location.reload(); }, function (err) {
+    api('PUT', issuePath() + '/areas', { areas: areas })
+      .then(reloadCard, function (err) {
         button.disabled = false;
         message($('#areas-msg'), err.message, 'error');
       });
@@ -1051,16 +1227,18 @@
   function overrideHold(button) {
     button.disabled = true;
     api('POST', '/runs/' + button.dataset.runId + '/override-hold')
-      .then(function () { location.reload(); }, function (err) {
+      .then(function () { if (cardShown()) { reloadCard(); } else { location.reload(); } }, function (err) {
         button.disabled = false;
         toast(err.message, 'error');
       });
   }
 
   function refreshActivity() {
-    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + body.dataset.issueNumber + '/activity').then(function (html) {
+    var number = cardNumber();
+    if (number === null) { return Promise.resolve(); }
+    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + number + '/activity').then(function (html) {
       var current = $('#activity');
-      if (!html || !current) { return; }
+      if (!html || !current || cardNumber() !== number) { return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       current.replaceWith(fresh);
@@ -1085,9 +1263,11 @@
     if (!$('#comments')) { return Promise.resolve(); }
     if (!force && composing()) { commentsWanted = true; return Promise.resolve(); }
     commentsWanted = false;
-    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + body.dataset.issueNumber + '/comments').then(function (html) {
+    var number = cardNumber();
+    if (number === null) { return Promise.resolve(); }
+    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + number + '/comments').then(function (html) {
       var current = $('#comments');
-      if (!html || !current) { return; }
+      if (!html || !current || cardNumber() !== number) { return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       current.replaceWith(fresh);
@@ -1235,7 +1415,8 @@
   function removeDocumentLink(button) {
     var id = button.dataset.documentId || body.dataset.documentId;
     button.disabled = true;
-    api('DELETE', documentApi(id) + '/links/' + button.dataset.linkId).then(function () { location.reload(); },
+    api('DELETE', documentApi(id) + '/links/' + button.dataset.linkId).then(
+      function () { if (cardShown()) { reloadCard(); } else { location.reload(); } },
       function (err) {
         button.disabled = false;
         message($('#page-msg') || $('#links-msg'), err.message, 'error');
@@ -1335,6 +1516,19 @@
   var lastEvent = Number(body.dataset.lastEvent || 0);
   var source = null;
 
+  // What an event changes on the card shown, on its page or in the panel.
+  function onCardEvent(data) {
+    // A panel still loading may get a page older than this event: look again.
+    if (panelCard && panelCard.loading) { panelCard.missed = true; return; }
+    var id = page === 'issue' ? body.dataset.issueId : panelCard.id;
+    if (data.entity_kind === 'run') {
+      refreshRuns();
+    } else if (data.entity_kind === 'issue' && String(data.entity_id) === id) {
+      refreshActivity();
+      if (typeof data.kind === 'string' && data.kind.indexOf('comment.') === 0) { scheduleCommentsRefresh(); }
+    }
+  }
+
   function onEvent(event) {
     var data;
     try { data = JSON.parse(event.data); } catch (err) { return; }
@@ -1343,13 +1537,11 @@
       if (data.entity_kind === 'run') { scheduleDashboardRefresh(); }
     } else if (page === 'board') {
       scheduleBoardRefresh();
+      if (panelCard) { onCardEvent(data); }
     } else if (page === 'run') {
       if (data.entity_kind === 'run' && String(data.entity_id) === body.dataset.runId) { refreshRun(); }
-    } else if (page === 'issue' && data.entity_kind === 'run') {
-      refreshRuns();
-    } else if (page === 'issue' && data.entity_kind === 'issue' && String(data.entity_id) === body.dataset.issueId) {
-      refreshActivity();
-      if (typeof data.kind === 'string' && data.kind.indexOf('comment.') === 0) { scheduleCommentsRefresh(); }
+    } else if (page === 'issue') {
+      onCardEvent(data);
     } else if (page === 'initiatives') {
       if (data.entity_kind === 'initiative' || data.entity_kind === 'issue') { scheduleInitiativeRefresh(); }
     } else if (page === 'initiative') {
@@ -1727,5 +1919,6 @@
   initOutput();
   syncIssueOutput();
   startDashboard();
+  startPanel();
   connect();
 }());
