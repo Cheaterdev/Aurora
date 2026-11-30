@@ -898,6 +898,85 @@ async fn the_runs_entry_is_in_the_main_navigation_and_points_at_recent_runs() {
     server.shutdown().await;
 }
 
+// ---- the framed pages ----
+
+#[tokio::test]
+async fn the_dashboard_starts_with_stat_tiles_that_never_show_unknown_cost_as_zero() {
+    let (server, _) = full().await;
+    for path in ["/dashboard", "/dashboard/live"] {
+        let page = server.page(path).await;
+        assert_eq!(page.status, 200, "{path}");
+        let all = tags(&page.body);
+        assert!(
+            all.iter()
+                .any(|t| t.name == "ul" && t.attr("class") == Some("stats")),
+            "{path}: the tiles"
+        );
+        let tiles = all
+            .iter()
+            .filter(|t| {
+                t.name == "li"
+                    && t.attr("class")
+                        .is_some_and(|c| c.split(' ').any(|c| c == "tile"))
+            })
+            .count();
+        assert_eq!(tiles, 4, "{path}");
+        for label in ["running now", "queued", "ended today", "cost today"] {
+            assert!(page.body.contains(label), "{path}: {label}");
+        }
+        assert!(!page.body.contains("$0"), "{path}");
+        assert!(!page.body.contains("style="), "{path}: no inline style");
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_missing_page_keeps_the_sidebar_of_a_signed_in_person() {
+    let (server, _) = full().await;
+    for path in ["/p/NOPE", "/p/WEB/999999", "/agents/999999"] {
+        let page = server.page(path).await;
+        assert_eq!(page.status, 404, "{path}: {}", page.body);
+        assert!(
+            page.body.contains("There is nothing at this address."),
+            "{path}"
+        );
+        let all = tags(&page.body);
+        assert!(
+            all.iter()
+                .any(|t| t.name == "nav" && t.attr("aria-label") == Some("Main")),
+            "{path}: the sidebar"
+        );
+        assert!(page.body.contains("user-menu"), "{path}: the user menu");
+    }
+    // Without a session nothing about anyone is drawn.
+    let anonymous = server.anonymous("/p/WEB/999999").await;
+    assert_eq!(anonymous.status, 303);
+    server.shutdown().await;
+}
+
+#[test]
+fn the_framed_pages_share_one_frame_and_charts_take_the_accent() {
+    let css = stylesheet();
+    let at = css.find("\n.tile,\n").expect("the shared rule");
+    let frame = &css[at..];
+    let frame = &frame[..frame.find('{').expect("the shared rule")];
+    for selector in [
+        ".dash-section,",
+        ".widget,",
+        ".rule-card,",
+        ".card-form,",
+        ".page .run-list,",
+        ".page .doc-tree,",
+        ".agent-list,",
+        ".page fieldset:not(.checks),",
+        ".wf-canvas",
+    ] {
+        assert!(frame.contains(selector), "{selector}");
+    }
+    assert!(css.contains(".bar-ok {\n  fill: var(--accent);\n}"));
+    assert!(css.contains(".tile-accent strong {\n  color: var(--accent);\n}"));
+}
+
 // ---- the stylesheet ----
 
 fn stylesheet() -> String {

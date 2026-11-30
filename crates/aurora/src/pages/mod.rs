@@ -271,10 +271,7 @@ impl From<StoreError> for PageError {
 impl IntoResponse for PageError {
     fn into_response(self) -> Response {
         match self {
-            PageError::NotFound => html_response(
-                StatusCode::NOT_FOUND,
-                view::message("Not found", "There is nothing at this address.", None),
-            ),
+            PageError::NotFound => not_found(None),
             PageError::Failed => html_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 view::message("Something went wrong", "The page could not be built.", None),
@@ -284,6 +281,34 @@ impl IntoResponse for PageError {
 }
 
 type PageResult = Result<Response, PageError>;
+
+/// Marks a "Not found" page, which is built where nobody knows who asked.
+#[derive(Clone, Copy)]
+struct Missing;
+
+fn not_found(user: Option<&store_auth::User>) -> Response {
+    let mut response = html_response(
+        StatusCode::NOT_FOUND,
+        view::message("Not found", "There is nothing at this address.", user),
+    );
+    response.extensions_mut().insert(Missing);
+    response
+}
+
+/// Draws a "Not found" page again for the signed-in person, so it keeps the
+/// sidebar. It must run inside the scopes that hold their look and unread count.
+async fn in_their_shell(store: &Store, user_id: i64, response: Response) -> Response {
+    if response.extensions().get::<Missing>().is_none() {
+        return response;
+    }
+    match store.read(move |c| store_auth::get_user(c, user_id)).await {
+        Ok(user) => not_found(Some(&user)),
+        Err(err) => {
+            tracing::warn!(error = %err, "the person could not be read");
+            response
+        }
+    }
+}
 
 /// Only a path on this site: it starts with one `/`, has no backslash and no
 /// characters a header or a browser could treat specially.
@@ -403,7 +428,11 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
                 });
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
-            notifications::with(unread, theme::with(chosen, next.run(req))).await
+            let page = async {
+                let response = next.run(req).await;
+                in_their_shell(&store, user_id, response).await
+            };
+            notifications::with(unread, theme::with(chosen, page)).await
         }
         Err(err)
             if matches!(

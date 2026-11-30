@@ -2746,6 +2746,204 @@ a.button.danger {
 .gnode.gs-done .gtitle,
 .gnode.gs-canceled .gtitle { fill: var(--muted); }
 
+/* ---- framed pages ---- */
+
+/* One look for the pages beside the board and the card page: quiet headings,
+   and every tile, section, list, table and group of fields in the same frame.
+   Only a page's own heading changes, never a heading written in Markdown. */
+.page > h1,
+.page > .issue-head h1,
+#doc > .issue-head h1 {
+  font-size: 1.375rem;
+  font-weight: 500;
+  letter-spacing: -0.3px;
+}
+
+.dash-section h2,
+.widget h2,
+.housekeeping h2 {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.tile,
+.dash-section,
+.widget,
+.rule-card,
+.card-form,
+.dash-index > li,
+.page .run-list,
+.page .doc-tree,
+.agent-list,
+.template-list,
+.key-list,
+.housekeeping,
+.page .table-wrap,
+.page fieldset:not(.checks),
+.wf-canvas {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.page .run-list,
+.page .doc-tree,
+.agent-list,
+.template-list,
+.key-list {
+  gap: 0;
+  padding: 0 var(--space-3);
+}
+
+.page .run-list:empty,
+.page .doc-tree:empty {
+  display: none;
+}
+
+.page .run-list > li,
+.agent-list > li,
+.template-list > li,
+.key-list > li {
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.page .run-list > li:last-child,
+.page .doc-tree > li:last-child,
+.agent-list > li:last-child,
+.template-list > li:last-child,
+.key-list > li:last-child {
+  border-bottom: 0;
+}
+
+.dash-index > li,
+.housekeeping {
+  padding: var(--space-3) var(--space-4);
+}
+
+.page .table-wrap {
+  padding: 0 var(--space-2);
+}
+
+/* A table inside a widget or a document is already framed. */
+.page .widget .table-wrap,
+.page .markdown .table-wrap {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.ctx-table th,
+.widget-table th {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.ctx-table tbody tr:last-child > td,
+.widget-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.page fieldset:not(.checks) {
+  margin: 0 0 var(--gap);
+  padding: var(--space-3) var(--space-4);
+}
+
+.page .wf-tools fieldset {
+  margin: 0;
+}
+
+/* Larger parts of an agent's page, an idea's page and a document. */
+.queue-panel,
+.run-now,
+.page > .agent-form,
+.idea-page > section,
+#doc-body {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: var(--space-3) var(--space-4);
+  margin: 0 0 var(--space-4);
+  min-width: 0;
+}
+
+.page > .agent-form {
+  max-width: 720px;
+}
+
+/* A list that is already inside a frame needs none of its own. */
+.queue-panel .run-list {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.page > h2,
+.queue-panel h2,
+.run-now h2,
+.idea-page > section > h2 {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.page progress {
+  accent-color: var(--accent);
+}
+
+/* ---- stat tiles ---- */
+
+.stats {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tile {
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+}
+
+.tile strong {
+  display: block;
+  font-size: 1.75rem;
+  font-weight: 500;
+  letter-spacing: -0.5px;
+}
+
+.tile strong.not-reported {
+  color: var(--muted);
+  font-size: var(--text-large);
+  line-height: 2.5rem;
+}
+
+.tile span {
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.tile-accent strong {
+  color: var(--accent);
+}
+
+/* ---- sign-in, setup and messages ---- */
+
+.card-form {
+  padding: var(--space-5);
+}
+
+.card-form h1 {
+  font-weight: 500;
+  letter-spacing: -0.3px;
+}
+
 /* ---- aurora theme ---- */
 
 /* The dark theme with a green, cyan and violet accent. The gradient only

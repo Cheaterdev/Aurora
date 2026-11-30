@@ -127,6 +127,24 @@ stream. As on the page, fields changed by someone else show after reopening.
 `tests/pages.rs` checks the markup and that the script holds these pieces. No
 test here runs the script.
 
+## The other pages
+
+The pages beside the board and the card page share one frame: the surface colour,
+a thin border and rounded corners around the dashboard's sections, widgets, rules,
+lists of runs, documents and agents, tables, groups of fields, the larger parts of
+an agent's and an idea's page, a document's text, and the sign-in, setup and
+message pages. Only a page's own heading is restyled, never a heading written in
+Markdown.
+
+The dashboard starts with four tiles: runs going on now, queued runs, runs that
+ended today (UTC) and today's cost. A cost no run reported says "not reported"
+and is never shown as 0. The tiles are part of the live fragment, so they update
+with the sections. Charts draw successful runs and measured values in the accent
+colour.
+
+A "Not found" page shown to a signed-in person keeps the sidebar and the top bar.
+An address that no page route matches still gets the server's plain answer.
+
 ## Themes
 
 Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the

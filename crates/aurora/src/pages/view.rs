@@ -3003,12 +3003,54 @@ pub fn dashboard_page(data: &DashboardData) -> Markup {
 pub fn dashboard_fragment(d: &Dashboard) -> Markup {
     html! {
         div #dashboard.dashboard data-now=(d.now) {
+            (dash_tiles(d))
             (dash_active(d))
             (dash_queue(d))
             (dash_recent(d))
             (dash_cost(d))
             (dash_agents(d))
             (dash_throughput(d))
+        }
+    }
+}
+
+/// The figures of the sections below at a glance.
+fn dash_tiles(d: &Dashboard) -> Markup {
+    let today = &d.cost_today.total;
+    html! {
+        ul.stats aria-label="Summary" {
+            li.tile.tile-accent {
+                strong { (d.active.len()) }
+                " "
+                span { "running now" }
+            }
+            li.tile {
+                strong { (d.queued_total) }
+                " "
+                span { "queued" }
+            }
+            li.tile {
+                strong { (today.runs) }
+                " "
+                span { "ended today" }
+            }
+            li.tile {
+                // Unknown is never shown as 0.
+                @if today.runs == 0 {
+                    strong { "\u{2013}" }
+                } @else if today.runs_with_cost == 0 {
+                    strong.not-reported { "not reported" }
+                } @else {
+                    strong { (cost_text(today.cost_micros)) }
+                }
+                " "
+                span {
+                    "cost today"
+                    @if today.runs_with_cost > 0 && today.runs_with_cost < today.runs {
+                        ", from " (today.runs_with_cost) " of " (today.runs) " runs"
+                    }
+                }
+            }
         }
     }
 }
@@ -3312,8 +3354,8 @@ fn dash_throughput(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-through-h" {
             h2 #dash-through-h { "Throughput" }
             p.hint {
-                "Runs that ended, by UTC hour and day. Dark bars: ended successfully; "
-                "light: failed, interrupted or canceled."
+                "Runs that ended, by UTC hour and day. Accent-coloured bars: ended "
+                "successfully; grey: failed, interrupted or canceled."
             }
             h3 { "Last 24 hours, per hour" }
             @if hourly == 0 {
