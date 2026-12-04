@@ -996,7 +996,6 @@ main {
   margin: 0 -16px;
 }
 
-.board-head,
 .board-page > .notice,
 .board-page > .notes-box,
 .tools {
@@ -1204,9 +1203,18 @@ main {
   box-shadow: 0 0 0 1px var(--accent), var(--shadow);
 }
 
+.card-meta:empty {
+  display: none;
+}
+
 .card-foot {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+}
+
+.card-foot.bare {
+  display: none;
 }
 
 .avatar {
@@ -1278,6 +1286,71 @@ main {
   font-size: var(--text-small);
 }
 
+.move-toggle {
+  display: none;
+  margin-right: auto;
+  font-size: var(--text-small);
+}
+
+/* With the script the column list stays away, over the end of the key's line,
+   until the card is hovered or holds the keyboard focus. It is only made
+   see-through, so Tab reaches it from both directions. */
+.js .card .move-to {
+  position: absolute;
+  top: 4px;
+  right: 30px;
+  width: 55%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.js .card .move-to select {
+  min-height: 28px;
+  padding: 2px 6px;
+  background: var(--raised);
+}
+
+/* A touch screen keeps a tapped card "hovered", so only a real hover counts. */
+@media (hover: hover) {
+  .js .card:hover .move-to {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Apart from the next rule: a browser without `:has` drops the whole rule. */
+.js .card:has(:focus-visible) .move-to {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.js .card .move-to:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* A finger asks for the list with the Move button; it then takes its own line. */
+@media (any-pointer: coarse) {
+  .js .card-foot.bare {
+    display: flex;
+  }
+
+  .js .move-toggle {
+    display: inline-block;
+  }
+}
+
+.js .card.moving .move-to {
+  position: static;
+  width: auto;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.js .card.moving .move-to select {
+  min-height: var(--target);
+}
+
 .add-btn {
   width: 100%;
   background: transparent;
@@ -1295,16 +1368,39 @@ main {
 }
 
 .notes-box {
-  margin: 8px 0 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
+  margin-top: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: 0 var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.notes-box summary {
+  cursor: pointer;
+  line-height: var(--target);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .notes-box h2 {
+  display: inline;
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-small);
+}
+
+.notes-title {
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.notes-box p {
+  margin: 0 0 var(--space-2);
+}
+
+.notes-box form {
+  margin-bottom: var(--space-2);
 }
 
 .tools {

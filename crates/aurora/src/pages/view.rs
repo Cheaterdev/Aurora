@@ -744,7 +744,9 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                 @if data.removals.contains(&issue.id) {
                     span.chip.chip-blocked { "Removal requested" }
                 }
-                span.chip.chip-type { (lookup.type_name(issue.type_id)) }
+                @if data.types.len() > 1 {
+                    span.chip.chip-type { (lookup.type_name(issue.type_id)) }
+                }
                 @for id in &issue.labels {
                     @if let Some(label) = lookup.labels.get(id) {
                         span.chip.chip-label data-color=(label.color) { (label.name) }
@@ -760,8 +762,13 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             @for run in &running {
                 (work_block(run, key, data.now))
             }
-            @if let Some(assignee) = issue.assignee_id {
-                div.card-foot {
+            div.card-foot.bare[issue.assignee_id.is_none()] {
+                // Only the stylesheet shows it, to a finger, once the script runs.
+                button.move-toggle type="button" data-action="show-move" aria-expanded="false" {
+                    "Move"
+                    span.sr-only { " " (issue.identifier) }
+                }
+                @if let Some(assignee) = issue.assignee_id {
                     (avatar(
                         data.users.iter().find(|user| user.id == assignee),
                         &lookup.user(assignee),
@@ -848,44 +855,62 @@ fn repository_form(project: &Project) -> Markup {
     }
 }
 
+/// Shown only while a document is pinned, closed until asked for.
 fn coordinator_notes_box(data: &BoardData) -> Markup {
-    let owner = data.user.role == Role::Owner;
     let key = &data.project.key;
     html! {
-        section.notes-box aria-labelledby="notes-heading" {
-            h2 #notes-heading { "Coordinator notes" }
-            @if let Some(pinned) = &data.notes.pinned {
+        @if let Some(pinned) = &data.notes.pinned {
+            details.notes-box {
+                summary {
+                    h2 #notes-heading { "Coordinator notes" }
+                    " "
+                    span.notes-title { (pinned.title) }
+                }
                 p.notes-pinned {
                     a href={ "/p/" (key) "/documents/" (pinned.document_id) } { (pinned.title) }
                     " · " (pinned.chars) " characters · changed " (when_tag(pinned.updated))
                     " · "
                     a href={ "/p/" (key) "/documents/" (pinned.document_id) } { "Edit" }
                 }
-                @if owner {
+                @if data.user.role == Role::Owner {
                     form.inline-form data-form="unpin-notes" {
                         button type="submit" { "Unpin" }
                         p.field-msg role="alert" {}
                     }
                 }
-            } @else {
-                p.empty { "No coordinator notes pinned yet." }
             }
-            @if owner && !data.documents.is_empty() {
-                form.inline-form data-form="pin-notes" {
-                    div.field {
-                        label for="notes-document" { "Document to pin" }
-                        select #notes-document name="document" {
-                            @for doc in &data.documents {
-                                option value=(doc.id)
-                                    selected[data.notes.pinned.as_ref().is_some_and(|p| p.document_id == doc.id)] {
-                                    (doc.title)
-                                }
+        }
+    }
+}
+
+/// Part of the project tools. Owner only: the caller does not build it for
+/// anyone else.
+fn pin_notes_form(data: &BoardData) -> Markup {
+    html! {
+        @if data.documents.is_empty() {
+            div.inline-form {
+                h3 { "Coordinator notes" }
+                p.hint {
+                    a href={ "/p/" (data.project.key) "/documents" } { "Create a document" }
+                    " first; it can then be pinned here."
+                }
+            }
+        } @else {
+            form.inline-form data-form="pin-notes" {
+                h3 { "Coordinator notes" }
+                div.field {
+                    label for="notes-document" { "Document to pin" }
+                    select #notes-document name="document" {
+                        @for doc in &data.documents {
+                            option value=(doc.id)
+                                selected[data.notes.pinned.as_ref().is_some_and(|p| p.document_id == doc.id)] {
+                                (doc.title)
                             }
                         }
                     }
-                    button type="submit" { "Pin as coordinator notes" }
-                    p.field-msg role="alert" {}
                 }
+                button type="submit" { "Pin as coordinator notes" }
+                p.field-msg role="alert" {}
             }
         }
     }
@@ -914,9 +939,8 @@ pub fn board_page(data: &BoardData) -> Markup {
         &frame,
         html! {
             section.board-page {
-                div.board-head {
-                    h1 { (data.project.name) }
-                }
+                // The top bar names the project; screen readers get a heading too.
+                h1.sr-only { (data.project.name) }
                 (coordinator_notes_box(data))
                 @if data.types.is_empty() {
                     p.notice {
@@ -953,6 +977,7 @@ pub fn board_page(data: &BoardData) -> Markup {
                             p.field-msg role="alert" {}
                         }
                         @if data.user.role == Role::Owner {
+                            (pin_notes_form(data))
                             (repository_form(&data.project))
                         }
                     }

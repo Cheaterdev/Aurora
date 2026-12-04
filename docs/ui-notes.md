@@ -110,8 +110,22 @@ as text for screen readers), the name and the card count.
 A card shows its key, a priority marker (rising bars; urgent has its own shape),
 the title, its chips (blocked and other waiting states, type, labels with a colour
 dot, initiative) and the assignee: initials for a person, the agent mark for an
-agent or extension. Aurora has no due dates, so cards show none. Label colours
-are put on by the script from `data-color`; without it the dots are grey.
+agent or extension. The type is shown only when the project has more than one.
+Aurora has no due dates, so cards show none. Label colours are put on by the
+script from `data-color`; without it the dots are grey.
+
+A card moves by dragging it or with its "Move to column" list. Without the script
+the list is part of every card. With it (the script puts the class `js` on the
+root) the list is see-through, over the end of the key's line, until the card is
+hovered, something in it has the keyboard focus, or the list itself has the
+focus; it stays in the Tab order and is read out all along. Where a pointer is a
+finger every card also has a **Move** button that puts the list on its own line.
+A browser without `:has` shows the list only on hover or while it has the focus.
+
+The board has no title of its own, as the top bar names the project; the heading
+is there for screen readers. While a document is pinned as coordinator notes, a
+closed block above the columns names it; opened it has the links and, for an
+owner, **Unpin**. An owner pins a document under **Project tools**.
 
 A card with a running run is outlined and says which agent is working, links to
 the run and shows its elapsed time. The time counts from the server's clock; the

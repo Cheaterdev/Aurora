@@ -1033,6 +1033,93 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
     assert!(css.contains(":focus-visible"));
 }
 
+// ---- the calm board ----
+
+#[tokio::test]
+async fn the_board_keeps_its_heading_for_screen_readers_and_names_a_type_only_among_several() {
+    let (server, number) = full().await;
+    let html = server.page("/p/WEB").await.body;
+    assert!(html.contains(r#"<h1 class="sr-only">Website</h1>"#));
+    assert_eq!(headings(&html).iter().filter(|l| **l == 1).count(), 1);
+    assert!(!html.contains("board-head"));
+    assert!(!html.contains("chip-type"));
+
+    // The move list is in the page as it was; the button for a finger names its card.
+    let all = tags(&html);
+    let select = all
+        .iter()
+        .find(|t| t.attr("class") == Some("move-select"))
+        .expect("the list");
+    assert!(!select.has("hidden") && !select.has("tabindex"));
+    let toggle = all
+        .iter()
+        .find(|t| t.attr("class") == Some("move-toggle"))
+        .expect("the button");
+    assert_eq!(toggle.attr("type"), Some("button"));
+    assert_eq!(toggle.attr("data-action"), Some("show-move"));
+    assert_eq!(toggle.attr("aria-expanded"), Some("false"));
+    assert_eq!(
+        text_after(&html, toggle, &all),
+        format!("Move WEB-{number}")
+    );
+
+    let (status, _) = server
+        .api("POST", "/projects/WEB/issue-types", json!({"name": "Bug"}))
+        .await;
+    assert_eq!(status, 201);
+    for path in ["/p/WEB", "/p/WEB/board"] {
+        let html = server.page(path).await.body;
+        assert!(
+            html.contains(r#"<span class="chip chip-type">Task</span>"#),
+            "{path}"
+        );
+    }
+    server.shutdown().await;
+}
+
+/// The rules and the script this rests on; how it behaves needs a browser.
+#[test]
+fn the_move_list_is_put_away_only_with_the_script_and_stays_reachable() {
+    let css = stylesheet();
+    let block = |selector: &str| {
+        let at = css
+            .find(&format!("{selector} {{"))
+            .unwrap_or_else(|| panic!("{selector}"));
+        &css[at..at + css[at..].find('}').unwrap()]
+    };
+    // Without the script nothing hides the list and no button is offered.
+    assert!(!block("\n.move-to select").contains("opacity"));
+    assert!(block("\n.move-toggle").contains("display: none"));
+    // See-through, never removed, so the keyboard still reaches it.
+    let away = block("\n.js .card .move-to");
+    assert!(away.contains("opacity: 0;") && away.contains("pointer-events: none;"));
+    assert!(!away.contains("display") && !away.contains("visibility"));
+    for shown in [
+        ".js .card:hover .move-to",
+        ".js .card:has(:focus-visible) .move-to",
+        ".js .card .move-to:focus-within",
+        ".js .card.moving .move-to",
+    ] {
+        assert!(block(shown).contains("opacity: 1;"), "{shown}");
+    }
+    assert!(css.contains("@media (hover: hover) {\n  .js .card:hover .move-to {"));
+    let touch = &css[css
+        .find("@media (any-pointer: coarse) {\n  .js .card-foot.bare")
+        .expect("the touch rules")..];
+    assert!(touch.contains(".js .move-toggle {\n    display: inline-block;"));
+
+    let js =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.js")).unwrap();
+    for needle in [
+        "document.documentElement.classList.add('js');",
+        "action === 'show-move'",
+        "card.classList.toggle('moving')",
+        "button.setAttribute('aria-expanded', String(open));",
+    ] {
+        assert!(js.contains(needle), "app.js lacks {needle}");
+    }
+}
+
 // ---- coordinator notes and the agent role ----
 
 fn tag_with_id<'a>(all: &'a [Tag], name: &str, id: &str) -> Option<&'a Tag> {
@@ -1053,12 +1140,13 @@ async fn the_notes_box_names_its_controls_and_shows_them_only_to_an_owner() {
     let (server, _) = full().await;
     let member = server.member_cookie().await;
 
-    // Nothing pinned: the empty state says so and an owner can pin.
+    // Nothing pinned: no block, and an owner pins from the project tools.
     let html = server.page("/p/WEB").await.body;
     let all = tags(&html);
-    let heading = tag_with_id(&all, "h2", "notes-heading").expect("the heading");
-    assert_eq!(text_after(&html, heading, &all), "Coordinator notes");
-    assert!(html.contains("No coordinator notes pinned yet."));
+    assert!(tag_with_id(&all, "h2", "notes-heading").is_none());
+    assert!(!html.contains(r#"class="notes-box""#));
+    let tools = html.find(r#"<details class="tools">"#).expect("the tools");
+    assert!(html.find(r#"data-form="pin-notes""#).expect("the form") > tools);
     let label = all
         .iter()
         .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("notes-document"))
@@ -1072,10 +1160,9 @@ async fn the_notes_box_names_its_controls_and_shows_them_only_to_an_owner() {
     );
     assert!(!owner_forms.contains(&"unpin-notes".to_string()));
 
-    // A member sees the box and the sentence, but no control.
+    // A member sees neither the block nor a control.
     let html = server.page_as(&member, "/p/WEB").await.body;
-    assert!(html.contains("Coordinator notes"));
-    assert!(html.contains("No coordinator notes pinned yet."));
+    assert!(!html.contains("Coordinator notes"));
     let seen = forms(&html);
     assert!(
         !seen.iter().any(|f| f.ends_with("-notes")),
@@ -1101,8 +1188,18 @@ async fn the_notes_box_names_its_controls_and_shows_them_only_to_an_owner() {
         .find(|t| !t.closing && t.name == "form" && t.attr("data-form") == Some("unpin-notes"))
         .expect("the unpin form");
     assert!(text_after(&html, unpin, &all).starts_with("Unpin"));
-    assert!(!html.contains("No coordinator notes pinned yet."));
+    // The block is closed until asked for, and its first line names the notes.
+    let notes = all
+        .iter()
+        .find(|t| t.name == "details" && t.attr("class") == Some("notes-box"))
+        .expect("the block");
+    assert!(!notes.has("open"));
+    let heading = tag_with_id(&all, "h2", "notes-heading").expect("the heading");
+    assert_eq!(text_after(&html, heading, &all), "Coordinator notes");
+    assert!(heading.at > notes.at);
+    assert!(html.contains(r#"<span class="notes-title">Notes</span>"#));
     let html = server.page_as(&member, "/p/WEB").await.body;
+    assert!(html.contains(r#"class="notes-box""#));
     assert!(html.contains("/p/WEB/documents/1"));
     assert!(!forms(&html).iter().any(|f| f.ends_with("-notes")));
 

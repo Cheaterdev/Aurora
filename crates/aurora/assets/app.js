@@ -400,7 +400,17 @@
     if (refreshWanted) { scheduleBoardRefresh(); }
   });
 
-  // "Move to" select on every card: the way to move on a phone.
+  // The Move button a touch screen gets: it shows or hides the card's list.
+  function toggleMove(button) {
+    var card = button.closest('.card');
+    var open = card.classList.toggle('moving');
+    button.setAttribute('aria-expanded', String(open));
+    var select = $('.move-select', card);
+    // A list that keeps the focus stays in sight.
+    if (open) { select.focus(); } else { select.blur(); }
+  }
+
+  // "Move to" select on every card: the way to move without dragging.
   document.addEventListener('change', function (event) {
     var select = event.target.closest && event.target.closest('.move-select');
     if (!select) { return; }
@@ -436,6 +446,8 @@
       showAddForm(button);
     } else if (action === 'hide-add') {
       hideAddForm(button.closest('form'));
+    } else if (action === 'show-move') {
+      toggleMove(button);
     } else if (action === 'close-panel') {
       closePanel();
     } else if (action === 'close-command') {
@@ -2098,6 +2110,8 @@
 
   // ---- start ----
 
+  // The stylesheet puts away what only the script can bring back.
+  document.documentElement.classList.add('js');
   startAppearance();
   startGraph();
   startWorkflowEditor();
