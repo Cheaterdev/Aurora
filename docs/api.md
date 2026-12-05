@@ -343,6 +343,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/notes` | Owner | - |
 | DELETE | `/projects/{key}/notes` | Owner | - |
 | GET | `/projects/{key}/parallel` | Any | issues.read |
+| GET | `/projects/{key}/mention-candidates` | A person signed in with a session | - |
 | GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
 | POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
 | GET | `/projects/{key}/comments/{id}` | Any | comments.read |
@@ -1304,6 +1305,14 @@ A comment is `{id, issue: {number, identifier}, parent, author: {id, name,
 kind}, body, created, edited, deleted, mentions: [{user_id, name}], replies}`.
 Bodies are plain text, 1 to 20000 characters. `@name` mentions an existing
 user and emits `mention.created`. Replies nest one level.
+
+### `GET /api/v1/projects/{key}/mention-candidates`
+
+`?q=` filters by a part of the name, any case; names starting with it come
+first. At most 20 of `{name, kind}` (`human` or `agent`): people who are not
+disabled, and agents that are registered, enabled, mentionable and allowed on
+the project. Names a mention cannot express (a space, for one) are left out.
+Session only: any API key gets `403`.
 
 ### `GET /api/v1/projects/{key}/issues/{number}/comments`
 

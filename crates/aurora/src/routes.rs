@@ -563,6 +563,11 @@ fn api_tables() -> (Table, Table) {
             get(list_comments).post(add_comment),
         )
         .route(
+            "/projects/{key}/mention-candidates",
+            &["GET"],
+            get(mention_candidates),
+        )
+        .route(
             "/projects/{key}/comments/{id}",
             &["GET", "PATCH", "DELETE"],
             get(get_comment).patch(edit_comment).delete(delete_comment),
@@ -1780,6 +1785,33 @@ async fn list_comments(
 ) -> ApiResult<Response> {
     let found = store
         .read(move |c| comments::list_comments(c, &key, number))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// For the suggestion list of the pages, so only a signed-in person gets it:
+/// no key of any kind learns names here.
+async fn mention_candidates(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Extension(via): Extension<auth::Via>,
+    Path(key): Path<String>,
+    ApiQuery(query): ApiQuery<CandidateQuery>,
+) -> ApiResult<Response> {
+    if via != auth::Via::Session || actor.role == Role::Agent {
+        return Err(
+            StoreError::from(Rejection::Forbidden("only a signed-in person".into())).into(),
+        );
+    }
+    let found = store
+        .read(move |c| comments::mention_candidates(c, &key, &query.q))
         .await?;
     Ok(Json(found).into_response())
 }

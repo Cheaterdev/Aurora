@@ -623,6 +623,208 @@
     if (event.target.closest && event.target.closest('#card-edit')) { event.preventDefault(); editCard(false); }
   });
 
+  // ---- mention suggestions ----
+
+  // Offered only in fields marked `data-mention`, whose text ends up in a
+  // comment. The list sits after the textarea, so inside the panel's dialog.
+  var MENTION_CHAR = /[\p{Alphabetic}\p{N}._-]/u;
+  // What the server refuses before an `@`: an address or a name goes on there.
+  var MENTION_BLOCKER = /[\p{Alphabetic}\p{N}._+@-]$/u;
+  var mention = null;
+  var mentionTimer = null;
+  var mentionTicket = 0;
+  var mentionDismissed = null;
+
+  // The `@word` that ends at the caret, or null.
+  function mentionToken(area) {
+    var end = area.selectionStart;
+    if (end !== area.selectionEnd) { return null; }
+    var before = area.value.slice(0, end);
+    var at = before.lastIndexOf('@');
+    if (at === -1 || MENTION_BLOCKER.test(before.slice(0, at))) { return null; }
+    var query = before.slice(at + 1);
+    if (query.length > 100 || !Array.from(query).every(function (c) { return MENTION_CHAR.test(c); })) {
+      return null;
+    }
+    return { at: at, end: end, query: query };
+  }
+
+  function mentionBox(area) {
+    var box = area.parentNode.querySelector('.mention-box');
+    if (box) { return box; }
+    box = document.createElement('div');
+    box.className = 'mention-box';
+    var list = document.createElement('ul');
+    list.id = area.id + '-mentions';
+    list.className = 'mention-list';
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'People and agents to mention');
+    list.hidden = true;
+    var status = document.createElement('p');
+    status.className = 'sr-only';
+    status.setAttribute('role', 'status');
+    box.appendChild(list);
+    box.appendChild(status);
+    area.parentNode.insertBefore(box, area.nextSibling);
+    area.setAttribute('aria-autocomplete', 'list');
+    area.setAttribute('aria-controls', list.id);
+    return box;
+  }
+
+  function closeMentions() {
+    clearTimeout(mentionTimer);
+    mentionTicket += 1;
+    if (!mention) { return; }
+    mention.list.hidden = true;
+    mention.list.textContent = '';
+    mention.status.textContent = '';
+    mention.area.removeAttribute('aria-activedescendant');
+    mention = null;
+  }
+
+  function selectMention(index, announce) {
+    var options = mention.list.children;
+    mention.index = (index + options.length) % options.length;
+    Array.prototype.forEach.call(options, function (option, i) {
+      option.setAttribute('aria-selected', String(i === mention.index));
+    });
+    var chosen = options[mention.index];
+    mention.area.setAttribute('aria-activedescendant', chosen.id);
+    chosen.scrollIntoView({ block: 'nearest' });
+    var person = mention.items[mention.index];
+    var text = person.name + ', ' + (person.kind === 'agent' ? 'agent' : 'person');
+    mention.status.textContent = announce
+      ? options.length + (options.length === 1 ? ' suggestion. ' : ' suggestions. ') + text
+      : text;
+  }
+
+  function showMentions(items) {
+    mention.items = items;
+    mention.list.textContent = '';
+    if (!items.length) {
+      mention.list.hidden = true;
+      mention.area.removeAttribute('aria-activedescendant');
+      mention.status.textContent = 'No matching names.';
+      return;
+    }
+    items.forEach(function (item, i) {
+      var option = document.createElement('li');
+      option.id = mention.list.id + '-' + i;
+      option.setAttribute('role', 'option');
+      var name = document.createElement('span');
+      name.className = 'mention-name';
+      name.textContent = item.name;
+      var kind = document.createElement('span');
+      kind.className = 'badge';
+      kind.textContent = item.kind === 'agent' ? 'agent' : 'person';
+      option.appendChild(name);
+      option.appendChild(kind);
+      mention.list.appendChild(option);
+    });
+    mention.list.hidden = false;
+    selectMention(0, true);
+  }
+
+  function updateMentions(area) {
+    var token = mentionToken(area);
+    if (!token) { mentionDismissed = null; closeMentions(); return; }
+    if (mentionDismissed && mentionDismissed.area === area && mentionDismissed.at === token.at) { return; }
+    if (mention && mention.area !== area) { closeMentions(); }
+    if (!mention) {
+      var box = mentionBox(area);
+      mention = { area: area, list: box.firstChild, status: box.lastChild, items: [], index: 0 };
+    }
+    mention.token = token;
+    // Until the answer comes, nothing that no longer matches may be inserted.
+    var wanted = token.query.toLowerCase();
+    var still = mention.items.filter(function (item) { return item.name.toLowerCase().indexOf(wanted) !== -1; });
+    if (still.length !== mention.items.length) { showMentions(still); }
+    clearTimeout(mentionTimer);
+    var ticket = ++mentionTicket;
+    mentionTimer = setTimeout(function () {
+      api('GET', '/projects/' + encodeURIComponent(project) + '/mention-candidates?q=' +
+        encodeURIComponent(token.query)).then(function (items) {
+        if (ticket === mentionTicket && mention && document.activeElement === area) { showMentions(items); }
+      }, function () {
+        // Writing goes on without suggestions.
+        if (ticket === mentionTicket) { closeMentions(); }
+      });
+    }, 120);
+  }
+
+  function insertMention(index) {
+    var area = mention.area;
+    var item = mention.items[index];
+    var token = mentionToken(area);
+    closeMentions();
+    if (!item || !token) { return; }
+    var spaced = area.value.charAt(token.end) === ' ';
+    var text = '@' + item.name + (spaced ? '' : ' ');
+    area.focus();
+    area.setSelectionRange(token.at, token.end);
+    // `insertText` is what keeps the browser's undo working.
+    if (!document.execCommand('insertText', false, text)) {
+      area.setRangeText(text, token.at, token.end, 'end');
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (spaced) { area.setSelectionRange(area.selectionStart + 1, area.selectionStart + 1); }
+    closeMentions();
+  }
+
+  function startMentions() {
+    document.addEventListener('focusin', function (event) {
+      // The live region has to exist before it is first written to.
+      if (event.target.matches && event.target.matches('textarea[data-mention]') && project) {
+        mentionBox(event.target);
+      }
+    });
+    document.addEventListener('input', function (event) {
+      if (event.isComposing || !project || !event.target.matches('textarea[data-mention]')) { return; }
+      updateMentions(event.target);
+    });
+    document.addEventListener('compositionend', function (event) {
+      if (project && event.target.matches('textarea[data-mention]')) { updateMentions(event.target); }
+    });
+    // Capture: an open list takes its keys before the forms and the panel do.
+    document.addEventListener('keydown', function (event) {
+      if (!mention || event.target !== mention.area || event.isComposing) { return; }
+      var key = event.key;
+      if (/^(ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/.test(key)) { closeMentions(); return; }
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || mention.list.hidden) {
+        if (key !== 'Escape') { return; }
+      }
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        selectMention(mention.index + (key === 'ArrowDown' ? 1 : -1));
+      } else if (key === 'Enter' || key === 'Tab') {
+        insertMention(mention.index);
+      } else if (key === 'Escape' && !mention.list.hidden) {
+        mentionDismissed = { area: mention.area, at: mention.token.at };
+        closeMentions();
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+    // Keeps the focus, and with it the caret, in the textarea.
+    document.addEventListener('mousedown', function (event) {
+      if (event.target.closest('.mention-list')) { event.preventDefault(); }
+    });
+    document.addEventListener('click', function (event) {
+      if (!mention) { return; }
+      var option = event.target.closest('.mention-list [role="option"]');
+      if (option) {
+        insertMention(Array.prototype.indexOf.call(mention.list.children, option));
+      } else if (!event.target.closest('.mention-list')) {
+        // A click may have moved the caret.
+        closeMentions();
+      }
+    });
+    document.addEventListener('focusout', function (event) {
+      if (mention && event.target === mention.area) { closeMentions(); }
+    });
+  }
+
   // ---- command search ----
 
   // Pages are the sidebar's own links; cards come from the search API. The
@@ -2297,6 +2499,7 @@
   syncIssueOutput();
   startDashboard();
   startPanel();
+  startMentions();
   startCommandSearch();
   connect();
 }());

@@ -214,6 +214,61 @@ fn resolve_mentions(conn: &Connection, body: &str) -> Result<Vec<Mentionable>, S
     .collect())
 }
 
+// ---- suggestions ----
+
+pub const MAX_CANDIDATES: usize = 20;
+
+/// A name that can be offered while writing a mention. Deliberately nothing
+/// but the name and the kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MentionCandidate {
+    pub name: String,
+    /// `human` or `agent`.
+    pub kind: String,
+}
+
+/// Whether `@name` followed by a space can be read back as this name.
+fn expressible(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= MAX_MENTION_CHARS && name.chars().all(is_name_char)
+}
+
+/// Up to [`MAX_CANDIDATES`] names containing `query` (any case), those that
+/// start with it first. People who are not disabled, and the agents a mention
+/// in this project would start: registered, enabled, mentions on and the
+/// project allowed. Names the mention syntax cannot express are left out.
+pub fn mention_candidates(
+    conn: &Connection,
+    project_key: &str,
+    query: &str,
+) -> Result<Vec<MentionCandidate>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut stmt = conn.prepare(
+        "SELECT u.name, u.kind FROM user u
+         WHERE u.disabled = 0
+           AND (u.kind = 'human'
+                OR (u.kind = 'agent' AND u.role = 'agent' AND EXISTS (
+                    SELECT 1 FROM agent a
+                    JOIN agent_project ap ON ap.agent_id = a.id AND ap.project_id = ?1
+                    WHERE a.user_id = u.id AND a.enabled = 1 AND a.on_mention = 1)))",
+    )?;
+    let query = query.to_lowercase();
+    let mut found = stmt
+        .query_map([project.id], |row| {
+            Ok(MentionCandidate {
+                name: row.get(0)?,
+                kind: row.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    found.retain(|c| expressible(&c.name) && c.name.to_lowercase().contains(&query));
+    found.sort_by_cached_key(|c| {
+        let name = c.name.to_lowercase();
+        (!name.starts_with(&query), name)
+    });
+    found.truncate(MAX_CANDIDATES);
+    Ok(found)
+}
+
 // ---- reads ----
 
 const COMMENT_SELECT: &str = "SELECT c.id, i.number, c.parent_id, c.author_id, u.name, u.kind,

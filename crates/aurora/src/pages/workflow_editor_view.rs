@@ -145,7 +145,9 @@ fn control(data: &EditorData, field: &Field) -> Markup {
             // A one-line input would drop the line breaks of a value.
             } @else if matches!(field.kind, Kind::Long | Kind::Json) || value.contains('\n') {
                 // The newline first: a browser drops one at the start of a textarea.
-                textarea #(id) name=(name) rows="3" aria-describedby=[described] { "\n" (value) }
+                // A link's comment text is posted as a comment, so its mentions count.
+                textarea #(id) name=(name) rows="3" aria-describedby=[described]
+                    data-mention[name.ends_with(".action.text")] { "\n" (value) }
             } @else {
                 input #(id) type="text" name=(name) value=(value) aria-describedby=[described];
             }

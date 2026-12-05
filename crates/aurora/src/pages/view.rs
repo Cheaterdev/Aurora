@@ -2588,7 +2588,7 @@ fn comment_form(
             hidden[kind != "add-comment"] {
             div.field {
                 label for=(id) { (label) }
-                textarea id=(id) name="body" rows="4" required maxlength="20000" {
+                textarea id=(id) name="body" rows="4" required maxlength="20000" data-mention {
                     "\n" (initial)
                 }
             }
