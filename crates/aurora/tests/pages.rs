@@ -1404,6 +1404,53 @@ async fn board_panel_and_two_column_card_page() {
 }
 
 #[tokio::test]
+async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
+    let column = board
+        .split(r#"data-form="add-issue" data-column-id=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .and_then(|id| id.parse::<i64>().ok())
+        .expect("the board has an add form");
+
+    // What the add form sends; the answer's number is what the panel opens.
+    let (status, made) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/issues",
+            json!({"title": "fresh card", "column_id": column}),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let number = made["number"].as_i64().expect("the answer has a number");
+
+    let fragment = get(server.addr, "/p/WEB/board", Some(&cookie)).await.body;
+    assert!(
+        fragment.contains(&format!(r#"class="card-link" href="/p/WEB/{number}""#)),
+        "{fragment}"
+    );
+    let page = get(server.addr, &format!("/p/WEB/{number}"), Some(&cookie))
+        .await
+        .body;
+    assert!(page.contains(&format!(r#"data-issue-number="{number}""#)));
+    assert!(page.contains("fresh card"));
+
+    let js = get(server.addr, "/assets/app.js", None).await.body;
+    for needle in [
+        "refreshBoard(true).then(function () { openNewCard(made.number); })",
+        "panelCard || commandOpen()",
+        "openPanel(String(number), '/p/'",
+    ] {
+        assert!(js.contains(needle), "app.js lacks {needle}");
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn comments_fragment_needs_a_session_and_renders_the_list_alone() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;

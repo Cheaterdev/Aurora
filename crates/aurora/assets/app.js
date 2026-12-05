@@ -186,6 +186,13 @@
     loadPanel(panelCard);
   }
 
+  function openNewCard(number) {
+    var panel = $('#card-panel');
+    // The person may have opened a card or the search while the board loaded.
+    if (!panel || typeof panel.showModal !== 'function' || panelCard || commandOpen()) { return; }
+    openPanel(String(number), '/p/' + encodeURIComponent(project) + '/' + number);
+  }
+
   // Typed text that closing would throw away. A field with `data-field` saves
   // itself, so it is not one.
   function panelDraft() {
@@ -1242,10 +1249,11 @@
     'add-issue': function (form) {
       var payload = { title: form.elements.title.value.trim(), column_id: Number(form.dataset.columnId) };
       if (form.elements.type_id) { payload.type_id = Number(form.elements.type_id.value); }
-      return api('POST', '/projects/' + encodeURIComponent(project) + '/issues', payload).then(function () {
+      return api('POST', '/projects/' + encodeURIComponent(project) + '/issues', payload).then(function (made) {
         form.reset();
         hideAddForm(form);
-        return refreshBoard(true);
+        // The board first: closing the panel puts the focus on the card there.
+        return refreshBoard(true).then(function () { openNewCard(made.number); });
       });
     },
     'new-project': function (form) {
