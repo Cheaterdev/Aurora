@@ -26,6 +26,8 @@
 //! * `--say <text>`       print one line of text on standard output
 //! * `--line-ms <ms>`     the wait between lines of the flags above (default 0)
 //! * `--sleep-ms <ms>`    wait this long right here
+//! * `--wait-file <file>` wait right here until the file exists (at most a
+//!   minute), so a test decides when the output goes on
 //! * `--spawn-child <s>`  start a child process of this program that sleeps
 //!   that many seconds with no pipes, and print `CHILD-PID: <pid>`
 //! * `--echo-key`         print `KEY=<the API key>`, so a test can prove the
@@ -222,6 +224,14 @@ fn main() {
             "--line-ms" => line_ms = value.parse().unwrap_or(0),
             "--sleep-ms" => {
                 std::thread::sleep(Duration::from_millis(value.parse().unwrap_or(0)));
+            }
+            "--wait-file" => {
+                let started = std::time::Instant::now();
+                while !std::path::Path::new(&value).exists()
+                    && started.elapsed() < Duration::from_secs(60)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
             "--print-lines" => {
                 for n in 1..=value.parse::<u64>().unwrap_or(0) {

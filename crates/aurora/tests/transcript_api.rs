@@ -521,13 +521,23 @@ async fn output_is_stored_in_order_with_stream_tags_and_readable_afterwards() {
 async fn polling_while_the_run_goes_on_returns_a_growing_offset_and_done_only_at_the_end() {
     let server = Server::start().await;
     server.project("AA").await;
-    let (_, user, _) = server
-        .agent(&["--line-ms", "300", "--print-lines", "8"])
-        .await;
+    // The agent stops after each line until the test has read it, so a slow
+    // poller cannot find several steps merged into one.
+    let gates: Vec<PathBuf> = (1..=3)
+        .map(|n| server.data.join(format!("gate-{n}")))
+        .collect();
+    let mut args = Vec::new();
+    for (n, gate) in (1..).zip(&gates) {
+        args.extend(["--say".to_string(), format!("LINE {n}")]);
+        args.extend(["--wait-file".to_string(), gate.display().to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (_, user, _) = server.agent(&args).await;
     server.assign(1, user).await;
     let run = server.wait_run(false).await;
     let id = run["id"].as_i64().unwrap();
 
+    let mut opened = 0;
     let mut next = 0;
     let mut nexts = Vec::new();
     let mut lines = Vec::new();
@@ -553,14 +563,19 @@ async fn polling_while_the_run_goes_on_returns_a_growing_offset_and_done_only_at
             assert_eq!(page["status"], "succeeded");
             break;
         }
+        let awaited = format!("LINE {}", opened + 1);
+        if opened < gates.len() && lines.iter().any(|l| l.trim_end() == awaited) {
+            std::fs::write(&gates[opened], "").unwrap();
+            opened += 1;
+        }
         assert!(started.elapsed() < Duration::from_secs(30));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(saw_partial, "entries arrived while the run was still going");
     assert!(nexts.len() >= 3, "the offset grew in steps: {nexts:?}");
     assert!(nexts.windows(2).all(|w| w[0] < w[1]));
     let numbered: Vec<&String> = lines.iter().filter(|l| l.starts_with("LINE ")).collect();
-    let expected: Vec<String> = (1..=8).map(|n| format!("LINE {n}")).collect();
+    let expected: Vec<String> = (1..=3).map(|n| format!("LINE {n}")).collect();
     assert_eq!(
         numbered.iter().map(|l| l.trim_end()).collect::<Vec<_>>(),
         expected,
