@@ -396,6 +396,22 @@ label {
   color: var(--success);
 }
 
+.claude-note {
+  margin: 4px 0 0;
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+
+.claude-note:empty,
+.claude-note[hidden] {
+  display: none;
+}
+
+.claude-settings:not([hidden]) {
+  display: grid;
+  gap: var(--gap);
+}
+
 .form-error {
   background: var(--danger-bg);
   padding: 8px 10px;

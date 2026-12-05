@@ -67,7 +67,7 @@ a key later with `POST /api/v1/keys` and `user_id`.)
 |---|---|---|
 | `name` | The agent user's name. Unique. Used for `@name` mentions. | required |
 | `command` | The program to start (1 to 500 characters). No shell is used, so quoting is not interpreted. | required |
-| `args` | Arguments, at most 50. `{issue}`, `{run_id}`, `{prompt}` and `{mcp_config}` are replaced (see below). | none |
+| `args` | Arguments, at most 50. `{issue}`, `{run_id}`, `{prompt}` and `{mcp_config}` are replaced, and an argument that is exactly `{workdir}` (see below). | none |
 | `projects` | Project keys the agent may use. **An empty list means no project at all.** | none |
 | `on_assign`, `on_mention` | Start a run when a card is assigned to the agent, or a comment mentions it. | both on |
 | `enabled` | A disabled agent starts nothing, and its keys get `403` except on `GET /auth/me`. | on |
@@ -115,6 +115,42 @@ key, and adds `--mcp-config <that file>` itself:
   "max_run_seconds": 3600
 }
 ```
+
+#### Claude Code settings in the agent form
+
+When the command is named `claude`, the create and edit forms offer settings
+instead of a plain argument box. They only write `args`: the API and the stored
+data are the same as for any other program, which keeps the plain box. The form
+shows the resulting command line. The flags were checked against the `--help` of
+version 2.1.337.
+
+| Setting | Arguments | New agent |
+|---|---|---|
+| (always) | `-p --output-format stream-json --verbose` | on |
+| Edit files without asking | `--permission-mode acceptEdits` | on |
+| Use Aurora's tools without asking | `--allowedTools mcp__aurora` | on |
+| Use only Aurora's tool connection | `--strict-mcp-config` | on |
+| Run commands, with one pattern per line | `--allowedTools "Bash(<pattern>)"` | off |
+| Extra folders | `--add-dir <folder>...` | none |
+| Pass the Model field | `--model <model>` | on |
+| Keep one session between runs | the default context (below), and `--add-dir {workdir}` | off |
+| Extra arguments | as written, placed before the others | none |
+
+There is no setting that skips all permission checks.
+
+- **Existing agents** are read into the settings only where a flag and its values
+  mean exactly what a setting means; everything else stays in the extra
+  arguments. Saving without changing these settings (or the command) leaves
+  `args` untouched. Changing one rewrites `args` in the order above, which also
+  adds the fixed flags if they were missing.
+- **Keep one session** sets the default context `main`; clearing it removes the
+  default context, but context rules still apply. The session grows with every
+  run, so each run costs more. A run of a context starts in the context's
+  folder, so the form also passes the working copy as `{workdir}`. An agent that
+  gets contexts only from rules, or was given its default context outside the
+  form, needs `--add-dir {workdir}` too: add `{workdir}` under Extra folders.
+- **Instructions** that are not empty replace the built-in first message; the
+  form says so. Preview the message on the agent's page.
 
 Not run on the reference machine: it needs the `claude` program and a model
 account, and a run costs money. Check the arguments against the program's own
@@ -181,7 +217,7 @@ Windows it is looked up on `PATH` with `PATHEXT` (`.exe`, `.cmd`, `.bat`).
 | Part | Value |
 |---|---|
 | Standard input | The first message, then end of file. If an argument contains `{prompt}`, the message goes there instead. |
-| Arguments | `{issue}` is `DEMO-5`, `{run_id}` the run's number, `{mcp_config}` the path of a JSON file with the MCP address and the run's key. |
+| Arguments | `{issue}` is `DEMO-5`, `{run_id}` the run's number, `{mcp_config}` the path of a JSON file with the MCP address and the run's key. An argument that is exactly `{workdir}` is the working copy (`AURORA_WORKDIR`). |
 | `AURORA_URL` | The server's address (`--public-url` if set). |
 | `AURORA_MCP_URL` | The MCP endpoint, `AURORA_URL` plus `/mcp`. |
 | `AURORA_API_KEY` | A write key made for this run. Revoked when the run ends. |

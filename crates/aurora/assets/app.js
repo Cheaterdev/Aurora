@@ -1071,6 +1071,136 @@
     return payload;
   }
 
+  // ---- agents: the Claude Code settings ----
+
+  var AGENT_FORMS = 'form[data-form="new-agent"], form[data-form="edit-agent"]';
+
+  function isClaude(command) {
+    var file = command.trim().split(/[\\/]/).pop();
+    return file.replace(/(.)\.[^.]*$/, '$1').toLowerCase() === 'claude';
+  }
+
+  function lines(text, trim) {
+    return text.split(/\r?\n/).map(function (line) { return trim ? line.trim() : line; })
+      .filter(function (line) { return line !== ''; });
+  }
+
+  function claudeWanted(form) {
+    var e = form.elements;
+    var block = $('[data-claude]', form);
+    var session = e.claude_session.checked;
+    return {
+      command: e.command.value.trim(),
+      model: e.model.value.trim() || null,
+      edit_files: e.claude_edit.checked,
+      aurora_tools: e.claude_aurora.checked,
+      strict_mcp: e.claude_strict.checked,
+      run_commands: e.claude_run.checked,
+      patterns: lines(e.claude_patterns.value, true),
+      folders: lines(e.claude_folders.value, true),
+      // Ticking "keep one session" adds the working copy; one that was there stays.
+      add_workdir: session || (block.dataset.workdir === 'true' && session === form.claudeSession),
+      pass_model: e.claude_model.checked,
+      extra: lines(e.extra_args.value, false)
+    };
+  }
+
+  // What the arguments are built from: equal to the stored state, nothing is rebuilt.
+  function claudeSnapshot(form) {
+    var wanted = claudeWanted(form);
+    if (!wanted.run_commands) { wanted.patterns = []; }
+    if (!wanted.pass_model) { wanted.model = null; }
+    wanted.session = form.elements.claude_session.checked;
+    delete wanted.add_workdir;
+    return JSON.stringify(wanted);
+  }
+
+  function claudeUnchanged(form) {
+    return form.claudeInitial !== null && claudeSnapshot(form) === form.claudeInitial;
+  }
+
+  function composeArgs(wanted) {
+    return fetch('/agents/claude-args', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'aurora', 'Content-Type': 'application/json' },
+      body: JSON.stringify(wanted)
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) { throw new Error(data.error || 'The request failed (' + res.status + ').'); }
+        return data;
+      });
+    });
+  }
+
+  function refreshClaude(form) {
+    var e = form.elements;
+    var claude = isClaude(e.command.value);
+    $('[data-claude]', form).hidden = !claude;
+    $('[data-plain]', form).hidden = claude;
+    e.claude_patterns.disabled = !e.claude_run.checked;
+    $('#a-instructions-warning', form).hidden = e.instructions.value.trim() === '';
+    clearTimeout(form.claudeTimer);
+    var ticket = form.claudeTicket = (form.claudeTicket || 0) + 1;
+    if (!claude) { return; }
+    var line = $('#a-line', form);
+    var out = $('#a-line-msg', form);
+    if (claudeUnchanged(form)) {
+      line.textContent = form.claudeLine;
+      message(out, '');
+      return;
+    }
+    form.claudeTimer = setTimeout(function () {
+      composeArgs(claudeWanted(form)).then(function (made) {
+        if (ticket !== form.claudeTicket) { return; }
+        line.textContent = made.command_line;
+        message(out, '');
+      }, function (err) {
+        if (ticket !== form.claudeTicket) { return; }
+        line.textContent = '';
+        message(out, err.message, 'error');
+      });
+    }, 250);
+  }
+
+  function rememberClaude(form) {
+    var block = $('[data-claude]', form);
+    form.claudeSession = form.elements.claude_session.checked;
+    form.claudeInitial = block.dataset.stored ? claudeSnapshot(form) : null;
+    form.claudeLine = $('#a-line', form).textContent;
+  }
+
+  function startAgentForm() {
+    $$(AGENT_FORMS).forEach(function (form) {
+      rememberClaude(form);
+      ['input', 'change'].forEach(function (type) {
+        form.addEventListener(type, function () { refreshClaude(form); });
+      });
+      refreshClaude(form);
+    });
+  }
+
+  // The payload with the arguments of a Claude agent, left out when its
+  // settings are untouched so that saving rewrites nothing.
+  function agentArgs(form, payload) {
+    if (!isClaude(payload.command)) { return Promise.resolve(payload); }
+    if (claudeUnchanged(form)) {
+      delete payload.args;
+      return Promise.resolve(payload);
+    }
+    return composeArgs(claudeWanted(form)).then(function (made) {
+      payload.args = made.args;
+      return payload;
+    });
+  }
+
+  // "Keep one session" is the agent's default context; its rules stay as they are.
+  function saveSession(path, on) {
+    return api('GET', path + '/context-rules').then(function (rules) {
+      return api('PUT', path + '/context-rules', { rules: rules.rules, default_context: on ? 'main' : null });
+    });
+  }
+
   // The key goes into the page only here, as text, and is never put in a URL.
   function showKey(secret) {
     var box = $('#key-box');
@@ -1621,20 +1751,53 @@
       var payload = agentPayload(form, true);
       payload.name = form.elements.name.value.trim();
       payload.create_key = form.elements.create_key.checked;
-      return api('POST', '/agents', payload).then(function (made) {
-        if (!made.key) { location.href = '/agents/' + made.id; return; }
-        form.reset();
-        showKey(made.key);
-        $('.field-msg', form).textContent = 'Created. The agent is ';
-        var link = document.createElement('a');
-        link.href = '/agents/' + made.agent.id;
-        link.textContent = made.agent.name;
-        $('.field-msg', form).appendChild(link);
+      var session = isClaude(payload.command) && form.elements.claude_session.checked;
+      var out = $('.field-msg', form);
+      return agentArgs(form, payload).then(function () {
+        return api('POST', '/agents', payload);
+      }).then(function (made) {
+        var agent = made.key ? made.agent : made;
+        // The agent exists now: a failure here must not hide it or its key.
+        var kept = session ? saveSession('/agents/' + agent.id, true).then(function () { return ''; },
+          function (err) { return ' Keeping a session could not be set: ' + err.message; })
+          : Promise.resolve('');
+        return kept.then(function (problem) {
+          if (!made.key && !problem) { location.href = '/agents/' + agent.id; return; }
+          form.reset();
+          refreshClaude(form);
+          if (made.key) { showKey(made.key); }
+          out.textContent = 'Created.' + problem + ' The agent is ';
+          var link = document.createElement('a');
+          link.href = '/agents/' + agent.id;
+          link.textContent = agent.name;
+          out.appendChild(link);
+        });
       });
     },
     'edit-agent': function (form) {
-      return api('PATCH', agentPath(), agentPayload(form, false)).then(function () {
-        message($('.field-msg', form), 'Saved', 'saved');
+      var payload = agentPayload(form, false);
+      var claude = isClaude(payload.command);
+      var session = form.elements.claude_session;
+      var out = $('.field-msg', form);
+      return agentArgs(form, payload).then(function () {
+        return api('PATCH', agentPath(), payload);
+      }).then(function () {
+        if (claude && !session.disabled && session.checked !== form.claudeSession) {
+          return saveSession(agentPath(), session.checked);
+        }
+      }).then(function () {
+        var block = $('[data-claude]', form);
+        if (claude && payload.args) {
+          form.elements.args.value = payload.args.join('\n');
+          block.dataset.workdir = String(claudeWanted(form).add_workdir);
+        }
+        if (claude) { block.dataset.stored = 'true'; } else { delete block.dataset.stored; }
+        var shown = payload.args ? composeArgs(claudeWanted(form)) : Promise.resolve(null);
+        return shown.then(function (made) {
+          if (claude && made) { $('#a-line', form).textContent = made.command_line; }
+          rememberClaude(form);
+          message(out, 'Saved', 'saved');
+        });
       });
     },
     'add-issue': function (form) {
@@ -2690,5 +2853,6 @@
   startPanel();
   startMentions();
   startCommandSearch();
+  startAgentForm();
   connect();
 }());

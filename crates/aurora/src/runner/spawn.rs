@@ -52,7 +52,11 @@ pub fn run_dir(data_dir: &Path, run_id: i64) -> PathBuf {
     data_dir.join("runs").join(run_id.to_string())
 }
 
-fn substitute(arg: &str, spec: &Spec<'_>, mcp: Option<&Path>) -> String {
+fn substitute(arg: &str, spec: &Spec<'_>, mcp: Option<&Path>, workdir: &Path) -> String {
+    // Only as a whole argument, so that text which mentions it is left alone.
+    if arg == crate::claude_args::WORKDIR {
+        return workdir.display().to_string();
+    }
     let mut out = arg
         .replace("{prompt}", spec.message)
         .replace("{issue}", spec.issue)
@@ -67,7 +71,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     aurora_store::fsio::write_atomic(path, text.as_bytes())
 }
 
-fn is_claude(command: &str) -> bool {
+pub(crate) fn is_claude(command: &str) -> bool {
     Path::new(command)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -146,7 +150,10 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
     let mut args: Vec<String> = spec
         .args
         .iter()
-        .map(|a| substitute(a, spec, mcp_path.as_deref()))
+        .map(|a| {
+            let work = workdir.as_deref().unwrap_or(&cwd);
+            substitute(a, spec, mcp_path.as_deref(), work)
+        })
         .collect();
     if let (true, Some(path)) = (add_mcp_flag, &mcp_path) {
         args.push("--mcp-config".to_string());
@@ -184,4 +191,38 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
         command,
         stdin: (!uses_prompt).then(|| spec.message.to_string()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_working_copy_replaces_only_an_argument_that_is_its_placeholder() {
+        let spec = Spec {
+            run_id: 7,
+            issue: "AA-1",
+            project: "AA",
+            reason: "manual",
+            message: "",
+            command: "claude",
+            args: &[],
+            work_dir: None,
+            worktree: None,
+            context_dir: None,
+            extra_args: &[],
+            data_dir: Path::new("data"),
+            base_url: "",
+            key: "",
+        };
+        let work = Path::new("some/copy");
+        assert_eq!(
+            substitute("{workdir}", &spec, None, work),
+            work.display().to_string()
+        );
+        assert_eq!(
+            substitute("see {workdir} {issue}", &spec, None, work),
+            "see {workdir} AA-1"
+        );
+    }
 }

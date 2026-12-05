@@ -1112,6 +1112,97 @@ async fn the_agent_pages_list_create_edit_and_escape() {
 }
 
 #[tokio::test]
+async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone() {
+    let server = Server::start().await;
+    server.two_projects().await;
+    let owner = Some(server.owner.as_str());
+    let args = json!([
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        "--effort",
+        "high"
+    ]);
+    let made = server
+        .owner(
+            "POST",
+            "/agents",
+            Some(json!({"name": "coder", "command": "claude", "args": args,
+                        "instructions": "Do it."})),
+        )
+        .await;
+    let id = made["id"].as_i64().unwrap();
+    let page = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
+    let ticked = |name: &str| page.body.contains(&format!("name=\"{name}\" checked"));
+    assert!(page.body.contains("data-plain hidden"), "{}", page.body);
+    assert!(page.body.contains("data-stored=\"true\""));
+    assert!(ticked("claude_edit"));
+    assert!(!ticked("claude_aurora") && !ticked("claude_strict") && !ticked("claude_run"));
+    assert!(!ticked("claude_session"));
+    assert!(page.body.contains("--effort\nhigh</textarea>"));
+    assert!(!page.body.contains("dangerously"));
+    assert!(page.body.contains("href=\"#prompt\""));
+
+    server
+        .owner(
+            "PUT",
+            &format!("/agents/{id}/context-rules"),
+            Some(json!({"rules": [], "default_context": "main"})),
+        )
+        .await;
+    let page = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
+    assert!(page.body.contains("name=\"claude_session\" checked"));
+
+    let other = server
+        .owner(
+            "POST",
+            "/agents",
+            Some(json!({"name": "script", "command": "run-it", "args": ["-p"]})),
+        )
+        .await;
+    let page = server
+        .raw("GET", &format!("/agents/{}", other["id"]), owner, "")
+        .await;
+    assert!(page.body.contains("data-claude hidden"), "{}", page.body);
+    assert!(!page.body.contains("data-plain hidden"));
+    assert!(!page.body.contains("data-stored"));
+
+    let wanted = json!({"command": "claude", "model": "opus", "edit_files": true,
+                        "aurora_tools": true, "pass_model": true, "extra": []});
+    let built = server
+        .raw("POST", "/agents/claude-args", owner, &wanted.to_string())
+        .await;
+    assert_eq!(built.status, 200, "{}", built.body);
+    assert_eq!(
+        built.json()["args"],
+        json!([
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-mode",
+            "acceptEdits",
+            "--allowedTools",
+            "mcp__aurora",
+            "--model",
+            "opus"
+        ])
+    );
+    let refused = server
+        .raw(
+            "POST",
+            "/agents/claude-args",
+            owner,
+            &json!({"command": "claude", "run_commands": true}).to_string(),
+        )
+        .await;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+}
+
+#[tokio::test]
 async fn the_page_script_and_styles_carry_the_agent_screens() {
     let server = Server::start().await;
     let owner = Some(server.owner.as_str());

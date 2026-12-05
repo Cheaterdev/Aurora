@@ -376,6 +376,8 @@ pub struct AgentData {
     pub queue: runs::QueueView,
     /// The overall limit of runs at once; `None` on a server without a runner.
     pub max_runs: Option<i64>,
+    /// The context a run gets when no rule matches; owner only.
+    pub default_context: Option<String>,
 }
 
 /// What the "Prompt" section of the agent page shows.
@@ -422,7 +424,13 @@ pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<Agen
     } else {
         None
     };
+    let default_context = if reader.is_owner() {
+        aurora_store::contexts::get_rules(conn, reader, id)?.default_context
+    } else {
+        None
+    };
     Ok(AgentData {
+        default_context,
         user: auth::get_user(conn, reader.user_id)?,
         owner: reader.is_owner(),
         agent,

@@ -2580,7 +2580,8 @@ comment (when `on_assign` / `on_mention` allow it and the agent is enabled and
 may use the project), or when the owner or a member starts one by hand. The
 command runs as a plain child process: the first message goes to its standard
 input (or into a `{prompt}` argument), `{issue}`, `{run_id}` and `{mcp_config}`
-are substituted in the arguments, and the environment carries
+are substituted in the arguments (as is an argument that is exactly `{workdir}`,
+the working copy), and the environment carries
 `AURORA_URL`, `AURORA_MCP_URL`, `AURORA_API_KEY` (a write key made for this run
 only), `AURORA_RUN_ID`, `AURORA_ISSUE`, `AURORA_PROJECT` and `AURORA_TRIGGER`, plus
 `AURORA_WORKDIR` (the folder the process starts in) and, for a run with a

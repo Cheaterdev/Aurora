@@ -71,6 +71,7 @@ mod usage;
 
 // What the completion checks reuse to start a contained process.
 pub(crate) use platform::{prepare as prepare_command, resolve_command, spawn as spawn_contained};
+pub(crate) use spawn::is_claude;
 
 use std::collections::HashMap;
 use std::future::Future;

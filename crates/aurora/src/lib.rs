@@ -6,6 +6,7 @@ pub mod auth;
 pub mod automations;
 pub mod backups;
 pub mod check;
+pub mod claude_args;
 pub mod compact;
 pub mod completion;
 pub mod config;

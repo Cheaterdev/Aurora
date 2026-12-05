@@ -17,6 +17,7 @@ mod area_map;
 mod assets;
 mod automations;
 mod automations_view;
+mod claude_form;
 mod contexts;
 mod contexts_view;
 mod dashboards;
@@ -82,6 +83,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/dashboards/{name}", get(dashboards::view_page))
         .route("/agents", get(agents_page))
         .route("/agents/{id}", get(agent_page))
+        .route("/agents/claude-args", post(claude_form::compose))
         .route("/agents/{id}/contexts", get(contexts::list_page))
         .route("/agents/{id}/contexts/preview", post(contexts::preview))
         .route("/agents/{id}/contexts/{context}", get(contexts::edit_page))

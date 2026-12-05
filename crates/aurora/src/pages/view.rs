@@ -29,6 +29,7 @@ use maud::{DOCTYPE, Markup, html};
 use serde_json::Value;
 
 use super::assets;
+use super::claude_form;
 use super::contexts::fresh_request_id;
 use super::data::{
     ActivityData, AgentData, AgentsData, BoardData, CommentsData, DashboardData, DocumentData,
@@ -1506,7 +1507,14 @@ pub fn document_page(data: &DocumentData) -> Markup {
 // ---- agents ----
 
 /// The fields of the create and edit forms. `agent` is `None` on the create form.
-fn agent_fields(agent: Option<&Agent>, projects: &[Project]) -> Markup {
+fn agent_fields(
+    agent: Option<&Agent>,
+    projects: &[Project],
+    default_context: Option<&str>,
+) -> Markup {
+    let claude = agent
+        .and_then(|a| a.private.as_ref())
+        .is_some_and(|p| crate::runner::is_claude(&p.command));
     let private = agent.and_then(|a| a.private.as_ref());
     let args = private.map(|p| p.args.join("\n")).unwrap_or_default();
     let max_concurrent = agent.map_or(1, |a| a.max_concurrent);
@@ -1531,7 +1539,7 @@ fn agent_fields(agent: Option<&Agent>, projects: &[Project]) -> Markup {
             input #a-command name="command" required maxlength="500" autocomplete="off"
                 placeholder="claude" value=[private.map(|p| p.command.as_str())];
         }
-        div.field {
+        div.field data-plain hidden[claude] {
             label for="a-args" { "Arguments, one per line" }
             textarea #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
         }
@@ -1540,6 +1548,7 @@ fn agent_fields(agent: Option<&Agent>, projects: &[Project]) -> Markup {
             input #a-model name="model" maxlength="200" autocomplete="off"
                 value=[private.and_then(|p| p.model.as_deref())];
         }
+        (claude_form::fields(agent, default_context))
         div.field {
             label for="a-work-dir" { "Working directory (optional, absolute path)" }
             input #a-work-dir name="work_dir" maxlength="1000" autocomplete="off"
@@ -1660,7 +1669,7 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                 @if data.owner {
                     h2 #new-agent { "New agent" }
                     form.agent-form data-form="new-agent" {
-                        (agent_fields(None, &data.projects))
+                        (agent_fields(None, &data.projects, None))
                         label.check {
                             input type="checkbox" name="create_key" checked;
                             " Create a key for this agent"
@@ -1953,7 +1962,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                         button.danger type="button" data-action="delete-agent" { "Delete" }
                     }
                     form.agent-form data-form="edit-agent" {
-                        (agent_fields(Some(agent), &data.projects))
+                        (agent_fields(Some(agent), &data.projects, data.default_context.as_deref()))
                         div.row { button.primary type="submit" { "Save" } }
                         p.field-msg role="alert" {}
                     }
