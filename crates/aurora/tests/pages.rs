@@ -1062,6 +1062,90 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
 }
 
 /// Posts a comment as the owner (cookie) and returns its id.
+#[tokio::test]
+async fn card_page_reads_first_and_keeps_empty_sections_small() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let (status, made) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/issues",
+            json!({"title": "Read <me>", "description": "Some **bold** <script>x()</script>"}),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let page = get(
+        server.addr,
+        &format!("/p/WEB/{}", made["number"]),
+        Some(&cookie),
+    )
+    .await
+    .body;
+
+    // Text first; the form is there but hidden until Edit.
+    assert!(page.contains(r#"<h2 class="card-title">Read &lt;me&gt;</h2>"#));
+    assert!(page.contains("<strong>bold</strong>"), "{page}");
+    assert!(!page.contains("<script>x()"));
+    assert!(page.contains(r#"data-action="edit-card""#));
+    assert!(page.contains(r#"<div class="card-edit" id="card-edit" hidden>"#));
+    assert!(index_of(&page, r#"id="card-text""#) < index_of(&page, r#"id="f-title""#));
+    assert!(index_of(&page, r#"id="card-edit""#) < index_of(&page, r#"id="f-description""#));
+
+    // Nothing linked, no children, no runs: one line each, forms folded away.
+    assert!(page.contains(r#"<section class="related empty-section""#));
+    for id in ["links", "areas", "documents"] {
+        let open = format!(r#"<section class="empty-section" id="{id}""#);
+        assert!(page.contains(&open), "{id}: {page}");
+    }
+    assert!(page.contains(r#"<section class="runs empty-section" id="runs""#));
+    assert!(page.contains(r#"<details class="collapsed"><summary>Add a link</summary>"#));
+    assert!(page.contains(r#"<details class="collapsed"><summary>Declare areas</summary>"#));
+    assert!(!page.contains("No description."));
+
+    let js = get(server.addr, "/assets/app.js", None).await.body;
+    assert!(js.contains("'edit-card'") && js.contains("refreshCardText"));
+}
+
+#[tokio::test]
+async fn unreadable_addresses_show_not_found_in_the_shell() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+
+    for path in [
+        "/p/WEB/abc",
+        "/p/WEB/initiatives/abc",
+        "/agents/abc",
+        "/p/WEB/documents?parent=abc",
+        "/nowhere",
+        "/p/WEB/1/nothing/here",
+    ] {
+        let resp = get(server.addr, path, Some(&cookie)).await;
+        assert_eq!(resp.status, 404, "{path}: {}", resp.body);
+        assert!(
+            resp.body.contains("There is nothing at this address."),
+            "{path}"
+        );
+        assert!(
+            resp.body.contains(r#"href="/appearance""#),
+            "{path}: no shell"
+        );
+    }
+
+    let out = get(server.addr, "/nowhere", None).await;
+    assert_eq!(out.status, 404);
+    assert!(out.body.contains("There is nothing at this address."));
+    assert!(!out.body.contains(r#"href="/appearance""#));
+
+    // Programs keep the bare answer.
+    for path in ["/api/v1/nowhere", "/mcp/nowhere"] {
+        let resp = get(server.addr, path, Some(&cookie)).await;
+        assert!(!resp.body.contains("<html"), "{path}: {}", resp.body);
+    }
+}
+
 async fn comment(server: &Server, cookie: &str, body: &str, parent: Option<i64>) -> i64 {
     let (status, made) = server
         .api(

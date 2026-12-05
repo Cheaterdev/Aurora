@@ -63,9 +63,7 @@ Measured in headless Edge as a touch screen, at 360px and 320px wide, with long
 unbroken names and titles and wide Markdown: 33 signed-in pages and the open
 command search, none wider than the screen. `tests/pages.rs` checks the markup
 and rules this rests on, not the layout itself, so a new page needs a look at
-phone width. Not tried: a real phone, Firefox or Safari. An address no page
-route can read (a word where a number belongs) gets the server's plain text,
-which is not laid out for phones.
+phone width. Not tried: a real phone, Firefox or Safari.
 
 ### Search and the command search
 
@@ -141,6 +139,15 @@ state icon. A comment shows the author's initials or the agent mark; comments an
 activity lines by anyone who is not a person carry an `agent` badge. Comments and
 activity are two lists, each refreshed on its own, not one timeline.
 
+The content column starts with a reading view: the title and the description,
+rendered as Markdown. **Edit** puts the title and description fields in its
+place; they save as before, and **Done** or Escape brings the text back. After a
+save the script redraws the text alone. Editing needs the script. A section with
+nothing in it (parent and children, links, areas, runs, documents) is not framed
+and takes little room. **Add a link** is always folded away, and so is the areas
+form while no area is declared and no run is reported. The properties in the
+right column are edited in place.
+
 With the script, a plain click (or Enter) on a card of the board opens it in a
 side panel, a modal `dialog` that stands outside the board because live updates
 replace the board as a whole. The script fetches the card's own page and shows
@@ -177,8 +184,13 @@ and is never shown as 0. The tiles are part of the live fragment, so they update
 with the sections. Charts draw successful runs and measured values in the accent
 colour.
 
+The initiative page has the same frames: its name and description, its progress
+and issues, its documents and its fields.
+
 A "Not found" page shown to a signed-in person keeps the sidebar and the top bar.
-An address that no page route matches still gets the server's plain answer.
+That includes an address that no page route matches, and one a route cannot read
+(a word where a number belongs). Under `/api` and `/mcp` an unknown address keeps
+the bare answer.
 
 ## Themes
 

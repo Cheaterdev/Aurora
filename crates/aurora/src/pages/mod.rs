@@ -213,6 +213,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
     open.merge(pages)
         .merge(forms)
         .merge(events)
+        .fallback(unknown_address)
         .layer(Extension(live))
         .layer(middleware::from_fn(theme::cookie_layer))
         .layer(middleware::map_response(security_headers))
@@ -411,28 +412,19 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
         }
         Ok((principal, via, _)) => {
             let user_id = principal.user_id;
-            // A look is no reason to refuse a page.
-            let chosen = store
-                .read(move |c| preferences::appearance(c, user_id))
-                .await
-                .unwrap_or_else(|err| {
-                    tracing::warn!(error = %err, "appearance could not be read");
-                    Default::default()
-                });
-            let unread = store
-                .read(move |c| aurora_store::notifications::unread_count(c, user_id))
-                .await
-                .unwrap_or_else(|err| {
-                    tracing::warn!(error = %err, "notifications could not be counted");
-                    0
-                });
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
             let page = async {
                 let response = next.run(req).await;
-                in_their_shell(&store, user_id, response).await
+                // An address a page route cannot read, such as a word where a
+                // number belongs, is refused in plain text before the page runs.
+                if !form && unreadable(&response) {
+                    not_found(None)
+                } else {
+                    response
+                }
             };
-            notifications::with(unread, theme::with(chosen, page)).await
+            in_their_frame(&store, user_id, page).await
         }
         Err(err)
             if matches!(
@@ -443,6 +435,66 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
             unauthenticated(&store, &headers, &uri).await
         }
         Err(err) => err.into_response(),
+    }
+}
+
+fn unreadable(response: &Response) -> bool {
+    response.status() == StatusCode::BAD_REQUEST
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/plain"))
+}
+
+/// Builds a page with the person's look and unread count at hand, and draws a
+/// "Not found" answer again inside their shell.
+async fn in_their_frame(
+    store: &Store,
+    user_id: i64,
+    page: impl Future<Output = Response>,
+) -> Response {
+    // A look is no reason to refuse a page.
+    let chosen = store
+        .read(move |c| preferences::appearance(c, user_id))
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "appearance could not be read");
+            Default::default()
+        });
+    let unread = store
+        .read(move |c| aurora_store::notifications::unread_count(c, user_id))
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "notifications could not be counted");
+            0
+        });
+    let page = async {
+        let response = page.await;
+        in_their_shell(store, user_id, response).await
+    };
+    notifications::with(unread, theme::with(chosen, page)).await
+}
+
+/// Every address no route matches. The API and MCP keep the bare answer; a
+/// browser gets the "Not found" page, in the shell when it is signed in.
+async fn unknown_address(State(store): State<Store>, req: Request) -> Response {
+    let path = req.uri().path();
+    let machine = ["/api", "/mcp"].iter().any(|root| {
+        path.strip_prefix(root)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
+    let method = req.method().clone();
+    if machine || !(method == Method::GET || method == Method::HEAD) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let headers = req.headers().clone();
+    let guard = Guard::of(req.extensions(), &headers);
+    match auth::authenticate(&store, &guard, &method, &headers).await {
+        Ok((principal, auth::Via::Session, access)) if access.is_open() => {
+            in_their_frame(&store, principal.user_id, async { not_found(None) }).await
+        }
+        _ => not_found(None),
     }
 }
 

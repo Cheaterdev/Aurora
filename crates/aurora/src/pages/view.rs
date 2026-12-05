@@ -1158,7 +1158,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
     layout(
         &frame,
         html! {
-            article.issue {
+            article.issue.initiative-page {
                 nav.crumbs aria-label="Breadcrumb" {
                     a href={ "/p/" (key) } { (data.project.name) }
                     " / "
@@ -1173,20 +1173,22 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                 p.field-msg #page-msg role="alert" {}
                 div.issue-grid {
                     div.issue-main {
-                        div.field {
-                            label for="f-name" { "Name" }
-                            input #f-name data-field="name" value=(initiative.name) maxlength="200";
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-description" { "Description" }
-                            textarea #f-description data-field="description" rows="8" {
-                                "\n" (initiative.description)
+                        div.initiative-details {
+                            div.field {
+                                label for="f-name" { "Name" }
+                                input #f-name data-field="name" value=(initiative.name) maxlength="200";
+                                p.field-msg role="alert" {}
                             }
-                            div.row {
-                                button type="button" data-action="save-description" { "Save description" }
+                            div.field {
+                                label for="f-description" { "Description" }
+                                textarea #f-description data-field="description" rows="8" {
+                                    "\n" (initiative.description)
+                                }
+                                div.row {
+                                    button type="button" data-action="save-description" { "Save description" }
+                                }
+                                p.field-msg role="alert" {}
                             }
-                            p.field-msg role="alert" {}
                         }
                         (initiative_progress_fragment(data))
                         (documents_section(&data.detail.documents, key))
@@ -1227,7 +1229,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
 /// The documents linked to an issue or an initiative.
 fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
     html! {
-        section #documents aria-labelledby="documents-heading" {
+        section #documents.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
             h2 #documents-heading { "Documents" }
             @if documents.is_empty() {
                 p.empty { "No linked documents. Link one from the document's page." }
@@ -2438,13 +2440,23 @@ fn merge_hint(run: i64, branch: &str, base: Option<&str>) -> Markup {
 /// changes stayed inside it. Shown as text so the result never depends on colour.
 fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
     use aurora_store::areas::CheckState;
+    // With nothing declared and no run to report on, only the form is left.
+    let empty = check.areas.is_empty() && check.run_id.is_none();
+    let form = html! {
+        p.hint {
+            "The folders, files or named areas (such as @store) this task touches. "
+            "Runs that touch the same code do not start at the same time."
+        }
+        label for="f-areas" { "One area per line" }
+        textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
+        div.row {
+            button type="button" data-action="save-areas" { "Save areas" }
+        }
+        p.field-msg #areas-msg role="alert" {}
+    };
     html! {
-        section #areas aria-labelledby="areas-heading" {
+        section #areas.empty-section[empty] aria-labelledby="areas-heading" {
             h2 #areas-heading { "Areas" }
-            p.hint {
-                "The folders, files or named areas (such as @store) this task touches. "
-                "Runs that touch the same code do not start at the same time."
-            }
             @match check.state {
                 CheckState::Mismatch => {
                     p.blocked-note #areas-mismatch role="status" {
@@ -2482,12 +2494,14 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
             @if let (Some(run), Some(branch)) = (check.run_id, &check.branch) {
                 (merge_hint(run, branch, check.base_ref.as_deref()))
             }
-            label for="f-areas" { "One area per line" }
-            textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
-            div.row {
-                button type="button" data-action="save-areas" { "Save areas" }
+            @if empty {
+                details.collapsed {
+                    summary { "Declare areas" }
+                    (form)
+                }
+            } @else {
+                (form)
             }
-            p.field-msg #areas-msg role="alert" {}
         }
     }
 }
@@ -2495,7 +2509,7 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
 fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'_>) -> Markup {
     let none = *links == IssueLinks::default();
     html! {
-        section #links aria-labelledby="links-heading" {
+        section #links.empty-section[none && !blocked] aria-labelledby="links-heading" {
             h2 #links-heading { "Links" }
             @if blocked {
                 p.blocked-note { strong { "Blocked" } " until its blockers are done." }
@@ -2508,22 +2522,24 @@ fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'
             (link_group("Related", &links.related, key, lookup))
             (link_group("Duplicate of", &links.duplicates, key, lookup))
             (link_group("Duplicated by", &links.duplicated_by, key, lookup))
-            form.inline-form data-form="add-link" {
-                h3 { "Add a link" }
-                div.field {
-                    label for="link-kind" { "Link type" }
-                    select #link-kind name="kind" {
-                        option value="blocks" { "Blocks" }
-                        option value="blocked_by" { "Is blocked by" }
-                        option value="relates" { "Relates to" }
+            details.collapsed {
+                summary { "Add a link" }
+                form.inline-form data-form="add-link" {
+                    div.field {
+                        label for="link-kind" { "Link type" }
+                        select #link-kind name="kind" {
+                            option value="blocks" { "Blocks" }
+                            option value="blocked_by" { "Is blocked by" }
+                            option value="relates" { "Relates to" }
+                        }
                     }
+                    div.field {
+                        label for="link-to" { "Issue number" }
+                        input #link-to name="to" type="number" min="1" inputmode="numeric" required;
+                    }
+                    button type="submit" { "Add link" }
+                    p.field-msg role="alert" {}
                 }
-                div.field {
-                    label for="link-to" { "Issue number" }
-                    input #link-to name="to" type="number" min="1" inputmode="numeric" required;
-                }
-                button type="submit" { "Add link" }
-                p.field-msg role="alert" {}
             }
             p.field-msg #links-msg role="alert" {}
         }
@@ -2927,7 +2943,8 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
         .find(|run| run.status.is_active())
         .map(|run| run.id);
     html! {
-        section #runs.runs aria-labelledby="runs-heading" data-live-run=[live] {
+        section #runs.runs.empty-section[runs.is_empty()] aria-labelledby="runs-heading"
+            data-live-run=[live] {
             h2 #runs-heading { "Runs" }
             @if runs.is_empty() {
                 p.empty { "No runs yet." }
@@ -3868,6 +3885,46 @@ fn served_section(serves: &[Served], key: &str) -> Markup {
     }
 }
 
+/// The title and description as text, and the form the Edit button shows in
+/// their place. The script redraws `#card-text` alone after a save, so typed
+/// text elsewhere on the card is left as it is.
+fn card_text(issue: &Issue) -> Markup {
+    html! {
+        div.card-read #card-read {
+            div #card-text {
+                h2.card-title { (issue.title) }
+                @if issue.description.trim().is_empty() {
+                    p.empty { "No description." }
+                } @else {
+                    div.markdown { (markdown::render(&issue.description)) }
+                }
+            }
+            button type="button" data-action="edit-card" aria-controls="card-edit" {
+                "Edit"
+                span.sr-only { " title and description" }
+            }
+        }
+        div.card-edit #card-edit hidden {
+            div.field {
+                label for="f-title" { "Title" }
+                input #f-title data-field="title" value=(issue.title) maxlength="300";
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-description" { "Description" }
+                textarea #f-description data-field="description" rows="10" {
+                    "\n" (issue.description)
+                }
+                div.row {
+                    button type="button" data-action="save-description" { "Save description" }
+                    button type="button" data-action="close-card-edit" { "Done" }
+                }
+                p.field-msg role="alert" {}
+            }
+        }
+    }
+}
+
 pub fn issue_page(data: &IssueData) -> Markup {
     let issue = &data.detail.issue;
     let key = data.project.key.as_str();
@@ -3919,23 +3976,10 @@ pub fn issue_page(data: &IssueData) -> Markup {
                 (workflow_limits(data))
                 div.issue-grid {
                     div.issue-main {
-                        div.field {
-                            label for="f-title" { "Title" }
-                            input #f-title data-field="title" value=(issue.title) maxlength="300";
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-description" { "Description" }
-                            textarea #f-description data-field="description" rows="10" {
-                                "\n" (issue.description)
-                            }
-                            div.row {
-                                button type="button" data-action="save-description" { "Save description" }
-                            }
-                            p.field-msg role="alert" {}
-                        }
+                        (card_text(issue))
                         (original_section(data))
-                        section.related aria-labelledby="family-heading" {
+                        section.related.empty-section[issue.parent.is_none() && data.detail.children.is_empty()]
+                            aria-labelledby="family-heading" {
                             h2 #family-heading { "Parent and children" }
                             @if let (Some(parent), Some(title)) = (issue.parent, &data.parent_title) {
                                 p {

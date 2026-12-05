@@ -1618,6 +1618,76 @@ main {
   min-width: 0;
 }
 
+/* The reading view, its form and the parts of an initiative are framed. */
+.issue-side,
+.card-read,
+.card-edit,
+.initiative-page .initiative-details,
+.initiative-page #initiative-progress,
+.initiative-page #documents {
+  box-shadow: var(--shadow);
+}
+
+.card-read,
+.card-edit,
+.initiative-page .initiative-details,
+.initiative-page #initiative-progress,
+.initiative-page #documents {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  margin: 0 0 var(--space-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.card-title {
+  margin-top: 0;
+  font-size: var(--text-large);
+  font-weight: 600;
+}
+
+.initiative-page .issue-head h1 {
+  font-size: 1.375rem;
+  font-weight: 500;
+  letter-spacing: -0.3px;
+}
+
+.initiative-page #initiative-progress > h2,
+.initiative-page #documents > h2 {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+/* A section with nothing in it takes one line where there is room. */
+.issue-main .empty-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  margin: 0 0 var(--space-2);
+}
+
+.empty-section > h2 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.empty-section > p {
+  margin: 0;
+}
+
+.collapsed > summary {
+  min-height: var(--target);
+  line-height: var(--target);
+  cursor: pointer;
+}
+
+.empty-section > .collapsed[open] {
+  flex-basis: 100%;
+}
+
 /* ---- the card side panel ---- */
 
 .card-panel {

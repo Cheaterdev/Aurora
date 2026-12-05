@@ -459,6 +459,10 @@
       issueAction(button, action);
     } else if (action === 'save-description') {
       saveField($('#f-description'));
+    } else if (action === 'edit-card') {
+      editCard(true);
+    } else if (action === 'close-card-edit') {
+      editCard(false);
     } else if (action === 'remove-link') {
       removeLink(button);
     } else if (action === 'save-areas') {
@@ -538,7 +542,8 @@
     if (form) { hideAddForm(form); return; }
     var commentForm = event.target.closest && event.target.closest('.reply-form, .comment-edit');
     // Escape closes the reply or edit form first, not the panel around it.
-    if (commentForm) { event.preventDefault(); hideCommentForm(commentForm); }
+    if (commentForm) { event.preventDefault(); hideCommentForm(commentForm); return; }
+    if (event.target.closest && event.target.closest('#card-edit')) { event.preventDefault(); editCard(false); }
   });
 
   // ---- command search ----
@@ -1339,6 +1344,33 @@
     return api('PATCH', issuePath(), payload);
   }
 
+  // The reading view and the form take each other's place.
+  function editCard(on) {
+    var editor = $('#card-edit');
+    var read = $('#card-read');
+    if (!editor || !read) { return; }
+    if (!on) {
+      // A field that still has the focus has not saved yet.
+      saveField($('#f-title'));
+      saveField($('#f-description'));
+    }
+    editor.hidden = !on;
+    read.hidden = on;
+    var target = on ? $('#f-title') : $('[data-action="edit-card"]', read);
+    if (target) { target.focus(); }
+  }
+
+  function refreshCardText() {
+    var number = cardNumber();
+    if (number === null) { return; }
+    fetchFragment('/p/' + encodeURIComponent(project) + '/' + number).then(function (html) {
+      var current = $('#card-text');
+      if (!html || !current || cardNumber() !== number) { return; }
+      var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('#card-text');
+      if (fresh) { current.replaceWith(document.importNode(fresh, true)); }
+    });
+  }
+
   function saveField(holder) {
     if (!holder || currentValue(holder) === holder.dataset.saved) { return; }
     var out = fieldMessage(holder);
@@ -1348,12 +1380,13 @@
       var title = $('#initiative-title');
       if (page === 'initiative' && holder.dataset.field === 'name' && title) { title.textContent = holder.value.trim(); }
       message(out, 'Saved', 'saved');
+      if (holder.closest('#card-edit')) { refreshCardText(); }
       setTimeout(function () { if (out && out.classList.contains('saved')) { message(out, ''); } }, 2500);
     }, function (err) {
       revert(holder);
       message(out, err.message, 'error');
-      // The panel may have been closed while the field was being saved.
-      if (!document.contains(holder)) { toast(err.message, 'error'); }
+      // The panel or the form may have been closed while the field was being saved.
+      if (!document.contains(holder) || holder.closest('[hidden]')) { toast(err.message, 'error'); }
     });
   }
 
