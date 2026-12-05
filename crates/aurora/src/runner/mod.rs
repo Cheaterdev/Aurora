@@ -60,7 +60,7 @@
 //!   is ever restarted: an interrupted run stays interrupted.
 
 mod capture;
-mod limit;
+pub(crate) mod limit;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;

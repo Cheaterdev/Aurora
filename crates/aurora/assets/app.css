@@ -2617,6 +2617,128 @@ mark {
   resize: vertical;
 }
 
+.session {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 32rem;
+  max-height: 70vh;
+  overflow: auto;
+  resize: vertical;
+  overflow-anchor: none;
+  overflow-wrap: anywhere;
+  padding: var(--space-3);
+  margin: 0 0 var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.session-item {
+  flex: none;
+  min-width: 0;
+}
+
+.session-item > :last-child,
+.session-agent .markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.session-tool,
+.session-result,
+.session-final,
+.session-denial,
+.session-limit {
+  padding: var(--space-2) var(--space-3);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+
+.session .session-error,
+.session-denial,
+.session-limit {
+  border-color: var(--danger);
+}
+
+.session .session-ok {
+  border-color: var(--success);
+}
+
+.session-error > summary,
+.session-error > .session-head,
+.session-denial > .session-head,
+.session-limit > .session-head {
+  color: var(--danger);
+}
+
+.session-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.session-head code {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+
+.session summary {
+  min-height: var(--target);
+  display: list-item;
+  align-content: center;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.session-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.session-stream-e {
+  color: var(--danger);
+}
+
+.session-stream-x {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.session-clamped {
+  max-height: 20rem;
+  overflow: hidden;
+}
+
+.session-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-small);
+}
+
+.session-facts div {
+  display: flex;
+  gap: 6px;
+}
+
+.session-facts dt {
+  color: var(--muted);
+}
+
+.session-facts dd {
+  margin: 0;
+}
+
 .transcript .t-err {
   color: var(--danger);
 }

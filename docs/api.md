@@ -2904,6 +2904,13 @@ printed anything yet answers `200` with no entries; `404` for an unknown run, or
 a finished run that never had a transcript (it failed before its process
 started). The answer is `no-store`.
 
+With `view=session` the answer also has `items`: the same lines read as the
+JSON lines of a coding agent (`stream-json`), each with a `kind` of `agent`,
+`tool`, `result`, `final`, `denial`, `limit`, `note` or `plain` (anything not
+understood). Only an agent item's `html` is markup, made by the safe markdown
+renderer; every other field is untrusted plain text. A JSON line that is not
+complete yet is left for the next page, so `next` may stop before it.
+
 ### `GET /api/v1/runs/{id}/transcript.txt`
 
 Same access. The whole transcript as `text/plain; charset=utf-8`: the output of

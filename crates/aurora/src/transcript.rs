@@ -583,6 +583,8 @@ impl TranscriptWriter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     pub entries: Vec<Entry>,
+    /// The offset just after each entry's line, in step with `entries`.
+    pub ends: Vec<u64>,
     /// Where the next read starts: just after the last whole line returned.
     pub next: u64,
     /// The page reached the end of the file as it was when read: what follows
@@ -621,6 +623,7 @@ pub fn read_page(path: &Path, after: u64, limit: usize) -> std::io::Result<Optio
             // Not a line this writer made: skip it rather than stall.
             return Ok(Some(Page {
                 entries: Vec::new(),
+                ends: Vec::new(),
                 next: after + buf.len() as u64,
                 at_end: false,
                 truncated: false,
@@ -631,6 +634,7 @@ pub fn read_page(path: &Path, after: u64, limit: usize) -> std::io::Result<Optio
         // Only the start of a line still being written (or torn by a crash).
         return Ok(Some(Page {
             entries: Vec::new(),
+            ends: Vec::new(),
             next: after,
             at_end: true,
             truncated: false,
@@ -638,14 +642,16 @@ pub fn read_page(path: &Path, after: u64, limit: usize) -> std::io::Result<Optio
     };
     let at_end = after + (buf.len() as u64) >= len && !buf[end..].contains(&b'\n');
     let mut entries = Vec::new();
-    for line in buf[..end].split(|b| *b == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
+    let mut ends = Vec::new();
+    let mut offset = after;
+    for line in buf[..end].split_inclusive(|b| *b == b'\n') {
+        offset += line.len() as u64;
+        // A blank line does not parse either.
         if let Ok(entry) = serde_json::from_slice::<Entry>(line)
             && entry.valid()
         {
             entries.push(entry);
+            ends.push(offset);
         }
     }
     let truncated = entries
@@ -653,6 +659,7 @@ pub fn read_page(path: &Path, after: u64, limit: usize) -> std::io::Result<Optio
         .any(|e| e.is_marker() && e.d.starts_with("transcript truncated"));
     Ok(Some(Page {
         entries,
+        ends,
         next: after + end as u64,
         at_end,
         truncated,

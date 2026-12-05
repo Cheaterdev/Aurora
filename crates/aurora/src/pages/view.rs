@@ -3596,7 +3596,8 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
 
 /// The output of a run. The server renders the tail kept on the run row (the
 /// whole page works without script); the script then replaces it by the
-/// stored transcript and, while the run is active, polls for more
+/// stored transcript, read as a session (the raw output is behind a switch),
+/// and, while the run is active, polls for more
 /// (`GET /api/v1/runs/{id}/transcript`). It lives outside the fragment that
 /// is swapped as the run changes, so a refresh never resets it. `id` is the
 /// panel's element id; `run` and `tail` are absent for the issue page's panel,
@@ -3614,6 +3615,10 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                     input type="checkbox" data-role="follow" checked;
                     " Follow"
                 }
+                label.output-follow data-role="raw-label" hidden {
+                    input type="checkbox" data-role="raw";
+                    " Raw output"
+                }
                 a.output-download data-role="download" href=[run_id.map(|n| format!("/api/v1/runs/{n}/transcript.txt?download=1"))] {
                     "Download"
                 }
@@ -3628,7 +3633,12 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                     "The process printed nothing."
                 }
             }
+            div.session data-role="session" tabindex="0" role="region"
+                aria-labelledby={ (id) "-heading" } hidden {}
             pre.run-text.transcript data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
+            button.session-jump type="button" data-action="jump-output" data-role="jump" hidden {
+                "Jump to latest"
+            }
             button type="button" data-action="more-output" data-role="more" hidden { "Load more" }
         }
     }

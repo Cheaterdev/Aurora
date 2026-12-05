@@ -23,7 +23,7 @@ use crate::gitwork::Git;
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiQuery, ApiResult};
 use crate::runner::{Runner, StartRequest};
-use crate::transcript;
+use crate::{session, transcript};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -388,6 +388,8 @@ pub(crate) struct TranscriptQuery {
     after: Option<u64>,
     /// About how many bytes of lines to return; default 64 KiB, at most 256 KiB.
     limit: Option<u64>,
+    /// `session`: also answer with `items`, see [`crate::session`].
+    view: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -445,18 +447,32 @@ pub(crate) async fn get_transcript(
         .unwrap_or(transcript::MAX_PAGE_BYTES)
         .clamp(1, transcript::MAX_PAGE_BYTES);
     let path = runs::transcript_path(&transcript::data_dir(&store), id);
-    let page = tokio::task::spawn_blocking(move || transcript::read_page(&path, after, limit))
-        .await
-        .map_err(blocking_failed)?
-        .map_err(blocking_failed)?;
+    let as_session = query.view.as_deref() == Some("session");
+    let complete = finished && !writing;
+    let page = tokio::task::spawn_blocking(move || {
+        Ok::<_, std::io::Error>(if as_session {
+            session::read(&path, after, limit, complete)?.map(|s| (s.page, Some(s.items)))
+        } else {
+            transcript::read_page(&path, after, limit)?.map(|page| (page, None))
+        })
+    })
+    .await
+    .map_err(blocking_failed)?
+    .map_err(blocking_failed)?;
     let body = match page {
-        Some(page) => json!({
-            "entries": page.entries,
-            "next": page.next,
-            "done": finished && !writing && page.at_end,
-            "truncated": page.truncated || run.transcript_truncated,
-            "status": run.status,
-        }),
+        Some((page, items)) => {
+            let mut body = json!({
+                "entries": page.entries,
+                "next": page.next,
+                "done": complete && page.at_end,
+                "truncated": page.truncated || run.transcript_truncated,
+                "status": run.status,
+            });
+            if let Some(items) = items {
+                body["items"] = json!(items);
+            }
+            body
+        }
         None if !finished => json!({
             "entries": [],
             "next": after,

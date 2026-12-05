@@ -946,6 +946,47 @@ fn the_script_puts_output_in_with_text_nodes_only() {
     assert!(part.contains("textContent"));
 }
 
+#[tokio::test]
+async fn the_session_view_reads_json_lines_and_keeps_the_key_out() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#;
+    let (_, user, _) = server.agent(&["--say", call, "--echo-key"]).await;
+    server.assign(1, user).await;
+    let run = server.wait_run(true).await;
+    let id = run["id"].as_i64().unwrap();
+
+    let url = format!("/runs/{id}/transcript?view=session&limit=262144");
+    let answer = server.api("GET", &url, Some(MEMBER_KEY), None).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let body = answer.json();
+    let items = body["items"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|i| i["kind"] == "tool" && i["target"] == "ls"),
+        "{items:?}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| i["kind"] == "plain" && i["text"] == "KEY=[key]"),
+        "{items:?}"
+    );
+    assert_eq!(body["done"], true);
+    let plain = server.transcript(id, "").await.json();
+    assert!(plain.get("items").is_none());
+
+    let page = server.page(&format!("/p/AA/runs/{id}")).await;
+    for needle in [
+        "data-role=\"session\"",
+        "data-role=\"raw\"",
+        "data-role=\"jump\"",
+    ] {
+        assert!(page.body.contains(needle), "{needle}\n{}", page.body);
+    }
+}
+
 // ---- who may read ----
 
 #[tokio::test]

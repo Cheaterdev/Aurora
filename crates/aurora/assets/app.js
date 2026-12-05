@@ -610,6 +610,14 @@
     } else if (action === 'more-output') {
       var panel = button.closest('.run-output');
       if (panel && panel.outputState) { button.hidden = true; outputFetch(panel.outputState); }
+    } else if (action === 'jump-output') {
+      var output = button.closest('.run-output');
+      if (output && output.outputState) {
+        outputRole(output, 'follow').checked = true;
+        outputToEnd(output.outputState);
+        outputBox(output.outputState).focus({ preventScroll: true });
+        button.hidden = true;
+      }
     }
   });
 
@@ -1258,16 +1266,171 @@
   // ---- output: the transcript of a run ----
   // Polling, no sockets: GET /runs/{id}/transcript?after=<next> every second
   // while the run is active (every 3 s once nothing new has come for a while),
-  // until the answer says `done`. Every piece of text goes in with
-  // textContent, never as markup. The server-rendered tail inside the panel is
-  // what shows without script; it is replaced by the stored transcript here.
+  // until the answer says `done`. The answer holds the raw frames (`entries`)
+  // and the same lines read as a session (`items`). Every piece of text goes in
+  // with textContent; the one exception is the agent's markdown, which the
+  // server renders with its safe renderer. The server-rendered tail inside the
+  // panel is what shows without script; it is replaced here.
 
   var PAGE_BYTES = 262144;
   var MAX_RENDERED_CHARS = 1500000;
+  var MAX_ITEMS = 500;
+  var LONG_CHARS = 4000;
 
   function outputRole(panel, name) { return $('[data-role="' + name + '"]', panel); }
 
   function atBottom(view) { return view.scrollTop + view.clientHeight >= view.scrollHeight - 8; }
+
+  // The view the reader sees: the session or the raw output.
+  function outputBox(st) {
+    var raw = outputRole(st.panel, 'raw');
+    return outputRole(st.panel, raw && raw.checked ? 'view' : 'session');
+  }
+
+  function outputToEnd(st) {
+    var box = outputBox(st);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function outputJump(st) {
+    var follow = outputRole(st.panel, 'follow');
+    var jump = outputRole(st.panel, 'jump');
+    if (jump) { jump.hidden = !st.active || st.done || !follow || follow.checked; }
+  }
+
+  function make(tag, className, text) {
+    var el = document.createElement(tag);
+    if (className) { el.className = className; }
+    if (text !== undefined) { el.textContent = text; }
+    return el;
+  }
+
+  // A long text is cut, with a button that shows all of it.
+  function longText(text, className) {
+    var holder = document.createDocumentFragment();
+    var pre = make('pre', className || 'session-text', text.slice(0, LONG_CHARS));
+    holder.appendChild(pre);
+    if (text.length > LONG_CHARS) {
+      var all = make('button', 'session-more', 'Show all (' + text.length + ' characters)');
+      all.type = 'button';
+      all.onclick = function () {
+        pre.textContent = text;
+        pre.tabIndex = -1;
+        pre.focus({ preventScroll: true });
+        all.remove();
+      };
+      holder.appendChild(all);
+    }
+    return holder;
+  }
+
+  function folded(summary, text, className) {
+    var details = make('details', className);
+    details.appendChild(make('summary', '', summary));
+    if (text) { details.appendChild(longText(text)); }
+    return details;
+  }
+
+  function agentItem(item) {
+    var el = make('div', 'session-item session-agent');
+    if (typeof item.html !== 'string') {
+      el.appendChild(longText(String(item.text)));
+      return el;
+    }
+    // Markup from the server's markdown renderer only, parsed inert.
+    var body = make('div', 'markdown');
+    var parsed = new DOMParser().parseFromString(item.html, 'text/html');
+    while (parsed.body.firstChild) { body.appendChild(document.adoptNode(parsed.body.firstChild)); }
+    el.appendChild(body);
+    if (body.textContent.length > LONG_CHARS) {
+      body.classList.add('session-clamped');
+      var all = make('button', 'session-more', 'Show all');
+      all.type = 'button';
+      all.onclick = function () { body.classList.remove('session-clamped'); all.remove(); };
+      el.appendChild(all);
+    }
+    return el;
+  }
+
+  function resultPart(item) {
+    var lines = item.text ? item.text.split('\n').length : 0;
+    var label = (item.error ? 'Error' : 'Result') +
+      (lines ? ' (' + lines + (lines === 1 ? ' line)' : ' lines)') : ' (empty)');
+    return folded(label, item.text, 'session-result' + (item.error ? ' session-error' : ''));
+  }
+
+  function sessionItem(st, item) {
+    var el = make('div', 'session-item session-' + item.kind);
+    if (item.kind === 'agent') { return agentItem(item); }
+    if (item.kind === 'tool') {
+      var head = make('p', 'session-head');
+      head.appendChild(make('strong', '', item.name || 'Tool'));
+      head.appendChild(make('code', '', item.target));
+      el.appendChild(head);
+      if (item.input) { el.appendChild(folded('Input', item.input)); }
+      if (item.id) { st.tools.set(item.id, el); }
+    } else if (item.kind === 'result') {
+      // A result whose call is no longer here stands on its own.
+      el = resultPart(item);
+      el.classList.add('session-item');
+    } else if (item.kind === 'final') {
+      el.classList.add(item.ok ? 'session-ok' : 'session-error');
+      el.appendChild(make('p', 'session-head', 'Finished: ' + item.outcome));
+      var facts = make('dl', 'session-facts');
+      item.facts.forEach(function (fact) {
+        var pair = make('div');
+        pair.appendChild(make('dt', '', fact[0]));
+        pair.appendChild(make('dd', '', fact[1]));
+        facts.appendChild(pair);
+      });
+      el.appendChild(facts);
+      if (item.text) { el.appendChild(folded('Final answer', item.text)); }
+    } else if (item.kind === 'denial') {
+      el.appendChild(make('p', 'session-head', 'Permission denied: ' + item.tool + ' ' + item.target));
+    } else if (item.kind === 'limit') {
+      el.appendChild(make('p', 'session-head', 'Usage limit'));
+      el.appendChild(longText(item.text));
+    } else if (item.kind === 'note') {
+      el.appendChild(folded(item.label, item.text));
+    } else {
+      var text = item.stream === 'x' ? '— ' + item.text + ' —' : item.text;
+      el.classList.add('session-stream-' + item.stream);
+      el.appendChild(longText(text));
+    }
+    return el;
+  }
+
+  function sessionAppend(st, items) {
+    var box = outputRole(st.panel, 'session');
+    var follow = outputRole(st.panel, 'follow');
+    var stick = st.active && !!(follow && follow.checked);
+    items.forEach(function (item) {
+      var call = item.kind === 'result' ? st.tools.get(item.id) : null;
+      if (call && call.isConnected) {
+        call.appendChild(resultPart(item));
+        if (item.error) { call.classList.add('session-error'); }
+        st.tools.delete(item.id);
+        return;
+      }
+      var last = box.lastElementChild;
+      // Lines of plain output read as one block.
+      if (item.kind === 'plain' && item.stream !== 'x' && last &&
+          last.classList.contains('session-stream-' + item.stream) &&
+          !$('button', last) && last.textContent.length + item.text.length < LONG_CHARS) {
+        $('pre', last).appendChild(document.createTextNode('\n' + item.text));
+        return;
+      }
+      box.appendChild(sessionItem(st, item));
+    });
+    while (box.children.length > MAX_ITEMS) {
+      var height = box.scrollHeight;
+      box.removeChild(box.firstElementChild);
+      // A reader who scrolled up stays at the same place.
+      if (!stick) { box.scrollTop -= height - box.scrollHeight; }
+      st.trimmed = true;
+    }
+    if (stick) { box.scrollTop = box.scrollHeight; }
+  }
 
   function outputState(st, text) {
     var el = outputRole(st.panel, 'state');
@@ -1277,7 +1440,7 @@
   function outputAppend(st, entries) {
     var view = outputRole(st.panel, 'view');
     var follow = outputRole(st.panel, 'follow');
-    var stick = !!(follow && follow.checked);
+    var stick = st.active && !!(follow && follow.checked);
     var fragment = document.createDocumentFragment();
     entries.forEach(function (entry) {
       var text = String(entry.d);
@@ -1305,7 +1468,11 @@
   function outputShow(st, hasText) {
     var view = outputRole(st.panel, 'view');
     var empty = outputRole(st.panel, 'empty');
-    if (view) { view.hidden = !hasText; }
+    var box = outputBox(st);
+    var label = outputRole(st.panel, 'raw-label');
+    view.hidden = !hasText || box !== view;
+    outputRole(st.panel, 'session').hidden = !hasText || box === view;
+    if (label) { label.hidden = !hasText; }
     if (empty) {
       empty.hidden = hasText;
       empty.textContent = st.active ? 'Nothing yet.' : 'The process printed nothing.';
@@ -1320,19 +1487,23 @@
   function outputFetch(st) {
     if (st.stopped || st.loading) { return; }
     st.loading = true;
-    api('GET', '/runs/' + st.runId + '/transcript?after=' + st.next + '&limit=' + PAGE_BYTES).then(function (data) {
+    api('GET', '/runs/' + st.runId + '/transcript?view=session&after=' + st.next + '&limit=' + PAGE_BYTES).then(function (data) {
       st.loading = false;
       if (st.stopped) { return; }
+      var progressed = data.next !== st.next;
       if (!st.started) {
         st.started = true;
         // The stored transcript replaces the server-rendered tail.
         outputRole(st.panel, 'view').textContent = '';
         st.chars = 0;
       }
-      if (data.entries.length > 0) { outputAppend(st, data.entries); st.idle = 0; } else { st.idle += 1; }
       st.next = data.next;
       st.done = data.done === true;
-      outputShow(st, st.chars > 0);
+      // Shown first: a hidden box cannot be scrolled to its end.
+      outputShow(st, st.chars > 0 || data.entries.length > 0);
+      if (data.entries.length > 0) { outputAppend(st, data.entries); st.idle = 0; } else { st.idle += 1; }
+      sessionAppend(st, data.items || []);
+      outputJump(st);
       var note = [];
       if (data.truncated) { note.push('Output was cut at the size limit.'); }
       if (st.trimmed) { note.push('Showing the latest part; download for everything.'); }
@@ -1348,7 +1519,7 @@
         st.timer = setTimeout(function () { outputFetch(st); }, st.idle >= 3 ? 3000 : 1000);
       } else {
         // A finished run: pages are fetched on request.
-        var hasMore = data.entries.length > 0 && !data.done;
+        var hasMore = progressed && !data.done;
         if (more) { more.hidden = !hasMore; }
         outputState(st, note.join(' '));
         if (!hasMore) { outputStop(st); }
@@ -1359,6 +1530,7 @@
       if (err.status === 404) {
         st.started = true;
         outputRole(st.panel, 'view').textContent = '';
+        outputRole(st.panel, 'session').textContent = '';
         st.chars = 0;
         outputShow(st, false);
         outputRole(st.panel, 'empty').textContent = 'No output was recorded for this run.';
@@ -1376,8 +1548,14 @@
     var view = outputRole(panel, 'view');
     var st = {
       panel: panel, runId: runId, active: active, next: 0, chars: 0, idle: 0, started: false,
-      loading: false, stopped: false, done: false, trimmed: false, lastNewline: true, timer: null
+      loading: false, stopped: false, done: false, trimmed: false, lastNewline: true, timer: null,
+      tools: new Map()
     };
+    var session = outputRole(panel, 'session');
+    var raw = outputRole(panel, 'raw');
+    session.textContent = '';
+    session.hidden = true;
+    outputRole(panel, 'jump').hidden = true;
     panel.outputState = st;
     panel.dataset.runId = String(runId);
     panel.dataset.active = active ? 'true' : 'false';
@@ -1388,12 +1566,23 @@
     var follow = outputRole(panel, 'follow');
     if (label) { label.hidden = !active; }
     if (follow) { follow.checked = true; }
-    if (view) {
-      view.onscroll = function () { if (follow) { follow.checked = atBottom(view); } };
-    }
+    [view, session].forEach(function (box) {
+      box.onscroll = function () {
+        // A hidden box reports a position that means nothing.
+        if (follow && !box.hidden) { follow.checked = atBottom(box); outputJump(st); }
+      };
+    });
     if (follow) {
-      follow.onchange = function () { if (follow.checked && view) { view.scrollTop = view.scrollHeight; } };
+      follow.onchange = function () {
+        if (follow.checked) { outputToEnd(st); }
+        outputJump(st);
+      };
     }
+    raw.onchange = function () {
+      var stick = st.active && follow && follow.checked;
+      outputShow(st, true);
+      if (stick) { outputToEnd(st); }
+    };
     outputState(st, 'Loading…');
     outputFetch(st);
   }
