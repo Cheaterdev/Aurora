@@ -198,6 +198,14 @@ the `html` element, so nothing flashes on load. Signed-out pages use the
 sets in that browser, else the defaults. The form works without the script, and a
 choice then shows after **Save**.
 
+Themes are picture cards: a small SVG board drawn by the server in each theme's
+own colours (`fill` attributes, no inline style), with the name and a short
+description. Accents are round swatches; each name is there for screen readers
+and as a tooltip. Under both are real radio buttons, kept in the page but not
+drawn, so the arrow keys work; the chosen one has a ring and a tick. The glass
+sidebar is a checkbox with the `switch` role. An unchecked box sends nothing, so
+the form also sends `glass_shown`; a post with neither keeps the stored setting.
+
 With the script, choosing a theme, an accent colour or the glass setting shows it
 at once on the Appearance page. The script sets `data-theme`, `data-accent` or
 `data-glass`, and for a theme also the `color-scheme` meta tag (each theme's
@@ -205,7 +213,7 @@ radio button carries its value in `data-scheme`) and the aurora line. Nothing is
 kept until **Save**: a page loaded without it shows the stored choice.
 
 A previewed theme arrives as a 0.6 second wave of square tiles that starts where
-the pointer was pressed, or at the chosen button when it was chosen with the
+the pointer was pressed, or at the chosen card when it was chosen with the
 keyboard. The browser's View Transitions hold the old page while the script
 grows the clip path of the new one, tile by tile (`theme-wave` on the root drops
 the browser's own cross-fade). With `prefers-reduced-motion: reduce`, or in a

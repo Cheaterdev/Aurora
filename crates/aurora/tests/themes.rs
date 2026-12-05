@@ -228,7 +228,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         "<fieldset",
         "<legend>Theme",
         r#"name="request_id""#,
-        r#"<label class="check" for="theme-aurora">"#,
+        r#"<label class="theme-card" for="theme-aurora">"#,
         r#"id="theme-auto-hint""#,
         "moves slowly",
         "reduce motion",
@@ -237,8 +237,21 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);
     }
-    // Five themes, six accents, glass on or off.
-    assert_eq!(form.body.matches(r#"type="radio""#).count(), 13);
+    // Five themes and six accents as radios, the glass sidebar as a switch.
+    assert_eq!(form.body.matches(r#"type="radio""#).count(), 11);
+    assert!(
+        form.body
+            .contains(r#"<input type="checkbox" role="switch" id="glass-on""#)
+    );
+    assert_eq!(
+        form.body.matches(r#"<svg class="theme-picture""#).count(),
+        5
+    );
+    for name in ["Iris", "Ember", "Lime", "Sky", "Rose", "Pearl"] {
+        let hidden = format!(r#"<span class="sr-only">{name}</span>"#);
+        assert!(form.body.contains(&hidden), "{name}");
+    }
+    assert!(!form.body.contains(" style="));
     // What the script's preview reads.
     assert!(form.body.contains("data-appearance"));
     for (theme, scheme) in [
@@ -452,6 +465,24 @@ async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
         assert!(resp.header("set-cookie").is_none(), "{body}");
     }
     assert_eq!(server.changes().await, changes);
+
+    // The switch as the form sends it: a checked box, or only its marker.
+    for (number, (body, glass)) in [
+        ("theme=light&glass_shown=1&glass=on", true),
+        ("theme=light&glass_shown=1", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = format!("{body}&request_id=look-switch-{number}");
+        assert_eq!(server.choose(&owner, &body).await.status, 303, "{body}");
+        let stored = server
+            .store
+            .read(|c| preferences::appearance(c, 1))
+            .await
+            .unwrap();
+        assert_eq!(stored.glass, glass, "{body}");
+    }
     server.shutdown().await;
 }
 
@@ -624,7 +655,7 @@ fn the_theme_wave_runs_once_and_only_where_it_is_wanted_and_supported() {
 fn the_glass_setting_draws_the_sidebar_and_previews_at_once() {
     assert!(
         preview_script().contains(
-            "if (input.name === 'glass') { root.setAttribute('data-glass', input.value); }"
+            "if (input.name === 'glass') { root.setAttribute('data-glass', input.checked ? 'on' : 'off'); }"
         )
     );
 

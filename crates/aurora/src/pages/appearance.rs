@@ -47,6 +47,56 @@ fn accent_name(choice: Accent) -> &'static str {
     }
 }
 
+/// The colours of a theme's picture: page, sidebar, card and text lines. They
+/// are that theme's own, whatever theme the page is drawn in.
+fn picture_colours(choice: Theme) -> [&'static str; 4] {
+    match choice {
+        Theme::Auto | Theme::Light => ["#ece9e3", "#f7f5f1", "#ffffff", "#6c6861"],
+        Theme::Dark | Theme::Aurora => ["#0a0a0b", "#111113", "#17171a", "#8b8b93"],
+        Theme::Graphite => ["#18191c", "#202125", "#27282d", "#9b9ca4"],
+    }
+}
+
+/// A small board: sidebar, two cards and an accent button.
+fn scene([page, side, card, ink]: [&str; 4]) -> Markup {
+    html! {
+        rect width="160" height="96" fill=(page) {}
+        rect width="36" height="96" fill=(side) {}
+        @for y in [14, 26, 38] {
+            rect x="8" y=(y) width="20" height="4" rx="2" fill=(ink) {}
+        }
+        @for x in [46, 102] {
+            rect x=(x) y="24" width="48" height="56" rx="6" fill=(card) {}
+            rect x=(x + 7) y="33" width="32" height="4" rx="2" fill=(ink) {}
+            rect x=(x + 7) y="43" width="22" height="4" rx="2" fill=(ink) {}
+        }
+        rect.theme-picture-accent x="46" y="9" width="28" height="8" rx="4" {}
+    }
+}
+
+fn picture(choice: Theme) -> Markup {
+    html! {
+        svg.theme-picture viewBox="0 0 160 96" aria-hidden="true" focusable="false" {
+            (scene(picture_colours(choice)))
+            // Automatic is light on one side of a slant and dark on the other.
+            @if choice == Theme::Auto {
+                svg viewBox="0 0 160 96" {
+                    path d="M160 0V96H64L112 0Z" fill=(picture_colours(Theme::Dark)[0]) {}
+                    rect x="116" y="24" width="34" height="56" rx="6"
+                        fill=(picture_colours(Theme::Dark)[2]) {}
+                    rect x="123" y="33" width="20" height="4" rx="2"
+                        fill=(picture_colours(Theme::Dark)[3]) {}
+                }
+            }
+            @if choice == Theme::Aurora {
+                rect width="54" height="4" fill="#3ddc97" {}
+                rect x="54" width="53" height="4" fill="#35c5e8" {}
+                rect x="107" width="53" height="4" fill="#9b7bff" {}
+            }
+        }
+    }
+}
+
 /// The groups of the form: field name, and the id of its first control.
 const THEME_FIELD: (&str, &str, &str) = ("theme", "theme-auto", "Theme");
 const ACCENT_FIELD: (&str, &str, &str) = ("accent", "accent-iris", "Accent colour");
@@ -92,18 +142,21 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                     input type="hidden" name="request_id" value=(fresh_request_id());
                     fieldset.theme-choices aria-describedby=[described(THEME_FIELD)] {
                         legend { (label_text(THEME_FIELD.2, true)) }
-                        @for choice in Theme::ALL {
-                            @let value = choice.as_str();
-                            @let (name, description) = theme_words(choice);
-                            div.theme-choice {
-                                label.check for={ "theme-" (value) } {
-                                    input type="radio" id={ "theme-" (value) } name="theme"
-                                        value=(value) required checked[choice == chosen.theme]
+                        div.theme-cards {
+                            @for choice in Theme::ALL {
+                                @let value = choice.as_str();
+                                @let (name, description) = theme_words(choice);
+                                label.theme-card for={ "theme-" (value) } {
+                                    input.choice-input type="radio" id={ "theme-" (value) }
+                                        name="theme" value=(value) required
+                                        checked[choice == chosen.theme]
                                         data-scheme=(theme::color_scheme(choice))
+                                        aria-labelledby={ "theme-" (value) "-name" }
                                         aria-describedby={ "theme-" (value) "-hint" };
-                                    (name)
+                                    (picture(choice))
+                                    span.theme-name id={ "theme-" (value) "-name" } { (name) }
+                                    span.hint id={ "theme-" (value) "-hint" } { (description) }
                                 }
-                                p.hint id={ "theme-" (value) "-hint" } { (description) }
                             }
                         }
                         (field_error(THEME_FIELD.0, message_for(THEME_FIELD)))
@@ -113,28 +166,32 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                         div.accent-choices {
                             @for choice in Accent::ALL {
                                 @let value = choice.as_str();
-                                label.check for={ "accent-" (value) } {
-                                    input type="radio" id={ "accent-" (value) } name="accent"
-                                        value=(value) required checked[choice == chosen.accent];
+                                label.accent-choice for={ "accent-" (value) }
+                                    title=(accent_name(choice)) {
+                                    input.choice-input type="radio" id={ "accent-" (value) }
+                                        name="accent" value=(value) required
+                                        checked[choice == chosen.accent];
                                     span.accent-dot data-swatch=(value) aria-hidden="true" {}
-                                    (accent_name(choice))
+                                    span.sr-only { (accent_name(choice)) }
                                 }
                             }
                         }
                         (field_error(ACCENT_FIELD.0, message_for(ACCENT_FIELD)))
                     }
-                    fieldset.theme-choices aria-describedby=[described(GLASS_FIELD)] {
-                        legend { (label_text(GLASS_FIELD.2, true)) }
-                        p.hint { "Lets the colour behind the sidebar show through it." }
-                        div.accent-choices {
-                            @for (value, name) in [("on", "On"), ("off", "Off")] {
-                                label.check for={ "glass-" (value) } {
-                                    input type="radio" id={ "glass-" (value) } name="glass"
-                                        value=(value) required
-                                        checked[value == theme::glass_word(chosen.glass)];
-                                    (name)
-                                }
-                            }
+                    div.theme-choices {
+                        // An unchecked box sends nothing; this says it was shown.
+                        input type="hidden" name="glass_shown" value="1";
+                        label.switch for="glass-on" {
+                            span { (GLASS_FIELD.2) }
+                            input type="checkbox" role="switch" id="glass-on" name="glass"
+                                value="on" checked[chosen.glass]
+                                aria-describedby={
+                                    "glass-hint"
+                                    @if message_for(GLASS_FIELD).is_some() { " glass-error" }
+                                };
+                        }
+                        p.hint id="glass-hint" {
+                            "Lets the colour behind the sidebar show through it."
                         }
                         (field_error(GLASS_FIELD.0, message_for(GLASS_FIELD)))
                     }
@@ -174,6 +231,8 @@ pub(super) struct SaveForm {
     /// A form without it, or without `glass`, keeps what is stored.
     accent: Option<String>,
     glass: Option<String>,
+    /// Sent with the switch: then a missing `glass` means it is off.
+    glass_shown: Option<String>,
     request_id: Option<String>,
 }
 
@@ -184,7 +243,10 @@ pub(super) async fn save(
 ) -> Result<Response, ApiError> {
     let user_id = principal.user_id;
     let wanted_theme = form.theme.unwrap_or_default();
-    let (accent, glass) = (form.accent, form.glass);
+    let switched_off = form
+        .glass_shown
+        .map(|_| theme::glass_word(false).to_string());
+    let (accent, glass) = (form.accent, form.glass.or(switched_off));
     let bad_field = if Theme::parse(&wanted_theme).is_none() {
         Some(THEME_FIELD)
     } else if accent

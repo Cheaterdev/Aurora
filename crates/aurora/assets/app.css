@@ -917,29 +917,158 @@ main pre {
   font-weight: 600;
 }
 
-.theme-choice .hint {
-  margin: 0 0 var(--space-2) 30px;
+.theme-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+/* The radio stays in the page for the keyboard and screen readers; the card or
+   dot around it shows its state. */
+.choice-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.theme-card:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.theme-card:has(input:focus-visible),
+.accent-choice:has(input:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.theme-picture {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border);
+}
+
+.theme-picture-accent {
+  fill: var(--accent-bright);
+}
+
+.theme-name {
+  font-weight: 600;
+}
+
+/* A tick as well as the ring, so the choice does not rest on colour. */
+.theme-card:has(input:checked) .theme-name::after {
+  content: " \2713" / "";
 }
 
 .accent-choices {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-5);
+  gap: var(--space-3);
+  margin-top: var(--space-2);
 }
 
-.accent-choices label {
+.accent-choice {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.accent-choice:has(input:checked) {
+  border-color: var(--text);
+}
+
+.accent-dot {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--control-border);
+  color: #111113;
+  font-weight: 700;
+}
+
+.accent-choice input:checked + .accent-dot::after {
+  content: "\2713" / "";
+}
+
+.switch {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: space-between;
+  gap: var(--space-3);
   min-height: var(--target);
+  font-weight: 600;
+  cursor: pointer;
 }
 
-/* The word beside the dot names the colour. */
-.accent-dot {
+.switch input {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid var(--control-border);
+  border-radius: 13px;
+  background: var(--surface-alt);
+  cursor: pointer;
+}
+
+.switch input::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 1px solid var(--control-border);
+  background: var(--control-border);
+}
+
+.switch input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.switch input:checked::before {
+  left: 23px;
+  background: var(--accent-text);
+}
+
+/* Forced colours drop backgrounds, which would hide the knob. */
+@media (forced-colors: active) {
+  .switch input {
+    -webkit-appearance: auto;
+    appearance: auto;
+  }
+
+  .switch input::before {
+    content: none;
+  }
 }
 
 .accent-dot[data-swatch="iris"] { background: #8f80ff; }

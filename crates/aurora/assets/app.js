@@ -1931,7 +1931,7 @@
     form.addEventListener('change', function (event) {
       var input = event.target;
       if (input.name === 'accent') { root.setAttribute('data-accent', input.value); }
-      if (input.name === 'glass') { root.setAttribute('data-glass', input.value); }
+      if (input.name === 'glass') { root.setAttribute('data-glass', input.checked ? 'on' : 'off'); }
       if (input.name !== 'theme') { return; }
       var box = input.getBoundingClientRect();
       var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
