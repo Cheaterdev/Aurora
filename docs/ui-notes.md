@@ -240,6 +240,15 @@ little darker than a plain ivory palette would have it, to keep 4.5:1 on the
 page colour. The font is "Geist" where the viewer has it installed, else the
 system's; no font is served or loaded from elsewhere.
 
+Motion on overlays and presses is CSS only, all of it inside one
+`prefers-reduced-motion: no-preference` block (`tests/themes.rs` holds it there).
+The card panel slides in and out and its backdrop fades; command search, the user
+menu and messages come and go briefly; board cards lift on hover; buttons, cards,
+theme cards and swatches shrink a little while pressed. Dialog exits need
+`transition-behavior: allow-discrete` and `overlay`; a browser without them closes
+at once. The script only keeps a closed panel's card, and a leaving message, long
+enough to be seen going (`LEAVE_MS`).
+
 `aurora` is the dark theme with a green, cyan and violet accent line. Text uses
 the dark theme's colours and never sits on that gradient (the accent glow is a
 different one, in every theme). The gradient is on the

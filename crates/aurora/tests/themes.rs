@@ -683,6 +683,43 @@ fn uses(rule: &Rule, property: &str) -> bool {
 }
 
 #[test]
+fn every_transition_is_off_under_reduced_motion() {
+    let wanted = "@media (prefers-reduced-motion: no-preference)";
+    // The `reduce` block names transitions only to cut them short.
+    let moving: Vec<_> = rules(CSS)
+        .into_iter()
+        .filter(|r| r.within != ["@media (prefers-reduced-motion: reduce)"])
+        .filter(|r| {
+            r.declarations
+                .iter()
+                .any(|(k, _)| k.starts_with("transition") || k == "translate" || k == "scale")
+        })
+        .collect();
+    assert!(!moving.is_empty());
+    for rule in &moving {
+        assert!(
+            rule.within.first().is_some_and(|w| w == wanted),
+            "{} moves outside the motion block",
+            rule.selector
+        );
+    }
+    // The overlays and the things that are pressed are among them.
+    for selector in [
+        ".card-panel::backdrop",
+        ".command-search",
+        ".user-menu .menu",
+        ".toast",
+        ".card:has(.card-link:active)",
+        ".accent-choice:active",
+    ] {
+        assert!(
+            moving.iter().any(|r| r.selector.contains(selector)),
+            "{selector}"
+        );
+    }
+}
+
+#[test]
 fn reduced_motion_removes_the_animation() {
     let block = rules(aurora_block());
     let started = block

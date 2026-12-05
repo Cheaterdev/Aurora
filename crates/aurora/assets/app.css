@@ -2726,11 +2726,154 @@ mark {
   vertical-align: top;
 }
 
+/* ---- motion ---- */
+
+/* All movement is in here, so reduced motion has none of it. Entrances start
+   from `@starting-style`; exits hold `display` and `overlay` until they end,
+   and a browser that cannot do that closes at once. `translate` and `scale`
+   leave `transform` to the rules that place things with it. */
 @media (prefers-reduced-motion: no-preference) {
-  .card,
   .column {
     transition: opacity 0.12s;
   }
+
+  .card {
+    transition: opacity 0.12s, translate 0.18s ease-out, scale 0.15s ease-out, box-shadow 0.18s, border-color 0.15s;
+  }
+
+  @media (hover: hover) {
+    .card:not(.dragging):hover {
+      translate: 0 -1px;
+      border-color: var(--control-border);
+    }
+
+    .card:not(.dragging, .running):hover {
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+    }
+  }
+
+  /* Only a press on the card's link: its list and button answer for themselves. */
+  .card:has(.card-link:active) {
+    scale: 0.985;
+  }
+
+  button,
+  a.button,
+  .theme-card,
+  .accent-choice {
+    transition: scale 0.15s ease-out, filter 0.15s, background-color 0.15s;
+  }
+
+  button:not([disabled], [aria-disabled="true"]):active,
+  a.button:active {
+    scale: 0.97;
+  }
+
+  .theme-card:active {
+    scale: 0.98;
+  }
+
+  .accent-choice:active {
+    scale: 0.9;
+  }
+
+  .card-panel,
+  .command-search {
+    opacity: 0;
+    transition: opacity 0.2s ease, translate 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), display 0.3s allow-discrete, overlay 0.3s allow-discrete;
+  }
+
+  .card-panel {
+    translate: 40px 0;
+  }
+
+  .command-search {
+    translate: 0 -12px;
+  }
+
+  .card-panel[open],
+  .command-search[open] {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  .card-panel::backdrop,
+  .command-search::backdrop {
+    opacity: 0;
+    transition: opacity 0.25s ease, display 0.3s allow-discrete, overlay 0.3s allow-discrete;
+  }
+
+  .card-panel[open]::backdrop,
+  .command-search[open]::backdrop {
+    opacity: 1;
+  }
+
+  @starting-style {
+    .card-panel[open] {
+      opacity: 0;
+      translate: 40px 0;
+    }
+
+    .command-search[open] {
+      opacity: 0;
+      translate: 0 -12px;
+    }
+
+    .card-panel[open]::backdrop,
+    .command-search[open]::backdrop {
+      opacity: 0;
+    }
+  }
+
+  /* A closing dialog takes no more clicks. */
+  .card-panel:not([open]),
+  .command-search:not([open]) {
+    pointer-events: none;
+    z-index: 40;
+  }
+
+  .user-menu .menu {
+    transition: opacity 0.15s ease, translate 0.15s ease;
+  }
+
+  @starting-style {
+    .user-menu[open] .menu {
+      opacity: 0;
+      translate: 0 -6px;
+    }
+  }
+
+  /* Apart from the rules above: a browser without this selector drops the rule,
+     and its menu closes at once. */
+  .user-menu::details-content {
+    opacity: 0;
+    transition: opacity 0.12s ease, content-visibility 0.12s allow-discrete;
+  }
+
+  .user-menu[open]::details-content {
+    opacity: 1;
+  }
+
+  .toast {
+    transition: opacity 0.2s ease, translate 0.2s ease;
+  }
+
+  .toast.leaving {
+    opacity: 0;
+    translate: 0 8px;
+  }
+
+  @starting-style {
+    .toast {
+      opacity: 0;
+      translate: 0 8px;
+    }
+  }
+}
+
+/* A lifted first card must not be cut off by its scrolling list. */
+.cards {
+  padding-top: 1px;
 }
 
 /* Agent contexts */

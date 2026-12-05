@@ -14,6 +14,9 @@
 
   // ---- small helpers ----
 
+  // Longer than any exit in the stylesheet.
+  var LEAVE_MS = 350;
+
   function toast(message, kind) {
     var holder = $('#toasts');
     if (!holder) { return; }
@@ -21,7 +24,11 @@
     item.className = 'toast' + (kind === 'error' ? ' error' : '');
     item.textContent = message;
     holder.appendChild(item);
-    setTimeout(function () { item.remove(); }, kind === 'error' ? 8000 : 4000);
+    setTimeout(function () {
+      item.classList.add('leaving');
+      // Not `transitionend`: with reduced motion there is none.
+      setTimeout(function () { item.remove(); }, LEAVE_MS);
+    }, kind === 'error' ? 8000 : 4000);
   }
 
   function goSignIn() {
@@ -205,7 +212,8 @@
     stopPanelOutput();
     panelCard = null;
     commentsWanted = false;
-    $('#card-panel-body').textContent = '';
+    // The card stays while the panel slides out, unless it is opened again.
+    setTimeout(function () { if (!panelCard) { $('#card-panel-body').textContent = ''; } }, LEAVE_MS);
     body.appendChild($('#toasts'));
     // By number: a live update may have replaced the card that was clicked.
     var link = $('#board .card[data-number="' + number + '"] .card-link');
@@ -1386,7 +1394,7 @@
       revert(holder);
       message(out, err.message, 'error');
       // The panel or the form may have been closed while the field was being saved.
-      if (!document.contains(holder) || holder.closest('[hidden]')) { toast(err.message, 'error'); }
+      if (!document.contains(holder) || holder.closest('[hidden], dialog:not([open])')) { toast(err.message, 'error'); }
     });
   }
 
