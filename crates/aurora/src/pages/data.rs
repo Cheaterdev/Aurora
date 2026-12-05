@@ -13,6 +13,7 @@ use aurora_store::issues::{self, Issue, IssueDetail, IssueFilter};
 use aurora_store::links::{self, Blocker};
 use aurora_store::projects::{self, Column, IssueType, Label, Project};
 use aurora_store::prompt::{self, PromptTemplate, TemplateSource, VariableInfo};
+use aurora_store::run_list;
 use aurora_store::runs::{self, Run, RunDetail, RunFilter, RunStatus, UsageTotals};
 use aurora_store::rusqlite::Connection;
 use aurora_store::search::{self, Kind, SearchQuery, SearchResults};
@@ -158,6 +159,35 @@ pub fn load_dashboard(conn: &Connection, user_id: i64) -> Result<DashboardData, 
     Ok(DashboardData {
         user: auth::get_user(conn, user_id)?,
         dashboard: dashboard::dashboard(conn, now_millis(), None)?,
+        last_event,
+    })
+}
+
+pub struct RunListData {
+    pub user: User,
+    pub filter: run_list::Filter,
+    pub page: i64,
+    pub listing: run_list::Listing,
+    pub now: i64,
+    /// Read before the rest, so a stream started after it misses nothing.
+    pub last_event: i64,
+}
+
+/// For people, who see every project, as the dashboard.
+pub fn load_run_list(
+    conn: &Connection,
+    user_id: i64,
+    filter: run_list::Filter,
+    page: i64,
+) -> Result<RunListData, StoreError> {
+    let last_event = events::latest_event_id(conn)?;
+    let listing = run_list::list(conn, &filter, page, None)?;
+    Ok(RunListData {
+        user: auth::get_user(conn, user_id)?,
+        filter,
+        page,
+        listing,
+        now: now_millis(),
         last_event,
     })
 }

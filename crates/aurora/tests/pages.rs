@@ -2599,6 +2599,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
     let paths = [
         "/?list=1",
         "/dashboard",
+        "/runs",
         "/dashboards",
         "/agents",
         "/p/WEB",
@@ -2664,6 +2665,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
     for path in [
         "/?list=1",
         "/dashboard",
+        "/runs",
         "/dashboards",
         "/agents",
         "/notifications",
@@ -2729,7 +2731,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
     let global = [
         "/",
         "/dashboard",
-        "/dashboard#dash-recent-h",
+        "/runs",
         "/dashboards",
         "/agents",
         "/notifications",

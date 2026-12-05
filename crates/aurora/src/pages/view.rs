@@ -58,7 +58,7 @@ const STATUSES: [InitiativeStatus; 5] = [
 
 pub struct Frame<'a> {
     pub title: &'a str,
-    /// `board`, `issue`, `run`, `dashboard`, `initiatives`, `initiative`, `documents`, `document`, `history`,
+    /// `board`, `issue`, `run`, `runs`, `dashboard`,`initiatives`, `initiative`, `documents`, `document`, `history`,
     /// `revision`, `home`, `appearance`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
@@ -2885,7 +2885,7 @@ pub(super) fn count_text(n: i64) -> String {
     out
 }
 
-fn tokens_text(input: Option<i64>, output: Option<i64>) -> Option<String> {
+pub(super) fn tokens_text(input: Option<i64>, output: Option<i64>) -> Option<String> {
     match (input, output) {
         (None, None) => None,
         (input, output) => Some(format!(
@@ -3184,6 +3184,7 @@ fn dash_recent(d: &Dashboard) -> Markup {
     html! {
         section.dash-section aria-labelledby="dash-recent-h" {
             h2 #dash-recent-h { "Recent finishes and failures" }
+            p { a href="/runs" { "All runs" } }
             @if d.recent.is_empty() {
                 p.empty { "No run has ended yet. Runs appear here when they finish or fail." }
             } @else {

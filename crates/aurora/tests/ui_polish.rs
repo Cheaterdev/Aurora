@@ -465,6 +465,7 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
     vec![
         "/?list=1".to_string(),
         "/dashboard".to_string(),
+        "/runs".to_string(),
         "/dashboards".to_string(),
         "/agents".to_string(),
         format!("/agents/{agent}"),
@@ -877,7 +878,7 @@ async fn times_are_relative_with_the_exact_time_in_the_title() {
 }
 
 #[tokio::test]
-async fn the_runs_entry_is_in_the_main_navigation_and_points_at_recent_runs() {
+async fn the_runs_entry_is_in_the_main_navigation_and_opens_the_list_of_runs() {
     let (server, number) = full().await;
     let page = server.page(&format!("/p/WEB/{number}")).await;
     let all = tags(&page.body);
@@ -887,14 +888,18 @@ async fn the_runs_entry_is_in_the_main_navigation_and_points_at_recent_runs() {
         .expect("the main navigation");
     let runs = all[nav..]
         .iter()
-        .find(|t| t.name == "a" && t.attr("href") == Some("/dashboard#dash-recent-h"))
+        .find(|t| t.name == "a" && t.attr("href") == Some("/runs"))
         .expect("a Runs link in the main navigation");
     assert!(!runs.has("aria-current"), "only the run pages are marked");
+    let list = server.page("/runs").await;
+    assert_eq!(list.status, 200);
+    let current = tags(&list.body)
+        .into_iter()
+        .any(|t| t.attr("href") == Some("/runs") && t.attr("aria-current") == Some("page"));
+    assert!(current, "marked on the list");
     let dashboard = server.page("/dashboard").await;
-    assert!(
-        dashboard.body.contains(r#"id="dash-recent-h""#),
-        "the link has a target"
-    );
+    assert!(dashboard.body.contains(r#"id="dash-recent-h""#));
+    assert!(dashboard.body.contains(r#"<a href="/runs">All runs</a>"#));
     server.shutdown().await;
 }
 

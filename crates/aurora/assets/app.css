@@ -2641,6 +2641,62 @@ mark {
   border: 1px dashed currentColor;
 }
 
+.run-index {
+  list-style: none;
+  margin: 0 0 var(--space-4);
+  padding: 0 var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.run-index li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-height: var(--target);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.run-index li:last-child {
+  border-bottom: 0;
+}
+
+.run-open {
+  min-width: 0;
+}
+
+/* The whole row opens the run. */
+.run-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.run-index li:hover .run-open {
+  text-decoration: underline;
+}
+
+.run-open:focus-visible {
+  outline: none;
+}
+
+.run-open:focus-visible::after {
+  outline: 3px solid var(--focus);
+  border-radius: var(--radius-small);
+}
+
+/* Above the stretched link, so the exact time still shows on hover. */
+.run-index time {
+  position: relative;
+  z-index: 1;
+}
+
 .chart {
   display: block;
   width: 100%;

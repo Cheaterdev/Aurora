@@ -28,9 +28,9 @@ const GLOBAL: [Entry; 6] = [
     },
     Entry {
         name: "Runs",
-        path: "/dashboard#dash-recent-h",
+        path: "/runs",
         icon: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M10 8.5l6 3.5-6 3.5z",
-        pages: &["run"],
+        pages: &["runs", "run"],
     },
     Entry {
         name: "Dashboards",

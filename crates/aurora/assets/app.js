@@ -1784,7 +1784,36 @@
     dashboardTimer = setTimeout(refreshDashboard, 250);
   }
 
-  // Same wording as the server: `45 s`, `3 min 05 s`, `2 h 03 min`.
+  // ---- the list of runs ----
+
+  var runListTimer = null;
+  var runListTicket = 0;
+
+  function refreshRunList() {
+    var ticket = ++runListTicket;
+    // The address holds the filters and the page, so the part matches them.
+    return fetchFragment('/runs/live' + location.search).then(function (html) {
+      var current = $('#run-index');
+      if (!current || html === null || ticket !== runListTicket) { return; }
+      var fresh = parseFragment(html);
+      if (!fresh) { return; }
+      // A keyboard user stays on the same run when the list is redrawn.
+      var held = current.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+      current.replaceWith(fresh);
+      if (held) {
+        var again = $$('a[href]', fresh).filter(function (a) { return a.getAttribute('href') === held; })[0];
+        if (again) { again.focus({ preventScroll: true }); }
+      }
+      tickElapsed();
+    });
+  }
+
+  function scheduleRunListRefresh() {
+    clearTimeout(runListTimer);
+    runListTimer = setTimeout(refreshRunList, 250);
+  }
+
+  // Same wording as the server: `45 s`,`3 min 05 s`, `2 h 03 min`.
   function durationText(ms) {
     var secs = Math.floor((Math.max(ms, 0) + 500) / 1000);
     function two(n) { return (n < 10 ? '0' : '') + n; }
@@ -1796,7 +1825,7 @@
   // The clock starts from the server's time, so a wrong clock on this machine
   // does not show: the offset between the two is measured once per refresh.
   function tickElapsed() {
-    var holder = $('#dashboard') || $('#board');
+    var holder = $('#dashboard') || $('#board') || $('#run-index');
     if (!holder) { return; }
     if (!holder.dataset.skew) { holder.dataset.skew = String(Number(holder.dataset.now) - Date.now()); }
     var now = Date.now() + Number(holder.dataset.skew);
@@ -1806,9 +1835,12 @@
   }
 
   function startDashboard() {
-    if (page !== 'dashboard' && page !== 'board') { return; }
+    if (page !== 'dashboard' && page !== 'board' && page !== 'runs') { return; }
     tickElapsed();
     setInterval(tickElapsed, 1000);
+    if (page === 'runs') {
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) { refreshRunList(); } });
+    }
     if (page !== 'dashboard') { return; }
     // The stream tells about runs; the hour and day buckets and today's cost
     // also move with the clock, so the page re-reads now and then regardless.
@@ -1840,6 +1872,8 @@
     if (typeof data.id === 'number') { lastEvent = Math.max(lastEvent, data.id); }
     if (page === 'dashboard') {
       if (data.entity_kind === 'run') { scheduleDashboardRefresh(); }
+    } else if (page === 'runs') {
+      if (data.entity_kind === 'run') { scheduleRunListRefresh(); }
     } else if (page === 'board') {
       scheduleBoardRefresh();
       if (panelCard) { onCardEvent(data); }
@@ -1868,8 +1902,8 @@
 
   function connect() {
     var live = page === 'board' || page === 'issue' || page === 'run' || page === 'initiatives' || page === 'initiative' ||
-      page === 'documents' || page === 'document' || page === 'dashboard';
-    if (!window.EventSource || !live || (!project && page !== 'dashboard')) { return; }
+      page === 'documents' || page === 'document' || page === 'dashboard' || page === 'runs';
+    if (!window.EventSource || !live || (!project && page !== 'dashboard' && page !== 'runs')) { return; }
     var url = '/events/stream?after=' + lastEvent;
     if (project) { url += '&project=' + encodeURIComponent(project); }
     source = new EventSource(url);

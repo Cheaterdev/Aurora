@@ -10,7 +10,7 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Focus | One global `:focus-visible` outline of 3px in `--focus`. | Kept; contrast of `--focus` against surface and background is tested. |
 | Skip link, landmarks, `lang`, viewport | Present on every page through one layout. | Kept; asserted in `tests/pages.rs`. |
 | Navigation | The current section was not marked. | `aria-current="page"` on the sidebar entry, with a bar at its left edge (not colour alone). Asserted. |
-| Runs | Reached from issues and agents, not from the nav. | A **Runs** entry is in the main navigation. There is no page that lists every run, so it goes to the recent-runs section of the dashboard (`/dashboard#dash-recent-h`); it is marked `aria-current` on a run's page. A page that lists runs with filters is a separate task. |
+| Runs | Reached from issues and agents, not from the nav. | A **Runs** entry in the main navigation opens the list of every run (`/runs`, see "The list of runs"); it is marked `aria-current` there and on a run's page. |
 | Project links on narrow screens | Links past the edge were clipped. | They are entries of the sidebar, one below the other (see "Narrow screens" below). |
 | Page titles | Each page sets its own title. | Uniqueness across the main pages asserted. |
 | Forms (server-rendered: sign in, setup, rules, webhooks, contexts) | Errors were one message at the top; sign-in lost the typed name. | Required and optional are written in words on the label. A refusal that names a field gets an error summary (links to the field), the text under the field tied with `aria-describedby`, and `aria-invalid`; what was typed is kept (never the password). A refusal that names no field stays one message at the top. Every such form carries `data-busy`: with the script, a second submit does nothing and the button says "Saving…"; without it the form posts as before. Asserted for sign-in, contexts and the markup of every page. |
@@ -191,6 +191,20 @@ A "Not found" page shown to a signed-in person keeps the sidebar and the top bar
 That includes an address that no page route matches, and one a route cannot read
 (a word where a number belongs). Under `/api` and `/mcp` an unknown address keeps
 the bare answer.
+
+## The list of runs
+
+`/runs` lists the runs of every project, queued and running ones included, newest
+first (by when the run was created), 50 to a page. A row has the status in words,
+the issue key and title, project, agent, start (or queued) time, duration and the
+tokens the agent reported. The whole row is one link to the run's page.
+
+The status, agent and project filters are a plain `GET` form, so a filtered view
+is its own address. No total is counted; **Newer** and **Older** move between
+pages. The script re-reads `/runs/live` with the page's own query when a run
+changes, and keeps the keyboard focus on the same run. The command search offers
+the page because it copies the sidebar. The dashboard keeps its recent runs and
+links here.
 
 ## Themes
 

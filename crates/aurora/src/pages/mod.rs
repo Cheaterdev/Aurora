@@ -28,6 +28,7 @@ mod ideas;
 mod ideas_graph;
 mod ideas_view;
 mod notifications;
+mod runs_view;
 mod shell;
 mod stream;
 mod theme;
@@ -75,6 +76,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/notifications", get(notifications::page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
+        .route("/runs", get(run_list_page))
+        .route("/runs/live", get(run_list_fragment))
         .route("/dashboards", get(dashboards::list_page))
         .route("/dashboards/{name}", get(dashboards::view_page))
         .route("/agents", get(agents_page))
@@ -933,6 +936,56 @@ async fn dashboard_fragment(
 ) -> PageResult {
     let data = load_dashboard(&store, principal).await?;
     Ok(no_store(ok(view::dashboard_fragment(&data.dashboard))))
+}
+
+/// The filters live in the address. An empty or unreadable value filters
+/// nothing; a project that does not exist matches nothing.
+#[derive(Deserialize)]
+struct RunListParams {
+    status: Option<String>,
+    agent: Option<String>,
+    project: Option<String>,
+    page: Option<String>,
+}
+
+async fn load_run_list(
+    store: &Store,
+    principal: Principal,
+    params: RunListParams,
+) -> Result<data::RunListData, PageError> {
+    let filter = aurora_store::run_list::Filter {
+        status: params
+            .status
+            .as_deref()
+            .and_then(aurora_store::runs::RunStatus::parse),
+        agent_id: params.agent.and_then(|a| a.parse().ok()),
+        project: params.project.filter(|p| !p.is_empty()),
+    };
+    let page = params
+        .page
+        .and_then(|p| p.parse::<i64>().ok())
+        .map_or(1, |p| p.clamp(1, 10_000));
+    Ok(store
+        .read(move |c| data::load_run_list(c, principal.user_id, filter, page))
+        .await?)
+}
+
+async fn run_list_page(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<RunListParams>,
+) -> PageResult {
+    let data = load_run_list(&store, principal, params).await?;
+    Ok(no_store(ok(runs_view::page(&data))))
+}
+
+async fn run_list_fragment(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<RunListParams>,
+) -> PageResult {
+    let data = load_run_list(&store, principal, params).await?;
+    Ok(no_store(ok(runs_view::fragment(&data))))
 }
 
 async fn load_run(
