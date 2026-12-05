@@ -233,6 +233,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         "moves slowly",
         "reduce motion",
         r#"<button class="primary" type="submit">Save</button>"#,
+        r#"<button type="reset">Cancel</button>"#,
         r#"href="/appearance" aria-current="page""#,
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);
@@ -547,11 +548,13 @@ fn aurora_block() -> &'static str {
 }
 
 #[test]
-fn only_cheap_properties_are_animated_and_only_in_the_aurora_theme() {
-    // One animation in the whole stylesheet, so this covers all that moves.
-    assert_eq!(CSS.matches("@keyframes").count(), 1);
+fn only_cheap_properties_are_animated_and_only_the_known_marks() {
+    // Three animations in the whole stylesheet, so this covers all that moves:
+    // the aurora line, and the pulse and spinner of a running card.
+    assert_eq!(CSS.matches("@keyframes").count(), 3);
     let block = rules(aurora_block());
-    let frames: Vec<_> = block
+    let every = rules(CSS);
+    let frames: Vec<_> = every
         .iter()
         .filter(|r| r.within.iter().any(|w| w.starts_with("@keyframes")))
         .collect();
@@ -573,11 +576,26 @@ fn only_cheap_properties_are_animated_and_only_in_the_aurora_theme() {
                 .any(|(k, v)| (k == "animation" || k == "animation-name") && v != "none")
         })
         .collect();
-    assert_eq!(moving.len(), 1, "one animated element");
     assert_eq!(
-        moving[0].selector,
-        ":root[data-theme=\"aurora\"] .aurora-line::before"
+        moving
+            .iter()
+            .map(|r| r.selector.as_str())
+            .collect::<Vec<_>>(),
+        [
+            ".work-dot::after",
+            ".work-spin",
+            ":root[data-theme=\"aurora\"] .aurora-line::before"
+        ]
     );
+    // The marks of a running card move only where motion is wanted.
+    for rule in &moving[..2] {
+        assert_eq!(
+            rule.within,
+            ["@media (prefers-reduced-motion: no-preference)"],
+            "{}",
+            rule.selector
+        );
+    }
     for rule in &block {
         for (property, _) in &rule.declarations {
             assert!(
@@ -613,11 +631,19 @@ fn preview_script() -> &'static str {
 #[test]
 fn the_theme_wave_runs_once_and_only_where_it_is_wanted_and_supported() {
     let preview = preview_script();
-    // The one thing the script animates: the new page's clip, for one run.
-    assert_eq!(SCRIPT.matches(".animate(").count(), 1);
+    // The script animates two things, each for one run: the new page's clip,
+    // and a card on its way to a new place.
+    assert_eq!(SCRIPT.matches(".animate(").count(), 2);
+    assert_eq!(preview.matches(".animate(").count(), 1);
+    let (_, slide) = SCRIPT.split_once("function slideCards(").unwrap();
+    let (before_slide, _) = slide.split_once(".animate(").unwrap();
+    assert!(before_slide.contains("(prefers-reduced-motion: reduce)').matches) { return; }"));
+    assert!(!SCRIPT.contains("iterations"));
     assert!(preview.contains("{ clipPath: waveSteps("));
     assert!(preview.contains("pseudoElement: '::view-transition-new(root)'"));
-    assert!(!preview.contains("iterations"));
+    // Cancel is a reset button, and takes the same road back.
+    assert!(preview.contains("form.addEventListener('reset'"));
+    assert!(preview.contains("changeTheme(theme, at)"));
 
     // Reduced motion or a missing feature changes the theme with no transition.
     let (before, _) = preview.split_once("document.startViewTransition(").unwrap();
@@ -711,6 +737,10 @@ fn every_transition_is_off_under_reduced_motion() {
         ".toast",
         ".card:has(.card-link:active)",
         ".accent-choice:active",
+        ".accent-choice::after",
+        ".switch input::before",
+        ".tile",
+        ".chart",
     ] {
         assert!(
             moving.iter().any(|r| r.selector.contains(selector)),

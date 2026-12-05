@@ -195,7 +195,11 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                         }
                         (field_error(GLASS_FIELD.0, message_for(GLASS_FIELD)))
                     }
-                    button.primary type="submit" { "Save" }
+                    div.row {
+                        button.primary type="submit" { "Save" }
+                        // Back to what is stored.
+                        button type="reset" { "Cancel" }
+                    }
                 }
             }
         },

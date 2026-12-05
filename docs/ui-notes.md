@@ -240,7 +240,21 @@ little darker than a plain ivory palette would have it, to keep 4.5:1 on the
 page colour. The font is "Geist" where the viewer has it installed, else the
 system's; no font is served or loaded from elsewhere.
 
-Motion on overlays and presses is CSS only, all of it inside one
+**Cancel** beside **Save** is the form's reset: it returns to the stored choice,
+with the same wave when the theme changes back. After a save the Save button
+reads "Saved" for 1.4 seconds. The ring of the chosen colour closes in, the
+ticks pop up and the glass switch slides.
+
+Cards that change place on the board (while dragged, after the "Move to column"
+list, or by a live update) slide there. This and the theme wave are the two
+things the script animates, and both do nothing with
+`prefers-reduced-motion: reduce`. On a running card a ring pulses out of the dot
+and a small spinner turns beside the run number; runs have no step list, so that
+line stands for the step going on. Pages cross-fade into each other
+(`@view-transition`; a browser without it changes page as before). The
+dashboard's tiles and charts ease in when a page opens, not on a live update.
+
+The CSS motion on overlays, presses, marks, tiles and pages is all inside one
 `prefers-reduced-motion: no-preference` block (`tests/themes.rs` holds it there).
 The card panel slides in and out and its backdrop fades; command search, the user
 menu and messages come and go briefly; board cards lift on hover; buttons, cards,

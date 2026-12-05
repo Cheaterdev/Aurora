@@ -698,6 +698,7 @@ fn work_block(run: &Run, key: &str, now: i64) -> Markup {
         div.card-work {
             span.work-dot aria-hidden="true" {}
             strong { (run.agent) " is working" }
+            span.work-spin aria-hidden="true" {}
             span.work-time {
                 a href={ "/p/" (key) "/runs/" (run.id) } draggable="false" { "Run #" (run.id) }
                 " · " (elapsed(now, run.started.unwrap_or(run.created)))

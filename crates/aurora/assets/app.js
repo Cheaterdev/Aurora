@@ -290,13 +290,68 @@
       var active = document.activeElement;
       var focused = active && current.contains(active) && active.classList.contains('card-link')
         ? active.closest('.card').dataset.number : null;
+      var tops = {};
+      $$('.cards', current).forEach(function (list) { tops[list.dataset.columnId] = list.scrollTop; });
+      var places = cardPlaces();
       current.replaceWith(fresh);
       fresh.scrollLeft = left;
+      $$('.cards', fresh).forEach(function (list) { list.scrollTop = tops[list.dataset.columnId] || 0; });
       var link = focused && $('.card[data-number="' + focused + '"] .card-link', fresh);
       if (link) { link.focus({ preventScroll: true }); }
       colorize(fresh);
       tickElapsed();
+      slideCards(places);
     });
+  }
+
+  // ---- board: movement ----
+
+  // A card that changed its place slides there from where it was: note the
+  // places, change the board, then call `slideCards` with what was noted.
+  var MOVE_MS = 260;
+  var moveTimer = null;
+
+  function cardPlaces() {
+    var places = {};
+    $$('#board .card').forEach(function (card) { places[card.dataset.number] = card.getBoundingClientRect(); });
+    return places;
+  }
+
+  function settleCards() {
+    $$('#board .flying').forEach(function (card) { card.classList.remove('flying'); });
+    $$('#board .unclipped').forEach(function (list) { list.classList.remove('unclipped'); });
+  }
+
+  function slideCards(places) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { return; }
+    var cards = $$('#board .card');
+    // A slide still going would be measured as the card's place.
+    cards.forEach(function (card) { if (card.slide) { card.slide.cancel(); card.slide = null; } });
+    clearTimeout(moveTimer);
+    settleCards();
+    var moved = [];
+    cards.forEach(function (card) {
+      var was = places[card.dataset.number];
+      if (!was || !card.animate) { return; }
+      var is = card.getBoundingClientRect();
+      var x = was.left - is.left;
+      var y = was.top - is.top;
+      // A pixel or so is the hover lift, not a move.
+      if (Math.abs(x) < 2 && Math.abs(y) < 2) { return; }
+      var list = card.parentNode;
+      moved.push({ card: card, list: list, x: x, y: y, open: list.scrollHeight <= list.clientHeight });
+    });
+    moved.forEach(function (move) {
+      // A list that does not scroll lets a card from another column be seen
+      // on its way in.
+      if (move.open) { move.list.classList.add('unclipped'); }
+      move.card.classList.add('flying');
+      move.card.slide = move.card.animate(
+        { transform: ['translate(' + move.x + 'px, ' + move.y + 'px)', 'none'] },
+        { duration: MOVE_MS, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+      );
+    });
+    if (moved.length) { moveTimer = setTimeout(settleCards, MOVE_MS); }
   }
 
   function scheduleBoardRefresh() {
@@ -321,7 +376,10 @@
     var cards = $$('.card:not(.dragging)', list);
     for (var i = 0; i < cards.length; i += 1) {
       var box = cards[i].getBoundingClientRect();
-      if (y < box.top + box.height / 2) { return cards[i]; }
+      // Where the card is going, not where its slide has it: otherwise the
+      // dragged card would jump back and forth.
+      var shift = new DOMMatrixReadOnly(getComputedStyle(cards[i]).transform).m42;
+      if (y < box.top - shift + box.height / 2) { return cards[i]; }
     }
     return null;
   }
@@ -381,7 +439,9 @@
     var list = $('.cards', column);
     var after = cardAfter(list, event.clientY);
     if (dragging.card.nextElementSibling !== after || dragging.card.parentNode !== list) {
+      var places = cardPlaces();
       list.insertBefore(dragging.card, after);
+      slideCards(places);
     }
   });
 
@@ -402,8 +462,10 @@
     clearDropTargets();
     if (!done.dropped) {
       // Dropped outside any column: put the card back where it was.
+      var places = cardPlaces();
       done.parent.insertBefore(done.card, done.next);
       updateCounts();
+      slideCards(places);
     }
     if (refreshWanted) { scheduleBoardRefresh(); }
   });
@@ -1710,6 +1772,8 @@
       if (!current || html === null) { return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
+      // Tiles and charts ease in when the page opens, not at every update.
+      fresh.classList.add('refreshed');
       current.replaceWith(fresh);
       tickElapsed();
     });
@@ -1878,6 +1942,18 @@
     if (event.persisted && $('form[data-sending]')) { location.reload(); }
   });
 
+  // ---- appearance: after a save ----
+
+  var SAVED_MS = 1400;
+
+  // The save reloads the page; its button says so for a moment.
+  function showSaved() {
+    var button = $('form[data-appearance] button[type="submit"]');
+    if (!button || !$('.flash.saved')) { return; }
+    button.textContent = 'Saved';
+    setTimeout(function () { button.textContent = 'Save'; }, SAVED_MS);
+  }
+
   // ---- appearance: the preview ----
 
   // Choosing a theme, accent or the glass sidebar shows it at once; only Save
@@ -1978,6 +2054,21 @@
       var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
       pressed = null;
       changeTheme(input, at);
+    });
+    // Cancel is the form's own reset, so the page goes back to what is stored,
+    // with the same wave where the theme changes back.
+    form.addEventListener('reset', function () {
+      function stored(name) {
+        return $$('input[name="' + name + '"]', form).filter(function (input) { return input.defaultChecked; })[0];
+      }
+      var accent = stored('accent');
+      var theme = stored('theme');
+      if (accent) { root.setAttribute('data-accent', accent.value); }
+      root.setAttribute('data-glass', $('input[name="glass"]', form).defaultChecked ? 'on' : 'off');
+      var box = $('button[type="reset"]', form).getBoundingClientRect();
+      var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      pressed = null;
+      if (theme && theme.value !== root.dataset.theme) { changeTheme(theme, at); }
     });
   }
 
@@ -2153,6 +2244,7 @@
   // The stylesheet puts away what only the script can bring back.
   document.documentElement.classList.add('js');
   startAppearance();
+  showSaved();
   startGraph();
   startWorkflowEditor();
   startContextPreview();

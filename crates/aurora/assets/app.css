@@ -995,8 +995,19 @@ main pre {
   cursor: pointer;
 }
 
-.accent-choice:has(input:checked) {
-  border-color: var(--text);
+/* The ring of the chosen colour. */
+.accent-choice::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.accent-choice:has(input:checked)::after {
+  opacity: 1;
 }
 
 .accent-dot {
@@ -1325,14 +1336,23 @@ main {
 }
 
 .work-dot {
+  position: relative;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--accent);
 }
 
+/* The mark of the step going on now; it turns where motion is wanted. */
+.work-spin {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+}
+
 .work-time {
-  grid-column: 2;
   color: var(--muted);
 }
 
@@ -2764,6 +2784,119 @@ mark {
     transition: scale 0.15s ease-out, filter 0.15s, background-color 0.15s;
   }
 
+  .theme-card {
+    transition: scale 0.15s ease-out, filter 0.15s, background-color 0.15s, border-color 0.25s, box-shadow 0.25s;
+  }
+
+  /* The chosen colour's ring closes in, and the ticks pop up. */
+  .accent-choice::after {
+    scale: 1.2;
+    transition: opacity 0.25s ease, scale 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .accent-choice:has(input:checked)::after {
+    scale: 1;
+  }
+
+  .theme-card:has(input:checked) .theme-name::after,
+  .accent-choice input:checked + .accent-dot::after {
+    display: inline-block;
+    white-space: pre;
+    transition: opacity 0.25s ease, scale 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  @starting-style {
+    .theme-card:has(input:checked) .theme-name::after,
+    .accent-choice input:checked + .accent-dot::after {
+      opacity: 0;
+      scale: 0.4;
+    }
+  }
+
+  .switch input {
+    transition: background-color 0.25s, border-color 0.25s;
+  }
+
+  .switch input::before {
+    transition: left 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), background-color 0.25s;
+  }
+
+  /* A running card: a ring leaves the dot and the step's mark turns. */
+  .work-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: work-pulse 1.6s ease-out infinite;
+  }
+
+  .work-spin {
+    animation: work-spin 0.8s linear infinite;
+  }
+
+  @keyframes work-pulse {
+    from {
+      transform: scale(1);
+      opacity: 0.6;
+    }
+
+    to {
+      transform: scale(3);
+      opacity: 0;
+    }
+  }
+
+  @keyframes work-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* One page gives way to the next without a blank in between. */
+  @view-transition {
+    navigation: auto;
+  }
+
+  /* Stat tiles and charts ease in as the page opens. */
+  .tile {
+    transition: opacity 0.35s ease, translate 0.35s ease-out;
+  }
+
+  .chart {
+    transition: opacity 0.4s ease;
+  }
+
+  .chart .bar-ok,
+  .chart .bar-other {
+    transform-box: fill-box;
+    transform-origin: bottom;
+    transition: scale 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  @starting-style {
+    .tile {
+      opacity: 0;
+      translate: 0 8px;
+    }
+
+    .chart {
+      opacity: 0;
+    }
+
+    .chart .bar-ok,
+    .chart .bar-other {
+      scale: 1 0;
+    }
+  }
+
+  /* A live update replaces them and must not replay that. */
+  .dashboard.refreshed .tile,
+  .dashboard.refreshed .chart,
+  .dashboard.refreshed .chart rect {
+    transition: none;
+  }
+
   button:not([disabled], [aria-disabled="true"]):active,
   a.button:active {
     scale: 0.97;
@@ -2874,6 +3007,15 @@ mark {
 /* A lifted first card must not be cut off by its scrolling list. */
 .cards {
   padding-top: 1px;
+}
+
+/* While the script slides a card to its new place. */
+.cards.unclipped {
+  overflow: visible;
+}
+
+.card.flying {
+  z-index: 2;
 }
 
 /* Agent contexts */
