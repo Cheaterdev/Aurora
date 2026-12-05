@@ -41,7 +41,9 @@ names.
 
 The slim bar at the top shows where the page is (project, then section; the
 section is a link on a page below it), links about the whole page, search and the
-menu under the person's name (Appearance, Sign out). Pages with more levels than
+menu under the person's name (Appearance, Sign out). A long project name, page
+title or person's name is cut short, never the section's name; the full text is
+still read out and shows on hover. Pages with more levels than
 that (an issue, a document, a run, an agent, an initiative, a context, a named
 dashboard, a workflow) keep their own breadcrumbs above the content. Signed-out
 pages have no sidebar.
@@ -53,9 +55,8 @@ The keyboard goes through the skip link, the sidebar, the top bar and the page.
 
 The sidebar stays as a rail at every width, so every page is reached without a
 script or a menu. Up to 480px the rail is as narrow as its targets allow, the top
-bar is tighter, the project name in it is cut short before the section's, and a
-long name on the user menu is cut short. The search field takes a line of its own
-up to 700px. Wide content scrolls inside its own box (board, tables, graphs,
+bar is tighter and the name on the user menu is cut shorter. Up to 700px the top
+bar may wrap. Wide content scrolls inside its own box (board, tables, graphs,
 preformatted text); fieldsets and fields are never wider than their place.
 
 Measured in headless Edge as a touch screen, at 360px and 320px wide, with long
@@ -68,11 +69,8 @@ which is not laid out for phones.
 
 ### Search and the command search
 
-The top bar's search box sends its words to the search page, with or without the
-script; `/` puts the cursor in it.
-
-With the script, Ctrl+K or Cmd+K opens the command search over any signed-in
-page, and so does the **Search** button (or Enter) while the box is empty. It is
+The top bar has one search control, **Search**. It, Ctrl+K or Cmd+K, and `/`
+(outside a text field) open the command search over any signed-in page. It is
 a modal `dialog` that lists the pages in the sidebar, copied from it by the
 script, so a project's pages are offered only inside that project. Typing narrows
 the pages by name and asks `GET /api/v1/search` for up to 8 cards (issues, not
@@ -81,9 +79,9 @@ same words. Down and Up move between the box and the results, Enter opens the
 result in focus, or from the box the first one (a matching page comes before the
 cards; with no matching page it waits for the cards). Escape, Close, a click on
 the dimmed page or the shortcut again closes it and returns the focus. The
-shortcut does nothing while the card side panel is open, so typed text is not
-left behind. Without the script, or without `dialog` support, the dialog never
-opens and the button goes to the search page.
+shortcuts do nothing while the card side panel is open, so typed text is not
+left behind. The control is a link to the search page, which is where it goes
+without the script or without `dialog` support.
 
 ### Glow and glass
 

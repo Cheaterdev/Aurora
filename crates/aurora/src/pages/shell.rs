@@ -218,20 +218,21 @@ fn location(frame: &Frame<'_>) -> Markup {
             ol {
                 @if let Some(project) = frame.project {
                     li {
-                        a.project-link href={ "/p/" (project.key) } {
+                        a.project-link href={ "/p/" (project.key) } title=(project.name) {
                             span.key { (project.key) }
                             " "
                             (project.name)
                         }
                     }
                 }
-                li {
+                // A section's name is never cut; a page's own title may be.
+                li class=[section.is_some().then_some("section")] {
                     @match &section {
                         Some((entry, href)) if entry.pages.first() != Some(&frame.page) => {
                             a href=(href) { (entry.name) }
                         }
                         Some((entry, _)) => { span { (entry.name) } }
-                        None => { span { (frame.title) } }
+                        None => { span title=(frame.title) { (frame.title) } }
                     }
                 }
             }
@@ -278,22 +279,17 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
                 div.page-actions { (actions) }
             }
             @if frame.user.is_some() {
-                form.search method="get" action="/search" role="search" {
-                    label.sr-only for="search-q" { "Search issues, comments and documents" }
-                    input #search-q type="search" name="q" maxlength="200"
-                        value=[frame.search] placeholder="Search (press /)"
-                        autocomplete="off" aria-keyshortcuts="/";
-                    // With the script and an empty box it opens the command search.
-                    button #search-button type="submit" aria-keyshortcuts="Control+K Meta+K"
-                        title="Search. Jump to a card or page with Ctrl+K or Cmd+K" {
-                        "Search"
-                        kbd aria-hidden="true" { "Ctrl K" }
-                    }
+                // The script opens the command search instead of following it.
+                a #search-button.button.search-open href="/search"
+                    aria-keyshortcuts="Control+K Meta+K /"
+                    title="Search. Ctrl+K, Cmd+K or /" {
+                    "Search"
+                    kbd aria-hidden="true" { "Ctrl K" }
                 }
             }
             @if let Some(user) = frame.user {
                 details.user-menu {
-                    summary { (user.name) }
+                    summary title=(user.name) { (user.name) }
                     div.menu {
                         a href="/appearance" { "Appearance" }
                         button type="button" data-action="sign-out" { "Sign out" }

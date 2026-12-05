@@ -2168,16 +2168,15 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
 
-    // Pages need a session; the search box is in every signed-in page's top bar.
+    // Pages need a session; every signed-in page's top bar leads to the search.
     let resp = get(server.addr, "/search?q=first", None).await;
     assert_eq!(resp.status, 303);
     assert!(resp.header("location").unwrap().starts_with("/sign-in"));
     let board = get(server.addr, "/p/WEB", Some(&cookie)).await;
-    assert!(board.body.contains(r#"action="/search""#));
-    assert!(board.body.contains(r#"id="search-q""#));
-    assert!(board.body.contains(r#"role="search""#));
+    assert!(board.body.contains(r#"href="/search""#));
+    assert!(!board.body.contains(r#"id="search-q""#));
     let sign_in = get(server.addr, "/sign-in", None).await;
-    assert!(!sign_in.body.contains(r#"action="/search""#));
+    assert!(!sign_in.body.contains(r#"href="/search""#));
 
     let (status, _) = server
         .api(
@@ -2246,7 +2245,7 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
             .contains(&format!(r#"href="/p/WEB/documents/{doc}""#))
     );
     assert!(found.body.contains("Results 1\u{2013}3 of 3"));
-    // The box in the top bar keeps the text; the query is escaped there too.
+    // The search page's box keeps the text.
     assert!(found.body.contains(r#"value="flicker""#));
 
     // The issue page has the element the comment link points at.
@@ -2292,15 +2291,14 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
     assert!(shown.body.contains("Archived"));
     assert!(shown.body.contains("checked"));
 
-    // The script focuses the box on `/`.
+    // The script opens the command search on `/`.
     let js = get(server.addr, "/assets/app.js", None).await.body;
-    assert!(js.contains("getElementById('search-q')"));
     assert!(js.contains("event.key !== '/'"));
     server.shutdown().await;
 }
 
 #[tokio::test]
-async fn every_signed_in_page_carries_the_command_search_and_a_button_that_works_without_script() {
+async fn every_signed_in_page_carries_the_command_search_and_one_control_for_it() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
@@ -2315,17 +2313,18 @@ async fn every_signed_in_page_carries_the_command_search_and_a_button_that_works
         "/p/WEB/999",
     ] {
         let body = get(server.addr, path, Some(&cookie)).await.body;
-        // Without the script the button submits to the search page.
+        // One control, a link to the search page, and no box beside it.
+        assert_eq!(body.matches(r#"id="search-button""#).count(), 1, "{path}");
         assert!(
-            body.contains(r#"<form class="search" method="get" action="/search" role="search">"#),
+            body.contains(r#"href="/search" aria-keyshortcuts="Control+K Meta+K /""#),
             "{path}"
         );
-        assert!(
-            body.contains(
-                r#"<button id="search-button" type="submit" aria-keyshortcuts="Control+K Meta+K""#
-            ),
-            "{path}"
-        );
+        assert!(!body.contains(r#"id="search-q""#), "{path}");
+        // The section's name is the part of the location that is never cut.
+        if path.starts_with("/p/WEB") && path != "/p/WEB/999" {
+            assert!(body.contains(r#"<li class="section">"#), "{path}");
+            assert!(body.contains(r#"href="/p/WEB" title=""#), "{path}");
+        }
         // The dialog is closed until the script opens it.
         assert_eq!(
             body.matches(r#"<dialog class="command-search" id="command-search" aria-label="Jump to a card or page">"#)
@@ -2348,6 +2347,7 @@ async fn every_signed_in_page_carries_the_command_search_and_a_button_that_works
         "startCommandSearch();",
         "event.ctrlKey || event.metaKey",
         "toLowerCase() !== 'k'",
+        "button.addEventListener('click'",
         "/api/v1/search?kind=issue&limit=8&q=",
         "$$('.rail nav a')",
         "ArrowDown",
@@ -2360,6 +2360,7 @@ async fn every_signed_in_page_carries_the_command_search_and_a_button_that_works
     let css = get(server.addr, "/assets/app.css", None).await.body;
     for needle in [
         ".command-search[open]",
+        ".top-crumbs li.section {\n  flex: none;",
         "width: min(620px, calc(100vw - 24px));",
         ".search-filters,\n.search-hit,\n.project-list a,\n.initiative-item,",
         ".run-live > .facts",
@@ -2649,6 +2650,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/agents",
         "/notifications",
         "/appearance",
+        "/search",
     ];
     let project = [
         "/p/WEB",
@@ -2675,7 +2677,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         assert_eq!(hrefs(shell), expected, "{path}");
         assert!(index_of(shell, "href=\"#main\"") < index_of(shell, "class=\"rail\""));
         assert!(index_of(shell, "class=\"rail\"") < index_of(shell, "<header"));
-        assert!(shell.contains(r#"action="/search""#), "{path}: search");
+        assert!(shell.contains(r#"id="search-button""#), "{path}: search");
         assert!(
             shell.contains(r#"data-action="sign-out""#),
             "{path}: sign out"
@@ -2690,10 +2692,10 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
                 "{path}: a name in text: {link}"
             );
         }
-        // One sidebar entry for each address but the skip link's.
+        // One sidebar entry for each address but the skip link's and the search.
         assert_eq!(
             shell.matches("<a class=\"rail-link").count(),
-            expected.len() - 1,
+            expected.len() - 2,
             "{path}"
         );
     }

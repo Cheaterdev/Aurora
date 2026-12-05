@@ -541,18 +541,6 @@
     if (commentForm) { event.preventDefault(); hideCommentForm(commentForm); }
   });
 
-  // `/` jumps to the search box unless the person is typing somewhere.
-  document.addEventListener('keydown', function (event) {
-    if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) { return; }
-    var target = event.target;
-    if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) { return; }
-    var box = document.getElementById('search-q');
-    if (!box || panelCard || commandOpen()) { return; }
-    event.preventDefault();
-    box.focus();
-    box.select();
-  });
-
   // ---- command search ----
 
   // Pages are the sidebar's own links; cards come from the search API. The
@@ -696,12 +684,23 @@
       event.preventDefault();
       if (commandOpen()) { closeCommand(); } else { openCommand(); }
     });
-    document.addEventListener('submit', function (event) {
-      var form = event.target;
-      if (!form.classList || !form.classList.contains('search') || form.elements.q.value.trim() !== '') { return; }
+    // `/` opens it too, unless the person is typing somewhere.
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) { return; }
+      var target = event.target;
+      if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) { return; }
+      if (!button || panelCard || commandOpen()) { return; }
       event.preventDefault();
       openCommand();
     });
+    if (button) {
+      button.addEventListener('click', function (event) {
+        // A modified click still opens the search page in a new tab or window.
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) { return; }
+        event.preventDefault();
+        openCommand();
+      });
+    }
     input.addEventListener('input', commandChanged);
     dialog.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') {

@@ -691,6 +691,11 @@ main pre {
   color: var(--muted);
 }
 
+/* The project name gives way before the section's. */
+.top-crumbs li.section {
+  flex: none;
+}
+
 .top-crumbs a {
   display: block;
   overflow: hidden;
@@ -868,11 +873,16 @@ main pre {
   margin-left: auto;
 }
 
+/* A long name is cut short; the menu under it is not. */
 .user-menu summary {
-  display: flex;
-  align-items: center;
+  display: block;
+  max-width: 12rem;
   min-height: var(--target);
+  line-height: var(--target);
   padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1955,27 +1965,14 @@ a.button {
 
 /* ---- search ---- */
 
-.search {
-  display: flex;
-  gap: 6px;
-  margin-left: auto;
-  min-width: 0;
-}
-
-.search input {
-  width: 14rem;
-  max-width: 40vw;
-}
-
-.search button {
-  display: inline-flex;
-  align-items: center;
+a.button.search-open {
   gap: var(--space-2);
   flex: none;
-  padding: 0 12px;
+  min-height: var(--target);
+  margin-left: auto;
 }
 
-.search kbd {
+.search-open kbd {
   font: inherit;
   font-size: var(--text-small);
   color: var(--muted);
@@ -1983,12 +1980,12 @@ a.button {
 }
 
 /* Without a keyboard, or a script to answer it, there is no shortcut to name. */
-.search button:not([aria-haspopup]) kbd {
+.search-open:not([aria-haspopup]) kbd {
   display: none;
 }
 
 @media (hover: none), (max-width: 700px) {
-  .search kbd {
+  .search-open kbd {
     display: none;
   }
 }
@@ -2101,17 +2098,6 @@ a.button {
   .top-crumbs {
     flex-basis: 12rem;
   }
-
-  .search {
-    order: 5;
-    flex: 1 1 100%;
-    margin-left: 0;
-  }
-
-  .search input {
-    width: 100%;
-    max-width: none;
-  }
 }
 
 /* Phones. The sidebar stays as a narrower rail, and the space beside it goes to
@@ -2145,18 +2131,8 @@ a.button {
     flex-basis: 8rem;
   }
 
-  .top-crumbs li + li {
-    flex: none;
-  }
-
-  /* A long name is cut short; the menu under it is not. */
   .user-menu summary {
-    display: block;
     max-width: 6rem;
-    line-height: var(--target);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 }
 

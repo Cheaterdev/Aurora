@@ -69,8 +69,6 @@ pub struct Frame<'a> {
     pub initiative_id: Option<i64>,
     pub document_id: Option<i64>,
     pub run_id: Option<i64>,
-    /// The text the top bar's search box starts with.
-    pub search: Option<&'a str>,
     /// Links about the page as a whole, shown in the top bar.
     pub actions: Option<Markup>,
 }
@@ -88,7 +86,6 @@ impl<'a> Frame<'a> {
             initiative_id: None,
             document_id: None,
             run_id: None,
-            search: None,
             actions: None,
         }
     }
@@ -307,7 +304,6 @@ fn search_hit(hit: &Hit) -> Markup {
 pub fn search_page(data: &SearchData) -> Markup {
     let mut frame = Frame::new("Search", "search");
     frame.user = Some(&data.user);
-    frame.search = Some(&data.q);
     let kinds = [
         (None, "Everything"),
         (Some(Kind::Issue), "Issues"),
