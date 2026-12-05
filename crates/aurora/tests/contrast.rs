@@ -245,6 +245,56 @@ fn the_chosen_dark_theme_has_the_values_of_the_system_one() {
     assert_eq!(graph_chosen, graph_system);
 }
 
+/// The value `property` has in the rule for exactly `selector`.
+fn declared(selector: &str, property: &str) -> String {
+    let marker = format!("\n{selector} {{");
+    let prefix = format!("{property}:");
+    block_after(CSS, &marker)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("{selector} declares {property}"))
+        .trim()
+        .trim_end_matches(';')
+        .to_string()
+}
+
+/// The badge has a fill of its own, which must give way on the selected row:
+/// its words take the row's colour, chosen to be read on the accent only.
+#[test]
+fn the_badge_on_the_selected_suggestion_meets_contrast() {
+    let row = ".mention-list li[aria-selected=\"true\"]";
+    let badge = format!("{row} .badge");
+    let words = match declared(&badge, "color").as_str() {
+        "inherit" => declared(row, "color"),
+        own => own.to_string(),
+    };
+    let fill = match declared(&badge, "background").as_str() {
+        "transparent" => declared(row, "background"),
+        own => own.to_string(),
+    };
+    let token = |value: &str| {
+        value
+            .strip_prefix("var(--")
+            .and_then(|v| v.strip_suffix(')'))
+            .expect("a colour token")
+            .to_string()
+    };
+    let (words, fill) = (token(&words), token(&fill));
+    for (theme, dark) in looks() {
+        for accent in Accent::ALL {
+            let page = page_tokens(theme, dark, accent);
+            let got = ratio(&page[&words], &page[&fill]);
+            assert!(
+                got >= 4.5,
+                "{} ({} system) with {}: {words} on {fill} is {got:.2}",
+                theme.as_str(),
+                if dark { "dark" } else { "light" },
+                accent.as_str()
+            );
+        }
+    }
+}
+
 /// `share` of the first colour in the second, channel by channel, as
 /// `color-mix(in srgb, ..)` and painting with transparency do.
 fn mix(first: &str, second: &str, share: f64) -> String {

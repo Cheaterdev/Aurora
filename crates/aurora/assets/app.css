@@ -370,6 +370,7 @@ label {
 }
 
 .mention-list li[aria-selected="true"] .badge {
+  background: transparent;
   color: inherit;
   border-color: currentColor;
 }
