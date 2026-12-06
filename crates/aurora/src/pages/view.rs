@@ -1527,45 +1527,45 @@ fn agent_fields(
         @if agent.is_none() {
             div.field {
                 label for="a-name" { "Name" }
-                input #a-name name="name" required maxlength="100" autocomplete="off"
+                input.input #a-name name="name" required maxlength="100" autocomplete="off"
                     placeholder="claude-code";
             }
         }
         div.field {
             label for="a-description" { "Description" }
-            input #a-description name="description" maxlength="1000" autocomplete="off"
+            input.input #a-description name="description" maxlength="1000" autocomplete="off"
                 value=[agent.map(|a| a.description.as_str())];
         }
         div.field {
             label for="a-command" { "Command" }
-            input #a-command name="command" required maxlength="500" autocomplete="off"
+            input.input #a-command name="command" required maxlength="500" autocomplete="off"
                 placeholder="claude" value=[private.map(|p| p.command.as_str())];
         }
         div.field data-plain hidden[claude] {
             label for="a-args" { "Arguments, one per line" }
-            textarea #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
+            textarea.textarea #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
         }
         div.field {
             label for="a-model" { "Model (optional)" }
-            input #a-model name="model" maxlength="200" autocomplete="off"
+            input.input #a-model name="model" maxlength="200" autocomplete="off"
                 value=[private.and_then(|p| p.model.as_deref())];
         }
         (claude_form::fields(agent, default_context))
         div.field {
             label for="a-work-dir" { "Working directory (optional, absolute path)" }
-            input #a-work-dir name="work_dir" maxlength="1000" autocomplete="off"
+            input.input #a-work-dir name="work_dir" maxlength="1000" autocomplete="off"
                 value=[private.and_then(|p| p.work_dir.as_deref())];
         }
         div.field {
             label for="a-instructions" { "Instructions" }
-            textarea #a-instructions name="instructions" rows="6" maxlength="20000"
+            textarea.textarea #a-instructions name="instructions" rows="6" maxlength="20000"
                 data-prompt-field {
                 "\n" (private.map_or("", |p| p.instructions.as_str()))
             }
         }
         div.field {
             label for="a-role" { "Role" }
-            select #a-role name="role" {
+            select.select #a-role name="role" {
                 option value="worker" selected[agent.is_none_or(|a| a.role != "coordinator")] {
                     "Worker: does the cards it is given"
                 }
@@ -1578,31 +1578,31 @@ fn agent_fields(
         fieldset.field.checks {
             legend { "Start a run when" }
             label.check {
-                input type="checkbox" name="on_assign" checked[on_assign];
+                input.input type="checkbox" name="on_assign" checked[on_assign];
                 " an issue is assigned to this agent"
             }
             label.check {
-                input type="checkbox" name="on_mention" checked[on_mention];
+                input.input type="checkbox" name="on_mention" checked[on_mention];
                 " this agent is mentioned in a comment"
             }
         }
         div.field {
             label for="a-max" { "Max concurrent runs (1-16)" }
-            input #a-max name="max_concurrent" type="number" min="1" max="16" value=(max_concurrent);
+            input.input #a-max name="max_concurrent" type="number" min="1" max="16" value=(max_concurrent);
         }
         div.field {
             label for="a-timeout" { "Timeout in seconds (60-86400)" }
-            input #a-timeout name="timeout_seconds" type="number" min="60" max="86400"
+            input.input #a-timeout name="timeout_seconds" type="number" min="60" max="86400"
                 value=(timeout);
         }
         div.field {
             label for="a-max-run" { "Budget: stop a run after this many seconds (optional)" }
-            input #a-max-run name="max_run_seconds" type="number" min="1" max="86400"
+            input.input #a-max-run name="max_run_seconds" type="number" min="1" max="86400"
                 value=[agent.and_then(|a| a.max_run_seconds)];
         }
         div.field {
             label for="a-max-cost" { "Budget: stop a run above this cost in US dollars (optional)" }
-            input #a-max-cost name="max_cost_usd" type="number" min="0.000001" step="any"
+            input.input #a-max-cost name="max_cost_usd" type="number" min="0.000001" step="any"
                 value=[agent.and_then(|a| a.max_cost_micros).map(|m| format!("{}", m as f64 / 1e6))];
             p.hint {
                 "Needs an agent that reports its running cost; otherwise only the time limit acts."
@@ -1618,7 +1618,7 @@ fn agent_fields(
             }
             @for project in projects {
                 label.check {
-                    input type="checkbox" name="project" value=(project.key)
+                    input.input type="checkbox" name="project" value=(project.key)
                         checked[agent.is_some_and(|a| a.projects.contains(&project.key))];
                     " "
                     span.key { (project.key) }
@@ -1643,7 +1643,7 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     p { code #key-value {} }
                     p.hint { "Add it to Claude Code with:" }
                     p { code #key-command {} }
-                    button type="button" data-action="copy-key" { "Copy key" }
+                    button.btn data-variant="outline" type="button" data-action="copy-key" { "Copy key" }
                 }
                 @if data.agents.is_empty() {
                     p.empty {
@@ -1673,10 +1673,10 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     form.agent-form data-form="new-agent" {
                         (agent_fields(None, &data.projects, None))
                         label.check {
-                            input type="checkbox" name="create_key" checked;
+                            input.input type="checkbox" name="create_key" checked;
                             " Create a key for this agent"
                         }
-                        div.row { button.primary type="submit" { "Create agent" } }
+                        div.row { button.btn data-variant="primary" type="submit" { "Create agent" } }
                         p.field-msg role="alert" {}
                     }
                 } @else {
@@ -1810,11 +1810,11 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                             " "
                             span.meta { (template.body.chars().count()) " characters" }
                             " "
-                            button type="button" data-action="edit-template"
+                            button.btn data-variant="outline" type="button" data-action="edit-template"
                                 data-project=(template.project)
                                 data-type-id=(template.issue_type_id.map(|id| id.to_string()).unwrap_or_default())
                                 data-body=(template.body) { "Edit" }
-                            button.danger type="button" data-action="delete-template"
+                            button.btn.danger data-variant="outline" type="button" data-action="delete-template"
                                 data-template-id=(template.id) { "Delete" }
                         }
                     }
@@ -1823,7 +1823,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
             form.prompt-form data-form="save-template" {
                 div.field {
                     label for="t-project" { "Project" }
-                    select #t-project name="project" required {
+                    select.select #t-project name="project" required {
                         @for project in projects {
                             option value=(project.key) { (project.key) " \u{2013} " (project.name) }
                         }
@@ -1831,7 +1831,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                 }
                 div.field {
                     label for="t-type" { "Issue type" }
-                    select #t-type name="issue_type_id" {
+                    select.select #t-type name="issue_type_id" {
                         option value="" { "Any issue type" }
                         @for (key, types) in &prompt.issue_types {
                             @for kind in types {
@@ -1842,15 +1842,15 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                 }
                 div.field {
                     label for="t-body" { "Override text" }
-                    textarea #t-body name="body" rows="10" maxlength="20000" required
+                    textarea.textarea #t-body name="body" rows="10" maxlength="20000" required
                         spellcheck="false" data-prompt-field { "\n" }
                 }
                 div.row {
-                    button.primary type="submit" { "Save override" }
-                    button type="button" data-action="preview-prompt" data-source="#t-body" {
+                    button.btn data-variant="primary" type="submit" { "Save override" }
+                    button.btn data-variant="outline" type="button" data-action="preview-prompt" data-source="#t-body" {
                         "Preview this text"
                     }
-                    button type="button" data-action="clear-template-form" { "Clear" }
+                    button.btn data-variant="outline" type="button" data-action="clear-template-form" { "Clear" }
                 }
                 p.field-msg role="alert" {}
             }
@@ -1863,7 +1863,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
             div.prompt-preview {
                 div.field {
                     label for="pv-project" { "Project" }
-                    select #pv-project {
+                    select.select #pv-project {
                         @for project in projects {
                             option value=(project.key) { (project.key) }
                         }
@@ -1871,11 +1871,11 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                 }
                 div.field {
                     label for="pv-number" { "Issue number" }
-                    input #pv-number type="number" min="1" value="1" inputmode="numeric";
+                    input.input #pv-number type="number" min="1" value="1" inputmode="numeric";
                 }
                 div.field {
                     label for="pv-trigger" { "Started because" }
-                    select #pv-trigger {
+                    select.select #pv-trigger {
                         option value="manual" { "a person started it" }
                         option value="assigned" { "the issue was assigned" }
                         option value="mentioned" { "the agent was mentioned" }
@@ -1883,10 +1883,10 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                     }
                 }
                 div.row {
-                    button type="button" data-action="preview-prompt" data-source="stored" {
+                    button.btn data-variant="outline" type="button" data-action="preview-prompt" data-source="stored" {
                         "Preview as saved"
                     }
-                    button type="button" data-action="preview-prompt" data-source="#a-instructions" {
+                    button.btn data-variant="outline" type="button" data-action="preview-prompt" data-source="#a-instructions" {
                         "Preview the Instructions text"
                     }
                 }
@@ -1957,15 +1957,15 @@ pub fn agent_page(data: &AgentData) -> Markup {
                 @if data.owner {
                     div.row {
                         @if agent.enabled {
-                            button type="button" data-action="disable-agent" { "Disable" }
+                            button.btn data-variant="outline" type="button" data-action="disable-agent" { "Disable" }
                         } @else {
-                            button type="button" data-action="enable-agent" { "Enable" }
+                            button.btn data-variant="outline" type="button" data-action="enable-agent" { "Enable" }
                         }
-                        button.danger type="button" data-action="delete-agent" { "Delete" }
+                        button.btn.danger data-variant="outline" type="button" data-action="delete-agent" { "Delete" }
                     }
                     form.agent-form data-form="edit-agent" {
                         (agent_fields(Some(agent), &data.projects, data.default_context.as_deref()))
-                        div.row { button.primary type="submit" { "Save" } }
+                        div.row { button.btn data-variant="primary" type="submit" { "Save" } }
                         p.field-msg role="alert" {}
                     }
                     @if let Some(prompt) = &data.prompt {
@@ -1987,7 +1987,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                                         " " span.chip { "revoked" }
                                     } @else {
                                         " "
-                                        button.danger type="button" data-action="revoke-key"
+                                        button.btn.danger data-variant="outline" type="button" data-action="revoke-key"
                                             data-key-id=(key.id) { "Revoke" }
                                     }
                                 }
@@ -1999,9 +1999,9 @@ pub fn agent_page(data: &AgentData) -> Markup {
                         p { code #key-value {} }
                         p.hint { "Add it to Claude Code with:" }
                         p { code #key-command {} }
-                        button type="button" data-action="copy-key" { "Copy key" }
+                        button.btn data-variant="outline" type="button" data-action="copy-key" { "Copy key" }
                     }
-                    button type="button" data-action="new-key"
+                    button.btn data-variant="outline" type="button" data-action="new-key"
                         data-user-id=(agent.user_id) { "Create a new key" }
                 } @else {
                     dl.facts {
@@ -2087,12 +2087,12 @@ fn queue_panel(data: &AgentData) -> Markup {
                             (run_time("queued", Some(entry.queued_at)))
                             " "
                             @if entry.waiting_on == "area" {
-                                button type="button" data-action="override-hold" data-run-id=(entry.run_id) {
+                                button.btn data-variant="outline" type="button" data-action="override-hold" data-run-id=(entry.run_id) {
                                     "Run anyway"
                                 }
                                 " "
                             }
-                            button type="button" data-action="cancel-run" data-run-id=(entry.run_id) {
+                            button.btn data-variant="outline" type="button" data-action="cancel-run" data-run-id=(entry.run_id) {
                                 "Cancel"
                             }
                         }
@@ -2117,26 +2117,26 @@ fn run_now_section(agent: &Agent) -> Markup {
                 form.agent-form data-form="start-run" {
                     div.field {
                         label for="rn-project" { "Project" }
-                        select #rn-project name="project" {
+                        select.select #rn-project name="project" {
                             @for key in &agent.projects { option value=(key) { (key) } }
                         }
                     }
                     div.field {
                         label for="rn-number" { "Issue number" }
-                        input #rn-number name="number" type="number" min="1"
+                        input.input #rn-number name="number" type="number" min="1"
                             inputmode="numeric" required;
                     }
                     div.field {
                         label for="rn-message" { "First message (optional)" }
-                        textarea #rn-message name="message" rows="8" {}
+                        textarea.textarea #rn-message name="message" rows="8" {}
                     }
                     p.hint {
                         "Preview fills the box with exactly what the agent would get. "
                         "Edit it if you like. Left empty or unchanged, the stored template is used."
                     }
                     div.row {
-                        button type="button" data-action="preview-run" { "Preview" }
-                        button.primary type="submit" { "Start run" }
+                        button.btn data-variant="outline" type="button" data-action="preview-run" { "Preview" }
+                        button.btn data-variant="primary" type="submit" { "Start run" }
                     }
                     p.field-msg role="alert" {}
                 }

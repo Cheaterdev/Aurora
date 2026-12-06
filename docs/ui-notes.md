@@ -334,7 +334,55 @@ accent applies to it. The site's rules are not in a cascade layer and the
 library's are, so where both style an element the site wins. Plain `button`,
 `input`, `select` and `textarea` rules in `app.css` therefore still apply to
 elements that also carry a library class. Moving a page to the library means
-removing those site rules for the elements that change, not adding classes.
+removing those site rules for the elements that change, not adding classes: the
+plain `button`, `input`, `select`, `textarea`, checkbox and `summary` rules now
+apply only to elements without `btn`, `input`, `select` or `textarea` (written
+with `:where`, so their specificity is unchanged), and the old `.badge` rule is
+gone.
 
 No font file is served; the library's font stack names Geist and falls back to
 the system fonts, as the site does.
+
+### Where the library is used
+
+In this version the library's classes are on: the card page and the run page
+(buttons, fields, selects, checkboxes, the `agent` badge, the message after a
+save as an `alert`, the "Add a link" and "Declare areas" folds as outline
+`summary` buttons), the board (add-issue form, project tools, pinned notes, card
+panel), the agents page and an agent's page (every form field, buttons,
+the override and preview forms) and the API keys page. The run's output view
+(the chat) builds its fold heads (ghost buttons), "Show all" and "Copy"
+buttons with the library's `btn`; its cards keep the site's own frame.
+
+Buttons are `btn` with `data-variant` `primary` (the one main action of a
+form), `outline` (the rest) or, for a destructive action, `outline` together
+with the site's `danger` class (red text and edge, as before); fields are
+`input`, `select` and `textarea`. Library controls are at least `--target`
+tall (36px, 44px where a pointer is a finger); a checkbox is 22px and its label
+is the touch target. The library gives an element `display` inside a layer, so
+`hidden` on a `btn` is restored by one rule that comes after it.
+
+Class names the library and the site both use are put back to the site's
+meaning in `app.css`: `empty` (plain text, not the library's dashed box),
+`card` (a board card; the library's overflow, font size and line height are
+reset), `field` (no gap between label and control) and `chart` (an SVG that
+keeps its own proportions). A new class name should be checked against the
+library's before it is used.
+
+Kept as the site's own, not moved: the card side panel and the command search
+(`dialog`, with their own slide-in and focus handling), the user menu, the
+board's "Move to column" list and "Move" button (see-through list over the
+card), the variable chips of the prompt editor, status chips (the library has
+no equivalent of their meaning), toasts (built by `app.js` and tied to its
+redraws; not switched to the library's), tabs and tooltips (the site has none on these pages; the sidebar names are a
+CSS tooltip). Pages not moved: sign-in and setup, search, projects,
+initiatives, documents, ideas and graph, areas, automations, workflows,
+webhooks, contexts, dashboards, notifications, appearance, the list of runs
+and the pages beside them. They still work, since the plain rules apply to
+them as before; they carry no library class.
+
+Measured in headless Edge at 360, 390, 768 and 1280px wide, light and dark
+(touch emulation under 1000px), on the card page, a run page, the board, the
+agents page, an agent's page and the API keys page: no page wider than the
+window, no control under 44px high where touch is on (checkboxes are measured
+by their label), no script error. How the pages look still needs a person.

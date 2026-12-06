@@ -27,11 +27,11 @@ fn confirmed(data: &PageData, key: &ApiKey, action: &str, label: &str, warning: 
     let verb = label.to_lowercase();
     html! {
         details.rule-edit {
-            summary aria-label={ (label) " key " (key.name) " (" (key.prefix) ")" } { (label) }
+            summary.btn data-variant="outline" aria-label={ (label) " key " (key.name) " (" (key.prefix) ")" } { (label) }
             p.hint { (warning) }
             form method="post" action={ "/keys/" (key.id) "/" (action) } data-busy="Working\u{2026}" {
                 input type="hidden" name="request_id" value=(data.request_id);
-                button type="submit" { "Yes, " (verb) " it" }
+                button.btn data-variant="outline" type="submit" { "Yes, " (verb) " it" }
             }
         }
     }
@@ -66,22 +66,22 @@ fn create_form(data: &PageData, holder: &Holder) -> Markup {
     let id = format!("key-{}", holder.user.id);
     html! {
         details.rule-edit {
-            summary aria-label={ "Create a key for " (holder.user.name) } { "Create a key" }
+            summary.btn data-variant="outline" aria-label={ "Create a key for " (holder.user.name) } { "Create a key" }
             form.agent-form method="post" action="/keys" data-busy="Creating\u{2026}" {
                 input type="hidden" name="request_id" value=(data.request_id);
                 input type="hidden" name="user_id" value=(holder.user.id);
                 div.field {
                     label for={ (id) "-name" } { (label_text("Name", true)) }
-                    input #{ (id) "-name" } type="text" name="name" required maxlength="80";
+                    input.input #{ (id) "-name" } type="text" name="name" required maxlength="80";
                 }
                 div.field {
                     label for={ (id) "-scope" } { (label_text("Scope", true)) }
-                    select #{ (id) "-scope" } name="scope" {
+                    select.select #{ (id) "-scope" } name="scope" {
                         option value="write" { "write: read and change" }
                         option value="read" { "read: look only" }
                     }
                 }
-                div.row { button.primary type="submit" { "Create key" } }
+                div.row { button.btn data-variant="primary" type="submit" { "Create key" } }
             }
         }
     }
@@ -92,7 +92,7 @@ fn copy_block(id: &str, heading: &str, text: &str) -> Markup {
         h3 { (heading) }
         pre { code.secret #(id) { (text) } }
         p {
-            button type="button" data-action="copy-text" data-copy=(id)
+            button.btn data-variant="outline" type="button" data-action="copy-text" data-copy=(id)
                 aria-label={ "Copy: " (heading) } { "Copy" }
         }
     }
@@ -121,7 +121,7 @@ fn connect(fresh: &Fresh) -> Markup {
             }
             p { code.secret #fresh-key { (fresh.secret) } }
             p {
-                button type="button" data-action="copy-text" data-copy="fresh-key" { "Copy key" }
+                button.btn data-variant="outline" type="button" data-action="copy-text" data-copy="fresh-key" { "Copy key" }
             }
         }
         section aria-labelledby="connect-heading" {
@@ -185,9 +185,9 @@ pub fn page(data: &PageData) -> Markup {
                             input type="hidden" name="request_id" value=(data.request_id);
                             div.field {
                                 label for="agent-name" { (label_text("Name", true)) }
-                                input #agent-name type="text" name="name" required maxlength="80";
+                                input.input #agent-name type="text" name="name" required maxlength="80";
                             }
-                            div.row { button.primary type="submit" { "Create agent user" } }
+                            div.row { button.btn data-variant="primary" type="submit" { "Create agent user" } }
                         }
                     }
                 }
