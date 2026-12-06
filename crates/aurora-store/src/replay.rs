@@ -810,6 +810,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "workflow.paused"
         | "workflow.resumed"
         | "workflow.plan_accepted"
+        | "workflow.arranged"
         | "workflow.plan_check"
         | "workflow.plan_validated"
         | "workflow.replan_needed" => {}

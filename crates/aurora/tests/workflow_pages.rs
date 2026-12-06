@@ -296,6 +296,57 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn positions_are_saved_with_the_page_and_change_no_version() {
+    let server = Server::start().await;
+    let text = definition("bot").to_string();
+    let layout = r#"{"a":[320,-40],"":[0,0]}"#;
+    let saved = server
+        .post(
+            "/p/WEB/workflow-new",
+            &[("text", &text), ("layout", layout), ("op", "save")],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let stored = || server.api("GET", "/projects/WEB/workflows/build", Value::Null);
+    assert_eq!(stored().await.1["layout"]["a"], json!([320, -40]));
+    let editor = server.page("/p/WEB/workflows/build").await;
+    assert!(
+        editor.body.contains("translate(320 -40)"),
+        "{}",
+        editor.body
+    );
+
+    let draft = [
+        ("base", text.as_str()),
+        ("text", text.as_str()),
+        ("version", "1"),
+        ("op", "save"),
+    ];
+    let page = "/p/WEB/workflows/build";
+    let mut fields = draft.to_vec();
+    fields.push(("layout", r#"{"a":[10,20]}"#));
+    let moved = server.post(page, &fields).await;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    let now = stored().await.1;
+    assert_eq!(
+        (&now["version"], &now["layout"]["a"]),
+        (&json!(1), &json!([10, 20]))
+    );
+
+    // A post without positions leaves them; a rename in the fields keeps them.
+    let kept = server.post(page, &draft).await;
+    assert_eq!(kept.status, 303, "{}", kept.body);
+    assert_eq!(stored().await.1["layout"]["a"], json!([10, 20]));
+    let mut fields = draft.to_vec();
+    fields.push(("nodes.0.key", "make"));
+    let renamed = server.post(page, &fields).await;
+    assert_eq!(renamed.status, 303, "{}", renamed.body);
+    let now = stored().await.1;
+    assert_eq!(now["layout"], json!({ "make": [10, 20] }));
+    server.shutdown().await;
+}
+
 /// The value of the named hidden field or the content of the text box `text`.
 fn draft_of(body: &str) -> (String, Value) {
     let after = body.split_once("name=\"text\"").expect("a text box").1;

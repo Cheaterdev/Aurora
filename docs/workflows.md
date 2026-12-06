@@ -19,7 +19,7 @@ lists the workflows with their on/off switch and pause, and leads to a new
 workflow and to importing a template.
 
 A workflow's own page shows the on/off switch, who paused it and why, a link
-that downloads it as a [template](#templates), the picture of its nodes and
+that downloads it as a [template](#templates), the canvas of its nodes and
 links, the fields of the workflow, of each node and of each link, and the
 definition as text.
 
@@ -36,18 +36,48 @@ definition as text.
   line per role. For an [update](#updates) it shows the differences; sending the
   form again applies it.
 
-### Changing the picture
+### The canvas
 
-- Under the picture, **Add node** adds a node and **Draw link** a link between
-  the chosen ends. With the script and a mouse, dragging from one node to
-  another draws a link too.
-- Selecting a node or a link in the picture opens its fields. Changing a key
+Each node is a card with its role, key, agent and rights. Each link is an arrow
+labelled with its trigger, action and condition in words; links between the same
+two nodes bend apart, and a link from a node to itself loops. Links without a
+source start at an element named **Any project event**.
+
+- Drag a card to place it, or focus it and use the arrow keys (with Shift,
+  further). This needs the script, as do panning and zooming.
+- Drag the background to pan, or focus the canvas and use the arrow keys. Zoom
+  with **Zoom in** and **Zoom out**, the `+` and `-` keys, or Ctrl and the
+  wheel. **Fit to view** (or `0`) shows everything.
+- **Automatic layout** drops the stored positions: nodes are placed in rows by
+  their distance from the links that start the workflow, as are nodes that were
+  never moved.
+
+### Positions
+
+Positions are kept with the workflow when it is saved, apart from the
+definition. The API returns them as `layout` (node key to `[x, y]`; the empty key
+is the start element) once there are any; it does not take them, and templates
+do not carry them. A workflow saved without them works as before.
+
+Moving cards does not change what the workflow does: the version stays, and so
+do pauses, the plan's validation and the engine's held and waiting work. It is
+recorded as a `workflow.arranged` event. Who may do it is as for an edit: an
+agent may not while the workflow is on. A save that also changes the definition
+is refused as a whole when it started from an old version; between two saves
+that only move cards, the later one wins. Renaming a node in its fields keeps its
+position; renaming it in the text does not.
+
+### Changing nodes and links
+
+- Under the canvas, **Add node** adds a node and **Draw link** a link between
+  the chosen ends. With the script, dragging from the dot under a node to another
+  node draws a link too.
+- Selecting a node or a link in the canvas opens its fields. Changing a key
   renames it: the links from and to a renamed node, and a node's link for failed
   items, follow. Renaming in the text changes only what is typed.
 - **Delete node and its links** and **Delete link** remove them.
-- The definition stores no positions. Nodes are placed by their distance from
-  the links that start the workflow; **Move earlier** and **Move later** change
-  the order of the nodes, which orders those at the same distance.
+- **Move earlier** and **Move later** change the order of the nodes in the
+  definition, which orders automatically placed nodes at the same distance.
 
 Each of these changes the text of the draft and saves nothing.
 
@@ -882,4 +912,5 @@ else gets `403`. The MCP tools are not available to extensions.
 [Pausing](#pausing)), each written in the same
 transaction as the change, with the name, whether it is on, the version, the
 nodes (key, agent, rights, length of the message) and the number of links. The
-message text is never in the log. Webhooks do not send these events.
+message text is never in the log. `workflow.arranged` carries only the name and
+the number of stored positions. Webhooks do not send these events.

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::projects::{self, Project};
+use aurora_store::workflow_layout::{self, Layout};
 use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME};
 use aurora_store::workflows::{self, Draft, Edit, Problem, Workflow};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::contexts::{apply, fresh_request_id};
+use super::workflow_canvas::{items, text};
 use super::workflow_fields::{self as fields, Choices};
 use super::workflow_ops as ops;
 use super::{PageResult, encode_component, html_response, no_store, ok, workflow_editor_view};
@@ -65,6 +67,10 @@ pub struct EditorData {
     pub problems: Vec<Problem>,
     /// The draft differs from what is saved.
     pub unsaved: bool,
+    /// Where the canvas draws the nodes.
+    pub layout: Layout,
+    /// The positions differ from the stored ones and go with the next save.
+    pub moved: bool,
 }
 
 pub struct ImportData {
@@ -141,6 +147,8 @@ fn editor(
         choices: choices(c, principal, key)?,
         problems: Vec::new(),
         unsaved: saved.is_none(),
+        layout: saved.as_ref().map(|w| w.layout.clone()).unwrap_or_default(),
+        moved: false,
         saved,
     };
     // Agents and columns may have changed since it was saved.
@@ -228,6 +236,30 @@ pub(super) async fn save(
     submit(store, principal, key, Some(name), form).await
 }
 
+/// Moves the position of a renamed node to its new key. A node is taken as
+/// renamed when it kept its place in the list and the old key is gone. Says
+/// whether a position moved.
+fn follow_renames(before: &Value, after: &Value, layout: &mut Layout) -> bool {
+    let (old, new) = (items(before, "nodes"), items(after, "nodes"));
+    let mut followed = false;
+    if old.len() != new.len() {
+        return followed;
+    }
+    let has = |list: &[Value], key: &str| list.iter().any(|node| text(node, "key") == key);
+    for (was, is) in old.iter().zip(new) {
+        let (was, is) = (text(was, "key"), text(is, "key"));
+        if was != is
+            && !has(new, was)
+            && !has(old, is)
+            && let Some(at) = layout.remove(was)
+        {
+            layout.insert(is.to_string(), at);
+            followed = true;
+        }
+    }
+    followed
+}
+
 /// A post of the editor: `op` is `save`, a change of the draft's nodes or links
 /// (see [`ops::run`]) which is then checked, or `check`.
 async fn submit(
@@ -248,6 +280,11 @@ async fn submit(
         .await?;
     data.version = version;
     data.unsaved = true;
+    // Absent or unreadable: the stored positions stay as they are.
+    if let Ok(placed) = serde_json::from_str::<Layout>(sent("layout")) {
+        data.layout = placed;
+        data.moved = true;
+    }
     let base: Value = serde_json::from_str(&base_text).unwrap_or_else(|_| data.base.clone());
     let from_fields = fields::apply(&base, &form, &data.choices);
     let typed = text.trim() != base_text.trim();
@@ -283,12 +320,14 @@ async fn submit(
     };
     data.base_text = data.text.clone();
     data.base = draft.clone();
+    data.moved |= follow_renames(&base, &draft, &mut data.layout);
+    let placed = data.moved.then(|| data.layout.clone());
     let (by, at, checked) = (principal, key.clone(), draft.clone());
     data.problems = store.read(move |c| check(c, &by, &at, &checked)).await?;
-    data.unsaved = data
-        .saved
-        .as_ref()
-        .is_none_or(|w| serde_json::to_value(&w.definition).ok().as_ref() != Some(&data.base));
+    data.unsaved = data.saved.as_ref().is_none_or(|w| {
+        serde_json::to_value(&w.definition).ok().as_ref() != Some(&data.base)
+            || (data.moved && w.layout != data.layout)
+    });
     if !saving || !data.problems.is_empty() {
         let status = if saving {
             axum::http::StatusCode::UNPROCESSABLE_ENTITY
@@ -302,11 +341,13 @@ async fn submit(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let positions = serde_json::to_string(&placed).unwrap_or_default();
     let fingerprint = [
         b"save-workflow".as_slice(),
         key.as_bytes(),
         name.as_deref().unwrap_or("").as_bytes(),
         data.base_text.as_bytes(),
+        positions.as_bytes(),
     ];
     let (by, at, current) = (principal, key.clone(), name.clone());
     let result = apply(
@@ -314,18 +355,25 @@ async fn submit(
         &principal,
         form.get("request_id").map(String::as_str),
         &fingerprint,
-        move |tx| match current {
-            Some(current) => {
-                let edit = Edit {
-                    version,
-                    definition: draft,
-                };
-                workflows::update_workflow(tx, now_millis(), &by, &at, &current, edit).map(|_| ())
+        move |tx| {
+            let stored = match current {
+                Some(current) => {
+                    let edit = Edit {
+                        version,
+                        definition: draft,
+                    };
+                    workflows::update_workflow(tx, now_millis(), &by, &at, &current, edit)?
+                }
+                None => {
+                    let new = Draft { definition: draft };
+                    workflows::create_workflow(tx, now_millis(), &by, &at, new)?
+                }
+            };
+            if let Some(placed) = placed {
+                let name = &stored.definition.name;
+                workflow_layout::set_layout(tx, now_millis(), &by, &at, name, placed)?;
             }
-            None => {
-                let new = Draft { definition: draft };
-                workflows::create_workflow(tx, now_millis(), &by, &at, new).map(|_| ())
-            }
+            Ok(())
         },
     )
     .await;

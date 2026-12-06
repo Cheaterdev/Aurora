@@ -13,6 +13,7 @@ use crate::projects::Rejection;
 use crate::replay;
 use crate::snapshot;
 use crate::tests_support::projects;
+use crate::workflow_layout::{self, Layout};
 use crate::workflows::{self, Draft, Edit};
 use crate::{OpenOptions, Store, StoreError};
 
@@ -399,5 +400,83 @@ async fn migration_on_a_populated_database_adds_the_tables_and_the_flag_off() {
         .await
         .unwrap();
     assert!(list.is_empty());
+    store.close().await;
+}
+
+async fn arrange(
+    store: &Store,
+    actor: Principal,
+    layout: &[(&str, [i32; 2])],
+) -> Result<workflows::Workflow, StoreError> {
+    let layout: Layout = layout
+        .iter()
+        .map(|(key, at)| ((*key).to_string(), *at))
+        .collect();
+    store
+        .write(move |tx| workflow_layout::set_layout(tx, 14, &actor, "TRK", "build", layout))
+        .await
+}
+
+#[tokio::test]
+async fn positions_are_kept_apart_from_the_definition() {
+    let (_dir, store) = world().await;
+    let made = create(&store, owner(), "TRK", definition("build"))
+        .await
+        .unwrap();
+    assert!(made.layout.is_empty());
+    assert!(serde_json::to_value(&made).unwrap().get("layout").is_none());
+    switch(&store, owner(), true).await.unwrap();
+
+    let sent = [("build", [40, -8]), ("", [0, 0]), ("gone", [1, 1])];
+    let placed = arrange(&store, owner(), &sent).await.unwrap();
+    assert_eq!(placed.layout.len(), 2);
+    assert_eq!(placed.layout["build"], [40, -8]);
+    assert_eq!((placed.version, placed.enabled), (1, true));
+    assert_eq!(placed.definition, made.definition);
+    assert!(placed.paused.is_none());
+
+    let events = all_events(&store).await.len();
+    arrange(&store, owner(), &sent).await.unwrap();
+    assert_eq!(all_events(&store).await.len(), events);
+
+    let refused = rejection(
+        arrange(&store, owner(), &[("build", [200_000, 0])])
+            .await
+            .unwrap_err(),
+    );
+    assert!(matches!(refused, Rejection::Invalid(_)));
+
+    // A definition edit keeps them.
+    let mut next = definition("build");
+    next["description"] = json!("v2");
+    let edited = update(&store, owner(), 1, next).await.unwrap();
+    assert_eq!((edited.version, edited.layout.len()), (2, 2));
+    replay_agrees(&store).await;
+}
+
+#[tokio::test]
+async fn migration_gives_saved_workflows_no_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let old =
+        Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..64]).unwrap();
+    old.close().await;
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO user (id, name, kind, role) VALUES (1, 'o', 'human', 'owner');
+         INSERT INTO project (id, key, name, created, next_issue_number)
+             VALUES (1, 'AA', 'First', 10, 1);
+         INSERT INTO workflow (project_id, name, description, budget_json, caps_json,
+                               created_by, updated_by, created, updated)
+             VALUES (1, 'build', '', '{}', '{}', 1, 1, 10, 10);",
+    )
+    .unwrap();
+    drop(raw);
+    let store = Store::open(&path).unwrap();
+    let list = store
+        .read(|c| workflows::list_workflows(c, &owner(), "AA"))
+        .await
+        .unwrap();
+    assert!(list[0].layout.is_empty());
     store.close().await;
 }

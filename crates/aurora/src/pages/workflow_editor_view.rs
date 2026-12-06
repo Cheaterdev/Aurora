@@ -217,7 +217,10 @@ fn tools(data: &EditorData) -> Markup {
         }
         p.hint {
             "Select a node or link in the picture to open its fields: change its key to rename "
-            "it, move it or delete it. With a mouse, drag from one node to another to draw a link."
+            "it, move it or delete it. Drag a node to place it, or move a focused node with the "
+            "arrow keys (with Shift, further). Drag from the dot under a node to another node to "
+            "draw a link. Drag the background to pan; zoom with the buttons, the + and - keys or "
+            "Ctrl and the wheel. Positions are kept when you save."
         }
     }
 }
@@ -255,6 +258,11 @@ pub fn editor(data: &EditorData) -> Markup {
                     input type="hidden" name="request_id" value=(data.shell.request_id);
                     input type="hidden" name="version" value=(data.version);
                     input type="hidden" name="base" value=(data.base_text);
+                    // Empty until something is moved, so that a save of fields
+                    // does not put back positions someone else has changed.
+                    input type="hidden" name="layout" value=[data.moved.then(|| {
+                        serde_json::to_string(&data.layout).unwrap_or_default()
+                    })];
                     div #wf-messages role="status" {
                         @if !data.problems.is_empty() {
                             div.wf-problems {
@@ -274,7 +282,13 @@ pub fn editor(data: &EditorData) -> Markup {
                     }
                     section aria-labelledby="wf-picture" {
                         h2 #wf-picture { "Picture" }
-                        (canvas(&data.base))
+                        div.row.wf-view data-wf-view {
+                            button type="button" data-wf-do="in" { "Zoom in" }
+                            button type="button" data-wf-do="out" { "Zoom out" }
+                            button type="button" data-wf-do="fit" { "Fit to view" }
+                            button type="button" data-wf-do="arrange" { "Automatic layout" }
+                        }
+                        (canvas(&data.base, &data.layout))
                         (tools(data))
                     }
                     section aria-labelledby="wf-parts" {

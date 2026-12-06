@@ -322,6 +322,9 @@ pub struct Workflow {
     pub enabled: bool,
     pub version: i64,
     pub definition: Definition,
+    /// Where the editor draws the nodes; not part of the definition.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layout: crate::workflow_layout::Layout,
     pub created_by: i64,
     pub updated_by: i64,
     pub created: i64,
@@ -1085,7 +1088,7 @@ fn refusal_of(problems: &[Problem]) -> StoreError {
 
 // ---- permissions ----
 
-fn is_agent(actor: &Principal) -> bool {
+pub(crate) fn is_agent(actor: &Principal) -> bool {
     actor.role == Role::Agent
 }
 
@@ -1126,7 +1129,7 @@ pub(crate) fn managed(
     Ok(project)
 }
 
-fn person_only(what: &str) -> StoreError {
+pub(crate) fn person_only(what: &str) -> StoreError {
     Rejection::Forbidden(format!(
         "only a person may {what}: turning a workflow on authorises its agents"
     ))
@@ -1152,10 +1155,10 @@ fn bodies<T: serde::de::DeserializeOwned>(
 }
 
 fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, StoreError> {
-    let (mut workflow, budget, caps, burst) = conn.query_row(
+    let (mut workflow, budget, caps, burst, layout) = conn.query_row(
         "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
                 created_by, updated_by, created, updated, hold_label, plan_document,
-                burst_json, plan_label
+                burst_json, plan_label, layout_json
          FROM workflow WHERE id = ?1",
         [id],
         |r| {
@@ -1178,6 +1181,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                         nodes: Vec::new(),
                         links: Vec::new(),
                     },
+                    layout: Default::default(),
                     created_by: r.get(7)?,
                     updated_by: r.get(8)?,
                     created: r.get(9)?,
@@ -1188,10 +1192,12 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, String>(13)?,
+                r.get::<_, String>(15)?,
             ))
         },
     )?;
     workflow.definition.burst = parsed(&burst)?;
+    workflow.layout = parsed(&layout)?;
     workflow.paused = conn
         .query_row(
             "SELECT u.name, w.paused_by, w.paused_at, w.pause_reason

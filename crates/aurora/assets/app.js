@@ -2731,6 +2731,262 @@
     if (scroll.clientWidth && natural.w > scroll.clientWidth && scroll.clientWidth < 700) { fit(); }
   }
 
+  // ---- workflow canvas ----
+
+  // The server draws the cards and arrows; here they are placed, routed, panned
+  // and zoomed. The view box and moved positions outlive the redraw that
+  // follows every change of the draft.
+  var CARD_W = 200;
+  var CARD_H = 72;
+
+  function workflowCanvas(form) {
+    var view = null;
+    var moves = 0;
+    var drag = null;
+    var dropped = false;
+    function svg() { return $('.wf-canvas svg', form); }
+    function cards() { return $$('.wf-canvas .wf-item', form); }
+    function at(card) { return [Number(card.dataset.x), Number(card.dataset.y)]; }
+    function put(card, x, y) {
+      var limit = 100000;
+      x = Math.max(-limit, Math.min(limit, Math.round(x)));
+      y = Math.max(-limit, Math.min(limit, Math.round(y)));
+      card.dataset.x = String(x);
+      card.dataset.y = String(y);
+      card.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+    }
+
+    function border(centre, toward) {
+      var dx = toward[0] - centre[0];
+      var dy = toward[1] - centre[1];
+      var scale = Math.min(CARD_W / 2 / (Math.abs(dx) || 1e-6), CARD_H / 2 / (Math.abs(dy) || 1e-6));
+      return [centre[0] + dx * scale, centre[1] + dy * scale];
+    }
+
+    // Links between the same two cards bend apart; a link to its own card loops
+    // at the side; one that leads nowhere is a short stub.
+    function route() {
+      var centres = new Map();
+      cards().forEach(function (card) {
+        var p = at(card);
+        centres.set(card.dataset.item, [p[0] + CARD_W / 2, p[1] + CARD_H / 2]);
+      });
+      var links = $$('.wf-canvas a[data-link]', form);
+      function pair(link) {
+        var to = link.getAttribute('data-to');
+        return JSON.stringify(to === null ? [link.dataset.from] : [link.dataset.from, to].sort());
+      }
+      var total = new Map();
+      links.forEach(function (link) { total.set(pair(link), (total.get(pair(link)) || 0) + 1); });
+      var seen = new Map();
+      links.forEach(function (link) {
+        var key = pair(link);
+        var k = seen.get(key) || 0;
+        seen.set(key, k + 1);
+        var from = link.dataset.from;
+        var to = link.getAttribute('data-to');
+        var a = centres.get(from);
+        var b = to === null ? null : centres.get(to);
+        if (!a) { return; }
+        var path;
+        var label;
+        if (to === null) {
+          var x = a[0] - 60 + k * 60;
+          var y = a[1] + CARD_H / 2;
+          path = 'M' + x + ' ' + y + ' l24 40';
+          label = [x + 24, y + 56 + k * 28];
+        } else if (to === from) {
+          var side = a[0] + CARD_W / 2;
+          var out = side + 60 + k * 50;
+          path = 'M' + side + ' ' + (a[1] - 20) + ' C' + out + ' ' + (a[1] - 60 - k * 20) + ' ' +
+            out + ' ' + (a[1] + 60 + k * 20) + ' ' + side + ' ' + (a[1] + 20);
+          label = [out + 40, a[1] - 4 + k * 28];
+        } else if (b) {
+          var low = from < to ? a : b;
+          var high = from < to ? b : a;
+          var length = Math.hypot(high[0] - low[0], high[1] - low[1]) || 1;
+          var bend = (k - (total.get(key) - 1) / 2) * 110;
+          var control = [
+            (a[0] + b[0]) / 2 - (high[1] - low[1]) / length * bend,
+            (a[1] + b[1]) / 2 + (high[0] - low[0]) / length * bend
+          ];
+          var start = border(a, control);
+          var end = border(b, control);
+          path = 'M' + start[0] + ' ' + start[1] + ' Q' + control[0] + ' ' + control[1] + ' ' + end[0] + ' ' + end[1];
+          label = [
+            start[0] / 4 + control[0] / 2 + end[0] / 4,
+            start[1] / 4 + control[1] / 2 + end[1] / 4
+          ];
+        } else {
+          return;
+        }
+        $('.wf-edge', link).setAttribute('d', path);
+        var text = $('.wf-edge-text', link);
+        text.setAttribute('x', label[0]);
+        text.setAttribute('y', label[1]);
+        $$('tspan[dy]', text).forEach(function (line) { line.setAttribute('x', label[0]); });
+      });
+    }
+
+    function show() {
+      var drawing = svg();
+      if (drawing && view) { drawing.setAttribute('viewBox', [view.x, view.y, view.w, view.h].join(' ')); }
+    }
+    function fit() {
+      var drawing = svg();
+      if (!drawing || !drawing.clientWidth) { return; }
+      var box = drawing.getBBox();
+      // Never closer than the natural size.
+      var scale = Math.max(1, (box.width + 48) / drawing.clientWidth, (box.height + 48) / drawing.clientHeight);
+      var w = drawing.clientWidth * scale;
+      var h = drawing.clientHeight * scale;
+      view = { x: box.x + box.width / 2 - w / 2, y: box.y + box.height / 2 - h / 2, w: w, h: h };
+      show();
+    }
+    function point(event) {
+      var p = svg().createSVGPoint();
+      p.x = event.clientX;
+      p.y = event.clientY;
+      return p.matrixTransform(svg().getScreenCTM().inverse());
+    }
+    function zoom(factor, anchor) {
+      if (!view) { return; }
+      var w = Math.max(300, Math.min(20000, view.w / factor));
+      var by = w / view.w;
+      var p = anchor || { x: view.x + view.w / 2, y: view.y + view.h / 2 };
+      view = { x: p.x - (p.x - view.x) * by, y: p.y - (p.y - view.y) * by, w: w, h: view.h * by };
+      show();
+    }
+
+    function remember() {
+      var input = $('input[name="layout"]', form);
+      var layout = {};
+      try { layout = JSON.parse(input.value) || {}; } catch (e) { layout = {}; }
+      cards().forEach(function (card) { layout[card.dataset.item] = at(card); });
+      input.value = JSON.stringify(layout);
+      moves++;
+    }
+    function arrange() {
+      cards().forEach(function (card) {
+        var auto = card.dataset.auto.split(' ').map(Number);
+        put(card, auto[0], auto[1]);
+      });
+      // Nothing stored: every card is placed automatically from now on.
+      $('input[name="layout"]', form).value = '{}';
+      moves++;
+      route();
+      fit();
+    }
+
+    function ready() {
+      var drawing = svg();
+      if (!drawing) { return; }
+      drawing.parentNode.classList.add('live');
+      drawing.removeAttribute('width');
+      drawing.removeAttribute('height');
+      route();
+      if (view) { show(); } else { fit(); }
+    }
+
+    form.addEventListener('pointerdown', function (event) {
+      dropped = false;
+      var drawing = svg();
+      if (event.button !== 0 || !drawing || !drawing.contains(event.target)) { return; }
+      if (event.target.closest('[data-handle], a[data-link]')) { return; }
+      var card = event.target.closest('.wf-item');
+      // No view yet: the canvas was not shown when it was drawn.
+      if (!card && !view) { return; }
+      drag = {
+        card: card, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
+        from: card ? at(card) : [view.x, view.y], scale: 1 / drawing.getScreenCTM().a
+      };
+    });
+    document.addEventListener('pointermove', function (event) {
+      if (!drag || event.pointerId !== drag.id) { return; }
+      var dx = event.clientX - drag.x;
+      var dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) { return; }
+      drag.moved = true;
+      if (drag.card) {
+        put(drag.card, drag.from[0] + dx * drag.scale, drag.from[1] + dy * drag.scale);
+        route();
+      } else {
+        view.x = drag.from[0] - dx * drag.scale;
+        view.y = drag.from[1] - dy * drag.scale;
+        show();
+      }
+    });
+    function stop(event) {
+      if (!drag || event.pointerId !== drag.id) { return; }
+      dropped = drag.moved;
+      if (drag.moved && drag.card && drag.card.isConnected) { remember(); }
+      drag = null;
+    }
+    document.addEventListener('pointerup', stop);
+    document.addEventListener('pointercancel', stop);
+    // The click that ends a drag must not open the fields.
+    form.addEventListener('click', function (event) {
+      if (dropped && event.target.closest('.wf-canvas svg')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      dropped = false;
+      var button = event.target.closest('[data-wf-do]');
+      if (!button) { return; }
+      var how = button.dataset.wfDo;
+      if (how === 'in') { zoom(1.25); } else if (how === 'out') { zoom(0.8); } else if (how === 'fit') { fit(); } else { arrange(); }
+    });
+    form.addEventListener('wheel', function (event) {
+      if (!event.ctrlKey || !event.target.closest('.wf-canvas svg')) { return; }
+      event.preventDefault();
+      zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, point(event));
+    }, { passive: false });
+    form.addEventListener('keydown', function (event) {
+      if (!event.target.closest('.wf-canvas svg') || event.ctrlKey || event.metaKey || event.altKey) { return; }
+      var steps = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      var step = steps[event.key];
+      var card = event.target.closest('.wf-item');
+      if (step && card) {
+        var size = event.shiftKey ? 50 : 10;
+        var p = at(card);
+        put(card, p[0] + step[0] * size, p[1] + step[1] * size);
+        route();
+        remember();
+      } else if (step && view) {
+        view.x += step[0] * view.w / 10;
+        view.y += step[1] * view.h / 10;
+        show();
+      } else if (event.key === '+' || event.key === '=') {
+        zoom(1.25);
+      } else if (event.key === '-') {
+        zoom(0.8);
+      } else if (event.key === '0') {
+        fit();
+      } else {
+        return;
+      }
+      event.preventDefault();
+    });
+
+    ready();
+    return {
+      moves: function () { return moves; },
+      // `kept` is the positions to hold on to when cards were moved while the
+      // server was drawing; otherwise its own, which follow renamed nodes, stand.
+      redrawn: function (kept) {
+        if (kept !== null) {
+          var layout = JSON.parse(kept);
+          $('input[name="layout"]', form).value = kept;
+          cards().forEach(function (card) {
+            var p = layout[card.dataset.item] || card.dataset.auto.split(' ').map(Number);
+            put(card, p[0], p[1]);
+          });
+        }
+        ready();
+      }
+    };
+  }
+
   // ---- workflow editor ----
 
   // Every change is checked at once: the server answers with the page for the
@@ -2743,8 +2999,9 @@
     var latest = 0;
     var pressed = false;
     var waiting = null;
+    var canvas = workflowCanvas(form);
     function title(item) { return $('summary', item).textContent; }
-    function show(html, op) {
+    function show(html, op, movesSent) {
       var doc = new DOMParser().parseFromString(html, 'text/html');
       var next = doc.getElementById('wf-draft');
       var now = $('#wf-draft');
@@ -2765,12 +3022,15 @@
           (op === 'check' && groups.filter(function (g) { return g.id === was.id; })[0]);
         if (item) { item.open = true; }
       });
+      var kept = canvas.moves() === movesSent ? null : $('input[name="layout"]', now).value;
       now.replaceWith(fresh);
+      canvas.redrawn(kept);
       var target = focused && document.getElementById(focused);
       if (target) { target.focus({ preventScroll: true }); }
     }
     function send(op) {
       var ticket = ++latest;
+      var movesSent = canvas.moves();
       var data = new URLSearchParams(new FormData(form));
       data.set('op', op);
       fetch(form.action, { method: 'POST', credentials: 'same-origin', body: data })
@@ -2780,7 +3040,7 @@
           waiting = function () {
             waiting = null;
             // Typed on meanwhile: the next change checks it.
-            if (ticket === latest) { show(html, op); }
+            if (ticket === latest) { show(html, op, movesSent); }
           };
           if (!pressed) { waiting(); }
         })
@@ -2805,10 +3065,12 @@
       $('button', event.target.closest('fieldset')).click();
     });
 
-    // Dragging from one node of the picture to another draws a link.
+    // Dragging from a node's handle to another node draws a link.
     var dragged = '';
     function nodeAt(event) {
-      var link = event.target.closest && event.target.closest('.wf-canvas a[data-node]');
+      // By place: a touch keeps its first target until it is lifted.
+      var under = document.elementFromPoint(event.clientX, event.clientY);
+      var link = under && under.closest('.wf-canvas a[data-node]');
       return link ? link.getAttribute('data-node') : '';
     }
     form.addEventListener('dragstart', function (event) {
@@ -2816,7 +3078,8 @@
     });
     form.addEventListener('pointerdown', function (event) {
       pressed = true;
-      dragged = event.button === 0 ? nodeAt(event) : '';
+      var handle = event.button === 0 && event.target.closest && event.target.closest('[data-handle]');
+      dragged = handle ? handle.getAttribute('data-handle') : '';
     });
     function release(event) {
       var from = dragged;

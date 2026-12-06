@@ -1,20 +1,21 @@
-//! The picture of a definition: nodes in rows by their distance from the links
-//! that start the workflow, drawn as SVG on the server. It reads the draft as
-//! loose JSON, so a definition with problems is still drawn.
+//! The canvas of a definition, drawn as SVG on the server: a card for each
+//! node where it was placed (or in rows by its distance from the links that
+//! start the workflow), an element for "any event of the project", and an arrow
+//! for each link. The script moves them and routes the arrows again. It reads
+//! the draft as loose JSON, so a definition with problems is still drawn.
 
 use std::collections::BTreeMap;
 
+use aurora_store::workflow_layout::{Layout, START};
 use maud::{Markup, html};
 use serde_json::Value;
 
-const NODE_W: i64 = 150;
-const NODE_H: i64 = 48;
-const GAP_X: i64 = 20;
-const ROW: i64 = 112;
-const TOP: i64 = 56;
-const PER_ROW: usize = 2;
-/// Room right of the nodes for links that go back or skip rows.
-const SIDE: i64 = 150;
+const NODE_W: i32 = 200;
+const NODE_H: i32 = 72;
+const COLUMN: i32 = 280;
+const ROW: i32 = 160;
+const MARGIN: i32 = 40;
+const PER_ROW: usize = 3;
 
 pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
@@ -27,13 +28,104 @@ pub fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// A label that fits in a node box.
-fn short(text: &str) -> String {
-    if text.chars().count() <= 20 {
+/// A label cut to `most` characters.
+fn short(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
         return text.to_string();
     }
-    let cut: String = text.chars().take(19).collect();
+    let cut: String = text.chars().take(most.saturating_sub(1)).collect();
     format!("{cut}\u{2026}")
+}
+
+fn trigger_words(on: &str) -> &str {
+    match on {
+        "issue.created" => "card created",
+        "issue.updated" => "card changed",
+        "issue.moved" => "card moved",
+        "issue.archived" => "card archived",
+        "issue.unarchived" => "card restored",
+        "issue.removal_requested" => "removal requested",
+        "comment.created" => "comment added",
+        "link.added" => "card link added",
+        "link.removed" => "card link removed",
+        "run.finished" => "run finished",
+        "run.limit_hit" => "run hit a limit",
+        other => other,
+    }
+}
+
+fn action_words(kind: &str) -> &str {
+    match kind {
+        "start_node" => "start",
+        "delegate" => "hand over",
+        "create_card" => "create a card",
+        "comment" => "comment",
+        "move" => "move the card",
+        other => other,
+    }
+}
+
+fn plain(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(list) => list.iter().map(plain).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
+/// A condition in words; empty when it always holds.
+fn condition_words(condition: &Value, depth: usize) -> String {
+    // The store refuses deeper ones; a draft may still hold one.
+    if depth > 8 {
+        return "\u{2026}".into();
+    }
+    for (name, joint) in [("all", " and "), ("any", " or ")] {
+        if let Some(list) = condition.get(name).and_then(Value::as_array) {
+            let parts: Vec<String> = list
+                .iter()
+                .map(|c| condition_words(c, depth + 1))
+                .filter(|words| !words.is_empty())
+                .collect();
+            return parts.join(joint);
+        }
+    }
+    if let Some(inner) = condition.get("not") {
+        return format!("not ({})", condition_words(inner, depth + 1));
+    }
+    let field = text(condition, "field");
+    if field.is_empty() {
+        return String::new();
+    }
+    let op = match text(condition, "op") {
+        "eq" => "is",
+        "ne" => "is not",
+        "in" => "is one of",
+        other => other,
+    };
+    let value = condition.get("value").map_or_else(String::new, plain);
+    format!("{field} {op} {value}")
+}
+
+/// What a link does, and under which condition, in plain words.
+fn link_words(link: &Value) -> (String, String) {
+    let kind = link.get("action").map_or("", |a| text(a, "kind"));
+    let first = format!(
+        "{}: {}",
+        trigger_words(text(link, "on")),
+        action_words(kind)
+    );
+    let mut second = link
+        .get("condition")
+        .map(|c| condition_words(c, 0))
+        .filter(|words| !words.is_empty())
+        .map_or_else(String::new, |words| format!("if {words}"));
+    if link.get("requires_confirmation") == Some(&Value::Bool(true)) {
+        if !second.is_empty() {
+            second.push_str(", ");
+        }
+        second.push_str("a person confirms");
+    }
+    (first, second)
 }
 
 /// Each node's row: the fewest links from a start, unreached nodes last.
@@ -74,7 +166,22 @@ fn rows(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<
     row
 }
 
-pub fn canvas(def: &Value) -> Markup {
+/// The automatic position of each node; the start element sits above them.
+fn automatic(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<[i32; 2]> {
+    let mut taken: BTreeMap<usize, i32> = BTreeMap::new();
+    rows(nodes, links, index)
+        .into_iter()
+        .map(|row| {
+            let column = taken.entry(row).or_insert(0);
+            let y = MARGIN + ROW * i32::try_from(row + 1).unwrap_or(0);
+            let at = [MARGIN + *column * COLUMN, y];
+            *column += 1;
+            at
+        })
+        .collect()
+}
+
+pub fn canvas(def: &Value, layout: &Layout) -> Markup {
     let nodes = items(def, "nodes");
     let links = items(def, "links");
     let index: BTreeMap<&str, usize> = nodes
@@ -82,100 +189,136 @@ pub fn canvas(def: &Value) -> Markup {
         .enumerate()
         .map(|(i, n)| (text(n, "key"), i))
         .collect();
-    let row = rows(nodes, links, &index);
-    let mut place = Vec::with_capacity(nodes.len());
-    let mut taken: BTreeMap<usize, i64> = BTreeMap::new();
-    for &r in &row {
-        let column = taken.entry(r).or_insert(0);
-        let y = TOP + ROW * i64::try_from(r).unwrap_or(0);
-        place.push((GAP_X + *column * (NODE_W + GAP_X), y));
-        *column += 1;
-    }
-    let columns = taken.values().copied().max().unwrap_or(1);
-    let nodes_w = GAP_X + columns * (NODE_W + GAP_X);
-    let width = nodes_w + SIDE;
-    let height = place.iter().map(|p| p.1).max().unwrap_or(TOP) + NODE_H + 24;
-    let mut starts: BTreeMap<usize, i64> = BTreeMap::new();
-    let mut bends = 0;
-    let edges: Vec<(usize, &Value, String, i64, i64)> = links
+    let auto = automatic(nodes, links, &index);
+    let place: Vec<[i32; 2]> = nodes
         .iter()
-        .enumerate()
-        .filter_map(|(i, link)| {
-            let from = index.get(text(link, "from")).copied();
-            let to = index.get(text(link, "to")).copied();
-            let (path, x, y) = match (from, to) {
-                (Some(a), Some(b)) if row[b] == row[a] + 1 => {
-                    let (ax, ay) = (place[a].0 + NODE_W / 2, place[a].1 + NODE_H);
-                    let (bx, by) = (place[b].0 + NODE_W / 2, place[b].1);
-                    let path = format!("M{ax} {ay} L{bx} {by}");
-                    (path, (ax + bx) / 2 + 6, (ay + by) / 2 + 4)
-                }
-                (Some(a), Some(b)) => {
-                    bends += 1;
-                    let out = nodes_w + 20 + (bends % 4) * 24;
-                    let (ax, ay) = (place[a].0 + NODE_W, place[a].1 + NODE_H / 3);
-                    let (bx, by) = (place[b].0 + NODE_W, place[b].1 + NODE_H * 2 / 3);
-                    let path = format!("M{ax} {ay} C{out} {ay} {out} {by} {bx} {by}");
-                    (path, nodes_w + 4, (ay + by) / 2 + (bends % 3) * 14)
-                }
-                // A start: any event of the project leads to the node.
-                (None, Some(b)) => {
-                    let n = starts.entry(b).or_insert(0);
-                    let (bx, by) = (place[b].0 + 20 + *n * 24, place[b].1);
-                    let y = by - 34 + *n * 13;
-                    *n += 1;
-                    let path = format!("M{bx} {} L{bx} {by}", by - 30);
-                    (path, bx + 6, y)
-                }
-                // An action on the card that leads to no node.
-                (Some(a), None) => {
-                    let (ax, ay) = (place[a].0 + NODE_W - 20, place[a].1 + NODE_H);
-                    let path = format!("M{ax} {ay} l16 22");
-                    (path, ax + 20, ay + 28)
-                }
-                (None, None) => return None,
-            };
-            Some((i, link, path, x, y))
-        })
+        .zip(&auto)
+        .map(|(node, auto)| *layout.get(text(node, "key")).unwrap_or(auto))
         .collect();
+    let start_auto = [MARGIN, MARGIN];
+    let start = *layout.get(START).unwrap_or(&start_auto);
+    let started = links.iter().any(|l| text(l, "from").is_empty());
+    let all = place.iter().chain(started.then_some(&start));
+    let left = all.clone().map(|p| p[0]).min().unwrap_or(0) - MARGIN;
+    let top = all.clone().map(|p| p[1]).min().unwrap_or(0) - MARGIN;
+    let right = all.clone().map(|p| p[0]).max().unwrap_or(0) + NODE_W + 3 * MARGIN;
+    let bottom = all.map(|p| p[1]).max().unwrap_or(0) + NODE_H + 2 * MARGIN;
+    let (width, height) = (right - left, bottom - top);
+    let end = |link: &Value, key| index.get(text(link, key)).copied();
     html! {
-        div.wf-canvas {
+        div.wf-canvas data-wf-canvas {
             @if nodes.is_empty() {
                 p.empty { "No nodes yet." }
             } @else {
-                svg viewBox={ "0 0 " (width) " " (height) } width=(width) height=(height)
-                    role="group" aria-label="Nodes and links of the workflow" {
+                svg viewBox={ (left) " " (top) " " (width) " " (height) } width=(width)
+                    height=(height) tabindex="0" role="group"
+                    aria-label="Nodes and links of the workflow" {
                     defs {
                         marker #wf-arrow viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7"
                             markerHeight="7" orient="auto-start-reverse" {
                             path.wf-head d="M0 0 L10 5 L0 10 z" {}
                         }
                     }
-                    @for (i, link, path, x, y) in &edges {
-                        a href={ "#wf-link-" (i) } {
-                            title {
-                                "Link " (text(link, "key")) " on " (text(link, "on")) ": "
-                                (link.get("action").map_or("", |a| text(a, "kind")))
+                    @for (i, link) in links.iter().enumerate() {
+                        @let from = end(link, "from");
+                        @let to = end(link, "to");
+                        @if from.is_some() || to.is_some() {
+                            @let a = from.map_or(start, |n| place[n]);
+                            @let a = [a[0] + NODE_W / 2, a[1] + NODE_H];
+                            @let b = to.map_or([a[0], a[1] + MARGIN], |n| {
+                                [place[n][0] + NODE_W / 2, place[n][1]]
+                            });
+                            @let (first, second) = link_words(link);
+                            a href={ "#wf-link-" (i) } data-link
+                                data-from=(from.map_or(START, |_| text(link, "from")))
+                                data-to=[to.map(|_| text(link, "to"))] {
+                                title { "Link " (text(link, "key")) ", " (first) " " (second) }
+                                path.wf-edge d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) }
+                                    marker-end="url(#wf-arrow)" {}
+                                text.wf-edge-text text-anchor="middle" x=((a[0] + b[0]) / 2)
+                                    y=((a[1] + b[1]) / 2) {
+                                    tspan { (short(&first, 40)) }
+                                    @if !second.is_empty() {
+                                        tspan x=((a[0] + b[0]) / 2) dy="14" { (short(&second, 40)) }
+                                    }
+                                }
                             }
-                            path.wf-edge d=(path) marker-end="url(#wf-arrow)" {}
-                            text.wf-edge-text x=(x) y=(y) { (short(text(link, "key"))) }
+                        }
+                    }
+                    @if started {
+                        g.wf-item data-item=(START) data-x=(start[0]) data-y=(start[1])
+                            data-auto={ (start_auto[0]) " " (start_auto[1]) }
+                            transform={ "translate(" (start[0]) " " (start[1]) ")" }
+                            tabindex="0" role="group" aria-label="Any event of the project" {
+                            rect.wf-start width=(NODE_W) height=(NODE_H) rx="36" {}
+                            text.wf-node-key x=(NODE_W / 2) y=(NODE_H / 2 + 5)
+                                text-anchor="middle" { "Any project event" }
                         }
                     }
                     @for (i, node) in nodes.iter().enumerate() {
-                        a href={ "#wf-node-" (i) } data-node=(text(node, "key")) {
-                            title { "Node " (text(node, "key")) ", agent " (text(node, "agent")) }
-                            rect.wf-node x=(place[i].0) y=(place[i].1) width=(NODE_W)
-                                height=(NODE_H) rx="8" {}
-                            text.wf-node-key x=(place[i].0 + 10) y=(place[i].1 + 20) {
-                                (short(text(node, "key")))
+                        @let key = text(node, "key");
+                        @let rights = node.get("rights").map_or_else(|| "read".into(), plain);
+                        g.wf-item data-item=(key) data-x=(place[i][0]) data-y=(place[i][1])
+                            data-auto={ (auto[i][0]) " " (auto[i][1]) }
+                            transform={ "translate(" (place[i][0]) " " (place[i][1]) ")" } {
+                            a href={ "#wf-node-" (i) } data-node=(key) {
+                                title {
+                                    "Node " (key) ", " (text(node, "role")) ", agent "
+                                    (text(node, "agent")) ", rights " (rights)
+                                }
+                                rect.wf-node width=(NODE_W) height=(NODE_H) rx="8" {}
+                                text.wf-node-key x="12" y="22" {
+                                    (short(text(node, "role"), 24))
+                                }
+                                text.wf-node-agent x="12" y="42" {
+                                    (short(&format!("{key} \u{b7} {}", text(node, "agent")), 30))
+                                }
+                                text.wf-node-agent x="12" y="60" { (short(&rights, 30)) }
                             }
-                            text.wf-node-agent x=(place[i].0 + 10) y=(place[i].1 + 38) {
-                                (short(text(node, "agent")))
+                            circle.wf-handle data-handle=(key) cx=(NODE_W / 2) cy=(NODE_H) r="7" {
+                                title { "Drag to another node to link" }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_link_is_said_in_plain_words() {
+        let link = json!({
+            "on": "issue.moved", "action": { "kind": "start_node" },
+            "condition": { "all": [
+                { "field": "priority", "op": "eq", "value": "high" },
+                { "not": { "field": "labels", "op": "contains", "value": 3 } }
+            ] },
+            "requires_confirmation": true
+        });
+        let (first, second) = link_words(&link);
+        assert_eq!(first, "card moved: start");
+        assert_eq!(
+            second,
+            "if priority is high and not (labels contains 3), a person confirms"
+        );
+    }
+
+    #[test]
+    fn a_stored_position_wins_over_the_automatic_one() {
+        let def = json!({
+            "nodes": [{ "key": "a" }, { "key": "b" }],
+            "links": [{ "key": "s", "on": "issue.created", "to": "a" }]
+        });
+        let layout = Layout::from([("a".to_string(), [-500, 70])]);
+        let drawn = canvas(&def, &layout).into_string();
+        assert!(drawn.contains("translate(-500 70)"), "{drawn}");
+        assert!(drawn.contains("Any project event"), "{drawn}");
     }
 }

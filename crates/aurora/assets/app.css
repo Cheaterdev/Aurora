@@ -3485,9 +3485,53 @@ a.button.danger {
   margin: 0 auto;
 }
 
-.wf-node {
+.wf-canvas.live svg {
+  width: 100%;
+  max-width: none;
+  height: min(70vh, 36rem);
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.wf-canvas.live .wf-item {
+  cursor: move;
+  touch-action: none;
+}
+
+.wf-canvas.live .wf-handle {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.wf-view {
+  display: none;
+}
+
+.js .wf-view {
+  display: flex;
+}
+
+.wf-node,
+.wf-start {
   fill: var(--surface-alt);
   stroke: var(--border);
+}
+
+.wf-handle {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.wf-item:focus-visible .wf-start {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.wf-edge-text {
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 4;
 }
 
 .wf-canvas a:hover .wf-node,
