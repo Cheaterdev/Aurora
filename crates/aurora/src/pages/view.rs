@@ -520,22 +520,22 @@ fn add_form(column: &Column, types: &[IssueType]) -> Markup {
             @if types.is_empty() {
                 p.hint { "Add an issue type under Project tools to create issues." }
             } @else {
-                button.add-btn type="button" data-action="show-add" { "+ Add issue" }
+                button.btn.add-btn data-variant="outline" type="button" data-action="show-add" { "+ Add issue" }
                 form.add-form data-form="add-issue" data-column-id=(column.id) hidden {
                     label.sr-only for={ "title-" (column.id) } { "Title of the new issue" }
-                    input id={ "title-" (column.id) } name="title" required maxlength="300"
+                    input.input id={ "title-" (column.id) } name="title" required maxlength="300"
                         placeholder="Issue title" autocomplete="off";
                     @if types.len() > 1 {
                         label.sr-only for={ "type-" (column.id) } { "Type" }
-                        select id={ "type-" (column.id) } name="type_id" {
+                        select.select id={ "type-" (column.id) } name="type_id" {
                             @for kind in types {
                                 option value=(kind.id) { (kind.name) }
                             }
                         }
                     }
                     div.row {
-                        button.primary type="submit" { "Add" }
-                        button type="button" data-action="hide-add" { "Cancel" }
+                        button.btn data-variant="primary" type="submit" { "Add" }
+                        button.btn data-variant="outline" type="button" data-action="hide-add" { "Cancel" }
                     }
                     p.field-msg role="alert" {}
                 }
@@ -839,17 +839,17 @@ fn repository_form(project: &Project) -> Markup {
             }
             div.field {
                 label for="repo-path" { "Repository folder" }
-                input #repo-path name="repo_path" maxlength="1000" autocomplete="off"
+                input.input #repo-path name="repo_path" maxlength="1000" autocomplete="off"
                     value=(project.repo_path.as_deref().unwrap_or(""))
                     placeholder="The folder of an existing git repository";
             }
             div.field {
                 label for="base-branch" { "Base branch" }
-                input #base-branch name="base_branch" maxlength="200" autocomplete="off"
+                input.input #base-branch name="base_branch" maxlength="200" autocomplete="off"
                     value=(project.base_branch.as_deref().unwrap_or(""))
                     placeholder="Empty: the repository's default branch";
             }
-            button type="submit" { "Save repository" }
+            button.btn data-variant="outline" type="submit" { "Save repository" }
             p.field-msg role="alert" {}
         }
     }
@@ -874,7 +874,7 @@ fn coordinator_notes_box(data: &BoardData) -> Markup {
                 }
                 @if data.user.role == Role::Owner {
                     form.inline-form data-form="unpin-notes" {
-                        button type="submit" { "Unpin" }
+                        button.btn data-variant="outline" type="submit" { "Unpin" }
                         p.field-msg role="alert" {}
                     }
                 }
@@ -900,7 +900,7 @@ fn pin_notes_form(data: &BoardData) -> Markup {
                 h3 { "Coordinator notes" }
                 div.field {
                     label for="notes-document" { "Document to pin" }
-                    select #notes-document name="document" {
+                    select.select #notes-document name="document" {
                         @for doc in &data.documents {
                             option value=(doc.id)
                                 selected[data.notes.pinned.as_ref().is_some_and(|p| p.document_id == doc.id)] {
@@ -909,7 +909,7 @@ fn pin_notes_form(data: &BoardData) -> Markup {
                         }
                     }
                 }
-                button type="submit" { "Pin as coordinator notes" }
+                button.btn data-variant="outline" type="submit" { "Pin as coordinator notes" }
                 p.field-msg role="alert" {}
             }
         }
@@ -923,7 +923,7 @@ fn card_panel() -> Markup {
         dialog #card-panel.card-panel aria-label="Card" {
             div.panel-head {
                 a #card-panel-full { "Open full page" }
-                button type="button" data-action="close-panel" { "Close" }
+                button.btn data-variant="outline" type="button" data-action="close-panel" { "Close" }
             }
             div #card-panel-body.panel-body tabindex="-1" {}
         }
@@ -956,24 +956,24 @@ pub fn board_page(data: &BoardData) -> Markup {
                             h3 { "New issue type" }
                             div.field {
                                 label for="type-name" { "Name" }
-                                input #type-name name="name" required maxlength="100"
+                                input.input #type-name name="name" required maxlength="100"
                                     placeholder="Task" autocomplete="off";
                             }
-                            button type="submit" { "Add type" }
+                            button.btn data-variant="outline" type="submit" { "Add type" }
                             p.field-msg role="alert" {}
                         }
                         form.inline-form data-form="new-label" {
                             h3 { "New label" }
                             div.field {
                                 label for="label-name" { "Name" }
-                                input #label-name name="name" required maxlength="100"
+                                input.input #label-name name="name" required maxlength="100"
                                     placeholder="bug" autocomplete="off";
                             }
                             div.field {
                                 label for="label-color" { "Color" }
                                 input #label-color name="color" type="color" value="#808080";
                             }
-                            button type="submit" { "Add label" }
+                            button.btn data-variant="outline" type="submit" { "Add label" }
                             p.field-msg role="alert" {}
                         }
                         @if data.user.role == Role::Owner {
