@@ -515,7 +515,8 @@ async fn user_content_is_escaped_and_pages_have_no_inline_script_or_style() {
         assert!(!body.contains("<i>"), "{path}: raw i\n{body}");
         for (i, _) in body.match_indices("<script") {
             assert!(
-                body[i..].starts_with("<script src=\"/assets/app.js?v="),
+                body[i..].starts_with("<script src=\"/assets/app.js?v=")
+                    || body[i..].starts_with("<script src=\"/assets/basecoat.js?v="),
                 "{path}: inline script"
             );
         }
@@ -536,7 +537,7 @@ async fn user_content_is_escaped_and_pages_have_no_inline_script_or_style() {
         page.body
             .contains("&lt;/textarea&gt;&lt;script&gt;alert(2)&lt;/script&gt;")
     );
-    assert_eq!(page.body.matches("<script").count(), 1);
+    assert_eq!(page.body.matches("<script").count(), 2);
 
     server.shutdown().await;
 }
@@ -589,8 +590,11 @@ async fn assets_have_content_types_and_cache_rules() {
         let at = index_of(&page.body, attr) + attr.len();
         page.body[at..].split('"').next().unwrap().to_string()
     };
-    let css = find(r#"rel="stylesheet" href=""#);
-    let js = find(r#"<script src=""#);
+    let css = format!(
+        "/assets/app.css{}",
+        find(r#"rel="stylesheet" href="/assets/app.css"#)
+    );
+    let js = format!("/assets/app.js{}", find(r#"<script src="/assets/app.js"#));
     assert!(css.starts_with("/assets/app.css?v="));
     assert!(js.starts_with("/assets/app.js?v="));
 
@@ -1027,7 +1031,16 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
     // Titles are escaped in the links, in the form of the blocker's own page and in activity.
     assert!(body.contains("&lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot;"));
     assert!(!body.contains("<b>bold"));
-    assert_eq!(body.matches("<script").count(), 1, "only the app script");
+    assert_eq!(
+        body.matches("<script").count(),
+        body.matches("<script src=\"/assets/").count(),
+        "only the asset scripts"
+    );
+    assert_eq!(
+        body.matches("<script").count(),
+        2,
+        "component and app script"
+    );
     assert!(!body.contains(" style="));
 
     // An unblocked, unlinked issue shows the empty state and still has the form.
@@ -1639,7 +1652,7 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     assert!(!body.contains("<b>Evil"));
     assert!(!body.contains(" style="));
     assert!(!body.contains("<style"));
-    assert_eq!(body.matches("<script").count(), 1);
+    assert_eq!(body.matches("<script").count(), 2);
     let _ = evil;
 
     // The list fragment on its own, behind the session.
@@ -1754,7 +1767,7 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
     assert!(body.contains("Ship &lt;it&gt;"));
     assert!(!body.contains("Ship <it>"));
     assert!(body.contains("&lt;/textarea&gt;&lt;script&gt;alert(2)&lt;/script&gt;"));
-    assert_eq!(body.matches("<script").count(), 1);
+    assert_eq!(body.matches("<script").count(), 2);
     assert!(!body.contains(" style="));
 
     // The progress fragment on its own.
@@ -2026,8 +2039,8 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     assert!(page.body.contains("https://example.com"));
     assert_eq!(
         page.body.matches("<script").count(),
-        1,
-        "only the app script: {}",
+        2,
+        "only the component and app scripts: {}",
         page.body
     );
     // The editor's textarea holds the source as escaped text; the rendered part has no such address.

@@ -300,3 +300,41 @@ use in a browser has not been measured:
   top bar, so it is on screen whenever the page is.
 - With `prefers-reduced-motion: reduce` the animation is removed and the
   gradient stands still.
+
+## Component library
+
+The ready-made components come from Basecoat (https://github.com/hunvreus/basecoat),
+a plain HTML, CSS and JavaScript port of shadcn/ui. Version 1.3.0, MIT licence;
+the licence text is kept in `crates/aurora/assets/basecoat/LICENSE.md`. The
+stylesheet also carries Tailwind CSS's MIT notice in its first line.
+
+What is vendored, all taken from the `basecoat-css` 1.3.0 package, served from
+this server and embedded in the binary like the other assets:
+
+- `basecoat/basecoat.css` is the package's prebuilt `dist/basecoat.cdn.min.css`
+  with the two `@layer base` blocks removed (Tailwind's reset and the
+  library's `*`, `html` and `body` rules). Without them the library cannot
+  change how existing pages look; only elements that carry its classes are
+  affected. Everything else is unchanged.
+- `basecoat/basecoat.js` is the package's minified `basecoat.js`,
+  `dropdown-menu.js`, `tabs.js`, `popover.js` and `toast.js`, joined in that
+  order. None needs Alpine.js, another framework or a runtime library; they
+  are plain scripts that start on page load and watch the page for added
+  elements, so content redrawn by `app.js` is picked up. The other components
+  of the package (select, combobox, command, chart, carousel, sidebar, drawer,
+  input-otp, range, code-block) are left out; dialogs, tooltips, accordions
+  and alerts are styles only.
+
+To update, take the same files from a newer package, repeat the two steps
+above and change the version here.
+
+Every colour reaches the library through the `--color-*` names, set from the
+site's own tokens in `app.css` (one block after the themes), so each theme and
+accent applies to it. The site's rules are not in a cascade layer and the
+library's are, so where both style an element the site wins. Plain `button`,
+`input`, `select` and `textarea` rules in `app.css` therefore still apply to
+elements that also carry a library class. Moving a page to the library means
+removing those site rules for the elements that change, not adding classes.
+
+No font file is served; the library's font stack names Geist and falls back to
+the system fonts, as the site does.

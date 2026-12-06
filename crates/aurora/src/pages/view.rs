@@ -104,7 +104,9 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 meta name="color-scheme" content=(theme::color_scheme(chosen.theme));
                 title { (frame.title) " \u{2013} Aurora" }
                 link rel="icon" type="image/svg+xml" href=(assets::icon_url());
+                link rel="stylesheet" href=(assets::basecoat_css_url());
                 link rel="stylesheet" href=(assets::css_url());
+                script src=(assets::basecoat_js_url()) defer {}
                 script src=(assets::js_url()) defer {}
             }
             body data-page=(frame.page)

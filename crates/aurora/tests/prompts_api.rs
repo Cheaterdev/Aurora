@@ -918,7 +918,7 @@ async fn the_script_and_styles_carry_the_prompt_screen_and_never_read_messages_a
 
     let css_href = html
         .split("href=\"")
-        .find(|piece| piece.starts_with("/assets/") && piece.contains(".css"))
+        .find(|piece| piece.starts_with("/assets/app.css"))
         .and_then(|piece| piece.split('"').next())
         .unwrap()
         .to_string();

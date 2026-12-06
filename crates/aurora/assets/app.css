@@ -162,6 +162,32 @@
   --chip-bg: #292a2f;
 }
 
+/* The component library (assets/basecoat) reads its colours through
+   `--color-*`. They are set here from the tokens above so every theme and
+   accent reaches it. `--muted` and `--accent` mean other things in the
+   library's own variables (a background), so only the `--color-*` names are
+   set; the library's own `:root` block is left unused. */
+:root {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--raised);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-text);
+  --color-secondary: var(--chip-bg);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--surface-alt);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--chip-bg);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger);
+  --color-border: var(--border);
+  --color-input: var(--control-border);
+  --color-ring: var(--focus);
+}
+
 *,
 *::before,
 *::after {
