@@ -974,6 +974,21 @@ async fn the_session_view_reads_json_lines_and_keeps_the_key_out() {
         "{items:?}"
     );
     assert_eq!(body["done"], true);
+    // The prompt that started the run is the first item, on the first page only.
+    assert_eq!(items[0]["kind"], "prompt", "{items:?}");
+    assert!(!items[0]["text"].as_str().unwrap().is_empty());
+    let later = format!("/runs/{id}/transcript?view=session&after=1");
+    let later = server
+        .api("GET", &later, Some(MEMBER_KEY), None)
+        .await
+        .json();
+    assert!(
+        later["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["kind"] != "prompt")
+    );
     let plain = server.transcript(id, "").await.json();
     assert!(plain.get("items").is_none());
 
@@ -985,6 +1000,84 @@ async fn the_session_view_reads_json_lines_and_keeps_the_key_out() {
     ] {
         assert!(page.body.contains(needle), "{needle}\n{}", page.body);
     }
+}
+
+/// The shape of a real Claude Code run: hooks, a start line, thinking, tool
+/// calls with their results (one failing), a task list, markdown with code,
+/// a refused action and the final result.
+const CONVERSATION: &[&str] = &[
+    r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"ready","exit_code":0,"outcome":"success","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"init","cwd":"/work/repo","session_id":"s","model":"claude-x","tools":["Bash","Edit"]}"#,
+    r#"{"type":"system","subtype":"thinking_tokens","tokens":12}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"plan the change","signature":"x"}]}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"TodoWrite","input":{"todos":[{"content":"edit","status":"in_progress","activeForm":"Editing"},{"content":"test","status":"pending","activeForm":"Testing"}]}}]}}"#,
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"Todos have been modified"}]}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Here is the plan:\n\n- one\n\n```rust\nfn main() {}\n```"},{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"src/a.rs","old_string":"a","new_string":"b"}}]}}"#,
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"edited"}]}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"rm x","description":"remove"}}]}}"#,
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","is_error":true,"content":"denied"}]}}"#,
+    r#"{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_input":{"command":"rm x"}}"#,
+    r#"{"type":"stream_event","event":{}}"#,
+    r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#,
+    r#"{"type":"brand_new","message":"hello","blob":{"a":1}}"#,
+    "plain text from a script",
+    r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4200,"num_turns":3,"result":"Done.","total_cost_usd":0.12,"usage":{"input_tokens":10,"output_tokens":5}}"#,
+];
+
+#[tokio::test]
+async fn a_whole_conversation_reads_as_every_kind_of_item() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let mut args: Vec<&str> = Vec::new();
+    for line in CONVERSATION {
+        args.push("--say");
+        args.push(line);
+    }
+    let (_, user, _) = server.agent(&args).await;
+    server.assign(1, user).await;
+    let run = server.wait_run(true).await;
+    let id = run["id"].as_i64().unwrap();
+
+    let url = format!("/runs/{id}/transcript?view=session&limit=262144");
+    let body = server.api("GET", &url, Some(MEMBER_KEY), None).await.json();
+    let all_items = body["items"].as_array().unwrap();
+    assert_eq!(all_items[0]["kind"], "prompt");
+    // The fake agent prints a few lines of its own before the conversation.
+    let items: Vec<&serde_json::Value> = all_items
+        .iter()
+        .skip_while(|i| i["kind"] != "hook")
+        .collect();
+    let kinds: Vec<&str> = items.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "hook", "hook", "start", "status", "thinking", "todos", "result", "agent", "tool",
+            "result", "tool", "result", "denial", "note", "note", "other", "plain", "final"
+        ],
+        "{items:?}"
+    );
+    // The tool calls are paired with their results by id.
+    let ids = |kind: &str| -> Vec<&str> {
+        items
+            .iter()
+            .filter(|i| i["kind"] == kind)
+            .map(|i| i["id"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(ids("result"), ["w1", "e1", "b1"]);
+    assert_eq!(ids("tool"), ["e1", "b1"]);
+    assert_eq!(ids("todos"), ["w1"]);
+    assert_eq!(items[11]["error"], true);
+    assert_eq!(items[8]["class"], "edit");
+    assert_eq!(items[8]["old"], "a");
+    assert_eq!(items[2]["model"], "claude-x");
+    assert_eq!(items[15]["text"], "hello");
+    assert!(items[7]["html"].as_str().unwrap().contains("<pre"));
+    // Nothing of a line that was understood is sent as its raw JSON.
+    let all = serde_json::to_string(&items).unwrap();
+    assert!(!all.contains("blob"), "{all}");
+    assert!(!all.contains("session_id"), "{all}");
 }
 
 // ---- who may read ----

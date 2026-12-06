@@ -2906,11 +2906,31 @@ a finished run that never had a transcript (it failed before its process
 started). The answer is `no-store`.
 
 With `view=session` the answer also has `items`: the same lines read as the
-JSON lines of a coding agent (`stream-json`), each with a `kind` of `agent`,
-`tool`, `result`, `final`, `denial`, `limit`, `note` or `plain` (anything not
-understood). Only an agent item's `html` is markup, made by the safe markdown
-renderer; every other field is untrusted plain text. A JSON line that is not
-complete yet is left for the next page, so `next` may stop before it.
+JSON lines of a coding agent (`stream-json`), each with a `kind`:
+
+| `kind` | Fields |
+|---|---|
+| `prompt` | `text`: a message to the agent. The first item of the first page (`after` 0) is the run's first message, which is not in the transcript. |
+| `agent` | `html` (safe markdown) or `text` when too long to render. |
+| `thinking` | `text`. |
+| `tool` | `id`, `name`, `class` (`shell`, `read`, `edit`, `write`, `search`, `web`, `agent`, `mcp` or `tool`), `target` (the command, file or address, one line), `input` (the input as pretty JSON), and when they apply `body` (a command, or the text a write puts in a file), `old` and `new` (an edit). |
+| `todos` | `id`, `todos`: `[{text, status}]` with `status` `pending`, `in_progress` or `completed`. The agent's task list (`TodoWrite`, or a plan update); a later item replaces the earlier. Its result is not an item of interest. |
+| `result` | `id` (that of its `tool` or `todos` item, possibly on another page), `text`, `error`. |
+| `start` | `model`, `cwd`: the session's first line. |
+| `hook` | `id`, `event`, `name`, `finished` (false for the start line), `ok`, `output`: a hook of the agent program. |
+| `status` | `label`, `text`: any other system line. |
+| `other` | `label`, `text`: a line or block of a type not known here, with its type and the first text field it holds, never the whole line. |
+| `final` | `ok`, `outcome`, `facts` (`[name, value]` pairs: duration, turns, tokens, cost), `text`. |
+| `denial` | `tool`, `target`: a refused action, from the result line or a `permission_denied` line. |
+| `limit` | `text`: a usage limit notice. |
+| `note` | `label`, `text` (always empty): bookkeeping not worth a line (partial output, a limit that was allowed). |
+| `plain` | `stream` (`o`, `e` or `x`), `text`: anything that is not JSON, or a JSON line of no usable shape. |
+
+Only an agent item's `html` is markup, made by the safe markdown renderer; every
+other field is untrusted plain text. A JSON line that is not complete yet is left
+for the next page, so `next` may stop before it. Earlier versions had `note`
+items that carried the whole line and showed `user` text as a note; the whole
+line is no longer sent, and a text message to the agent is a `prompt`.
 
 ### `GET /api/v1/runs/{id}/transcript.txt`
 

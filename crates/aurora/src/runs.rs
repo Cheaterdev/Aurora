@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use aurora_store::auth::{Principal, Role};
 use aurora_store::outcome::RunOutcome;
-use aurora_store::runs::{self, Created, Outcome, Run, RunFilter, RunReason, RunStatus};
+use aurora_store::runs::{self, Created, Outcome, Run, RunDetail, RunFilter, RunReason, RunStatus};
 use aurora_store::{Rejection, Store, StoreError, agents, now_millis, projects};
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -407,11 +407,11 @@ async fn readable_run(
     principal: &Principal,
     access: &Access,
     id: i64,
-) -> Result<runs::Run, ApiError> {
+) -> Result<runs::RunDetail, ApiError> {
     let detail = store.read(move |c| runs::get_run(c, id)).await?;
     access.check_project(&detail.run.project)?;
     not_for_agents(principal, "read transcripts")?;
-    Ok(detail.run)
+    Ok(detail)
 }
 
 fn no_transcript() -> ApiError {
@@ -437,7 +437,7 @@ pub(crate) async fn get_transcript(
     Path(id): Path<i64>,
     ApiQuery(query): ApiQuery<TranscriptQuery>,
 ) -> ApiResult<Response> {
-    let run = readable_run(&store, &principal, &access, id).await?;
+    let RunDetail { run, message, .. } = readable_run(&store, &principal, &access, id).await?;
     // Asked before the file is read: a run that was finished and not live
     // before the read has its last line in the file by then.
     let writing = runner.as_ref().is_some_and(|r| r.is_live(id));
@@ -468,18 +468,34 @@ pub(crate) async fn get_transcript(
                 "truncated": page.truncated || run.transcript_truncated,
                 "status": run.status,
             });
-            if let Some(items) = items {
+            if let Some(mut items) = items {
+                // The prompt that started the run is the conversation's
+                // first message; it is not in the transcript.
+                if after == 0 && !message.is_empty() {
+                    items.insert(0, session::Item::Prompt { text: message });
+                }
                 body["items"] = json!(items);
             }
             body
         }
-        None if !finished => json!({
-            "entries": [],
-            "next": after,
-            "done": false,
-            "truncated": false,
-            "status": run.status,
-        }),
+        None if !finished => {
+            let mut body = json!({
+                "entries": [],
+                "next": after,
+                "done": false,
+                "truncated": false,
+                "status": run.status,
+            });
+            if as_session {
+                let first = after == 0 && !message.is_empty();
+                let items: Vec<_> = first
+                    .then_some(session::Item::Prompt { text: message })
+                    .into_iter()
+                    .collect();
+                body["items"] = json!(items);
+            }
+            body
+        }
         None => return Err(no_transcript()),
     };
     let mut response = Json(body).into_response();
@@ -497,7 +513,7 @@ pub(crate) async fn get_transcript_text(
     Path(id): Path<i64>,
     ApiQuery(query): ApiQuery<TextQuery>,
 ) -> ApiResult<Response> {
-    let run = readable_run(&store, &principal, &access, id).await?;
+    let run = readable_run(&store, &principal, &access, id).await?.run;
     let path = runs::transcript_path(&transcript::data_dir(&store), id);
     let text = tokio::task::spawn_blocking(move || transcript::read_text(&path))
         .await
