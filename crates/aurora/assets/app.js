@@ -726,6 +726,7 @@
       name.textContent = item.name;
       var kind = document.createElement('span');
       kind.className = 'badge';
+      kind.setAttribute('data-variant', 'outline');
       kind.textContent = item.kind === 'agent' ? 'agent' : 'person';
       option.appendChild(name);
       option.appendChild(kind);
@@ -1490,8 +1491,9 @@
     var pre = make('pre', className || 'session-text', cut === null ? text : cut);
     holder.appendChild(pre);
     if (cut !== null) {
-      var all = make('button', 'session-more', 'Show all (' + text.split('\n').length + ' lines)');
+      var all = make('button', 'btn session-more', 'Show all (' + text.split('\n').length + ' lines)');
       all.type = 'button';
+      all.setAttribute('data-variant', 'outline');
       all.onclick = function () {
         pre.textContent = text;
         pre.tabIndex = -1;
@@ -1507,9 +1509,10 @@
   function fold(className, open) {
     foldCount += 1;
     var root = make('div', 'session-fold ' + (className || ''));
-    var button = make('button', 'session-fold-head');
+    var button = make('button', 'btn session-fold-head');
     var body = make('div', 'session-fold-body');
     button.type = 'button';
+    button.setAttribute('data-variant', 'ghost');
     body.id = 'session-fold-' + foldCount;
     button.setAttribute('aria-controls', body.id);
     var set = function (value) {
@@ -1547,8 +1550,10 @@
   function codeBlocks(body) {
     $$('pre', body).forEach(function (pre) {
       var wrap = make('div', 'session-code');
-      var button = make('button', 'session-copy', 'Copy');
+      var button = make('button', 'btn session-copy', 'Copy');
       button.type = 'button';
+      button.setAttribute('data-variant', 'outline');
+      button.setAttribute('data-size', 'sm');
       button.onclick = function () {
         copyText(pre.textContent).then(function () {
           button.textContent = 'Copied';
@@ -1581,8 +1586,9 @@
     el.appendChild(body);
     if (body.textContent.length > LONG_CHARS) {
       body.classList.add('session-clamped');
-      var all = make('button', 'session-more', 'Show all');
+      var all = make('button', 'btn session-more', 'Show all');
       all.type = 'button';
+      all.setAttribute('data-variant', 'outline');
       all.onclick = function () { body.classList.remove('session-clamped'); all.remove(); };
       el.appendChild(all);
     }

@@ -1029,7 +1029,13 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
         .expect("the wrapper rule");
     assert!(css[wrap..].contains("overflow-x: auto"));
     // Buttons and fields are tall enough to touch.
-    for rule in ["}\n\nbutton {", "}\n\ninput,\nselect,\ntextarea {"] {
+    // This is true both of the plain elements and of those that carry a
+    // component-library class.
+    for rule in [
+        "\nbutton:where(:not(.btn)) {",
+        "\ninput:where(:not(.input)),\nselect:where(:not(.select)),\ntextarea:where(:not(.textarea)) {",
+        "\n.btn,\n.input:where(:not([type=\"checkbox\"], [type=\"radio\"], [type=\"color\"])),\n.select {",
+    ] {
         let at = css.find(rule).unwrap() + 1;
         let block = &css[at..css[at..].find('}').map(|e| at + e).unwrap()];
         assert!(block.contains("min-height: var(--target)"), "{rule}");

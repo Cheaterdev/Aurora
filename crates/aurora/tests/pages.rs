@@ -1113,8 +1113,12 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
         assert!(page.contains(&open), "{id}: {page}");
     }
     assert!(page.contains(r#"<section class="runs empty-section" id="runs""#));
-    assert!(page.contains(r#"<details class="collapsed"><summary>Add a link</summary>"#));
-    assert!(page.contains(r#"<details class="collapsed"><summary>Declare areas</summary>"#));
+    assert!(page.contains(
+        r#"<details class="collapsed"><summary class="btn" data-variant="outline">Add a link</summary>"#
+    ));
+    assert!(page.contains(
+        r#"<details class="collapsed"><summary class="btn" data-variant="outline">Declare areas</summary>"#
+    ));
     assert!(!page.contains("No description."));
 
     let js = get(server.addr, "/assets/app.js", None).await.body;
@@ -1258,7 +1262,7 @@ async fn issue_page_shows_threaded_comments_with_mentions_and_forms() {
     assert!(body.contains("second line @nobody"));
     assert!(body.contains("Hi <span"), "{body}");
     assert!(body.contains(r#"class="comment-text""#));
-    assert!(body.contains(r#"class="badge">agent"#));
+    assert!(body.contains(r#"class="badge" data-variant="outline">agent"#));
 
     // Threaded: the top comment, then its replies inside the reply list, in order;
     // the placeholder shows for no one else and the lone deleted comment is gone.
@@ -1387,13 +1391,13 @@ async fn board_panel_and_two_column_card_page() {
         .await
         .body;
     assert!(comments.contains(r#"<span class="avatar avatar-agent" aria-hidden="true">"#));
-    assert!(comments.contains(r#"<span class="badge">agent</span>"#));
+    assert!(comments.contains(r#"<span class="badge" data-variant="outline">agent</span>"#));
     let activity = get(server.addr, "/p/WEB/1/activity", Some(&cookie))
         .await
         .body;
     assert_eq!(
         activity
-            .matches(r#"<span class="badge">agent</span>"#)
+            .matches(r#"<span class="badge" data-variant="outline">agent</span>"#)
             .count(),
         1,
         "{activity}"

@@ -2364,7 +2364,7 @@ fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
                                 strong { (event.actor.map_or_else(|| "someone".to_string(), |id| lookup.user(id))) }
                                 " "
                                 @if event.actor.is_some_and(|id| lookup.agents.contains(&id)) {
-                                    span.badge { "agent" }
+                                    span.badge data-variant="outline" { "agent" }
                                     " "
                                 }
                                 (headline)
@@ -2400,7 +2400,7 @@ fn link_group(title: &str, items: &[LinkedIssue], key: &str, lookup: &Lookup<'_>
                         span.chip data-state=(item.state_type.as_str()) { (lookup.column(item.column_id)) }
                         @if item.archived { " " span.chip.chip-archived { "archived" } }
                         " "
-                        button.danger type="button" data-action="remove-link" data-link-id=(item.link_id) {
+                        button.btn.danger data-variant="outline" type="button" data-action="remove-link" data-link-id=(item.link_id) {
                             "Remove"
                             span.sr-only { " link to " (item.identifier) }
                         }
@@ -2460,9 +2460,9 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
             "Runs that touch the same code do not start at the same time."
         }
         label for="f-areas" { "One area per line" }
-        textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
+        textarea.textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
         div.row {
-            button type="button" data-action="save-areas" { "Save areas" }
+            button.btn data-variant="outline" type="button" data-action="save-areas" { "Save areas" }
         }
         p.field-msg #areas-msg role="alert" {}
     };
@@ -2508,7 +2508,7 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
             }
             @if empty {
                 details.collapsed {
-                    summary { "Declare areas" }
+                    summary.btn data-variant="outline" { "Declare areas" }
                     (form)
                 }
             } @else {
@@ -2535,11 +2535,11 @@ fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'
             (link_group("Duplicate of", &links.duplicates, key, lookup))
             (link_group("Duplicated by", &links.duplicated_by, key, lookup))
             details.collapsed {
-                summary { "Add a link" }
+                summary.btn data-variant="outline" { "Add a link" }
                 form.inline-form data-form="add-link" {
                     div.field {
                         label for="link-kind" { "Link type" }
-                        select #link-kind name="kind" {
+                        select.select #link-kind name="kind" {
                             option value="blocks" { "Blocks" }
                             option value="blocked_by" { "Is blocked by" }
                             option value="relates" { "Relates to" }
@@ -2547,9 +2547,9 @@ fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'
                     }
                     div.field {
                         label for="link-to" { "Issue number" }
-                        input #link-to name="to" type="number" min="1" inputmode="numeric" required;
+                        input.input #link-to name="to" type="number" min="1" inputmode="numeric" required;
                     }
-                    button type="submit" { "Add link" }
+                    button.btn data-variant="outline" type="submit" { "Add link" }
                     p.field-msg role="alert" {}
                 }
             }
@@ -2599,14 +2599,14 @@ fn comment_form(
             hidden[kind != "add-comment"] {
             div.field {
                 label for=(id) { (label) }
-                textarea id=(id) name="body" rows="4" required maxlength="20000" data-mention {
+                textarea.textarea id=(id) name="body" rows="4" required maxlength="20000" data-mention {
                     "\n" (initial)
                 }
             }
             div.row {
-                button.primary type="submit" { (submit) }
+                button.btn data-variant="primary" type="submit" { (submit) }
                 @if kind != "add-comment" {
-                    button type="button" data-action="hide-comment-form" { "Cancel" }
+                    button.btn data-variant="outline" type="button" data-action="hide-comment-form" { "Cancel" }
                 }
             }
             p.field-msg role="alert" {}
@@ -2626,7 +2626,7 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
                     (avatar_face(agent, &comment.author.name))
                 }
                 strong { (comment.author.name) }
-                @if agent { span.badge { "agent" } }
+                @if agent { span.badge data-variant="outline" { "agent" } }
                 (when_tag(comment.created))
                 @if let (Some(edited), false) = (comment.edited, deleted) {
                     span.comment-edited title=(utc_text(edited)) { "edited" }
@@ -2642,17 +2642,17 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
                 }
                 div.comment-actions {
                     @if top_level {
-                        button type="button" data-action="show-reply" {
+                        button.btn data-variant="outline" type="button" data-action="show-reply" {
                             "Reply"
                             span.sr-only { " to " (comment.author.name) }
                         }
                     }
                     @if may_change {
-                        button type="button" data-action="show-edit" {
+                        button.btn data-variant="outline" type="button" data-action="show-edit" {
                             "Edit"
                             span.sr-only { " comment by " (comment.author.name) }
                         }
-                        button.danger type="button" data-action="delete-comment" {
+                        button.btn.danger data-variant="outline" type="button" data-action="delete-comment" {
                             "Delete"
                             span.sr-only { " comment by " (comment.author.name) }
                         }
@@ -3005,7 +3005,7 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
                             }
                             @if run.status.is_active() {
                                 " "
-                                button type="button" data-action="cancel-run" data-run-id=(run.id) {
+                                button.btn data-variant="outline" type="button" data-action="cancel-run" data-run-id=(run.id) {
                                     "Cancel"
                                 }
                             }
@@ -3437,7 +3437,7 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
             div.row {
                 (run_chip(run))
                 @if run.status.is_active() {
-                    button type="button" data-action="cancel-run" data-run-id=(run.id) {
+                    button.btn data-variant="outline" type="button" data-action="cancel-run" data-run-id=(run.id) {
                         "Cancel run"
                     }
                 }
@@ -3454,7 +3454,7 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
                 }
                 @if data.user.kind == "human" {
                     div.row {
-                        button type="button" data-action="override-hold" data-run-id=(run.id) {
+                        button.btn data-variant="outline" type="button" data-action="override-hold" data-run-id=(run.id) {
                             "Run anyway"
                         }
                     }
@@ -3623,11 +3623,11 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                 h2 id={ (id) "-heading" } { "Output" }
                 span.meta data-role="state" role="status" {}
                 label.output-follow data-role="follow-label" hidden {
-                    input type="checkbox" data-role="follow" checked;
+                    input.input type="checkbox" data-role="follow" checked;
                     " Follow"
                 }
                 label.output-follow data-role="raw-label" hidden {
-                    input type="checkbox" data-role="raw";
+                    input.input type="checkbox" data-role="raw";
                     " Raw output"
                 }
                 a.output-download data-role="download" href=[run_id.map(|n| format!("/api/v1/runs/{n}/transcript.txt?download=1"))] {
@@ -3647,10 +3647,10 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
             ol.session data-role="session" tabindex="0"
                 aria-labelledby={ (id) "-heading" } hidden {}
             pre.run-text.transcript data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
-            button.session-jump type="button" data-action="jump-output" data-role="jump" hidden {
+            button.btn.session-jump data-variant="secondary" type="button" data-action="jump-output" data-role="jump" hidden {
                 "Jump to latest"
             }
-            button type="button" data-action="more-output" data-role="more" hidden { "Load more" }
+            button.btn data-variant="outline" type="button" data-action="more-output" data-role="more" hidden { "Load more" }
         }
     }
 }
@@ -3748,7 +3748,7 @@ fn workflow_confirmations(data: &IssueData) -> Markup {
                                         data-busy="Saving\u{2026}" {
                                         input type="hidden" name="request_id"
                                             value=(fresh_request_id());
-                                        button type="submit"
+                                        button.btn data-variant="outline" type="submit"
                                             aria-label={ (label) " link " (firing.link)
                                                 " of workflow " (firing.workflow) }
                                             aria-describedby={ "firing-" (firing.id) } {
@@ -3807,7 +3807,7 @@ fn workflow_limits(data: &IssueData) -> Markup {
                                     data-busy="Saving\u{2026}" {
                                     input type="hidden" name="request_id"
                                         value=(fresh_request_id());
-                                    button type="submit"
+                                    button.btn data-variant="outline" type="submit"
                                         aria-label={ "Dismiss the limit marker of link "
                                             (firing.link) " of workflow " (firing.workflow) }
                                         aria-describedby={ "limit-" (firing.id) } {
@@ -3922,7 +3922,7 @@ fn card_text(issue: &Issue) -> Markup {
                     div.markdown { (markdown::render(&issue.description)) }
                 }
             }
-            button type="button" data-action="edit-card" aria-controls="card-edit" {
+            button.btn data-variant="outline" type="button" data-action="edit-card" aria-controls="card-edit" {
                 "Edit"
                 span.sr-only { " title and description" }
             }
@@ -3930,17 +3930,17 @@ fn card_text(issue: &Issue) -> Markup {
         div.card-edit #card-edit hidden {
             div.field {
                 label for="f-title" { "Title" }
-                input #f-title data-field="title" value=(issue.title) maxlength="300";
+                input.input #f-title data-field="title" value=(issue.title) maxlength="300";
                 p.field-msg role="alert" {}
             }
             div.field {
                 label for="f-description" { "Description" }
-                textarea #f-description data-field="description" rows="10" {
+                textarea.textarea #f-description data-field="description" rows="10" {
                     "\n" (issue.description)
                 }
                 div.row {
-                    button type="button" data-action="save-description" { "Save description" }
-                    button type="button" data-action="close-card-edit" { "Done" }
+                    button.btn data-variant="outline" type="button" data-action="save-description" { "Save description" }
+                    button.btn data-variant="outline" type="button" data-action="close-card-edit" { "Done" }
                 }
                 p.field-msg role="alert" {}
             }
@@ -3989,9 +3989,9 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         a.chip.chip-blocked href="#workflow-limits" { "Waiting for a person" }
                     }
                     @if issue.archived {
-                        button type="button" data-action="unarchive" { "Restore" }
+                        button.btn data-variant="outline" type="button" data-action="unarchive" { "Restore" }
                     } @else {
-                        button.danger type="button" data-action="archive" { "Archive" }
+                        button.btn.danger data-variant="outline" type="button" data-action="archive" { "Archive" }
                     }
                 }
                 p.field-msg #page-msg role="alert" {}
@@ -4041,7 +4041,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     aside.issue-side aria-label="Fields" {
                         div.field {
                             label for="f-column" { "Column" }
-                            select #f-column data-field="column" {
+                            select.select #f-column data-field="column" {
                                 @for column in &data.columns {
                                     option value=(column.id) selected[column.id == issue.column_id] {
                                         (column.name) " (" (column.state_type.as_str()) ")"
@@ -4052,7 +4052,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         div.field {
                             label for="f-type" { "Type" }
-                            select #f-type data-field="type_id" {
+                            select.select #f-type data-field="type_id" {
                                 @for kind in &data.types {
                                     option value=(kind.id) selected[kind.id == issue.type_id] {
                                         (kind.name)
@@ -4063,7 +4063,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         div.field {
                             label for="f-priority" { "Priority" }
-                            select #f-priority data-field="priority" {
+                            select.select #f-priority data-field="priority" {
                                 option value="" selected[issue.priority.is_none()] { "None" }
                                 @for priority in PRIORITIES {
                                     option value=(priority.as_str())
@@ -4076,7 +4076,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         div.field {
                             label for="f-assignee" { "Assignee" }
-                            select #f-assignee data-field="assignee_id" {
+                            select.select #f-assignee data-field="assignee_id" {
                                 option value="" selected[issue.assignee_id.is_none()] { "Unassigned" }
                                 @for user in data.users.iter().filter(|u| !u.disabled || Some(u.id) == issue.assignee_id) {
                                     option value=(user.id) selected[Some(user.id) == issue.assignee_id] {
@@ -4088,7 +4088,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         div.field {
                             label for="f-initiative" { "Initiative" }
-                            select #f-initiative data-field="initiative" {
+                            select.select #f-initiative data-field="initiative" {
                                 option value="" selected[issue.initiative_id.is_none()] { "None" }
                                 @for initiative in &data.initiatives {
                                     option value=(initiative.id)
@@ -4102,7 +4102,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         }
                         div.field {
                             label for="f-parent" { "Parent issue number" }
-                            input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"
+                            input.input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"
                                 value=[issue.parent];
                             p.field-msg role="alert" {}
                         }
@@ -4113,7 +4113,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             }
                             @for label in &data.labels {
                                 label.check {
-                                    input type="checkbox" value=(label.id)
+                                    input.input type="checkbox" value=(label.id)
                                         checked[issue.labels.contains(&label.id)];
                                     span.chip.chip-label data-color=(label.color) { (label.name) }
                                 }

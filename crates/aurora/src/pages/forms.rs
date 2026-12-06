@@ -16,10 +16,10 @@ pub struct FieldError<'a> {
 pub fn flash(notice: Option<&str>, error: Option<&str>) -> Markup {
     html! {
         @if let Some(text) = notice {
-            p.flash.saved role="status" { (text) }
+            div.alert.flash.saved role="status" { section { (text) } }
         }
         @if let Some(text) = error {
-            p.flash.error role="alert" { (text) }
+            div.alert.flash.error data-variant="destructive" role="alert" { section { (text) } }
         }
     }
 }

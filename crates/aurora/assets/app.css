@@ -270,7 +270,10 @@ textarea {
   color: inherit;
 }
 
-button {
+/* Elements that carry a component-library class (`btn`, `input`, `select`,
+   `textarea`) are styled by the library; the plain rules below are for the
+   pages that have not moved to it. `:where` keeps their specificity. */
+button:where(:not(.btn)) {
   min-height: var(--target);
   padding: 0 16px;
   background: var(--surface);
@@ -279,17 +282,17 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+button:where(:not(.btn)):hover {
   background: var(--surface-alt);
 }
 
-button.primary {
+button.primary:where(:not(.btn)) {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
 }
 
-button.primary:hover {
+button.primary:where(:not(.btn)):hover {
   filter: brightness(1.08);
 }
 
@@ -299,9 +302,9 @@ button[aria-disabled="true"] {
   cursor: progress;
 }
 
-input,
-select,
-textarea {
+input:where(:not(.input)),
+select:where(:not(.select)),
+textarea:where(:not(.textarea)) {
   width: 100%;
   min-height: var(--target);
   padding: 8px 10px;
@@ -315,11 +318,59 @@ input[type="color"] {
   width: 64px;
 }
 
-input[type="checkbox"],
-input[type="radio"] {
+input[type="checkbox"]:where(:not(.input)),
+input[type="radio"]:where(:not(.input)) {
   width: 22px;
   min-height: 22px;
   height: 22px;
+}
+
+/* Library controls: a finger-sized target, the site's focus ring and error
+   edge, and the page's own font. */
+.btn,
+.input:where(:not([type="checkbox"], [type="radio"], [type="color"])),
+.select {
+  min-height: var(--target);
+  max-width: 100%;
+}
+
+/* The library sets `display` in a layer, which beats the browser's own
+   `hidden` rule. */
+:where(.btn, .badge, .alert, .card, .table-container)[hidden] {
+  display: none;
+}
+
+.btn {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.btn[disabled],
+.btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.btn:focus-visible,
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.input:where([type="checkbox"], [type="radio"]) {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  flex: none;
+}
+
+.textarea {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  max-width: 100%;
+  resize: vertical;
 }
 
 textarea {
@@ -338,6 +389,13 @@ label {
   border: 0;
   padding: 0;
   min-width: 0;
+  gap: 0;
+}
+
+.field > .select,
+.field > .input:where(:not([type="checkbox"], [type="radio"])),
+.field > .textarea {
+  width: 100%;
 }
 
 .field label,
@@ -490,10 +548,6 @@ textarea[aria-invalid="true"] {
 /* One place and one style for the message after a save or a refused change. */
 .flash {
   margin: 0 0 var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--surface-alt);
 }
 
 .flash.saved {
@@ -503,6 +557,9 @@ textarea[aria-invalid="true"] {
 .flash.error {
   border-color: var(--danger);
   background: var(--danger-bg);
+}
+
+.flash.error section {
   color: var(--danger);
 }
 
@@ -578,6 +635,22 @@ main pre {
 .hint {
   color: var(--muted);
   font-size: var(--text-small);
+}
+
+/* `empty` and `card` are also names of library components. The site's
+   elements with these names are plain text and board cards, so the library's
+   layout, border and text rules are put back. */
+.empty {
+  display: block;
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding: 0;
+  gap: 0;
+  border-style: none;
+  border-radius: 0;
+  text-align: inherit;
+  text-wrap: wrap;
 }
 
 /* Requirements are plain text: the line breaks people typed stay. */
@@ -1358,6 +1431,9 @@ main {
 
 .card {
   position: relative;
+  overflow: visible;
+  font-size: inherit;
+  line-height: inherit;
   background: var(--raised);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1799,7 +1875,7 @@ main {
   margin: 0;
 }
 
-.collapsed > summary {
+.collapsed > summary:where(:not(.btn)) {
   min-height: var(--target);
   line-height: var(--target);
   cursor: pointer;
@@ -1949,17 +2025,6 @@ main {
 
 .activity-list strong {
   color: var(--text);
-}
-
-.badge {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: var(--radius-small);
-  background: var(--chip-bg);
-  border: 1px solid var(--accent);
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  line-height: 1.5;
 }
 
 .changes {
@@ -2762,6 +2827,7 @@ mark {
   align-items: center;
   gap: 8px;
   width: 100%;
+  justify-content: flex-start;
   min-height: var(--target);
   padding: 0 var(--space-3);
   background: none;
@@ -2944,6 +3010,12 @@ mark {
   min-height: 28px;
   padding: 0 8px;
   font-size: var(--text-small);
+}
+
+@media (any-pointer: coarse) {
+  .session-copy {
+    min-height: var(--target);
+  }
 }
 
 .session-todo-list {
@@ -3185,6 +3257,7 @@ mark {
 
 .chart {
   display: block;
+  aspect-ratio: auto;
   width: 100%;
   max-width: 560px;
   height: auto;
@@ -3703,11 +3776,16 @@ a.button.danger {
   order: 1;
 }
 
-.rule-edit summary {
+.rule-edit summary:where(:not(.btn)) {
   cursor: pointer;
   min-height: var(--target);
   display: flex;
   align-items: center;
+}
+
+.rule-edit > summary.btn,
+.collapsed > summary.btn {
+  margin-bottom: var(--space-2);
 }
 
 .url-line,
