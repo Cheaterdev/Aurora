@@ -3584,6 +3584,60 @@ a.button.danger {
   width: 100%;
 }
 
+.wf-node {
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.18));
+}
+
+.wf-canvas a.wf-selected .wf-node {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.wf-canvas a.wf-selected .wf-edge {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.wf-canvas a.wf-selected .wf-edge-text {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+.wf-canvas a.wf-bad .wf-node,
+.wf-canvas a.wf-bad .wf-edge {
+  stroke: var(--danger);
+  stroke-dasharray: 6 3;
+  stroke-width: 2;
+}
+
+.wf-canvas a.wf-bad .wf-edge-text,
+.wf-bad-mark {
+  fill: var(--danger);
+}
+
+.wf-palette {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.wf-linking {
+  color: var(--accent);
+  font-weight: 600;
+  margin: 0;
+}
+
+.wf-linking:empty {
+  display: none;
+}
+
+ul.wf-problems {
+  padding-left: 28px;
+}
+
+.wf-advanced {
+  margin-top: var(--gap);
+}
+
 .approval {
   border: 1px solid var(--danger);
   border-radius: var(--radius);
@@ -3850,6 +3904,44 @@ a.button.danger {
 
 .page > .agent-form {
   max-width: 720px;
+}
+
+/* The workflow editor takes the width of the window: canvas and fields. */
+.page:has(> #wf-editor) {
+  max-width: 1700px;
+}
+
+.page > #wf-editor {
+  max-width: none;
+}
+
+@media (min-width: 1100px) {
+  #wf-draft {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 24rem);
+    column-gap: var(--space-4);
+    align-items: start;
+  }
+
+  #wf-draft > * {
+    grid-column: 1 / -1;
+  }
+
+  #wf-draft > [aria-labelledby="wf-picture"] {
+    grid-column: 1;
+  }
+
+  #wf-draft > [aria-labelledby="wf-parts"] {
+    grid-column: 2;
+  }
+
+  /* With the script only the selected fields show: they stay beside the canvas. */
+  .js #wf-draft > [aria-labelledby="wf-parts"] {
+    position: sticky;
+    top: var(--space-3);
+    max-height: calc(100vh - 2 * var(--space-3));
+    overflow: auto;
+  }
 }
 
 /* A list that is already inside a frame needs none of its own. */

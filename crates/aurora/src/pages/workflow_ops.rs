@@ -38,7 +38,12 @@ fn add_node(def: &mut Value, sent: &HashMap<String, String>, agents: &[String]) 
     };
     let wanted = sent.get("new.node").map_or("", |k| k.trim());
     let key = unused(nodes, if wanted.is_empty() { "node" } else { wanted });
-    let agent = agents.first().map_or("", String::as_str);
+    // The palette names an agent; otherwise the first one offered.
+    let agent = sent
+        .get("new.agent")
+        .filter(|name| agents.contains(name))
+        .or_else(|| agents.first())
+        .map_or("", String::as_str);
     nodes.push(json!({ "key": key, "role": "Worker", "agent": agent, "rights": ["read"] }));
     true
 }

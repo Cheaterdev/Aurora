@@ -192,6 +192,11 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     assert_eq!(list.status, 200);
     assert!(list.body.contains("No workflows yet."));
 
+    // A new workflow asks for an agent instead of reporting an error.
+    let fresh = server.page("/p/WEB/workflow-new").await;
+    assert!(fresh.body.contains("Choose an agent for each node"));
+    assert!(!fresh.body.contains("unknown agent"), "{}", fresh.body);
+
     // A broken definition: every problem at once, and nothing is saved.
     let mut broken = definition("nobody");
     broken["links"][0]["on"] = json!("issue.exploded");

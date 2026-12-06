@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use aurora_store::workflow_layout::{Layout, START};
+use aurora_store::workflows::Problem;
 use maud::{Markup, html};
 use serde_json::Value;
 
@@ -181,7 +182,18 @@ fn automatic(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) ->
         .collect()
 }
 
-pub fn canvas(def: &Value, layout: &Layout) -> Markup {
+/// What is wrong with item `i` of `list`, in one line; empty when nothing is.
+fn wrong(problems: &[Problem], list: &str, i: usize) -> String {
+    let own = format!("{list}[{i}]");
+    problems
+        .iter()
+        .filter(|p| p.path.starts_with(&own))
+        .map(|p| p.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
     let nodes = items(def, "nodes");
     let links = items(def, "links");
     let index: BTreeMap<&str, usize> = nodes
@@ -229,15 +241,23 @@ pub fn canvas(def: &Value, layout: &Layout) -> Markup {
                                 [place[n][0] + NODE_W / 2, place[n][1]]
                             });
                             @let (first, second) = link_words(link);
+                            @let bad = wrong(problems, "links", i);
                             a href={ "#wf-link-" (i) } data-link
+                                class=[(!bad.is_empty()).then_some("wf-bad")]
                                 data-from=(from.map_or(START, |_| text(link, "from")))
                                 data-to=[to.map(|_| text(link, "to"))] {
-                                title { "Link " (text(link, "key")) ", " (first) " " (second) }
+                                title {
+                                    "Link " (text(link, "key")) ", " (first) " " (second)
+                                    @if !bad.is_empty() { ". Problem: " (bad) }
+                                }
                                 path.wf-edge d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) }
                                     marker-end="url(#wf-arrow)" {}
                                 text.wf-edge-text text-anchor="middle" x=((a[0] + b[0]) / 2)
                                     y=((a[1] + b[1]) / 2) {
-                                    tspan { (short(&first, 40)) }
+                                    tspan {
+                                        @if !bad.is_empty() { "\u{26a0} " }
+                                        (short(&first, 40))
+                                    }
                                     @if !second.is_empty() {
                                         tspan x=((a[0] + b[0]) / 2) dy="14" { (short(&second, 40)) }
                                     }
@@ -261,12 +281,18 @@ pub fn canvas(def: &Value, layout: &Layout) -> Markup {
                         g.wf-item data-item=(key) data-x=(place[i][0]) data-y=(place[i][1])
                             data-auto={ (auto[i][0]) " " (auto[i][1]) }
                             transform={ "translate(" (place[i][0]) " " (place[i][1]) ")" } {
-                            a href={ "#wf-node-" (i) } data-node=(key) {
+                            @let bad = wrong(problems, "nodes", i);
+                            a href={ "#wf-node-" (i) } data-node=(key)
+                                class=[(!bad.is_empty()).then_some("wf-bad")] {
                                 title {
                                     "Node " (key) ", " (text(node, "role")) ", agent "
                                     (text(node, "agent")) ", rights " (rights)
+                                    @if !bad.is_empty() { ". Problem: " (bad) }
                                 }
-                                rect.wf-node width=(NODE_W) height=(NODE_H) rx="8" {}
+                                rect.wf-node width=(NODE_W) height=(NODE_H) rx="12" {}
+                                @if !bad.is_empty() {
+                                    text.wf-bad-mark x=(NODE_W - 22) y="22" { "\u{26a0}" }
+                                }
                                 text.wf-node-key x="12" y="22" {
                                     (short(text(node, "role"), 24))
                                 }
@@ -317,8 +343,34 @@ mod tests {
             "links": [{ "key": "s", "on": "issue.created", "to": "a" }]
         });
         let layout = Layout::from([("a".to_string(), [-500, 70])]);
-        let drawn = canvas(&def, &layout).into_string();
+        let drawn = canvas(&def, &layout, &[]).into_string();
         assert!(drawn.contains("translate(-500 70)"), "{drawn}");
         assert!(drawn.contains("Any project event"), "{drawn}");
+        assert!(!drawn.contains("wf-bad"), "{drawn}");
+    }
+
+    #[test]
+    fn a_problem_marks_its_own_node_or_link() {
+        let def = json!({
+            "nodes": [{ "key": "a" }],
+            "links": [{ "key": "s", "on": "issue.created", "to": "a" }]
+        });
+        for (path, kind) in [
+            ("nodes[0].agent", "data-node"),
+            ("links[0].on", "data-link"),
+        ] {
+            let problems = [Problem {
+                path: path.into(),
+                message: "broken here".into(),
+            }];
+            let drawn = canvas(&def, &Layout::new(), &problems).into_string();
+            assert_eq!(drawn.matches("Problem: broken here").count(), 1, "{drawn}");
+            assert_eq!(drawn.matches("class=\"wf-bad\"").count(), 1, "{drawn}");
+            let tag = drawn
+                .split('<')
+                .find(|t| t.contains("class=\"wf-bad\""))
+                .unwrap_or("");
+            assert!(tag.contains(kind), "{tag}");
+        }
     }
 }

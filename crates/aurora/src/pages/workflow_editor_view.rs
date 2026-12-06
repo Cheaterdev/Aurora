@@ -2,7 +2,7 @@
 //! escaped by maud.
 
 use aurora_store::automations::TRIGGERS;
-use aurora_store::workflows::Workflow;
+use aurora_store::workflows::{Problem, Workflow};
 use maud::{Markup, html};
 
 use super::encode_component;
@@ -156,10 +156,33 @@ fn control(data: &EditorData, field: &Field) -> Markup {
     }
 }
 
+/// The problems of the node or link whose fields have the id `group`.
+fn problems_of<'a>(data: &'a EditorData, group: &str) -> Vec<&'a Problem> {
+    let own = [("wf-node-", "nodes"), ("wf-link-", "links")]
+        .iter()
+        .find_map(|(prefix, list)| Some(format!("{list}[{}]", group.strip_prefix(prefix)?)));
+    // Nothing is wrong yet where an agent was only not chosen.
+    if data.problems.iter().all(no_agent) {
+        return Vec::new();
+    }
+    data.problems
+        .iter()
+        .filter(|p| own.as_ref().is_some_and(|own| p.path.starts_with(own)))
+        .collect()
+}
+
 fn group(data: &EditorData, group: &Group) -> Markup {
     html! {
         details.rule-edit.wf-group id=(group.id) {
             summary { (group.title) }
+            @let own = problems_of(data, &group.id);
+            @if !own.is_empty() {
+                ul.wf-problems {
+                    @for problem in own {
+                        li { code { (problem.path) } ": " (problem.message) }
+                    }
+                }
+            }
             div.wf-fields {
                 @for field in &group.fields { (control(data, field)) }
             }
@@ -216,13 +239,18 @@ fn tools(data: &EditorData) -> Markup {
             }
         }
         p.hint {
-            "Select a node or link in the picture to open its fields: change its key to rename "
-            "it, move it or delete it. Drag a node to place it, or move a focused node with the "
-            "arrow keys (with Shift, further). Drag from the dot under a node to another node to "
-            "draw a link. Drag the background to pan; zoom with the buttons, the + and - keys or "
-            "Ctrl and the wheel. Positions are kept when you save."
+            "Select a node or link in the picture to edit it. Drag a node to place it, or move a "
+            "focused node with the arrow keys (with Shift, further). To link, drag from the dot "
+            "under a node to another node, or press L on a node, go to the other and press Enter. "
+            "Double-click the background to add a node. Delete removes the selected one, Escape "
+            "cancels, Ctrl+Z and Ctrl+Y undo and redo. Drag the background to pan; zoom with the "
+            "buttons, the + and - keys or Ctrl and the wheel. Positions are kept when you save."
         }
     }
+}
+
+fn no_agent(problem: &Problem) -> bool {
+    problem.path.ends_with(".agent") && problem.message == "unknown agent \"\""
 }
 
 pub fn editor(data: &EditorData) -> Markup {
@@ -264,7 +292,10 @@ pub fn editor(data: &EditorData) -> Markup {
                         serde_json::to_string(&data.layout).unwrap_or_default()
                     })];
                     div #wf-messages role="status" {
-                        @if !data.problems.is_empty() {
+                        // Nothing is wrong yet where an agent was only not chosen.
+                        @if !data.problems.is_empty() && data.problems.iter().all(no_agent) {
+                            p.hint { "Choose an agent for each node, in its fields, before saving." }
+                        } @else if !data.problems.is_empty() {
                             div.wf-problems {
                                 h2 { "To correct before it can be saved" }
                                 ul {
@@ -287,8 +318,29 @@ pub fn editor(data: &EditorData) -> Markup {
                             button type="button" data-wf-do="out" { "Zoom out" }
                             button type="button" data-wf-do="fit" { "Fit to view" }
                             button type="button" data-wf-do="arrange" { "Automatic layout" }
+                            button type="button" data-wf-do="undo" disabled { "Undo" }
+                            button type="button" data-wf-do="redo" disabled { "Redo" }
+                            button type="button" data-wf-do="link" disabled {
+                                "Link from selected"
+                            }
+                            button type="button" data-wf-do="delete" disabled {
+                                "Delete selected"
+                            }
                         }
-                        (canvas(&data.base, &data.layout))
+                        div.row.wf-view.wf-palette data-wf-view role="group"
+                            aria-label="Add a node for an agent" {
+                            span { "Add a node:" }
+                            @for agent in &data.choices.agents {
+                                button type="button" data-wf-add=(agent) { "+ " (agent) }
+                            }
+                        }
+                        p.wf-linking role="status" {}
+                        @let marked: &[Problem] = if data.problems.iter().all(no_agent) {
+                            &[]
+                        } else {
+                            &data.problems
+                        };
+                        (canvas(&data.base, &data.layout, marked))
                         (tools(data))
                     }
                     section aria-labelledby="wf-parts" {
@@ -297,8 +349,9 @@ pub fn editor(data: &EditorData) -> Markup {
                             (group(data, &part))
                         }
                     }
-                    section aria-labelledby="wf-text-heading" {
-                        h2 #wf-text-heading { "Text" }
+                    // Open when the text is what has to be corrected.
+                    details.wf-advanced open[data.shell.error.is_some()] {
+                        summary { "Advanced: the definition as text" }
                         div.field {
                             label for="wf-text" { (label_text("Definition as JSON", true)) }
                             textarea.json-box #wf-text name="text" rows="20" spellcheck="false" {

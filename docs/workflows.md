@@ -20,8 +20,8 @@ workflow and to importing a template.
 
 A workflow's own page shows the on/off switch, who paused it and why, a link
 that downloads it as a [template](#templates), the canvas of its nodes and
-links, the fields of the workflow, of each node and of each link, and the
-definition as text.
+links, the fields of the workflow, of each node and of each link, and, folded
+away under **Advanced**, the definition as text.
 
 - The fields and the picture are drawn from the text, and a changed field is
   written into the text. With the script every change is checked at once;
@@ -69,17 +69,31 @@ position; renaming it in the text does not.
 
 ### Changing nodes and links
 
-- Under the canvas, **Add node** adds a node and **Draw link** a link between
-  the chosen ends. With the script, dragging from the dot under a node to another
-  node draws a link too.
-- Selecting a node or a link in the canvas opens its fields. Changing a key
-  renames it: the links from and to a renamed node, and a node's link for failed
-  items, follow. Renaming in the text changes only what is typed.
-- **Delete node and its links** and **Delete link** remove them.
+- Add a node with the button of its agent above the canvas, or double-click the
+  background. Under the canvas, **Add node** adds one with a key you choose.
+- Link by dragging from the dot under a node to another node. By keyboard, press
+  `L` on a node (or on **Any project event**), go to the target and press Enter;
+  `L` and then Enter on the same node makes a loop. By touch, select a node,
+  press **Link from selected** and tap the target. Escape cancels. **Draw link**
+  under the canvas does the same from two lists.
+- Selecting a node or a link, by click or Enter, shows its fields in the side
+  panel (below the canvas on a narrow window); with nothing selected it shows the
+  name and limits. Changing a key renames it: the links from and to a renamed
+  node, and a node's link for failed items, follow. Renaming in the text changes
+  only what is typed.
+- **Delete selected**, the Delete key, **Delete node and its links** and
+  **Delete link** ask first and then remove.
+- **Undo** and **Redo** (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) cover changes of the
+  draft and of positions since the page was loaded. Saving or leaving the page
+  ends the history.
 - **Move earlier** and **Move later** change the order of the nodes in the
   definition, which orders automatically placed nodes at the same distance.
+- A node or link with a problem is marked in the canvas, and its fields list
+  what is wrong.
 
-Each of these changes the text of the draft and saves nothing.
+Each of these changes the text of the draft and saves nothing. Without the
+script all fields are shown, the buttons under the canvas and in the fields work
+by posting the page, and deleting does not ask.
 
 ## The definition
 
@@ -666,9 +680,8 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
 - In the activity, a firing that further events joined after a rename shows the
   old name beside the newer version, and `run_id` is set only for `start_node`
   links.
-- The pages have no pause or resume button, links cannot be drawn by touch, nodes
-  cannot be placed freely, deleting in the picture asks nothing, and the on/off
-  switch drops unsaved changes.
+- The pages have no pause or resume button, and the on/off switch drops unsaved
+  changes.
 
 - Idea planning: no page shows a proposal, the difference after an edit or the
   question about a dropped idea's cards (API and MCP only). A planner run that
