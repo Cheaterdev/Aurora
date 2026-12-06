@@ -14,7 +14,8 @@ use serde_json::Value;
 const NODE_W: i32 = 200;
 const NODE_H: i32 = 72;
 const COLUMN: i32 = 280;
-const ROW: i32 = 160;
+// Leaves room between two rows for the labels of three links, one above another.
+const ROW: i32 = 200;
 const MARGIN: i32 = 40;
 const PER_ROW: usize = 3;
 

@@ -41,7 +41,8 @@ away under **Advanced**, the definition as text.
 Each node is a card with its role, key, agent and rights. Each link is an arrow
 labelled with its trigger, action and condition in words; links between the same
 two nodes bend apart, and a link from a node to itself loops. Links without a
-source start at an element named **Any project event**.
+source start at an element named **Any project event**. A label with no room at
+its arrow is joined to it by a dotted line.
 
 - Drag a card to place it, or focus it and use the arrow keys (with Shift,
   further). This needs the script, as do panning and zooming.
@@ -83,6 +84,9 @@ position; renaming it in the text does not.
   only what is typed.
 - **Delete selected**, the Delete key, **Delete node and its links** and
   **Delete link** ask first and then remove.
+- `L` and the Delete key also work on the title of the selected node's fields,
+  where Enter on a card leaves the focus (a link's title takes Delete only), and
+  not while typing in a field.
 - **Undo** and **Redo** (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) cover changes of the
   draft and of positions since the page was loaded. Saving or leaving the page
   ends the history.

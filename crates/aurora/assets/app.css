@@ -3562,6 +3562,12 @@ a.button.danger {
   fill: var(--muted);
 }
 
+.wf-lead {
+  fill: none;
+  stroke: var(--muted);
+  stroke-dasharray: 2 3;
+}
+
 .wf-problems,
 .wf-paused {
   border: 1px solid var(--danger);

@@ -2762,6 +2762,63 @@
     return found;
   }
 
+  // Where the line from a card's middle `centre` to `toward` leaves the card.
+  function border(centre, toward) {
+    var dx = toward[0] - centre[0];
+    var dy = toward[1] - centre[1];
+    var scale = Math.min(CARD_W / 2 / (Math.abs(dx) || 1e-6), CARD_H / 2 / (Math.abs(dy) || 1e-6));
+    return [centre[0] + dx * scale, centre[1] + dy * scale];
+  }
+
+  // The arrow between the cards with middles `a` and `b`, bent by `bend` off
+  // the line from `low` to `high` (those two in a fixed order).
+  function bentCurve(a, b, low, high, bend) {
+    var length = Math.hypot(high[0] - low[0], high[1] - low[1]) || 1;
+    var normal = [-(high[1] - low[1]) / length, (high[0] - low[0]) / length];
+    var control = [0, 1].map(function (i) { return (a[i] + b[i]) / 2 + normal[i] * bend; });
+    return {
+      start: border(a, control), control: control, end: border(b, control),
+      out: [normal[0] * Math.sign(bend), normal[1] * Math.sign(bend)]
+    };
+  }
+
+  function curvePoint(curve, t) {
+    return [0, 1].map(function (i) {
+      return (1 - t) * (1 - t) * curve.start[i] + 2 * t * (1 - t) * curve.control[i] + t * t * curve.end[i];
+    });
+  }
+
+  // Places for the label of a bent arrow, best first, all touching the arrow:
+  // a bent one carries it on its outer side, clear of its neighbours.
+  function curveSpots(curve, size) {
+    var along = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9].map(function (t) { return curvePoint(curve, t); });
+    function beside(x, y) {
+      return along.map(function (p) {
+        // A box reaches from 12 above its point downward.
+        return [p[0] + x * (size.w / 2 + 4), p[1] + (y > 0 ? 16 : y < 0 ? 8 - size.h : 0)];
+      });
+    }
+    var out = curve.out;
+    if (!out[0] && !out[1]) { return along.concat(beside(1, 0), beside(-1, 0), beside(0, -1), beside(0, 1)); }
+    var sideways = Math.abs(out[0]) >= Math.abs(out[1]);
+    var x = sideways ? Math.sign(out[0]) : 0;
+    var y = sideways ? 0 : Math.sign(out[1]);
+    return beside(x, y).concat(along, beside(-x, -y));
+  }
+
+  // The point of `trail` (points along an arrow) nearest to the label's box at
+  // `label`, and how far it is from the box.
+  function nearest(label, size, trail) {
+    var best = null;
+    trail.forEach(function (p) {
+      var dx = Math.max(label[0] - size.w / 2 - p[0], 0, p[0] - label[0] - size.w / 2);
+      var dy = Math.max(label[1] - 12 - p[1], 0, p[1] - label[1] + 12 - size.h);
+      var gap = Math.hypot(dx, dy);
+      if (!best || gap < best.gap) { best = { point: p, gap: gap }; }
+    });
+    return best;
+  }
+
   function workflowCanvas(form) {
     var view = null;
     var moves = 0;
@@ -2779,11 +2836,21 @@
       card.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
     }
 
-    function border(centre, toward) {
-      var dx = toward[0] - centre[0];
-      var dy = toward[1] - centre[1];
-      var scale = Math.min(CARD_W / 2 / (Math.abs(dx) || 1e-6), CARD_H / 2 / (Math.abs(dy) || 1e-6));
-      return [centre[0] + dx * scale, centre[1] + dy * scale];
+    // A label that found no room at its arrow is joined to it by a line.
+    function lead(link, label, size, trail) {
+      var line = $('.wf-lead', link);
+      var near = nearest(label, size, trail);
+      if (near.gap <= 12) {
+        if (line) { line.remove(); }
+        return;
+      }
+      if (!line) {
+        line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        line.setAttribute('class', 'wf-lead');
+        link.insertBefore(line, $('.wf-edge-text', link));
+      }
+      var middle = label[1] - 12 + size.h / 2;
+      line.setAttribute('d', 'M' + near.point[0] + ' ' + near.point[1] + ' L' + label[0] + ' ' + middle);
     }
 
     // Links between the same two cards bend apart; a link to its own card loops
@@ -2818,35 +2885,34 @@
         if (!a) { return; }
         var path;
         var label;
-        var spots = null;
+        var curve = null;
+        var trail;
+        var steps = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
         if (to === null) {
           var x = a[0] - 60 + k * 60;
           var y = a[1] + CARD_H / 2;
           path = 'M' + x + ' ' + y + ' l24 40';
           label = [x + 24, y + 56 + k * 28];
+          trail = steps.map(function (t) { return [x + 24 * t, y + 40 * t]; });
         } else if (to === from) {
           var side = a[0] + CARD_W / 2;
           var out = side + 60 + k * 50;
           path = 'M' + side + ' ' + (a[1] - 20) + ' C' + out + ' ' + (a[1] - 60 - k * 20) + ' ' +
             out + ' ' + (a[1] + 60 + k * 20) + ' ' + side + ' ' + (a[1] + 20);
           label = [out + 40, a[1] - 4 + k * 28];
-        } else if (b) {
-          var low = from < to ? a : b;
-          var high = from < to ? b : a;
-          var length = Math.hypot(high[0] - low[0], high[1] - low[1]) || 1;
-          var bend = (k - (total.get(key) - 1) / 2) * 110;
-          var control = [
-            (a[0] + b[0]) / 2 - (high[1] - low[1]) / length * bend,
-            (a[1] + b[1]) / 2 + (high[0] - low[0]) / length * bend
-          ];
-          var start = border(a, control);
-          var end = border(b, control);
-          path = 'M' + start[0] + ' ' + start[1] + ' Q' + control[0] + ' ' + control[1] + ' ' + end[0] + ' ' + end[1];
-          spots = [0.5, 0.3, 0.7, 0.15, 0.85].map(function (t) {
-            return [0, 1].map(function (i) {
-              return (1 - t) * (1 - t) * start[i] + 2 * t * (1 - t) * control[i] + t * t * end[i];
-            });
+          trail = steps.map(function (t) {
+            var u = 1 - t;
+            return [
+              (u * u * u + t * t * t) * side + 3 * u * t * out,
+              u * u * u * (a[1] - 20) + 3 * u * u * t * (a[1] - 60 - k * 20) +
+                3 * u * t * t * (a[1] + 60 + k * 20) + t * t * t * (a[1] + 20)
+            ];
           });
+        } else if (b) {
+          var bend = (k - (total.get(key) - 1) / 2) * 110;
+          curve = bentCurve(a, b, from < to ? a : b, from < to ? b : a, bend);
+          path = 'M' + curve.start.join(' ') + ' Q' + curve.control.join(' ') + ' ' + curve.end.join(' ');
+          trail = steps.map(function (t) { return curvePoint(curve, t); });
         } else {
           return;
         }
@@ -2858,10 +2924,11 @@
           w: (measured.width || 220) + 8,
           h: (measured.height || ($('tspan[dy]', text) ? 30 : 16)) + 2
         };
-        label = placeLabel(size, spots || [label], taken);
+        label = placeLabel(size, curve ? curveSpots(curve, size) : [label], taken);
         text.setAttribute('x', label[0]);
         text.setAttribute('y', label[1]);
         $$('tspan[dy]', text).forEach(function (line) { line.setAttribute('x', label[0]); });
+        lead(link, label, size, trail);
       });
     }
 
@@ -3371,6 +3438,24 @@
         // The start element has no node link: its links have no source.
         startLinking(item ? item.getAttribute('data-node') : '');
         event.preventDefault();
+      }
+    });
+    // The same keys on the title of the selected fields, where Enter on a card
+    // leaves the focus.
+    form.addEventListener('keydown', function (event) {
+      var group = chosen();
+      if (!group || !event.target.matches('summary') || event.target.parentNode !== group) { return; }
+      if (event.ctrlKey || event.metaKey || event.altKey) { return; }
+      var node = selectedNode();
+      if (event.key.toLowerCase() === 'l' && node !== null) {
+        event.preventDefault();
+        // Back on the picture, to go on to the other node.
+        focusItem(group);
+        startLinking(node);
+      } else if (event.key === 'Delete') {
+        event.preventDefault();
+        focusItem(group);
+        remove();
       }
     });
     form.addEventListener('keydown', function (event) {
