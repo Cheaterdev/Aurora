@@ -2637,13 +2637,14 @@ mark {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  height: 32rem;
-  max-height: 70vh;
+  height: 36rem;
+  max-height: 75vh;
   overflow: auto;
   resize: vertical;
   overflow-anchor: none;
   overflow-wrap: anywhere;
-  padding: var(--space-3);
+  list-style: none;
+  padding: 0 var(--space-3) var(--space-3);
   margin: 0 0 var(--space-4);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2660,19 +2661,61 @@ mark {
   margin-bottom: 0;
 }
 
-.session-tool,
-.session-result,
-.session-final,
-.session-denial,
-.session-limit {
+/* The header of the session stays in view while the conversation scrolls. */
+.session-start {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 calc(-1 * var(--space-3));
   padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.session-who {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.session-prompt {
+  align-self: flex-end;
+  max-width: min(46rem, 92%);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.session-agent {
+  max-width: 52rem;
+}
+
+.session-agent .markdown {
+  overflow-x: auto;
+}
+
+.session-card,
+.session-final,
+.session-limit,
+.session-todos {
   background: var(--raised);
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
 }
 
+.session-final,
+.session-limit,
+.session-todos {
+  padding: var(--space-2) var(--space-3);
+}
+
 .session .session-error,
-.session-denial,
 .session-limit {
   border-color: var(--danger);
 }
@@ -2681,35 +2724,138 @@ mark {
   border-color: var(--success);
 }
 
-.session-error > summary,
-.session-error > .session-head,
-.session-denial > .session-head,
-.session-limit > .session-head {
+.session-error > .session-fold-head,
+.session-error > .session-who,
+.session-denial,
+.session-limit > .session-who {
   color: var(--danger);
 }
 
-.session-head {
+.session-fold-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin: 0;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--target);
+  padding: 0 var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: inherit;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-fold-head:hover {
+  background: var(--surface-alt);
+}
+
+.session-quiet > .session-fold-head {
+  color: var(--muted);
+}
+
+.session-chevron {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg);
+}
+
+[aria-expanded="true"] > .session-chevron {
+  transform: rotate(45deg);
+}
+
+.session-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.session-label {
+  flex: none;
   font-weight: 600;
 }
 
-.session-head code {
+.session-detail {
   min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: var(--text-small);
   font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.session summary {
-  min-height: var(--target);
-  display: list-item;
-  align-content: center;
-  cursor: pointer;
+.session-who .session-detail {
+  font-family: var(--font);
+}
+
+.session-fold-body {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.session-sub {
+  margin: var(--space-2) 0 4px;
   color: var(--muted);
   font-size: var(--text-small);
+}
+
+.session-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+/* A call still waiting for its result; the moving mark is the working line's. */
+.session-pending > .session-fold-head::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.6;
+}
+
+.session-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.session-working .work-dot {
+  flex: none;
+}
+
+.session-line {
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+
+.session-line strong {
+  color: inherit;
+  font-weight: 500;
+}
+
+.session-denial strong {
+  font-weight: 600;
+}
+
+.session-hook + .session-hook {
+  margin-top: var(--space-2);
 }
 
 .session-text {
@@ -2718,6 +2864,123 @@ mark {
   font-size: var(--text-small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.session-text.session-prose {
+  font-family: var(--font);
+  font-size: var(--text-base);
+}
+
+.session-command,
+.session-output,
+.session-diff,
+.session-code pre {
+  padding: var(--space-2);
+  background: var(--surface-alt);
+  border-radius: var(--radius-small);
+}
+
+.session-output {
+  color: var(--muted);
+}
+
+.session-diff {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.session-del {
+  display: block;
+  color: var(--danger);
+}
+
+.session-add {
+  display: block;
+  color: var(--success);
+}
+
+.session-code {
+  position: relative;
+}
+
+.session-code pre {
+  margin: 0 0 var(--space-2);
+  overflow: auto;
+}
+
+.session-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: var(--text-small);
+}
+
+.session-todo-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.session-todo {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.session-box {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--control-border);
+  border-radius: 3px;
+}
+
+.session-todo-completed {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.session-todo-completed .session-box {
+  background: var(--success);
+  border-color: var(--success);
+}
+
+.session-todo-in_progress {
+  font-weight: 600;
+}
+
+.session-todo-in_progress .session-box {
+  border-color: var(--accent);
+}
+
+.session-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (max-width: 600px) {
+  .session {
+    height: 70vh;
+    padding: 0 var(--space-2) var(--space-2);
+  }
+
+  .session-prompt {
+    max-width: 100%;
+  }
+
+  .session-start {
+    margin: 0 calc(-1 * var(--space-2));
+    padding: var(--space-2);
+  }
 }
 
 .session-stream-e {

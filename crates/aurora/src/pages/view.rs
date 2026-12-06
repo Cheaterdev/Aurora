@@ -3642,7 +3642,7 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                     "The process printed nothing."
                 }
             }
-            div.session data-role="session" tabindex="0" role="region"
+            ol.session data-role="session" tabindex="0"
                 aria-labelledby={ (id) "-heading" } hidden {}
             pre.run-text.transcript data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
             button.session-jump type="button" data-action="jump-output" data-role="jump" hidden {

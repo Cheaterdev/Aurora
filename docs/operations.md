@@ -692,7 +692,15 @@ or 8 KiB) and the reading rules are in `docs/api.md` (Runs) and at the top of
 - **Reading and the page.** `GET /api/v1/runs/{id}/transcript` (polled with
   `after=next`) and `.../transcript.txt`; the run page and the issue's Runs
   section show a live Output panel that polls every second (every 3 seconds once
-  nothing new arrives) until the run is done, with Follow and Download. There are
+  nothing new arrives) until the run is done, with Follow and Download. The
+  panel draws the session as a conversation: the prompt first, the agent's
+  messages as rendered markdown (code blocks have a Copy button), one folded
+  card per tool call with its result inside (an error opens), a quiet folded
+  Thinking item, the agent's task list as a checklist that updates in place,
+  hook and other system lines as one short line each (a hook's output is in a
+  fold), a header with model and folder, a summary card at the end, "Jump to
+  latest" and a "Working" line while the run is active. The Raw output switch
+  shows the transcript text and is the only place JSON lines appear. There are
   no sockets: a slow or vanished browser costs the server nothing. Windows opens
   the file for the writer with std's default sharing, so a reader can open it
   while it is appended to.
