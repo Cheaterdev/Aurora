@@ -28,6 +28,8 @@ mod graph;
 mod ideas;
 mod ideas_graph;
 mod ideas_view;
+mod keys;
+mod keys_view;
 mod notifications;
 mod runs_view;
 mod shell;
@@ -74,6 +76,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/", get(home))
         .route("/search", get(search_page))
         .route("/appearance", get(appearance::page))
+        .route("/keys", get(keys::page))
         .route("/notifications", get(notifications::page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
@@ -136,6 +139,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
     let forms = Router::new()
         .route("/appearance", post(appearance::save))
         .route("/notifications", post(notifications::mark_read))
+        .route("/keys", post(keys::create))
+        .route("/keys/agents", post(keys::create_agent))
+        .route("/keys/{id}/rotate", post(keys::rotate))
+        .route("/keys/{id}/revoke", post(keys::revoke))
         .route("/p/{key}/ideas", post(ideas::create))
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))

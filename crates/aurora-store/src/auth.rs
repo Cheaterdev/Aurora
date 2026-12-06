@@ -335,6 +335,19 @@ pub fn list_users(conn: &Connection) -> Result<Vec<User>, StoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The users a person may be given keys for: everybody except the extension
+/// users, whose keys belong to the extension, and the automation user, which
+/// must never be able to sign in.
+pub fn list_key_holders(conn: &Connection) -> Result<Vec<User>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "{USER_SELECT} WHERE id NOT IN (SELECT user_id FROM extension)
+           AND id NOT IN (SELECT user_id FROM automation_actor)
+         ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([], user_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub fn owner_exists(conn: &Connection) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM user WHERE role = 'owner')",

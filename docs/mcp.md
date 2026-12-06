@@ -8,14 +8,36 @@ event.
 
 ## Connecting
 
-URL `http://127.0.0.1:8787/mcp` (the address Aurora listens on). Create a key
-for the user the client should act as (`POST /api/v1/keys`, or on the keys page;
-an agent user for an agent, `read` scope for a client that only looks).
+URL `http://127.0.0.1:8787/mcp` (the address Aurora listens on, or
+`--public-url` plus `/mcp`). Create a key for the user the client should act as
+on the **API keys** page (`/keys`) or with `POST /api/v1/keys`: an agent user
+for an agent, `read` scope for a client that only looks. Agents that Aurora
+starts itself need none of this.
+
+The page shows the following, filled in, next to a new key. The command, on one
+line so that it works in PowerShell and in Unix shells:
 
 ```bash
-claude mcp add --transport http aurora http://127.0.0.1:8787/mcp \
-  --header "Authorization: Bearer <key>"
+claude mcp add --transport http aurora http://127.0.0.1:8787/mcp --header "Authorization: Bearer <key>"
 ```
+
+The same as a JSON configuration (`.mcp.json` in a project folder):
+
+```json
+{
+  "mcpServers": {
+    "aurora": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/mcp",
+      "headers": {
+        "Authorization": "Bearer <key>"
+      }
+    }
+  }
+}
+```
+
+The file holds the key, so do not commit it.
 
 Any other client needs the same two things: the URL and the header
 `Authorization: Bearer <key>`.

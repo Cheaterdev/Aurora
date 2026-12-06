@@ -14,7 +14,7 @@ The examples use `curl` against a server on `127.0.0.1:8787` and an owner key:
 
 ```bash
 AURORA=http://127.0.0.1:8787/api/v1
-KEY=aur_...          # an owner's key, see install.md
+KEY=aur_...          # an owner's key, see "API keys" in install.md
 ```
 
 In PowerShell use `curl.exe` and write the JSON bodies to files
@@ -106,15 +106,44 @@ line the arguments below make it read standard input and print JSON lines
 writes a file that points the program at Aurora's MCP endpoint with the run's
 key, and adds `--mcp-config <that file>` itself:
 
+To edit files and use Aurora's tools without asking, `args` are these, one per
+line (the form's defaults for a new agent):
+
+```text
+-p
+--output-format
+stream-json
+--verbose
+--permission-mode
+acceptEdits
+--strict-mcp-config
+--allowedTools
+mcp__aurora
+```
+
+`-p` is print mode. A run has nobody to answer a permission question, so without
+`--permission-mode acceptEdits` the program cannot edit files, and without
+`--allowedTools mcp__aurora` it cannot use Aurora's tools. Running commands needs
+its own `Bash(...)` patterns (see below).
+
 ```json
 {
   "name": "claude-builder",
   "command": "claude",
-  "args": ["-p", "--output-format", "stream-json", "--verbose"],
+  "args": ["-p", "--output-format", "stream-json", "--verbose",
+    "--permission-mode", "acceptEdits", "--strict-mcp-config",
+    "--allowedTools", "mcp__aurora"],
   "projects": ["DEMO"],
   "max_run_seconds": 3600
 }
 ```
+
+Such a run needs no key or `claude mcp add` of yours: Aurora gives it both.
+
+**The Instructions field replaces the card's text.** When it is not empty it is
+the whole first message in place of the built-in one, so the program gets the
+card only if your text includes it, for example with `{{issue.key}}`,
+`{{issue.title}}` and `{{issue.description}}` (see "The first message").
 
 #### Claude Code settings in the agent form
 

@@ -19,7 +19,7 @@ struct Entry {
     pages: &'static [&'static str],
 }
 
-const GLOBAL: [Entry; 6] = [
+const GLOBAL: [Entry; 7] = [
     Entry {
         name: "Dashboard",
         path: "/dashboard",
@@ -43,6 +43,12 @@ const GLOBAL: [Entry; 6] = [
         path: "/agents",
         icon: "M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M12 9V4 M9 13v2 M15 13v2",
         pages: &["agents", "agent", "contexts"],
+    },
+    Entry {
+        name: "API keys",
+        path: "/keys",
+        icon: "M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M12 12h9 M18 12v4 M21 12v3",
+        pages: &["keys"],
     },
     Entry {
         name: "Notifications",

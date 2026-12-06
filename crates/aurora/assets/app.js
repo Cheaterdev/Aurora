@@ -558,6 +558,8 @@
       deleteInitiative(button);
     } else if (action === 'copy-key') {
       copyKey(button);
+    } else if (action === 'copy-text') {
+      copyText(button);
     } else if (action === 'enable-agent' || action === 'disable-agent') {
       agentAction(button, function () {
         return api('POST', agentPath() + '/' + (action === 'enable-agent' ? 'enable' : 'disable'));
@@ -1217,6 +1219,13 @@
     if (!navigator.clipboard) { toast('Select the key and copy it by hand.', 'error'); return; }
     navigator.clipboard.writeText(secret).then(function () { button.textContent = 'Copied'; },
       function () { toast('Select the key and copy it by hand.', 'error'); });
+  }
+
+  function copyText(button) {
+    var failed = function () { toast('Select the text and copy it by hand.', 'error'); };
+    if (!navigator.clipboard) { failed(); return; }
+    navigator.clipboard.writeText(document.getElementById(button.dataset.copy).textContent)
+      .then(function () { button.textContent = 'Copied'; }, failed);
   }
 
   function agentPath() { return '/agents/' + $('[data-agent-id]').dataset.agentId; }

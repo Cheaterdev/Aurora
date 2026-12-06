@@ -104,10 +104,27 @@ HTTP/1.1 201 Created
 The same call a second time is refused: setup works once, while there is no
 user. Sign in with `POST /api/v1/auth/sign-in` and the same body; the answer
 sets the `aurora_session` cookie. Scripts and agents use API keys instead (see
-[api.md](api.md)).
+below).
 
 Stop the server with Ctrl+C (or SIGTERM). It finishes what it is doing, closes
 the database and removes the `.running` marker.
+
+### API keys
+
+Open **API keys** in the sidebar (`/keys`). A key acts as one user and has the
+scope `write` or `read` (look only).
+
+* The owner creates agent users there, creates keys for any person or agent,
+  and rotates or revokes them. A member manages only their own keys. Agent
+  users cannot open the page.
+* Each key is listed with its first characters, scope and last use.
+* The secret is shown once, in the answer to "Create key" or "Rotate"; only its
+  hash is stored. If it is lost, rotate the key.
+* Below a new secret the page shows how to connect a client (see
+  [mcp.md](mcp.md)).
+
+Agents that Aurora starts itself need no key from you: each run gets its own.
+The same actions are in the REST API (`/api/v1/users`, `/api/v1/keys`).
 
 ## The data folder
 
