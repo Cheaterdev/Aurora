@@ -5,9 +5,9 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 
 | Area | Finding | Result |
 | --- | --- | --- |
-| Tokens | Colours, radii, gap, shadow and target size were custom properties; spacing and type were one-off values. | Spacing `--space-1..6` (4, 8, 12, 16, 24, 32), type `--text-small/base/large/title` and two radii (`--radius` 13px for surfaces, `--radius-small` 9px for controls) are tokens, used for headings, the common paddings, margins, gaps and the small and base text. Odd one-off values (for example 0.72rem chips, 2px and 6px paddings) are left, because each is tuned to its element. Asserted in `tests/ui_polish.rs`. |
-| Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Accent darkened; new `--control-border` token for buttons and fields. `tests/contrast.rs` checks every text, accent, danger, success, focus and control-border pair in every theme with every accent colour. |
-| Focus | One global `:focus-visible` outline of 3px in `--focus`. | Kept; contrast of `--focus` against surface and background is tested. |
+| Tokens | Colours, radii, gap, shadow and target size were custom properties; spacing and type were one-off values. | Spacing `--space-1..6` (4, 8, 12, 16, 24, 32), type `--text-small/base/large/title` and two radii (`--radius`, the library's 10px, for surfaces and `--radius-small`, 2px less, for controls) are tokens, used for headings, the common paddings, margins, gaps and the small and base text. Odd one-off values (for example 0.72rem chips, 2px and 6px paddings) are left, because each is tuned to its element. Asserted in `tests/ui_polish.rs`. |
+| Contrast | Accent text on the page background was 4.25:1 in light; control borders were about 1.4:1. | Text colours of the library's light and dark sets and of every accent are tested against the backgrounds they sit on (4.5:1); control edges are the library's own thin `--input` edge and are not held to 3:1. `tests/contrast.rs` parses the values from the stylesheets. |
+| Focus | One global `:focus-visible` outline of 3px in `--focus`. | A 2px outline in `--focus` (the primary colour) for elements the library does not draw itself; library controls keep the library's ring. |
 | Skip link, landmarks, `lang`, viewport | Present on every page through one layout. | Kept; asserted in `tests/pages.rs`. |
 | Navigation | The current section was not marked. | `aria-current="page"` on the sidebar entry, with a bar at its left edge (not colour alone). Asserted. |
 | Runs | Reached from issues and agents, not from the nav. | A **Runs** entry in the main navigation opens the list of every run (`/runs`, see "The list of runs"); it is marked `aria-current` there and on a run's page. |
@@ -84,22 +84,16 @@ shortcuts do nothing while the card side panel is open, so typed text is not
 left behind. The control is a link to the search page, which is where it goes
 without the script or without `dialog` support.
 
-### Glow and glass
+### The sidebar
 
-A soft glow of the accent colour lies behind the top left of every page, in a
-fixed, empty box that takes no pointer events and adds no scrolling. Its strength
-and the colour it is mixed into are theme tokens (`--glow-share`,
-`--glow-base`): on light themes it is a pale tint on white, so it does not darken
-the page under grey text; on dark themes it is faint, so text and control edges
-stay readable. The top bar is solid and covers the glow's upper part.
-
-With the glass setting on (`data-glass="on"`), the sidebar keeps 55% of the
-surface colour (`--glass-share`) and blurs what is behind it; off, it is solid.
-A browser without `backdrop-filter` shows the translucent colour unblurred.
-In every theme with every accent, from the strongest point of the glow to the
-plain page, `tests/contrast.rs` checks text, muted text and accent (4.5:1) and
-control edges and focus rings (3:1), both straight on the page and through the
-glass; on the page also the danger and success colours.
+The page has no glow and the sidebar is not translucent. The sidebar is drawn
+with the component library's sidebar colours (`--sidebar`, `--sidebar-foreground`,
+`--sidebar-accent`, `--sidebar-border`): a solid column with a thin border, an
+icon's hover and current-page fill in the sidebar accent, and the bar at the left
+edge of the current page kept so the page is not marked by colour alone. The old
+glass setting is gone from the Appearance page; the stored value is kept and
+ignored. `tests/themes.rs` asserts that no glow, `backdrop-filter` or glass rule
+is in the stylesheet.
 
 ## Board columns and cards
 
@@ -214,32 +208,57 @@ links here.
 Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the
 menu under their name):
 
-- a theme: `auto` (the default, follows the system between `light` and `dark`),
-  `light` (warm ivory), `dark` (near black), `aurora` or `graphite` (a softer,
-  grey dark);
-- an accent colour for links, primary buttons and focus rings: `iris` (the
-  default), `ember`, `lime`, `sky`, `rose` or `pearl`;
-- the glass sidebar, `on` (the default) or `off` (see "Glow and glass").
+The look is the component library's own (Basecoat, the neutral black, white and
+grey of shadcn): its variables `--background`, `--foreground`, `--card`,
+`--popover`, `--muted`, `--muted-foreground`, `--border`, `--input`, `--ring`,
+`--primary`, `--secondary`, `--accent`, `--destructive`, `--radius` and
+`--sidebar*` decide colour, edges and corner size, in a light and a dark set,
+from `assets/basecoat/basecoat.css`. `app.css` does not set them again, with two
+exceptions: the library's dark set is copied under the system's dark setting (see
+below), and the light `--muted-foreground` is `oklch(.5 0 0)` instead of the
+library's `.556`, which is 4.4:1 on the library's own muted fill (text needs
+4.5:1). The site's older short names (`--bg`, `--surface`, `--text`, `--border`,
+`--danger`, `--radius-small` and so on) are only handles for those variables, so
+the parts the library has no component for (board, workflow canvas, run chat,
+dashboards, plain pages) follow the library's theme. What has no counterpart stays
+the site's own: the status colours (`--success`, the search `--mark`, the graph's
+boxes and the state colours of cards and chips), readable in both sets. Shadows
+are the library's quiet one (`--shadow`).
 
-The server writes the choices as `data-theme`, `data-accent` and `data-glass` on
-the `html` element, so nothing flashes on load. Signed-out pages use the
-`aurora_theme`, `aurora_accent` and `aurora_glass` cookies, which saving the form
-sets in that browser, else the defaults. The form works without the script, and a
-choice then shows after **Save**.
+Each person chooses on **Appearance** (`/appearance`):
+
+- a theme: `auto` (the default, follows the system between `light` and `dark`),
+  `light`, `dark` or `aurora` (dark with an animated accent line). `graphite` is
+  no longer different from `dark`: it is not offered, and a stored choice of it is
+  drawn and shown as Dark;
+- an accent colour for links, primary buttons and focus outlines: `pearl`, shown
+  as **Neutral** (the default), is the library's own black and white and sets
+  nothing; `iris`, `ember`, `lime`, `sky` and `rose` replace only the library's
+  `--primary` and `--ring` (and what is written on a primary surface), a colour
+  for dark pages and a darker shade of it for light ones, through `light-dark()`.
+  A stored `iris` from before stays what the person chose; choose Neutral to get
+  the library's own look.
+
+The server writes the choices as `data-theme` and `data-accent` on the `html`
+element, plus the library's `dark` class for `dark`, `aurora` and `graphite`
+(which brings the library's own dark values), so nothing flashes on load. For
+`auto`, `app.css` holds a copy of the library's dark set under
+`prefers-color-scheme: dark`; `tests/contrast.rs` keeps the copy equal to the
+library's. Signed-out pages use the `aurora_theme` and `aurora_accent` cookies,
+which saving the form sets in that browser, else the defaults. The form works
+without the script, and a choice then shows after **Save**.
 
 Themes are picture cards: a small SVG board drawn by the server in each theme's
 own colours (`fill` attributes, no inline style), with the name and a short
 description. Accents are round swatches; each name is there for screen readers
 and as a tooltip. Under both are real radio buttons, kept in the page but not
-drawn, so the arrow keys work; the chosen one has a ring and a tick. The glass
-sidebar is a checkbox with the `switch` role. An unchecked box sends nothing, so
-the form also sends `glass_shown`; a post with neither keeps the stored setting.
+drawn, so the arrow keys work; the chosen one has a ring and a tick.
 
-With the script, choosing a theme, an accent colour or the glass setting shows it
-at once on the Appearance page. The script sets `data-theme`, `data-accent` or
-`data-glass`, and for a theme also the `color-scheme` meta tag (each theme's
-radio button carries its value in `data-scheme`) and the aurora line. Nothing is
-kept until **Save**: a page loaded without it shows the stored choice.
+With the script, choosing a theme or an accent colour shows it at once on the
+Appearance page. The script sets `data-theme`, `data-accent`, toggles the `dark`
+class, and for a theme also the `color-scheme` meta tag (each theme's radio
+button carries its value in `data-scheme`) and the aurora line. Nothing is kept
+until **Save**: a page loaded without it shows the stored choice.
 
 A previewed theme arrives as a 0.6 second wave of square tiles that starts where
 the pointer was pressed, or at the chosen card when it was chosen with the
@@ -251,16 +270,19 @@ once. Accent colours never use the wave. A click made during the wave does not
 reach the page (checked in Edge). No inline style or script is involved, so the
 content security policy is unchanged.
 
-On dark backgrounds the accent is the colour itself; on light ones, text and
-controls use a darker shade of it. Secondary text on light backgrounds is a
-little darker than a plain ivory palette would have it, to keep 4.5:1 on the
-page colour. The font is "Geist" where the viewer has it installed, else the
-system's; no font is served or loaded from elsewhere.
+On dark backgrounds an accent is the colour itself; on light ones, text and
+controls use a darker shade of it (4.5:1 against the library's page, card,
+popover, muted and secondary colours, and for white or near-black text on it;
+checked in `tests/contrast.rs`). The font is the system's UI font stack
+(`ui-sans-serif, system-ui, ...`); no font file is served and none is loaded from
+elsewhere. Basecoat's look is set in Geist; showing it would need the Geist font
+file (about 100 KB as one variable font) served from the site, which this change
+does not add.
 
 **Cancel** beside **Save** is the form's reset: it returns to the stored choice,
 with the same wave when the theme changes back. After a save the Save button
 reads "Saved" for 1.4 seconds. The ring of the chosen colour closes in, the
-ticks pop up and the glass switch slides.
+ticks pop up.
 
 Cards that change place on the board (while dragged, after the "Move to column"
 list, or by a live update) slide there. This and the theme wave are the two
@@ -281,13 +303,11 @@ at once. The script only keeps a closed panel's card, and a leaving message, lon
 enough to be seen going (`LEAVE_MS`).
 
 `aurora` is the dark theme with a green, cyan and violet accent line. Text uses
-the dark theme's colours and never sits on that gradient (the accent glow is a
-different one, in every theme). The gradient is on the
+the library's dark colours and never sits on that gradient. The gradient is on the
 line under the top bar, progress bars and the chip of a running agent run; the
-focus ring is the cyan of the gradient, whatever the accent, and a hovered primary
-button gets a violet ring (an outline cannot take a gradient).
-`tests/contrast.rs` checks the usual pairs and the gradient along its whole
-length.
+focus outline is the cyan of the gradient, whatever the accent, and a hovered
+primary button gets a violet ring (an outline cannot take a gradient).
+`tests/contrast.rs` checks the gradient along its whole length.
 
 Cost when idle, checked by reading the code and by `tests/themes.rs`; processor
 use in a browser has not been measured:
@@ -331,10 +351,10 @@ this server and embedded in the binary like the other assets:
 To update, take the same files from a newer package, repeat the two steps
 above and change the version here.
 
-Every colour reaches the library through the `--color-*` names, set from the
-site's own tokens in `app.css` (one block after the themes), so each theme and
-accent applies to it. The site's rules are not in a cascade layer and the
-library's are, so where both style an element the site wins. Plain `button`,
+The library reads its own variables (see "Themes"); `app.css` no longer maps
+the site's tokens onto it, the site's tokens are handles for the library's. The
+site's rules are not in a cascade layer and the library's component rules are,
+so where both style an element the site wins. Plain `button`,
 `input`, `select` and `textarea` rules in `app.css` therefore still apply to
 elements that also carry a library class. Moving a page to the library means
 removing those site rules for the elements that change, not adding classes: the
@@ -343,8 +363,8 @@ apply only to elements without `btn`, `input`, `select` or `textarea` (written
 with `:where`, so their specificity is unchanged), and the old `.badge` rule is
 gone.
 
-No font file is served; the library's font stack names Geist and falls back to
-the system fonts, as the site does.
+No font file is served; the library's font stack names Geist, and the site
+replaces `--font-sans` with the system stack, so the system's UI font is used.
 
 ### Where the library is used
 

@@ -31,7 +31,8 @@ impl Resp {
     /// The value of `data-theme` on the `html` element.
     fn theme(&self) -> &str {
         self.body
-            .split_once("<html lang=\"en\" data-theme=\"")
+            .split_once("<html lang=\"en\"")
+            .and_then(|(_, rest)| rest.split_once(" data-theme=\""))
             .and_then(|(_, rest)| rest.split_once('"'))
             .map(|(theme, _)| theme)
             .unwrap_or_else(|| panic!("no theme on the page: {}", self.body))
@@ -238,17 +239,16 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);
     }
-    // Five themes and six accents as radios, the glass sidebar as a switch.
-    assert_eq!(form.body.matches(r#"type="radio""#).count(), 11);
-    assert!(
-        form.body
-            .contains(r#"<input type="checkbox" role="switch" id="glass-on""#)
-    );
+    // Four themes (Graphite is drawn as Dark and not offered) and six accents
+    // as radios; no glass switch.
+    assert_eq!(form.body.matches(r#"type="radio""#).count(), 10);
+    assert!(!form.body.contains("glass"));
+    assert!(!form.body.contains("theme-graphite"));
     assert_eq!(
         form.body.matches(r#"<svg class="theme-picture""#).count(),
-        5
+        4
     );
-    for name in ["Iris", "Ember", "Lime", "Sky", "Rose", "Pearl"] {
+    for name in ["Iris", "Ember", "Lime", "Sky", "Rose", "Neutral"] {
         let hidden = format!(r#"<span class="sr-only">{name}</span>"#);
         assert!(form.body.contains(&hidden), "{name}");
     }
@@ -260,7 +260,6 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         ("light", "light"),
         ("dark", "dark"),
         ("aurora", "dark"),
-        ("graphite", "dark"),
     ] {
         let radio = form
             .body
@@ -399,17 +398,11 @@ async fn bad_values_other_sites_and_signed_out_posts_change_nothing() {
 async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
     let server = Server::start().await;
     let owner = server.cookie.clone();
-    for (number, theme) in Theme::ALL.into_iter().enumerate() {
-        for (other, accent) in Accent::ALL.into_iter().enumerate() {
-            let glass = if (number + other) % 2 == 0 {
-                "off"
-            } else {
-                "on"
-            };
+    for theme in Theme::ALL {
+        for accent in Accent::ALL {
+            let dark = matches!(theme, Theme::Dark | Theme::Aurora | Theme::Graphite);
             let (theme, accent) = (theme.as_str(), accent.as_str());
-            let body = format!(
-                "theme={theme}&accent={accent}&glass={glass}&request_id=look-{theme}-{accent}"
-            );
+            let body = format!("theme={theme}&accent={accent}&request_id=look-{theme}-{accent}");
             let saved = server.choose(&owner, &body).await;
             assert_eq!(saved.status, 303, "{body}: {}", saved.body);
             let cookies = saved
@@ -423,12 +416,12 @@ async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
                 [
                     format!("aurora_theme={theme}"),
                     format!("aurora_accent={accent}"),
-                    format!("aurora_glass={glass}"),
                 ]
             );
-            let expected = format!(
-                r#"<html lang="en" data-theme="{theme}" data-accent="{accent}" data-glass="{glass}">"#
-            );
+            // The library's own dark colours hang on the `dark` class.
+            let class = if dark { r#" class="dark""# } else { "" };
+            let expected =
+                format!(r#"<html lang="en"{class} data-theme="{theme}" data-accent="{accent}">"#);
             let page = server.get("/appearance", &owner).await;
             assert!(page.body.contains(&expected), "{expected}");
             // Signed out, the browser's cookies give the same page.
@@ -453,10 +446,7 @@ async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
     assert_eq!(server.choose(&owner, body).await.status, 422);
 
     let changes = server.changes().await;
-    for (field, body) in [
-        ("accent-iris", "theme=dark&accent=neon"),
-        ("glass-on", "theme=dark&glass=maybe"),
-    ] {
+    for (field, body) in [("accent-iris", "theme=dark&accent=neon")] {
         let resp = server.choose(&owner, body).await;
         assert_eq!(resp.status, 422, "{body}: {}", resp.body);
         assert!(
@@ -466,24 +456,6 @@ async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
         assert!(resp.header("set-cookie").is_none(), "{body}");
     }
     assert_eq!(server.changes().await, changes);
-
-    // The switch as the form sends it: a checked box, or only its marker.
-    for (number, (body, glass)) in [
-        ("theme=light&glass_shown=1&glass=on", true),
-        ("theme=light&glass_shown=1", false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let body = format!("{body}&request_id=look-switch-{number}");
-        assert_eq!(server.choose(&owner, &body).await.status, 303, "{body}");
-        let stored = server
-            .store
-            .read(|c| preferences::appearance(c, 1))
-            .await
-            .unwrap();
-        assert_eq!(stored.glass, glass, "{body}");
-    }
     server.shutdown().await;
 }
 
@@ -678,30 +650,66 @@ fn the_theme_wave_runs_once_and_only_where_it_is_wanted_and_supported() {
 }
 
 #[test]
-fn the_glass_setting_draws_the_sidebar_and_previews_at_once() {
+fn the_sidebar_is_solid_and_the_page_has_no_glow() {
+    assert!(!preview_script().contains("glass"));
     assert!(
-        preview_script().contains(
-            "if (input.name === 'glass') { root.setAttribute('data-glass', input.checked ? 'on' : 'off'); }"
-        )
+        rules(CSS)
+            .iter()
+            .all(|r| !r.selector.contains("data-glass") && !uses(r, "backdrop-filter"))
     );
-
-    // Only `on` is glass: off leaves the sidebar solid.
-    let glass: Vec<_> = rules(CSS)
-        .into_iter()
-        .filter(|r| r.selector.contains("data-glass") || uses(r, "backdrop-filter"))
-        .collect();
-    assert_eq!(glass.len(), 1);
-    assert_eq!(glass[0].selector, ":root[data-glass=\"on\"] .rail");
-    assert!(uses(&glass[0], "backdrop-filter"));
-    let solid = rules(CSS)
+    assert!(!CSS.contains("glow"));
+    // The sidebar is drawn in the library's own sidebar colours.
+    let rail = rules(CSS)
         .into_iter()
         .find(|r| r.selector == ".rail")
         .unwrap();
-    assert!(
-        solid
-            .declarations
-            .contains(&("background".to_string(), "var(--surface)".to_string()))
-    );
+    for (property, value) in [
+        ("background", "var(--sidebar)"),
+        ("border-right", "1px solid var(--sidebar-border)"),
+    ] {
+        assert!(
+            rail.declarations
+                .contains(&(property.to_string(), value.to_string())),
+            "{property}"
+        );
+    }
+}
+
+/// The library's own variables decide the look: the stylesheet does not set its
+/// colour variables again, except the dark set under the system's setting (a
+/// copy, tested below) and the accent's `--primary` and `--ring`.
+#[test]
+fn the_stylesheet_does_not_override_the_libraries_colours() {
+    let owned = [
+        "--background",
+        "--foreground",
+        "--card",
+        "--popover",
+        "--muted",
+        "--muted-foreground",
+        "--border",
+        "--input",
+        "--secondary",
+        "--accent",
+        "--destructive",
+        "--radius",
+        "--sidebar",
+    ];
+    let mut at_root = Vec::new();
+    for rule in rules(CSS) {
+        // The two allowed places: the copied dark set, and the one grey that is
+        // darkened for contrast.
+        let in_auto_dark = rule.selector == ":root[data-theme=\"auto\"]"
+            || (rule.selector == ":root:where(:not(.dark))"
+                && rule.declarations.len() == 1
+                && rule.declarations[0].0 == "--muted-foreground");
+        for (property, _) in &rule.declarations {
+            if owned.contains(&property.as_str()) && !in_auto_dark {
+                at_root.push(format!("{} sets {property}", rule.selector));
+            }
+        }
+    }
+    assert!(at_root.is_empty(), "{}", at_root.join("\n"));
 }
 
 fn uses(rule: &Rule, property: &str) -> bool {

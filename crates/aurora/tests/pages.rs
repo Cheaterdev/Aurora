@@ -2678,9 +2678,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         assert_eq!(resp.status, 200, "{path}");
         let body = &resp.body;
         assert!(
-            body.contains(
-                "<html lang=\"en\" data-theme=\"auto\" data-accent=\"iris\" data-glass=\"on\">"
-            ),
+            body.contains("<html lang=\"en\" data-theme=\"auto\" data-accent=\"pearl\">"),
             "{path}: lang"
         );
         assert!(body.contains("name=\"viewport\""), "{path}: viewport");
@@ -2754,7 +2752,6 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         for part in [
             "content=\"width=device-width, initial-scale=1\"",
             "<div class=\"app\"><div class=\"rail\">",
-            "data-glass=\"on\"",
         ] {
             assert!(resp.body.contains(part), "{path}: {part}");
         }

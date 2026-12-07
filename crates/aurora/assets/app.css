@@ -1,31 +1,35 @@
-/* Aurora base styles. Restyle by overriding the custom properties on :root
-   (a theme only needs a later stylesheet or a replacement of this block). */
+/* Aurora base styles. The colours, radius and borders come from the component
+   library's own theme variables (assets/basecoat: --background, --foreground,
+   --card, --popover, --muted, --muted-foreground, --border, --input, --ring,
+   --primary, --secondary, --accent, --destructive, --radius, --sidebar*). This
+   file does not redefine them, except to choose the dark set and an accent.
+   The names below are only short handles for those variables. */
 
 :root {
-  /* "Geist" is used only where it is installed; no font file is served. */
-  --font: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* A system font stack: no font file is served. */
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-  /* Ivory, the light theme. */
-  --bg: #ece9e3;
-  --surface: #f7f5f1;
-  --surface-alt: #efece6;
-  --raised: #ffffff;
-  --popover: #ffffff;
-  --text: #18171a;
-  --muted: #6c6861;
-  --border: rgba(24, 23, 26, 0.12);
-  --control-border: #7d786f;
-  --accent-bright: #8f80ff;
-  --accent-shade: #5646d6;
-  /* Text and controls take the darker shade on light backgrounds. */
-  --accent: var(--accent-shade);
-  --accent-text: #ffffff;
-  --danger: #b3261e;
-  --danger-bg: #fdecec;
-  --success: #176e33;
-  --focus: var(--accent-shade);
-  --radius: 13px;
-  --radius-small: 9px;
+  /* The library's own font variables name a font that is not served. */
+  --font-sans: var(--font);
+  --bg: var(--background);
+  --surface: var(--background);
+  --surface-alt: var(--muted);
+  --raised: var(--card);
+  --text: var(--foreground);
+  --control-border: var(--input);
+  --danger: var(--destructive);
+  /* Errors are told by the red text and edge, as the library's destructive
+     alert does, not by a tint: the red is 4.5:1 on the page colour only. */
+  --danger-bg: var(--background);
+  /* The outline of what the library does not draw itself (links, plain
+     buttons). The library's own ring is a soft grey and stays for its controls. */
+  --focus: var(--primary);
+  --radius-small: calc(var(--radius) - 2px);
+  /* Status colours and the search mark have no counterpart in the library. */
+  --success: light-dark(#176e33, #5fd07f);
+  --mark: light-dark(#ffe9a0, #5c4a00);
+  --chip-bg: var(--secondary);
+  --drop: color-mix(in oklab, var(--primary) 14%, var(--background));
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -37,20 +41,13 @@
   --text-large: 1.1rem;
   --text-title: 1.5rem;
   --gap: var(--space-3);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  --shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --target: 36px;
   --column-width: 300px;
   --topbar-height: 52px;
-  --chip-bg: #ebe8e2;
-  --drop: #ddd9f2;
-  --mark: #ffe9a0;
-  /* The glow behind the page: this much of the accent in the base colour at its
-     strongest. On light pages the base is white, so the glow never darkens the
-     page under grey words. */
-  --glow-share: 16%;
-  --glow-base: #ffffff;
-  /* How much of the surface colour a glass sidebar keeps. */
-  --glass-share: 55%;
+  /* Lets `light-dark()` follow the chosen theme; the library sets it itself
+     for `.dark`. */
+  color-scheme: light dark;
 }
 
 /* Touch screens keep targets large enough for a finger. */
@@ -60,132 +57,93 @@
   }
 }
 
-/* `data-accent` on the root is the person's accent colour: the colour itself
-   for dark backgrounds and a darker shade of it for light ones. */
-:root[data-accent="iris"] {
-  --accent-bright: #8f80ff;
-  --accent-shade: #5646d6;
+/* The one colour changed from the library's light set: its grey is 4.4:1 on its
+   own muted background, short of the 4.5:1 text needs. */
+:root:where(:not(.dark)) {
+  --muted-foreground: oklch(.5 0 0);
 }
 
-:root[data-accent="ember"] {
-  --accent-bright: #ff6a3d;
-  --accent-shade: #b03a12;
+/* `data-theme` on the root is the person's choice: `auto` follows the system;
+   `light`, `dark`, `aurora` and `graphite` do not. The page also carries the
+   library's `dark` class for the four dark ones, which brings the library's own
+   dark values. For `auto` the same values, copied from the library's `.dark`
+   block, apply under the system setting (a test keeps the copy equal). */
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
-:root[data-accent="lime"] {
-  --accent-bright: #c8f04e;
-  --accent-shade: #4d6a00;
-}
-
-:root[data-accent="sky"] {
-  --accent-bright: #4da6ff;
-  --accent-shade: #0b61b5;
-}
-
-:root[data-accent="rose"] {
-  --accent-bright: #ff5c8e;
-  --accent-shade: #b81d57;
-}
-
-:root[data-accent="pearl"] {
-  --accent-bright: #e4e1da;
-  --accent-shade: #5f5b52;
-}
-
-/* `data-theme` on the root is the person's choice: `auto` follows the system,
-   `light`, `dark`, `aurora` and `graphite` do not. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --mark: #5c4a00;
-    --bg: #0a0a0b;
-    --surface: #111113;
-    --surface-alt: #1a1a1d;
-    --raised: #17171a;
-    --popover: #141416;
-    --text: #f2f2f3;
-    --muted: #8b8b93;
-    --border: rgba(255, 255, 255, 0.09);
-    --control-border: #6b6b73;
-    --accent: var(--accent-bright);
-    --accent-text: #111113;
-    --danger: #ff8a80;
-    --danger-bg: #3a1f1f;
-    --success: #5fd07f;
-    --focus: var(--accent-bright);
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-    --chip-bg: #222226;
-    --drop: #2a2745;
-    --glow-share: 8%;
-    --glow-base: var(--bg);
-  }
-}
-
-/* Obsidian: the same dark values for a chosen dark theme; a test keeps the two
-   equal. */
 :root[data-theme="dark"],
 :root[data-theme="aurora"],
 :root[data-theme="graphite"] {
-  --mark: #5c4a00;
-  --bg: #0a0a0b;
-  --surface: #111113;
-  --surface-alt: #1a1a1d;
-  --raised: #17171a;
-  --popover: #141416;
-  --text: #f2f2f3;
-  --muted: #8b8b93;
-  --border: rgba(255, 255, 255, 0.09);
-  --control-border: #6b6b73;
-  --accent: var(--accent-bright);
-  --accent-text: #111113;
-  --danger: #ff8a80;
-  --danger-bg: #3a1f1f;
-  --success: #5fd07f;
-  --focus: var(--accent-bright);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --chip-bg: #222226;
-  --drop: #2a2745;
-  --glow-share: 8%;
-  --glow-base: var(--bg);
+  color-scheme: dark;
 }
 
-/* Graphite: dark, with greyer backgrounds. It must follow the rules above. */
-:root[data-theme="graphite"] {
-  --bg: #18191c;
-  --surface: #202125;
-  --surface-alt: #292a2f;
-  --raised: #27282d;
-  --popover: #232428;
-  --text: #ededef;
-  --muted: #9b9ca4;
-  --border: rgba(255, 255, 255, 0.1);
-  --control-border: #74757d;
-  --chip-bg: #292a2f;
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    --background: oklch(.145 0 0);
+    --foreground: oklch(.985 0 0);
+    --card: oklch(.205 0 0);
+    --card-foreground: oklch(.985 0 0);
+    --popover: oklch(.205 0 0);
+    --popover-foreground: oklch(.985 0 0);
+    --primary: oklch(.922 0 0);
+    --primary-foreground: oklch(.205 0 0);
+    --secondary: oklch(.269 0 0);
+    --secondary-foreground: oklch(.985 0 0);
+    --muted: oklch(.269 0 0);
+    --muted-foreground: oklch(.708 0 0);
+    --accent: oklch(.371 0 0);
+    --accent-foreground: oklch(.985 0 0);
+    --destructive: oklch(.704 .191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(.556 0 0);
+    --sidebar: oklch(.205 0 0);
+    --sidebar-foreground: oklch(.985 0 0);
+    --sidebar-primary: oklch(.488 .243 264.376);
+    --sidebar-primary-foreground: oklch(.985 0 0);
+    --sidebar-accent: oklch(.269 0 0);
+    --sidebar-accent-foreground: oklch(.985 0 0);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(.439 0 0);
+  }
 }
 
-/* The component library (assets/basecoat) reads its colours through
-   `--color-*`. They are set here from the tokens above so every theme and
-   accent reaches it. `--muted` and `--accent` mean other things in the
-   library's own variables (a background), so only the `--color-*` names are
-   set; the library's own `:root` block is left unused. */
-:root {
-  --color-background: var(--bg);
-  --color-foreground: var(--text);
-  --color-card: var(--raised);
-  --color-card-foreground: var(--text);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--text);
-  --color-primary: var(--accent);
-  --color-primary-foreground: var(--accent-text);
-  --color-secondary: var(--chip-bg);
-  --color-secondary-foreground: var(--text);
-  --color-muted: var(--surface-alt);
-  --color-muted-foreground: var(--muted);
-  --color-accent: var(--chip-bg);
-  --color-accent-foreground: var(--text);
-  --color-destructive: var(--danger);
-  --color-border: var(--border);
-  --color-input: var(--control-border);
-  --color-ring: var(--focus);
+/* The accent changes only the library's `--primary` and `--ring` (and what is
+   written on a primary surface): a colour for dark pages and a darker shade of
+   it for light ones. `pearl` sets nothing and keeps the library's own black and
+   white. */
+:root[data-accent="iris"] {
+  --accent-on-dark: #8f80ff;
+  --accent-on-light: #5646d6;
+}
+
+:root[data-accent="ember"] {
+  --accent-on-dark: #ff6a3d;
+  --accent-on-light: #b03a12;
+}
+
+:root[data-accent="lime"] {
+  --accent-on-dark: #c8f04e;
+  --accent-on-light: #4d6a00;
+}
+
+:root[data-accent="sky"] {
+  --accent-on-dark: #4da6ff;
+  --accent-on-light: #0b61b5;
+}
+
+:root[data-accent="rose"] {
+  --accent-on-dark: #ff5c8e;
+  --accent-on-light: #b81d57;
+}
+
+:root:is([data-accent="iris"], [data-accent="ember"], [data-accent="lime"], [data-accent="sky"], [data-accent="rose"]) {
+  --primary: light-dark(var(--accent-on-light), var(--accent-on-dark));
+  --primary-foreground: light-dark(#ffffff, #111113);
+  --ring: var(--primary);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
 }
 
 *,
@@ -207,7 +165,7 @@ body {
 }
 
 a {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 /* The plain link colour above would win over the library's layered colours on
@@ -240,8 +198,10 @@ h3 {
   font-size: var(--text-base);
 }
 
-:focus-visible {
-  outline: 3px solid var(--focus);
+/* The library draws its own focus ring; an unlayered outline here would add a
+   second one. */
+:focus-visible:not(.btn, .input, .select, .textarea, [role="tab"], [role="option"], [role="menuitem"], [role="switch"]) {
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -305,9 +265,9 @@ button:where(:not(.btn)):hover {
 }
 
 button.primary:where(:not(.btn)) {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
 }
 
 button.primary:where(:not(.btn)):hover {
@@ -367,14 +327,6 @@ input[type="radio"]:where(:not(.input)) {
 .btn[aria-disabled="true"] {
   opacity: 0.6;
   cursor: progress;
-}
-
-.btn:focus-visible,
-.input:focus-visible,
-.select:focus-visible,
-.textarea:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
 }
 
 .input:where([type="checkbox"], [type="radio"]) {
@@ -467,8 +419,8 @@ label {
 }
 
 .mention-list li[aria-selected="true"] {
-  background: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .mention-list li[aria-selected="true"] .badge {
@@ -486,7 +438,7 @@ label {
   margin: 4px 0 0;
   min-height: 1.2em;
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .field-msg.error,
@@ -525,7 +477,7 @@ label {
 .opt {
   font-weight: 400;
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .field-error {
@@ -651,7 +603,7 @@ main pre {
 
 .empty,
 .hint {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -707,8 +659,9 @@ main pre {
   gap: var(--space-2);
   width: calc(var(--target) + 16px);
   padding: var(--space-2) 0;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--sidebar-foreground);
+  border-right: 1px solid var(--sidebar-border);
   /* Above the top bar and the page, so the names shown beside it are not
      covered. */
   position: relative;
@@ -722,29 +675,8 @@ main pre {
 }
 
 .rail .project-nav {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--sidebar-border);
   padding-top: var(--space-2);
-}
-
-/* A soft glow of the accent behind the top left of the page. It is fixed, so it
-   never makes the page wider or longer. */
-.app::before {
-  content: "";
-  position: fixed;
-  z-index: -1;
-  left: -220px;
-  top: -160px;
-  width: 620px;
-  height: 520px;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent-bright) var(--glow-share), var(--glow-base)), transparent);
-  pointer-events: none;
-}
-
-/* The glass sidebar lets the glow show through, blurred. */
-:root[data-glass="on"] .rail {
-  background: color-mix(in srgb, var(--surface) var(--glass-share), transparent);
-  -webkit-backdrop-filter: blur(22px);
-  backdrop-filter: blur(22px);
 }
 
 /* The sidebar stays in view only where all of it fits; a scrolling box of its
@@ -768,23 +700,23 @@ main pre {
   /* The bar at the left marks the current page by shape, not by colour alone. */
   border-left: 3px solid transparent;
   border-radius: var(--radius-small);
-  color: var(--muted);
+  color: var(--sidebar-foreground);
   text-decoration: none;
 }
 
 .rail-link:hover {
-  background: var(--chip-bg);
-  color: var(--text);
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
 }
 
 .rail-link[aria-current="page"] {
-  border-left-color: var(--accent);
-  background: var(--chip-bg);
-  color: var(--text);
+  border-left-color: var(--sidebar-foreground);
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
 }
 
 .rail-link.brand {
-  color: var(--accent);
+  color: var(--sidebar-foreground);
 }
 
 .icon {
@@ -830,8 +762,8 @@ main pre {
   min-width: 18px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary);
+  color: var(--primary-foreground);
   font-size: 0.7rem;
   font-weight: 700;
   line-height: 18px;
@@ -883,7 +815,7 @@ main pre {
 .top-crumbs li + li::before {
   content: "/";
   padding: 0 var(--space-2);
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* The project name gives way before the section's. */
@@ -907,7 +839,7 @@ main pre {
 .top-crumbs span:not(.key) {
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .page-actions {
@@ -1059,7 +991,7 @@ main pre {
 .key {
   font-family: var(--font-mono);
   font-size: 0.85em;
-  color: var(--muted);
+  color: var(--muted-foreground);
   margin-right: 0.35em;
 }
 
@@ -1114,7 +1046,7 @@ main pre {
 
 .theme-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   gap: var(--space-3);
   margin-top: var(--space-2);
 }
@@ -1141,8 +1073,8 @@ main pre {
 }
 
 .theme-card:has(input:checked) {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary);
 }
 
 .theme-card:has(input:focus-visible),
@@ -1160,7 +1092,7 @@ main pre {
 }
 
 .theme-picture-accent {
-  fill: var(--accent-bright);
+  fill: var(--primary);
 }
 
 .theme-name {
@@ -1256,13 +1188,13 @@ main pre {
 }
 
 .switch input:checked {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--primary);
+  border-color: var(--primary);
 }
 
 .switch input:checked::before {
   left: 23px;
-  background: var(--accent-text);
+  background: var(--primary-foreground);
 }
 
 /* Forced colours drop backgrounds, which would hide the knob. */
@@ -1282,7 +1214,7 @@ main pre {
 .accent-dot[data-swatch="lime"] { background: #c8f04e; }
 .accent-dot[data-swatch="sky"] { background: #4da6ff; }
 .accent-dot[data-swatch="rose"] { background: #ff5c8e; }
-.accent-dot[data-swatch="pearl"] { background: #e4e1da; }
+.accent-dot[data-swatch="pearl"] { background: light-dark(#171717, #e5e5e5); }
 
 /* ---- pages ---- */
 
@@ -1375,7 +1307,7 @@ main {
 }
 
 .column.drop-target {
-  outline: 2px dashed var(--accent);
+  outline: 2px dashed var(--primary);
 }
 
 .column-head {
@@ -1396,7 +1328,7 @@ main {
   flex: none;
   width: 16px;
   height: 16px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .state-icon .ring {
@@ -1410,7 +1342,7 @@ main {
 }
 
 .state-icon[data-state="started"] {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 .state-icon[data-state="completed"] {
@@ -1436,7 +1368,7 @@ main {
 
 .count {
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .cards {
@@ -1485,7 +1417,7 @@ main {
 .ident {
   font-family: var(--font-mono);
   font-size: 0.82rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* The key has its own line, with room for the priority marker at its end. */
@@ -1499,7 +1431,7 @@ main {
   top: 10px;
   right: 10px;
   display: flex;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .prio svg {
@@ -1538,7 +1470,7 @@ main {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--primary);
 }
 
 /* The mark of the step going on now; it turns where motion is wanted. */
@@ -1546,18 +1478,18 @@ main {
   width: 11px;
   height: 11px;
   border: 2px solid var(--border);
-  border-top-color: var(--accent);
+  border-top-color: var(--primary);
   border-radius: 50%;
 }
 
 .work-time {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* The words "is working" carry the meaning; the ring only reinforces it. */
 .card.running {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), var(--shadow);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary), var(--shadow);
 }
 
 .card-meta:empty {
@@ -1587,7 +1519,7 @@ main {
 }
 
 .avatar-agent {
-  border: 1px solid var(--accent);
+  border: 1px solid var(--primary);
   border-radius: 7px;
 }
 
@@ -1618,7 +1550,7 @@ main {
   height: 8px;
   margin-right: 5px;
   border-radius: 50%;
-  background: var(--label-color, var(--muted));
+  background: var(--label-color, var(--muted-foreground));
 }
 
 .chip-archived {
@@ -1712,7 +1644,7 @@ main {
   width: 100%;
   background: transparent;
   border-style: dashed;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .add-form {
@@ -1748,7 +1680,7 @@ main {
 }
 
 .notes-title {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -1782,7 +1714,7 @@ main {
 
 .crumbs {
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--muted-foreground);
   margin-bottom: 8px;
 }
 
@@ -1822,7 +1754,7 @@ main {
 
 .issue-side .field > label,
 .issue-side legend {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -1970,7 +1902,7 @@ main {
 }
 
 .meta {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -2025,7 +1957,7 @@ main {
   position: relative;
   padding: 2px 0 2px 18px;
   margin-bottom: var(--space-2);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -2037,7 +1969,7 @@ main {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--muted);
+  background: var(--muted-foreground);
 }
 
 .activity-list p {
@@ -2049,12 +1981,12 @@ main {
 }
 
 .changes {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
 .when {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.8rem;
 }
 
@@ -2101,7 +2033,7 @@ main {
   flex: 1 1 200px;
   min-width: 120px;
   height: 14px;
-  accent-color: var(--accent);
+  accent-color: var(--primary);
 }
 
 .progress-text {
@@ -2163,18 +2095,18 @@ main {
 
 .comment-deleted {
   margin: 4px 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-style: italic;
 }
 
 .comment-edited {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.8rem;
 }
 
 .mention {
   background: var(--chip-bg);
-  color: var(--accent);
+  color: var(--primary);
   border-radius: var(--radius-small);
   padding: 0 3px;
   font-weight: 600;
@@ -2307,7 +2239,7 @@ a.button {
 .markdown blockquote {
   border-left: 3px solid var(--border);
   padding-left: 12px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .markdown .table-wrap {
@@ -2331,12 +2263,12 @@ a.button {
 .markdown .raw-html {
   white-space: pre-wrap;
   font-family: var(--font-mono);
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .markdown .image-link::before {
   content: "Image: ";
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* ---- toasts ---- */
@@ -2381,7 +2313,7 @@ a.search-open {
 .search-open kbd {
   font: inherit;
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--muted-foreground);
   white-space: nowrap;
 }
 
@@ -2451,7 +2383,7 @@ a.search-open {
 
 .command-results h2 {
   margin: var(--space-2) 0 var(--space-1);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
   font-weight: 400;
 }
@@ -2636,7 +2568,7 @@ mark {
 
 .hit-snippet {
   margin: 0 0 4px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
 
@@ -2810,7 +2742,7 @@ mark {
   padding: var(--space-2) var(--space-3);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -2818,7 +2750,7 @@ mark {
   display: flex;
   gap: 8px;
   margin: 0 0 4px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
   font-weight: 600;
 }
@@ -2894,15 +2826,15 @@ mark {
 }
 
 .session-quiet > .session-fold-head {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .session-chevron {
   flex: none;
   width: 7px;
   height: 7px;
-  border-right: 2px solid var(--muted);
-  border-bottom: 2px solid var(--muted);
+  border-right: 2px solid var(--muted-foreground);
+  border-bottom: 2px solid var(--muted-foreground);
   transform: rotate(-45deg);
 }
 
@@ -2929,7 +2861,7 @@ mark {
 .session-detail {
   min-width: 0;
   overflow: hidden;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-weight: 400;
   text-overflow: ellipsis;
@@ -2946,13 +2878,13 @@ mark {
 
 .session-sub {
   margin: var(--space-2) 0 4px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
 .session-empty {
   margin: 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -2964,7 +2896,7 @@ mark {
   height: 8px;
   margin-left: auto;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--primary);
   opacity: 0.6;
 }
 
@@ -2973,7 +2905,7 @@ mark {
   align-items: center;
   gap: 8px;
   flex: none;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -2982,7 +2914,7 @@ mark {
 }
 
 .session-line {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -3022,7 +2954,7 @@ mark {
 }
 
 .session-output {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .session-diff {
@@ -3089,7 +3021,7 @@ mark {
 }
 
 .session-todo-completed {
-  color: var(--muted);
+  color: var(--muted-foreground);
   text-decoration: line-through;
 }
 
@@ -3103,7 +3035,7 @@ mark {
 }
 
 .session-todo-in_progress .session-box {
-  border-color: var(--accent);
+  border-color: var(--primary);
 }
 
 .session-sr {
@@ -3135,7 +3067,7 @@ mark {
 }
 
 .session-stream-x {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-style: italic;
 }
 
@@ -3158,7 +3090,7 @@ mark {
 }
 
 .session-facts dt {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .session-facts dd {
@@ -3170,7 +3102,7 @@ mark {
 }
 
 .transcript .t-mark {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-style: italic;
 }
 
@@ -3202,7 +3134,7 @@ mark {
 }
 
 .dash-section h2 .count {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
   font-weight: 400;
 }
@@ -3314,7 +3246,7 @@ mark {
 }
 
 .chart-label {
-  fill: var(--muted);
+  fill: var(--muted-foreground);
   font: 10px var(--font);
 }
 
@@ -3324,11 +3256,11 @@ mark {
 }
 
 .bar-ok {
-  fill: var(--accent);
+  fill: var(--primary);
 }
 
 .bar-other {
-  fill: var(--muted);
+  fill: var(--muted-foreground);
   opacity: 0.5;
 }
 
@@ -3391,7 +3323,7 @@ mark {
 }
 
 .widget-value.not-reported {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 1.2rem;
   font-weight: 400;
 }
@@ -3491,7 +3423,7 @@ mark {
     position: absolute;
     inset: 0;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--primary);
     animation: work-pulse 1.6s ease-out infinite;
   }
 
@@ -3765,7 +3697,7 @@ a.button.danger {
 }
 
 .rule-card[data-enabled="false"] .rule-name {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .rule-head {
@@ -3784,7 +3716,7 @@ a.button.danger {
 
 .rule-meta {
   margin: 6px 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
@@ -3809,7 +3741,7 @@ a.button.danger {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: var(--muted);
+  background: var(--muted-foreground);
 }
 
 .switch[aria-checked="true"] {
@@ -3935,12 +3867,12 @@ a.button.danger {
 
 .wf-handle {
   fill: var(--surface);
-  stroke: var(--accent);
+  stroke: var(--primary);
   stroke-width: 2;
 }
 
 .wf-item:focus-visible .wf-start {
-  stroke: var(--accent);
+  stroke: var(--primary);
   stroke-width: 2;
 }
 
@@ -3953,7 +3885,7 @@ a.button.danger {
 .wf-canvas a:hover .wf-node,
 .wf-canvas a:focus-visible .wf-node,
 .wf-canvas a:focus-visible .wf-edge {
-  stroke: var(--accent);
+  stroke: var(--primary);
   stroke-width: 2;
 }
 
@@ -3964,23 +3896,23 @@ a.button.danger {
 
 .wf-node-agent,
 .wf-edge-text {
-  fill: var(--muted);
+  fill: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
 .wf-edge {
   fill: none;
-  stroke: var(--muted);
+  stroke: var(--muted-foreground);
   stroke-width: 1.5;
 }
 
 .wf-head {
-  fill: var(--muted);
+  fill: var(--muted-foreground);
 }
 
 .wf-lead {
   fill: none;
-  stroke: var(--muted);
+  stroke: var(--muted-foreground);
   stroke-dasharray: 2 3;
 }
 
@@ -4011,12 +3943,12 @@ a.button.danger {
 }
 
 .wf-canvas a.wf-selected .wf-node {
-  stroke: var(--accent);
+  stroke: var(--primary);
   stroke-width: 3;
 }
 
 .wf-canvas a.wf-selected .wf-edge {
-  stroke: var(--accent);
+  stroke: var(--primary);
   stroke-width: 3;
 }
 
@@ -4043,7 +3975,7 @@ a.button.danger {
 }
 
 .wf-linking {
-  color: var(--accent);
+  color: var(--primary);
   font-weight: 600;
   margin: 0;
 }
@@ -4185,7 +4117,7 @@ ul.wf-problems {
 .gnode.is-ready rect { stroke: var(--success); stroke-width: 3; }
 .gnode.is-cycle rect { stroke: var(--danger); stroke-width: 3; stroke-dasharray: 5 3; }
 .gnode:hover rect,
-.gnode:focus rect { stroke: var(--accent); stroke-width: 3; }
+.gnode:focus rect { stroke: var(--primary); stroke-width: 3; }
 .gnode:focus { outline: none; }
 .gnode:focus-visible rect { stroke: var(--focus); stroke-width: 4; }
 
@@ -4196,9 +4128,9 @@ ul.wf-problems {
 }
 
 .gnode .gid { font-weight: 700; font-family: var(--font-mono); font-size: 12px; }
-.gnode .gword { fill: var(--muted); font-size: 12px; }
+.gnode .gword { fill: var(--muted-foreground); font-size: 12px; }
 .gnode.gs-done .gtitle,
-.gnode.gs-canceled .gtitle { fill: var(--muted); }
+.gnode.gs-canceled .gtitle { fill: var(--muted-foreground); }
 
 /* ---- framed pages ---- */
 
@@ -4291,7 +4223,7 @@ ul.wf-problems {
 
 .ctx-table th,
 .widget-table th {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-weight: 400;
 }
 
@@ -4383,7 +4315,7 @@ ul.wf-problems {
 }
 
 .page progress {
-  accent-color: var(--accent);
+  accent-color: var(--primary);
 }
 
 /* Search, the project list, initiatives, a run and the forms that add things. */
@@ -4425,7 +4357,7 @@ ul.wf-problems {
 }
 
 .run-live > .facts dt {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-weight: 400;
 }
 
@@ -4477,18 +4409,18 @@ ul.wf-problems {
 }
 
 .tile strong.not-reported {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-large);
   line-height: 2.5rem;
 }
 
 .tile span {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: var(--text-small);
 }
 
 .tile-accent strong {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 /* ---- sign-in, setup and messages ---- */

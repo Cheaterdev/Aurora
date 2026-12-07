@@ -1,4 +1,4 @@
-//! How a page is drawn: theme, accent and glass sidebar. They are settled
+//! How a page is drawn: theme and accent. They are settled
 //! before the handler runs, so the server writes them as attributes of the
 //! `html` element and nothing flashes on load: a signed-in person's stored
 //! choice, else this browser's cookies, else the defaults.
@@ -14,7 +14,6 @@ use axum::response::Response;
 /// The cookies are read for pages shown without a sign-in.
 const THEME_COOKIE: &str = "aurora_theme";
 const ACCENT_COOKIE: &str = "aurora_accent";
-const GLASS_COOKIE: &str = "aurora_glass";
 
 tokio::task_local! {
     static APPEARANCE: Appearance;
@@ -29,19 +28,6 @@ pub(super) fn current() -> Appearance {
 /// one.
 pub(super) async fn with<F: Future>(chosen: Appearance, page: F) -> F::Output {
     APPEARANCE.scope(chosen, page).await
-}
-
-/// The word for the glass setting, in the cookie, the form and the page.
-pub(super) fn glass_word(glass: bool) -> &'static str {
-    if glass { "on" } else { "off" }
-}
-
-pub(super) fn parse_glass(text: &str) -> Option<bool> {
-    match text {
-        "on" => Some(true),
-        "off" => Some(false),
-        _ => None,
-    }
 }
 
 fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
@@ -65,9 +51,7 @@ fn from_cookies(headers: &HeaderMap) -> Appearance {
         accent: cookie_value(headers, ACCENT_COOKIE)
             .and_then(Accent::parse)
             .unwrap_or(default.accent),
-        glass: cookie_value(headers, GLASS_COOKIE)
-            .and_then(parse_glass)
-            .unwrap_or(default.glass),
+        glass: default.glass,
     }
 }
 
@@ -77,7 +61,6 @@ pub(super) fn cookies(chosen: Appearance) -> impl Iterator<Item = HeaderValue> {
     [
         (THEME_COOKIE, chosen.theme.as_str()),
         (ACCENT_COOKIE, chosen.accent.as_str()),
-        (GLASS_COOKIE, glass_word(chosen.glass)),
     ]
     .into_iter()
     .filter_map(|(name, value)| {
@@ -93,6 +76,15 @@ pub(super) fn cookies(chosen: Appearance) -> impl Iterator<Item = HeaderValue> {
 pub(super) async fn cookie_layer(request: Request, next: Next) -> Response {
     let chosen = from_cookies(request.headers());
     with(chosen, next.run(request)).await
+}
+
+/// The component library's own switch to its dark colours. `Auto` has none:
+/// the stylesheet applies the same colours under the system's setting.
+pub(super) fn dark_class(theme: Theme) -> Option<&'static str> {
+    match theme {
+        Theme::Dark | Theme::Aurora | Theme::Graphite => Some("dark"),
+        Theme::Auto | Theme::Light => None,
+    }
 }
 
 /// What the browser should draw its own controls and scrollbars in.
@@ -119,27 +111,24 @@ mod tests {
         assert_eq!(from_cookies(&HeaderMap::new()), Appearance::default());
         for theme in Theme::ALL {
             for accent in Accent::ALL {
-                for glass in [true, false] {
-                    let text = format!(
-                        "other=1; aurora_theme={}; aurora_accent={}; aurora_glass={}; x=y",
-                        theme.as_str(),
-                        accent.as_str(),
-                        glass_word(glass)
-                    );
-                    let expected = Appearance {
-                        theme,
-                        accent,
-                        glass,
-                    };
-                    assert_eq!(from_cookies(&headers(&text)), expected);
-                }
+                let text = format!(
+                    "other=1; aurora_theme={}; aurora_accent={}; x=y",
+                    theme.as_str(),
+                    accent.as_str(),
+                );
+                let expected = Appearance {
+                    theme,
+                    accent,
+                    ..Appearance::default()
+                };
+                assert_eq!(from_cookies(&headers(&text)), expected);
             }
         }
         for bad in [
-            "aurora_theme=neon; aurora_accent=neon; aurora_glass=maybe",
-            "aurora_theme=; aurora_accent=; aurora_glass=",
+            "aurora_theme=neon; aurora_accent=neon",
+            "aurora_theme=; aurora_accent=",
             "aurora_theme=\"><script>; aurora_accent=\"><script>",
-            "xaurora_theme=dark; xaurora_accent=sky; xaurora_glass=off",
+            "xaurora_theme=dark; xaurora_accent=sky",
         ] {
             assert_eq!(from_cookies(&headers(bad)), Appearance::default(), "{bad}");
         }

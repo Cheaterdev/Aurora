@@ -96,8 +96,8 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
     let chosen = theme::current();
     html! {
         (DOCTYPE)
-        html lang="en" data-theme=(chosen.theme.as_str()) data-accent=(chosen.accent.as_str())
-            data-glass=(theme::glass_word(chosen.glass)) {
+        html lang="en" class=[theme::dark_class(chosen.theme)]
+            data-theme=(chosen.theme.as_str()) data-accent=(chosen.accent.as_str()) {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";

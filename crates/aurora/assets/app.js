@@ -2885,7 +2885,7 @@
 
   // ---- appearance: the preview ----
 
-  // Choosing a theme, accent or the glass sidebar shows it at once; only Save
+  // Choosing a theme or accent shows it at once; only Save
   // keeps it. The preview changes what the server would write for the same
   // choice. A theme also arrives as a wave of tiles from where it was chosen.
   var WAVE_MS = 600;
@@ -2931,6 +2931,8 @@
 
     function showTheme(input) {
       root.setAttribute('data-theme', input.value);
+      // The component library's dark colours hang on this class.
+      root.classList.toggle('dark', input.dataset.scheme === 'dark');
       $('meta[name="color-scheme"]').setAttribute('content', input.dataset.scheme);
       var line = $('.topbar .aurora-line');
       if (input.value !== 'aurora') {
@@ -2977,7 +2979,6 @@
     form.addEventListener('change', function (event) {
       var input = event.target;
       if (input.name === 'accent') { root.setAttribute('data-accent', input.value); }
-      if (input.name === 'glass') { root.setAttribute('data-glass', input.checked ? 'on' : 'off'); }
       if (input.name !== 'theme') { return; }
       var box = input.getBoundingClientRect();
       var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
@@ -2993,7 +2994,6 @@
       var accent = stored('accent');
       var theme = stored('theme');
       if (accent) { root.setAttribute('data-accent', accent.value); }
-      root.setAttribute('data-glass', $('input[name="glass"]', form).defaultChecked ? 'on' : 'off');
       var box = $('button[type="reset"]', form).getBoundingClientRect();
       var at = pressed || { x: box.left + box.width / 2, y: box.top + box.height / 2 };
       pressed = null;

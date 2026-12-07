@@ -978,8 +978,8 @@ fn the_framed_pages_share_one_frame_and_charts_take_the_accent() {
     ] {
         assert!(frame.contains(selector), "{selector}");
     }
-    assert!(css.contains(".bar-ok {\n  fill: var(--accent);\n}"));
-    assert!(css.contains(".tile-accent strong {\n  color: var(--accent);\n}"));
+    assert!(css.contains(".bar-ok {\n  fill: var(--primary);\n}"));
+    assert!(css.contains(".tile-accent strong {\n  color: var(--primary);\n}"));
 }
 
 // ---- the stylesheet ----
@@ -1009,13 +1009,14 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
     ] {
         assert!(css.contains(token), "{token}");
     }
-    // Two radii: surfaces and controls.
+    // Two radii: surfaces (the library's own `--radius`, not set here) and
+    // controls, two pixels less.
     let radius = css
         .lines()
         .filter(|l| l.trim_start().starts_with("--radius"))
         .map(str::trim)
         .collect::<Vec<_>>();
-    assert_eq!(radius, ["--radius: 13px;", "--radius-small: 9px;"]);
+    assert_eq!(radius, ["--radius-small: calc(var(--radius) - 2px);"]);
     // Nothing is loaded from another host, fonts included.
     for outside in ["http:", "https:", "@import", "@font-face"] {
         assert!(!css.contains(outside), "{outside}");

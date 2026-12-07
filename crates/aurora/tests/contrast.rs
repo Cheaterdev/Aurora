@@ -1,33 +1,80 @@
-//! Contrast of the colour tokens in `assets/app.css`, for every theme (light,
-//! dark from the system or chosen, aurora, graphite) with every accent colour.
-//! The values are parsed from the stylesheet, so a token change that drops a
-//! pair below its threshold fails here.
+//! Contrast of the colours a page ends up with: the component library's own
+//! light and dark sets (`assets/basecoat/basecoat.css`), the colours
+//! `assets/app.css` adds (accents, status colours, the search mark, the graph's
+//! boxes and the aurora line) and the copy of the dark set the stylesheet uses
+//! under the system's setting. The values are parsed from the files, so a change
+//! that drops a text pair below 4.5:1 fails here.
 
-use std::collections::HashMap;
+use std::sync::LazyLock;
 
-use aurora_store::preferences::{Accent, Theme};
+use aurora_store::preferences::Accent;
 
-const CSS: &str = include_str!("../assets/app.css");
+/// Without the carriage returns a checkout may have put in.
+static CSS: LazyLock<String> =
+    LazyLock::new(|| include_str!("../assets/app.css").replace('\r', ""));
+const LIBRARY: &str = include_str!("../assets/basecoat/basecoat.css");
 
-fn block_after<'a>(css: &'a str, marker: &str) -> &'a str {
+/// The text of the first block that starts with `marker`, up to its `}`.
+fn block<'a>(css: &'a str, marker: &str) -> &'a str {
     let start = css.find(marker).expect("marker present") + marker.len();
     let rest = &css[start..];
-    let end = rest.find('}').expect("block closes");
-    &rest[..end]
+    &rest[..rest.find('}').expect("block closes")]
 }
 
-fn tokens(block: &str) -> HashMap<String, String> {
-    block
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim().strip_prefix("--")?;
-            let (name, value) = line.split_once(':')?;
-            Some((
-                name.trim().to_string(),
-                value.trim().trim_end_matches(';').to_string(),
-            ))
-        })
-        .collect()
+/// The value declared for `--name` in `block`.
+fn value(block: &str, name: &str) -> String {
+    let needle = format!("--{name}:");
+    let mut from = 0;
+    while let Some(found) = block[from..].find(&needle) {
+        let at = from + found;
+        let before = block[..at].chars().next_back();
+        if before.is_none_or(|c| !(c.is_alphanumeric() || c == '-')) {
+            let rest = &block[at + needle.len()..];
+            let end = rest.find([';', '}']).unwrap_or(rest.len());
+            return rest[..end].trim().to_string();
+        }
+        from = at + needle.len();
+    }
+    panic!("--{name} is not declared");
+}
+
+fn to_hex(rgb: [f64; 3]) -> String {
+    let channels = rgb.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        let encoded = if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        format!("{:02x}", (encoded * 255.0).round() as u8)
+    });
+    format!("#{}", channels.concat())
+}
+
+/// `#rrggbb` for a hex colour or an `oklch(L C h)` one (an alpha is ignored).
+fn colour(text: &str) -> String {
+    if text.starts_with('#') {
+        return text.to_string();
+    }
+    let inner = text
+        .strip_prefix("oklch(")
+        .and_then(|t| t.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("a colour: {text}"));
+    let inner = inner.split('/').next().expect("parts");
+    let numbers: Vec<f64> = inner
+        .split_whitespace()
+        .map(|n| n.parse().expect("a number"))
+        .collect();
+    let (l, c, h) = (numbers[0], numbers[1], numbers[2].to_radians());
+    let (a, b) = (c * h.cos(), c * h.sin());
+    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+    to_hex([
+        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
+        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701 * s_,
+    ])
 }
 
 fn rgb(hex: &str) -> [f64; 3] {
@@ -55,313 +102,207 @@ fn ratio(a: &str, b: &str) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// (foreground, background, minimum ratio)
-const PAIRS: &[(&str, &str, f64)] = &[
-    ("text", "bg", 4.5),
-    ("text", "surface", 4.5),
-    ("text", "surface-alt", 4.5),
-    ("text", "raised", 4.5),
-    ("text", "popover", 4.5),
-    ("text", "chip-bg", 4.5),
-    ("text", "mark", 4.5),
-    ("muted", "bg", 4.5),
-    ("muted", "surface", 4.5),
-    ("muted", "surface-alt", 4.5),
-    ("muted", "raised", 4.5),
-    ("muted", "popover", 4.5),
-    ("muted", "chip-bg", 4.5),
-    ("accent", "surface", 4.5),
-    ("accent", "bg", 4.5),
-    ("accent", "surface-alt", 4.5),
-    ("accent", "raised", 4.5),
-    ("accent", "popover", 4.5),
-    ("accent", "chip-bg", 4.5),
-    ("accent-text", "accent", 4.5),
-    ("danger", "surface", 4.5),
-    ("danger", "raised", 4.5),
-    ("danger", "danger-bg", 4.5),
-    ("success", "surface", 4.5),
-    ("success", "bg", 4.5),
-    ("focus", "surface", 3.0),
-    ("focus", "bg", 3.0),
-    ("focus", "raised", 3.0),
-    ("control-border", "surface", 3.0),
-    ("control-border", "bg", 3.0),
-];
-
-/// The tokens of the first rule after `from` whose selector list holds
-/// `selector`.
-fn rule_after(from: &str, selector: &str) -> HashMap<String, String> {
-    let at = CSS.find(from).expect("section present");
-    let at = at + CSS[at..].find(selector).expect("selector present");
-    tokens(block_after(&CSS[at..], "{"))
-}
-
-fn light() -> HashMap<String, String> {
-    tokens(block_after(CSS, ":root {"))
-}
-
-fn system_dark() -> HashMap<String, String> {
-    rule_after(
-        "@media (prefers-color-scheme: dark)",
-        ":root:not([data-theme=\"light\"])",
-    )
-}
-
-fn chosen_dark() -> HashMap<String, String> {
-    rule_after(":root[data-theme=\"dark\"],", ":root[data-theme=\"dark\"],")
-}
-
-fn accent_rule(accent: Accent) -> HashMap<String, String> {
-    let selector = format!(":root[data-accent=\"{}\"] {{", accent.as_str());
-    tokens(block_after(CSS, &selector))
-}
-
-/// What a page can look like: the theme, and whether the system is dark.
-fn looks() -> Vec<(Theme, bool)> {
-    Theme::ALL
-        .into_iter()
-        .flat_map(|theme| [(theme, false), (theme, true)])
-        .collect()
-}
-
-/// The tokens a page ends up with, the rules applied in the order the cascade
-/// gives them and `var()` references followed.
-fn page_tokens(theme: Theme, system_is_dark: bool, accent: Accent) -> HashMap<String, String> {
-    let mut merged = light();
-    merged.extend(accent_rule(accent));
-    if system_is_dark && theme != Theme::Light {
-        merged.extend(system_dark());
-    }
-    if matches!(theme, Theme::Dark | Theme::Aurora | Theme::Graphite) {
-        merged.extend(chosen_dark());
-    }
-    match theme {
-        Theme::Graphite => merged.extend(rule_after(
-            "/* Graphite:",
-            ":root[data-theme=\"graphite\"] {",
-        )),
-        Theme::Aurora => merged.extend(rule_after(
-            "/* ---- aurora theme ---- */",
-            ":root[data-theme=\"aurora\"] {",
-        )),
-        _ => {}
-    }
-    merged
-        .keys()
-        .map(|name| (name.clone(), follow(&merged, name)))
-        .collect()
-}
-
-fn follow(tokens: &HashMap<String, String>, name: &str) -> String {
-    let value = &tokens[name];
-    match value
-        .strip_prefix("var(--")
-        .and_then(|v| v.strip_suffix(')'))
-    {
-        Some(other) => follow(tokens, other),
-        None => value.clone(),
-    }
-}
-
-fn failures(name: &str, tokens: &HashMap<String, String>) -> Vec<String> {
-    let mut failures = Vec::new();
-    for (fg, bg, minimum) in PAIRS {
-        let (Some(f), Some(b)) = (tokens.get(*fg), tokens.get(*bg)) else {
-            failures.push(format!("{name}: token {fg} or {bg} is missing"));
-            continue;
-        };
-        let got = ratio(f, b);
-        if got < *minimum {
-            failures.push(format!(
-                "{name}: {fg} {f} on {bg} {b} is {got:.2}, needs {minimum}"
-            ));
-        }
-    }
-    failures
-}
-
-#[test]
-fn every_theme_and_accent_pair_meets_contrast() {
-    let mut failed = Vec::new();
-    for (theme, dark) in looks() {
-        for accent in Accent::ALL {
-            let name = format!(
-                "{} ({} system) with {}",
-                theme.as_str(),
-                if dark { "dark" } else { "light" },
-                accent.as_str()
-            );
-            failed.extend(failures(&name, &page_tokens(theme, dark, accent)));
-        }
-    }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
-
-#[test]
-fn the_themes_have_their_colours_and_each_accent_its_own() {
-    let expected = [
-        (Theme::Light, ["#ece9e3", "#f7f5f1", "#ffffff", "#18171a"]),
-        (Theme::Dark, ["#0a0a0b", "#111113", "#141416", "#f2f2f3"]),
-        (Theme::Aurora, ["#0a0a0b", "#111113", "#141416", "#f2f2f3"]),
-        (
-            Theme::Graphite,
-            ["#18191c", "#202125", "#232428", "#ededef"],
-        ),
-    ];
-    for (theme, colours) in expected {
-        // A chosen theme does not follow the system.
-        for system_is_dark in [false, true] {
-            let got = page_tokens(theme, system_is_dark, Accent::Iris);
-            let got = ["bg", "surface", "popover", "text"].map(|name| got[name].clone());
-            assert_eq!(got, colours, "{}", theme.as_str());
-        }
-    }
-    let bright = [
-        "#8f80ff", "#ff6a3d", "#c8f04e", "#4da6ff", "#ff5c8e", "#e4e1da",
-    ];
-    for (accent, colour) in Accent::ALL.into_iter().zip(bright) {
-        assert_eq!(page_tokens(Theme::Dark, false, accent)["accent"], colour);
-        let swatch = format!(
-            ".accent-dot[data-swatch=\"{}\"] {{ background: {colour}; }}",
-            accent.as_str()
-        );
-        assert!(CSS.contains(&swatch), "{swatch}");
-    }
-}
-
-#[test]
-fn the_chosen_dark_theme_has_the_values_of_the_system_one() {
-    assert_eq!(chosen_dark(), system_dark());
-    let graph_system = rule_after(
-        "/* Dependency graph",
-        ":root:not([data-theme=\"light\"]) .graph-page",
-    );
-    let graph_chosen = rule_after(
-        ":root[data-theme=\"dark\"] .graph-page",
-        ":root[data-theme=\"dark\"] .graph-page",
-    );
-    assert!(!graph_system.is_empty());
-    assert_eq!(graph_chosen, graph_system);
-}
-
-/// The value `property` has in the rule for exactly `selector`.
-fn declared(selector: &str, property: &str) -> String {
-    let marker = format!("\n{selector} {{");
-    let prefix = format!("{property}:");
-    block_after(CSS, &marker)
-        .lines()
-        .find_map(|line| line.trim().strip_prefix(&prefix))
-        .unwrap_or_else(|| panic!("{selector} declares {property}"))
-        .trim()
-        .trim_end_matches(';')
-        .to_string()
-}
-
-/// The badge has a fill of its own, which must give way on the selected row:
-/// its words take the row's colour, chosen to be read on the accent only.
-#[test]
-fn the_badge_on_the_selected_suggestion_meets_contrast() {
-    let row = ".mention-list li[aria-selected=\"true\"]";
-    let badge = format!("{row} .badge");
-    let words = match declared(&badge, "color").as_str() {
-        "inherit" => declared(row, "color"),
-        own => own.to_string(),
-    };
-    let fill = match declared(&badge, "background").as_str() {
-        "transparent" => declared(row, "background"),
-        own => own.to_string(),
-    };
-    let token = |value: &str| {
-        value
-            .strip_prefix("var(--")
-            .and_then(|v| v.strip_suffix(')'))
-            .expect("a colour token")
-            .to_string()
-    };
-    let (words, fill) = (token(&words), token(&fill));
-    for (theme, dark) in looks() {
-        for accent in Accent::ALL {
-            let page = page_tokens(theme, dark, accent);
-            let got = ratio(&page[&words], &page[&fill]);
-            assert!(
-                got >= 4.5,
-                "{} ({} system) with {}: {words} on {fill} is {got:.2}",
-                theme.as_str(),
-                if dark { "dark" } else { "light" },
-                accent.as_str()
-            );
-        }
-    }
-}
-
-/// `share` of the first colour in the second, channel by channel, as
-/// `color-mix(in srgb, ..)` and painting with transparency do.
+/// `share` of the first colour in the second, channel by channel.
 fn mix(first: &str, second: &str, share: f64) -> String {
     let (a, b) = (rgb(first), rgb(second));
     let channels: String = (0..3)
         .map(|i| {
-            let value = b[i] + (a[i] - b[i]) * share;
-            format!("{:02x}", (value * 255.0).round() as u8)
+            format!(
+                "{:02x}",
+                ((b[i] + (a[i] - b[i]) * share) * 255.0).round() as u8
+            )
         })
         .collect();
     format!("#{channels}")
 }
 
-fn share(tokens: &HashMap<String, String>, name: &str) -> f64 {
-    let percent = tokens[name].strip_suffix('%').expect("a percentage");
-    percent.parse::<f64>().expect("a number") / 100.0
+/// One of the two sets of the library's colours, as the page has it.
+struct Set {
+    name: &'static str,
+    colours: Vec<(&'static str, String)>,
 }
 
-/// The page glows with the accent behind its top left, and the glass sidebar
-/// shows that through itself. Words, control edges and focus rings must stay
-/// readable from the strongest point of the glow to the plain page.
-#[test]
-fn words_stay_readable_over_the_glow_and_through_the_glass_sidebar() {
-    // The rules draw what is computed here.
-    for rule in [
-        "radial-gradient(closest-side, color-mix(in srgb, var(--accent-bright) var(--glow-share), var(--glow-base)), transparent)",
-        "background: color-mix(in srgb, var(--surface) var(--glass-share), transparent);",
-    ] {
-        assert!(CSS.contains(rule), "{rule}");
+impl Set {
+    fn get(&self, name: &str) -> &str {
+        &self
+            .colours
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
     }
+}
 
+const NAMES: [&str; 20] = [
+    "background",
+    "foreground",
+    "card",
+    "card-foreground",
+    "popover",
+    "popover-foreground",
+    "primary",
+    "primary-foreground",
+    "secondary",
+    "secondary-foreground",
+    "muted",
+    "muted-foreground",
+    "accent",
+    "accent-foreground",
+    "destructive",
+    "sidebar",
+    "sidebar-foreground",
+    "sidebar-accent",
+    "sidebar-accent-foreground",
+    "sidebar-border",
+];
+
+fn set(name: &'static str, source: &str) -> Set {
+    Set {
+        name,
+        colours: NAMES
+            .iter()
+            .filter(|n| **n != "sidebar-border")
+            .map(|n| (*n, colour(&value(source, n))))
+            .collect(),
+    }
+}
+
+fn light() -> Set {
+    let mut light = set("light", block(LIBRARY, ":root{--radius: .625rem;"));
+    // The stylesheet darkens the one grey that is too light on a muted fill.
+    let own = value(
+        block(&CSS, ":root:where(:not(.dark)) {"),
+        "muted-foreground",
+    );
+    for (name, colour_) in &mut light.colours {
+        if *name == "muted-foreground" {
+            *colour_ = colour(&own);
+        }
+    }
+    light
+}
+
+fn dark() -> Set {
+    set("dark", block(LIBRARY, ".dark{"))
+}
+
+/// The dark set the stylesheet applies under the system's setting.
+fn system_dark() -> Set {
+    set("system dark", block(&CSS, ":root[data-theme=\"auto\"] {"))
+}
+
+/// (foreground, background): the pairs the pages draw text in.
+const TEXT: &[(&str, &str)] = &[
+    ("foreground", "background"),
+    ("foreground", "muted"),
+    ("foreground", "secondary"),
+    ("card-foreground", "card"),
+    ("popover-foreground", "popover"),
+    ("primary-foreground", "primary"),
+    ("secondary-foreground", "secondary"),
+    ("accent-foreground", "accent"),
+    ("muted-foreground", "background"),
+    ("muted-foreground", "card"),
+    ("muted-foreground", "popover"),
+    ("muted-foreground", "muted"),
+    ("muted-foreground", "secondary"),
+    ("destructive", "background"),
+    ("destructive", "card"),
+    ("destructive", "popover"),
+    ("sidebar-foreground", "sidebar"),
+    ("sidebar-accent-foreground", "sidebar-accent"),
+];
+
+#[test]
+fn the_librarys_light_and_dark_sets_meet_contrast_for_the_pairs_the_pages_use() {
     let mut failed = Vec::new();
-    for (theme, dark) in looks() {
-        for accent in Accent::ALL {
-            let page = page_tokens(theme, dark, accent);
-            let peak = mix(
-                &page["accent-bright"],
-                &page["glow-base"],
-                share(&page, "glow-share"),
-            );
-            // A glow nobody can see would pass everything below.
-            assert_ne!(peak, page["bg"]);
-            for step in 0..=20 {
-                let behind = mix(&peak, &page["bg"], f64::from(step) / 20.0);
-                let glass = mix(&page["surface"], &behind, share(&page, "glass-share"));
-                // What is drawn straight on the page, and in the sidebar.
-                for (place, background, words) in [
-                    (
-                        "the glow",
-                        &behind,
-                        &["text", "muted", "accent", "danger", "success"][..],
-                    ),
-                    ("the glass", &glass, &["text", "muted", "accent"][..]),
-                ] {
-                    let edges = ["control-border", "focus"].map(|name| (name, 3.0));
-                    let words = words.iter().map(|name| (*name, 4.5));
-                    for (name, minimum) in words.chain(edges) {
-                        let got = ratio(&page[name], background);
-                        if got < minimum {
-                            failed.push(format!(
-                                "{} ({} system) with {}: {name} on {place} {background} is {got:.2}",
-                                theme.as_str(),
-                                if dark { "dark" } else { "light" },
-                                accent.as_str()
-                            ));
-                        }
-                    }
+    for set in [light(), dark(), system_dark()] {
+        for (fg, bg) in TEXT {
+            let got = ratio(set.get(fg), set.get(bg));
+            if got < 4.5 {
+                failed.push(format!(
+                    "{}: {fg} {} on {bg} {} is {got:.2}",
+                    set.name,
+                    set.get(fg),
+                    set.get(bg)
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The stylesheet keeps its own copy of the dark set for `auto` under a dark
+/// system; it must be the library's.
+#[test]
+fn the_dark_set_under_the_system_setting_is_the_librarys_own() {
+    let library = block(LIBRARY, ".dark{");
+    let copy = block(&CSS, ":root[data-theme=\"auto\"] {");
+    for name in NAMES {
+        assert_eq!(
+            value(copy, name),
+            value(library, name),
+            "--{name} differs from the library's dark set"
+        );
+    }
+    for name in ["border", "input", "ring", "sidebar-primary", "sidebar-ring"] {
+        assert_eq!(value(copy, name), value(library, name), "--{name}");
+    }
+}
+
+#[test]
+fn the_default_is_the_librarys_own_neutral_theme() {
+    // `pearl` is the default accent and sets nothing.
+    assert_eq!(Accent::default(), Accent::Pearl);
+    let accents = block(&CSS, ":root:is([data-accent=\"iris\"]");
+    assert!(!accents.contains("pearl"));
+    assert!(
+        !CSS.contains("[data-accent=\"pearl\"] {"),
+        "no rule for pearl"
+    );
+}
+
+fn accent_pair(accent: Accent) -> (String, String) {
+    let selector = format!(":root[data-accent=\"{}\"] {{", accent.as_str());
+    let rule = block(&CSS, &selector);
+    (
+        colour(&value(rule, "accent-on-light")),
+        colour(&value(rule, "accent-on-dark")),
+    )
+}
+
+/// An accent is the page's primary colour: text and links on the page, and the
+/// ground of what a primary button says.
+#[test]
+fn every_accent_meets_contrast_in_light_and_dark() {
+    let primary = block(&CSS, ":root:is(");
+    let primary = &primary[primary.find('{').map_or(0, |i| i + 1)..];
+    let on = value(primary, "primary-foreground");
+    assert_eq!(on, "light-dark(#ffffff, #111113)");
+    let (on_light, on_dark) = ("#ffffff", "#111113");
+    let mut failed = Vec::new();
+    for accent in Accent::ALL {
+        if accent == Accent::Pearl {
+            continue;
+        }
+        let (for_light, for_dark) = accent_pair(accent);
+        for (set, shade, on) in [(light(), for_light, on_light), (dark(), for_dark, on_dark)] {
+            let got = ratio(on, &shade);
+            if got < 4.5 {
+                failed.push(format!(
+                    "{} {}: on-accent text is {got:.2}",
+                    set.name,
+                    accent.as_str()
+                ));
+            }
+            for ground in ["background", "card", "popover", "muted", "secondary"] {
+                let got = ratio(&shade, set.get(ground));
+                if got < 4.5 {
+                    failed.push(format!(
+                        "{} {}: accent on {ground} is {got:.2}",
+                        set.name,
+                        accent.as_str()
+                    ));
                 }
             }
         }
@@ -369,58 +310,103 @@ fn words_stay_readable_over_the_glow_and_through_the_glass_sidebar() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The words in the dependency graph's boxes sit on the state colours.
 #[test]
-fn graph_words_meet_contrast_on_every_state_colour() {
-    let graph_light = rule_after("/* Dependency graph", ".graph-page {");
-    let graph_dark = rule_after(
-        ":root[data-theme=\"dark\"] .graph-page",
-        ":root[data-theme=\"dark\"] .graph-page",
-    );
-    for theme in [Theme::Light, Theme::Dark, Theme::Aurora, Theme::Graphite] {
-        let page = page_tokens(theme, false, Accent::Iris);
-        let graph = if theme == Theme::Light {
-            &graph_light
-        } else {
-            &graph_dark
-        };
-        for fill in ["g-todo", "g-started", "g-done", "g-canceled"] {
-            for word in ["text", "muted"] {
-                let got = ratio(&page[word], &graph[fill]);
-                assert!(
-                    got >= 4.5,
-                    "{}: {word} on {fill} is {got:.2}",
-                    theme.as_str()
-                );
-            }
+fn the_swatches_show_the_accents() {
+    for accent in Accent::ALL {
+        if accent == Accent::Pearl {
+            let swatch =
+                ".accent-dot[data-swatch=\"pearl\"] { background: light-dark(#171717, #e5e5e5); }";
+            assert!(CSS.contains(swatch), "{swatch}");
+            continue;
         }
+        let (_, bright) = accent_pair(accent);
+        let swatch = format!(
+            ".accent-dot[data-swatch=\"{}\"] {{ background: {bright}; }}",
+            accent.as_str()
+        );
+        assert!(CSS.contains(&swatch), "{swatch}");
     }
 }
 
-/// The accent colours edge bars, rings and borders (3:1), over every surface
-/// they can meet, at both ends of each step of the gradient and in between. No
-/// text sits on the gradient.
+/// The status colours, the search mark and the error background, which the
+/// library has no counterpart for.
+#[test]
+fn status_colours_the_mark_and_error_backgrounds_meet_contrast() {
+    let root = block(&CSS, ":root {");
+    let pair = |name: &str| {
+        let text = value(root, name);
+        let inner = text
+            .strip_prefix("light-dark(")
+            .and_then(|t| t.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{name} is light-dark: {text}"));
+        let (l, d) = inner.split_once(',').expect("two values");
+        (l.trim().to_string(), d.trim().to_string())
+    };
+    let mut failed = Vec::new();
+    let (success_light, success_dark) = pair("success");
+    let (mark_light, mark_dark) = pair("mark");
+    for (set, success, mark) in [
+        (light(), success_light, mark_light),
+        (dark(), success_dark, mark_dark),
+    ] {
+        for ground in ["background", "card", "popover", "muted", "secondary"] {
+            let got = ratio(&success, set.get(ground));
+            if got < 4.5 {
+                failed.push(format!("{}: success on {ground} is {got:.2}", set.name));
+            }
+        }
+        let got = ratio(set.get("foreground"), &mark);
+        if got < 4.5 {
+            failed.push(format!("{}: text on the mark is {got:.2}", set.name));
+        }
+    }
+    // Error text is on the page colour, which the pairs above cover.
+    assert_eq!(value(root, "danger-bg"), "var(--background)");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The words in the dependency graph's boxes sit on the state colours.
+#[test]
+fn graph_words_meet_contrast_on_every_state_colour() {
+    let light_boxes = block(
+        &CSS,
+        "/* Dependency graph. State colours reinforce the word in each box; they are not the only cue. */\n.graph-page {",
+    );
+    let dark_boxes = block(
+        &CSS,
+        ":root[data-theme=\"dark\"] .graph-page,\n:root[data-theme=\"aurora\"] .graph-page,\n:root[data-theme=\"graphite\"] .graph-page {",
+    );
+    for (set, boxes) in [(light(), light_boxes), (dark(), dark_boxes)] {
+        for fill in ["g-todo", "g-started", "g-done", "g-canceled"] {
+            for word in ["foreground", "muted-foreground"] {
+                let got = ratio(set.get(word), &colour(&value(boxes, fill)));
+                assert!(got >= 4.5, "{}: {word} on {fill} is {got:.2}", set.name);
+            }
+        }
+    }
+    // The system's dark copy has the same boxes.
+    let system = block(&CSS, "  :root:not([data-theme=\"light\"]) .graph-page {");
+    assert_eq!(
+        ["g-todo", "g-started", "g-done", "g-canceled", "g-line"].map(|n| value(system, n)),
+        ["g-todo", "g-started", "g-done", "g-canceled", "g-line"].map(|n| value(dark_boxes, n))
+    );
+}
+
+/// The aurora line edges the top bar (3:1 against the dark page colours), at
+/// both ends of each step of the gradient and in between. No text sits on it.
 #[test]
 fn the_aurora_accent_stands_out_along_the_whole_gradient() {
-    let tokens = page_tokens(Theme::Aurora, false, Accent::Iris);
-    let colour = |name: &str| rgb(&tokens[name]);
+    let rule = block(&CSS, ":root[data-theme=\"aurora\"] {");
+    let dark = dark();
     for (from, to) in [("aurora-1", "aurora-2"), ("aurora-2", "aurora-3")] {
         for step in 0..=20 {
             let at = f64::from(step) / 20.0;
-            let (a, b) = (colour(from), colour(to));
-            let mixed: String = (0..3)
-                .map(|i| {
-                    format!(
-                        "{:02x}",
-                        ((a[i] + (b[i] - a[i]) * at) * 255.0).round() as u8
-                    )
-                })
-                .collect();
-            for background in ["bg", "surface", "surface-alt", "raised"] {
-                let got = ratio(&mixed, &tokens[background]);
+            let mixed = mix(&value(rule, to), &value(rule, from), at);
+            for background in ["background", "card", "muted", "secondary"] {
+                let got = ratio(&mixed, dark.get(background));
                 assert!(
                     got >= 3.0,
-                    "{from} to {to} at {at} (#{mixed}) on {background} is {got:.2}"
+                    "{from} to {to} at {at} ({mixed}) on {background} is {got:.2}"
                 );
             }
         }

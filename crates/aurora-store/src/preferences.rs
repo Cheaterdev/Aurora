@@ -46,15 +46,17 @@ impl Theme {
     }
 }
 
-/// The colour of links, primary buttons and focus rings.
+/// The colour of links, primary buttons and focus rings. `Pearl` is the
+/// component library's own black and white; the others replace its primary
+/// colour.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Accent {
-    #[default]
     Iris,
     Ember,
     Lime,
     Sky,
     Rose,
+    #[default]
     Pearl,
 }
 
@@ -91,7 +93,8 @@ impl Accent {
 pub struct Appearance {
     pub theme: Theme,
     pub accent: Accent,
-    /// A translucent sidebar.
+    /// A translucent sidebar. Kept stored for old data; the pages no longer
+    /// draw it or offer it.
     pub glass: bool,
 }
 

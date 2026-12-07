@@ -1,4 +1,4 @@
-//! The "Appearance" page: a person's own theme, accent colour and sidebar. A
+//! The "Appearance" page: a person's own theme and accent colour. A
 //! plain form, so it works without the script; it carries a request id, and the
 //! change goes through the store with its event. With the script, `assets/app.js`
 //! previews a theme or accent as it is chosen; only the form keeps it.
@@ -25,14 +25,32 @@ fn theme_words(choice: Theme) -> (&'static str, &'static str) {
             "Automatic",
             "Light or dark, following your system's setting.",
         ),
-        Theme::Light => ("Light", "Always light, in warm ivory."),
-        Theme::Dark => ("Dark", "Always dark, close to black."),
+        Theme::Light => ("Light", "Always light."),
+        Theme::Dark => ("Dark", "Always dark."),
         Theme::Aurora => (
             "Aurora",
             "Dark, with a green, cyan and violet accent line that moves slowly. \
              It stops moving when your system asks to reduce motion.",
         ),
-        Theme::Graphite => ("Graphite", "Always dark, in a softer grey."),
+        // No longer different from Dark; it is not offered, and a stored
+        // choice of it is drawn as Dark.
+        Theme::Graphite => ("Graphite", "Always dark."),
+    }
+}
+
+/// The themes the form offers.
+fn offered() -> impl Iterator<Item = Theme> {
+    Theme::ALL
+        .into_iter()
+        .filter(|choice| *choice != Theme::Graphite)
+}
+
+/// The choice a stored theme is shown as on the form.
+fn shown_as(stored: Theme) -> Theme {
+    if stored == Theme::Graphite {
+        Theme::Dark
+    } else {
+        stored
     }
 }
 
@@ -43,17 +61,19 @@ fn accent_name(choice: Accent) -> &'static str {
         Accent::Lime => "Lime",
         Accent::Sky => "Sky",
         Accent::Rose => "Rose",
-        Accent::Pearl => "Pearl",
+        Accent::Pearl => "Neutral",
     }
 }
 
-/// The colours of a theme's picture: page, sidebar, card and text lines. They
-/// are that theme's own, whatever theme the page is drawn in.
+/// The colours of a theme's picture: page, sidebar, card and text lines, the
+/// component library's own light and dark values. They are that theme's own,
+/// whatever theme the page is drawn in.
 fn picture_colours(choice: Theme) -> [&'static str; 4] {
     match choice {
-        Theme::Auto | Theme::Light => ["#ece9e3", "#f7f5f1", "#ffffff", "#6c6861"],
-        Theme::Dark | Theme::Aurora => ["#0a0a0b", "#111113", "#17171a", "#8b8b93"],
-        Theme::Graphite => ["#18191c", "#202125", "#27282d", "#9b9ca4"],
+        Theme::Auto | Theme::Light => ["#ffffff", "#fafafa", "#f5f5f5", "#737373"],
+        Theme::Dark | Theme::Aurora | Theme::Graphite => {
+            ["#0a0a0a", "#171717", "#262626", "#a1a1a1"]
+        }
     }
 }
 
@@ -100,7 +120,6 @@ fn picture(choice: Theme) -> Markup {
 /// The groups of the form: field name, and the id of its first control.
 const THEME_FIELD: (&str, &str, &str) = ("theme", "theme-auto", "Theme");
 const ACCENT_FIELD: (&str, &str, &str) = ("accent", "accent-iris", "Accent colour");
-const GLASS_FIELD: (&str, &str, &str) = ("glass", "glass-on", "Glass sidebar");
 
 type Field = (&'static str, &'static str, &'static str);
 
@@ -143,13 +162,13 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                     fieldset.theme-choices aria-describedby=[described(THEME_FIELD)] {
                         legend { (label_text(THEME_FIELD.2, true)) }
                         div.theme-cards {
-                            @for choice in Theme::ALL {
+                            @for choice in offered() {
                                 @let value = choice.as_str();
                                 @let (name, description) = theme_words(choice);
                                 label.theme-card for={ "theme-" (value) } {
                                     input.choice-input type="radio" id={ "theme-" (value) }
                                         name="theme" value=(value) required
-                                        checked[choice == chosen.theme]
+                                        checked[choice == shown_as(chosen.theme)]
                                         data-scheme=(theme::color_scheme(choice))
                                         aria-labelledby={ "theme-" (value) "-name" }
                                         aria-describedby={ "theme-" (value) "-hint" };
@@ -177,23 +196,6 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                             }
                         }
                         (field_error(ACCENT_FIELD.0, message_for(ACCENT_FIELD)))
-                    }
-                    div.theme-choices {
-                        // An unchecked box sends nothing; this says it was shown.
-                        input type="hidden" name="glass_shown" value="1";
-                        label.switch for="glass-on" {
-                            span { (GLASS_FIELD.2) }
-                            input type="checkbox" role="switch" id="glass-on" name="glass"
-                                value="on" checked[chosen.glass]
-                                aria-describedby={
-                                    "glass-hint"
-                                    @if message_for(GLASS_FIELD).is_some() { " glass-error" }
-                                };
-                        }
-                        p.hint id="glass-hint" {
-                            "Lets the colour behind the sidebar show through it."
-                        }
-                        (field_error(GLASS_FIELD.0, message_for(GLASS_FIELD)))
                     }
                     div.row {
                         button.primary type="submit" { "Save" }
@@ -232,11 +234,8 @@ pub(super) async fn page(
 #[derive(Deserialize)]
 pub(super) struct SaveForm {
     theme: Option<String>,
-    /// A form without it, or without `glass`, keeps what is stored.
+    /// A form without it keeps what is stored.
     accent: Option<String>,
-    glass: Option<String>,
-    /// Sent with the switch: then a missing `glass` means it is off.
-    glass_shown: Option<String>,
     request_id: Option<String>,
 }
 
@@ -247,10 +246,7 @@ pub(super) async fn save(
 ) -> Result<Response, ApiError> {
     let user_id = principal.user_id;
     let wanted_theme = form.theme.unwrap_or_default();
-    let switched_off = form
-        .glass_shown
-        .map(|_| theme::glass_word(false).to_string());
-    let (accent, glass) = (form.accent, form.glass.or(switched_off));
+    let accent = form.accent;
     let bad_field = if Theme::parse(&wanted_theme).is_none() {
         Some(THEME_FIELD)
     } else if accent
@@ -258,11 +254,6 @@ pub(super) async fn save(
         .is_some_and(|a| Accent::parse(a).is_none())
     {
         Some(ACCENT_FIELD)
-    } else if glass
-        .as_deref()
-        .is_some_and(|g| theme::parse_glass(g).is_none())
-    {
-        Some(GLASS_FIELD)
     } else {
         None
     };
@@ -271,28 +262,18 @@ pub(super) async fn save(
         b"appearance".as_slice(),
         wanted_theme.as_bytes(),
         accent.as_deref().unwrap_or_default().as_bytes(),
-        glass.as_deref().unwrap_or_default().as_bytes(),
     ];
-    let (theme_value, accent_value, glass_value) =
-        (wanted_theme.clone(), accent.clone(), glass.clone());
+    let (theme_value, accent_value) = (wanted_theme.clone(), accent.clone());
     let result = apply(
         &store,
         &principal,
         form.request_id.as_deref(),
         &digest,
         move |tx| {
-            let glass = match glass_value.as_deref() {
-                None => None,
-                Some(word) => Some(theme::parse_glass(word).ok_or_else(|| {
-                    aurora_store::StoreError::Rejected(aurora_store::Rejection::Invalid(
-                        "glass sidebar must be on or off".into(),
-                    ))
-                })?),
-            };
             let change = AppearanceChange {
                 theme: Some(&theme_value),
                 accent: accent_value.as_deref(),
-                glass,
+                glass: None,
             };
             preferences::set_appearance(tx, now_millis(), user_id, change).map(|_| ())
         },
