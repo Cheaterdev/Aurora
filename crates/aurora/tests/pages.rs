@@ -598,6 +598,12 @@ async fn assets_have_content_types_and_cache_rules() {
     let js = format!("/assets/app.js{}", find(r#"<script src="/assets/app.js"#));
     assert!(css.starts_with("/assets/app.css?v="));
     assert!(js.starts_with("/assets/app.js?v="));
+    // The site's stylesheet comes before the library's: its first line sets
+    // the order of the layers the library's rules fall into.
+    assert!(
+        index_of(&page.body, r#"href="/assets/app.css"#)
+            < index_of(&page.body, r#"href="/assets/basecoat.css"#)
+    );
 
     let resp = get(server.addr, &css, None).await;
     assert_eq!(resp.status, 200);

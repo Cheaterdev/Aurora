@@ -1047,6 +1047,11 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
     }
     assert!(css.contains("button.danger"));
     assert!(css.contains(":focus-visible"));
+    // The site's rules sit below the library's components, so a site rule
+    // never quietly beats a library control; the order is set before any rule.
+    let order = "@layer theme, base, app, components, utilities, app-overrides;";
+    let first_rule = css.find('{').unwrap();
+    assert!(css.find(order).is_some_and(|at| at < first_rule));
 }
 
 // ---- the calm board ----

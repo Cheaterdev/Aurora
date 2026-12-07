@@ -170,10 +170,7 @@ fn set(name: &'static str, source: &str) -> Set {
 fn light() -> Set {
     let mut light = set("light", block(LIBRARY, ":root{--radius: .625rem;"));
     // The stylesheet darkens the one grey that is too light on a muted fill.
-    let own = value(
-        block(&CSS, ":root:where(:not(.dark)) {"),
-        "muted-foreground",
-    );
+    let own = value(block(&CSS, ":root:not(.dark) {"), "muted-foreground");
     for (name, colour_) in &mut light.colours {
         if *name == "muted-foreground" {
             *colour_ = colour(&own);

@@ -115,11 +115,9 @@ fn hook_form(
                 }
             }
             @if hook.is_none() {
-                div.field {
-                    label {
-                        input type="checkbox" name="enabled" value="yes" checked[enabled];
-                        " Start turned on"
-                    }
+                div.field data-orientation="horizontal" {
+                    input.input #w-enabled type="checkbox" name="enabled" value="yes" checked[enabled];
+                    label.label for="w-enabled" { "Start turned on" }
                 }
             }
             div.row { button.primary type="submit" { (button) } }

@@ -104,8 +104,9 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 meta name="color-scheme" content=(theme::color_scheme(chosen.theme));
                 title { (frame.title) " \u{2013} Aurora" }
                 link rel="icon" type="image/svg+xml" href=(assets::icon_url());
-                link rel="stylesheet" href=(assets::basecoat_css_url());
+                // First: it declares the layer order the library's rules fall into.
                 link rel="stylesheet" href=(assets::css_url());
+                link rel="stylesheet" href=(assets::basecoat_css_url());
                 link rel="stylesheet" href=(assets::chat_css_url());
                 script src=(assets::basecoat_js_url()) defer {}
                 script src=(assets::scroller_js_url()) defer {}
@@ -349,7 +350,7 @@ pub fn search_page(data: &SearchData) -> Markup {
                             }
                         }
                     }
-                    div.field.check {
+                    div.field.check data-orientation="horizontal" {
                         input.input #search-archived type="checkbox" name="include_archived" value="1"
                             checked[data.include_archived];
                         label.label for="search-archived" { "Include archived" }
@@ -1597,8 +1598,8 @@ fn agent_fields(
             }
             p.hint { "The role grants nothing extra; it only decides what the first message contains." }
         }
-        fieldset.field.checks {
-            legend { "Start a run when" }
+        fieldset.fieldset.checks {
+            legend data-variant="label" { "Start a run when" }
             label.label.check {
                 input.input type="checkbox" name="on_assign" checked[on_assign];
                 " an issue is assigned to this agent"
@@ -1630,8 +1631,8 @@ fn agent_fields(
                 "Needs an agent that reports its running cost; otherwise only the time limit acts."
             }
         }
-        fieldset.field.checks {
-            legend { "Allowed projects" }
+        fieldset.fieldset.checks {
+            legend data-variant="label" { "Allowed projects" }
             p.hint {
                 "An agent with no project ticked can access no project at all."
             }
@@ -1974,6 +1975,16 @@ pub fn agent_page(data: &AgentData) -> Markup {
                 div.issue-head {
                     h1 { (agent.name) }
                     @if !agent.enabled { span.badge data-variant="outline" { "disabled" } }
+                    @if data.owner {
+                        div.row.head-actions {
+                            @if agent.enabled {
+                                button.btn data-variant="outline" type="button" data-action="disable-agent" { "Disable" }
+                            } @else {
+                                button.btn data-variant="outline" type="button" data-action="enable-agent" { "Enable" }
+                            }
+                            button.btn.danger data-variant="outline" type="button" data-action="delete-agent" { "Delete" }
+                        }
+                    }
                 }
                 p.field-msg #page-msg role="alert" {}
                 p {
@@ -1981,14 +1992,6 @@ pub fn agent_page(data: &AgentData) -> Markup {
                     " " span.hint { "what this agent remembers between runs" }
                 }
                 @if data.owner {
-                    div.row {
-                        @if agent.enabled {
-                            button.btn data-variant="outline" type="button" data-action="disable-agent" { "Disable" }
-                        } @else {
-                            button.btn data-variant="outline" type="button" data-action="enable-agent" { "Enable" }
-                        }
-                        button.btn.danger data-variant="outline" type="button" data-action="delete-agent" { "Delete" }
-                    }
                     form.agent-form data-form="edit-agent" {
                         (agent_fields(Some(agent), &data.projects, data.default_context.as_deref()))
                         div.row { button.btn data-variant="primary" type="submit" { "Save" } }
@@ -4177,11 +4180,15 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             @if data.labels.is_empty() {
                                 p.empty { "No labels in this project." }
                             }
-                            @for label in &data.labels {
-                                label.check {
-                                    input.input type="checkbox" value=(label.id)
-                                        checked[issue.labels.contains(&label.id)];
-                                    span.chip.chip-label data-color=(label.color) { (label.name) }
+                            // Not direct children of the `.field`: the library draws
+                            // those as bordered choice cards.
+                            div.check-list {
+                                @for label in &data.labels {
+                                    label.label.check {
+                                        input.input type="checkbox" value=(label.id)
+                                            checked[issue.labels.contains(&label.id)];
+                                        span.chip.chip-label data-color=(label.color) { (label.name) }
+                                    }
                                 }
                             }
                             p.field-msg role="alert" {}

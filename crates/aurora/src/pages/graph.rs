@@ -340,9 +340,9 @@ fn filters(data: &GraphPage) -> Markup {
                     }
                 }
             }
-            div.field.check {
-                input #graph-open type="checkbox" name="open" value="1" checked[data.open_only];
-                label for="graph-open" { "Open tasks only" }
+            div.field.check data-orientation="horizontal" {
+                input.input #graph-open type="checkbox" name="open" value="1" checked[data.open_only];
+                label.label for="graph-open" { "Open tasks only" }
             }
             button type="submit" { "Apply" }
             @if data.initiative.is_some() || data.open_only || !data.text.is_empty() {

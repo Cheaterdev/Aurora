@@ -24,6 +24,7 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 | Labels | Not checked. | Every input, select and textarea on the main pages has a label (`for`, wrapping, or `aria-label`); asserted by reading the HTML. Every button has text or `aria-label`; there is no icon-only button today. Sidebar links show an icon and hold their name as text. |
 | Tables | Header cells | `th scope` everywhere; asserted. |
 | Reduced motion | The only transition was already inside `prefers-reduced-motion: no-preference`. | A `reduce` block also stops smooth scrolling and any animation or transition. Asserted. |
+| Library precedence | `app.css` was outside any cascade layer, so every rule in it beat the library's layered components, whatever its specificity: labels, checkboxes and buttons drifted from the library's look. | `app.css` loads before `basecoat.css` and declares `@layer theme, base, app, components, utilities, app-overrides`. Its rules are in `app`, below the library's components. Only the theme variables stay unlayered (the library's own are). `app-overrides` holds the site's elements that share a library name (board `card`, `avatar`, `empty`), the danger button, the field message colours and checkbox-group spacing. A new rule goes in `app`; put it in `app-overrides` only when it must beat a library component, and say why. Asserted in `tests/ui_polish.rs` and `tests/pages.rs`. |
 
 ## The frame around a page
 

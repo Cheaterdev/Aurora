@@ -58,8 +58,8 @@ pub fn fields(agent: Option<&Agent>, default_context: Option<&str>) -> Markup {
         div.claude-settings data-claude hidden[!shown]
             data-stored=[shown.then_some("true")]
             data-workdir=(found.add_workdir) {
-            fieldset.field.checks {
-                legend { "Claude Code settings" }
+            fieldset.fieldset.checks {
+                legend data-variant="legend" { "Claude Code settings" }
                 p.hint {
                     "Always applied: print mode and streaming JSON output "
                     "(" code { "-p --output-format stream-json --verbose" } "). "
@@ -110,7 +110,7 @@ pub fn fields(agent: Option<&Agent>, default_context: Option<&str>) -> Markup {
                 }
             }
             div.field {
-                span #a-line-label { "Command line of a run" }
+                span.label #a-line-label { "Command line of a run" }
                 pre.prompt-text #a-line aria-labelledby="a-line-label" aria-live="polite"
                     tabindex="0" {
                     (line.unwrap_or_default())

@@ -5,6 +5,14 @@
    file does not redefine them, except to choose the dark set and an accent.
    The names below are only short handles for those variables. */
 
+/* Layer order. This file is loaded before the library's so that this
+   statement comes first and puts `app` below the library's components: a rule
+   here that touches a library component loses to the library, whatever its
+   specificity. `app-overrides` sits above the library, for the few places that
+   change a library component on purpose. Only the theme variables below stay
+   outside a layer, because the library sets its own outside one. */
+@layer theme, base, app, components, utilities, app-overrides;
+
 :root {
   /* A system font stack: no font file is served. */
   --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -58,8 +66,9 @@
 }
 
 /* The one colour changed from the library's light set: its grey is 4.4:1 on its
-   own muted background, short of the 4.5:1 text needs. */
-:root:where(:not(.dark)) {
+   own muted background, short of the 4.5:1 text needs. Specific enough to win
+   over the library's `:root`, which is loaded after this file. */
+:root:not(.dark) {
   --muted-foreground: oklch(.5 0 0);
 }
 
@@ -145,6 +154,9 @@
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
 }
+
+/* Everything from here to the end of the file is in the `app` layer. */
+@layer app {
 
 *,
 *::before,
@@ -240,9 +252,10 @@ textarea {
   font: inherit;
 }
 
-/* Not on a `btn`: this unlayered colour would win over the library's. */
+/* Not on a `btn` or a library checkbox: this unlayered colour would win over
+   the library's (a checkbox draws its tick in its own colour). */
 button:where(:not(.btn)),
-input,
+input:where(:not(.input[type="checkbox"], .input[type="radio"])),
 select,
 textarea {
   color: inherit;
@@ -349,9 +362,19 @@ textarea {
   font-size: 0.95rem;
 }
 
-label {
+/* Not on a library `label`: this unlayered weight would win over its own. */
+label:where(:not(.label)) {
   font-weight: 600;
   font-size: var(--text-small);
+}
+
+.check-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.issue-head .head-actions {
+  margin-left: auto;
 }
 
 .field {
@@ -368,7 +391,7 @@ label {
   width: 100%;
 }
 
-.field label,
+.field label:not(.check),
 .field legend {
   display: block;
   margin-bottom: 4px;
@@ -434,20 +457,8 @@ label {
   overflow-wrap: anywhere;
 }
 
-.field-msg {
-  margin: 4px 0 0;
-  min-height: 1.2em;
-  font-size: var(--text-small);
-  color: var(--muted-foreground);
-}
-
-.field-msg.error,
 .form-error {
   color: var(--danger);
-}
-
-.field-msg.saved {
-  color: var(--success);
 }
 
 .claude-note {
@@ -533,19 +544,6 @@ textarea[aria-invalid="true"] {
   color: var(--danger);
 }
 
-/* Destructive actions look different from ordinary ones, never by colour alone:
-   the wording says what is lost. */
-button.danger {
-  background: var(--surface);
-  border-color: var(--danger);
-  color: var(--danger);
-  font-weight: 600;
-}
-
-button.danger:hover {
-  background: var(--danger-bg);
-}
-
 /* Long identifiers, URLs and titles wrap instead of widening the page. */
 main {
   overflow-wrap: anywhere;
@@ -605,35 +603,6 @@ main pre {
 .hint {
   color: var(--muted-foreground);
   font-size: var(--text-small);
-}
-
-/* `empty` and `card` are also names of library components. The site's
-   elements with these names are plain text and board cards, so the library's
-   layout, border and text rules are put back. */
-.empty:not(:has(> header)) {
-  display: block;
-  width: auto;
-  min-width: 0;
-  flex: 0 1 auto;
-  padding: 0;
-  gap: 0;
-  border-style: none;
-  border-radius: 0;
-  text-align: inherit;
-  text-wrap: wrap;
-}
-
-/* The library's empty box has 48px of padding; inside a section or on a phone
-   that leaves little room for the sentence. */
-.empty:has(> header) {
-  padding: var(--space-5) var(--space-4);
-  margin: 0 0 var(--space-4);
-}
-
-@media (max-width: 480px) {
-  .empty:has(> header) {
-    padding: var(--space-4) var(--space-3);
-  }
 }
 
 /* Requirements are plain text: the line breaks people typed stay. */
@@ -907,7 +876,7 @@ main pre {
   min-height: var(--target);
 }
 
-.check input {
+.check input:where(:not(.input)) {
   width: 20px;
   height: 20px;
 }
@@ -1279,6 +1248,13 @@ main {
   gap: 4px;
   max-width: 420px;
 }
+
+} /* @layer app */
+
+/* The board's cards, avatars and add buttons share names with library
+   components (`card`, `avatar`) or restyle a library button (`add-btn`), so
+   the board is drawn above the library. */
+@layer app-overrides {
 
 /* ---- board ---- */
 
@@ -1717,6 +1693,10 @@ main {
   flex-wrap: wrap;
   padding-bottom: 16px;
 }
+
+} /* @layer app-overrides */
+
+@layer app {
 
 /* ---- issue ---- */
 
@@ -2918,6 +2898,11 @@ mark {
   vertical-align: top;
 }
 
+} /* @layer app */
+
+/* Movement of board cards and buttons, above the library like the board. */
+@layer app-overrides {
+
 /* ---- motion ---- */
 
 /* All movement is in here, so reduced motion has none of it. Entrances start
@@ -3189,6 +3174,10 @@ mark {
 .card.flying {
   z-index: 2;
 }
+
+} /* @layer app-overrides */
+
+@layer app {
 
 /* Agent contexts */
 .table-wrap {
@@ -4102,3 +4091,84 @@ ul.wf-problems {
   animation: none;
   mix-blend-mode: normal;
 }
+
+} /* @layer app */
+
+/* ---- above the library ---- */
+
+/* Rules that must win over the library's components: elements of the site's
+   own that share a name with one of them, and the few deliberate changes to
+   one. Each says which. */
+@layer app-overrides {
+
+/* `empty` is also the name of a library component. The site's elements with
+   that name and no header are plain text, so its layout, border and text
+   rules are put back. */
+.empty:not(:has(> header)) {
+  display: block;
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding: 0;
+  gap: 0;
+  border-style: none;
+  border-radius: 0;
+  text-align: inherit;
+  text-wrap: wrap;
+}
+
+/* The library's empty box has 48px of padding; inside a section or on a phone
+   that leaves little room for the sentence. */
+.empty:has(> header) {
+  padding: var(--space-5) var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+
+@media (max-width: 480px) {
+  .empty:has(> header) {
+    padding: var(--space-4) var(--space-3);
+  }
+}
+
+/* The library colours a message under a field as an error. This slot also
+   says "Saved", so it keeps its own colours. */
+.field-msg {
+  margin: 4px 0 0;
+  min-height: 1.2em;
+  font-size: var(--text-small);
+  color: var(--muted-foreground);
+}
+
+.field-msg.error {
+  color: var(--danger);
+}
+
+.field-msg.saved {
+  color: var(--success);
+}
+
+/* Destructive actions look different from ordinary ones, never by colour alone:
+   the wording says what is lost. Drawn on the library's outline button. */
+button.danger {
+  background: var(--surface);
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+button.danger:hover {
+  background: var(--danger-bg);
+}
+
+/* A group of checkboxes in the library's `fieldset`. Its own gap is meant for
+   whole fields and is too wide between single checkboxes. */
+.fieldset.checks {
+  gap: var(--space-3);
+  margin: 0 0 var(--gap);
+}
+
+.fieldset.checks > legend {
+  margin-bottom: var(--space-1);
+}
+
+} /* @layer app-overrides */
