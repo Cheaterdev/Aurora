@@ -527,6 +527,19 @@
       toggleMove(button);
     } else if (action === 'close-panel') {
       closePanel();
+    } else if (action === 'new-project') {
+      openNewProject();
+    } else if (action === 'close-dialog') {
+      button.closest('dialog').close();
+    } else if (action === 'project-view') {
+      setProjectView(button.dataset.view, true);
+    } else if (action === 'clear-project-filter') {
+      var filter = $('#project-filter');
+      filter.value = '';
+      filterProjects();
+      filter.focus();
+    } else if (action === 'copy-key') {
+      copyKey(button.dataset.key);
     } else if (action === 'close-command') {
       closeCommand();
     } else if (action === 'sign-out') {
@@ -624,6 +637,14 @@
     if (commentForm) { event.preventDefault(); hideCommentForm(commentForm); return; }
     if (event.target.closest && event.target.closest('#card-edit')) { event.preventDefault(); editCard(false); }
   });
+
+  // An open menu of the library closes itself on Escape; the panel around it
+  // stays. Looked at while capturing, before the menu has closed.
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape') { return; }
+    var menu = event.target.closest && event.target.closest('.dropdown-menu');
+    if (menu && menu.querySelector(':scope > [aria-expanded="true"]')) { event.preventDefault(); }
+  }, true);
 
   // ---- mention suggestions ----
 
@@ -1993,7 +2014,91 @@
       if (!fresh) { return; }
       current.replaceWith(fresh);
       localizeTimes(fresh);
+      syncTabCount(fresh);
     });
+  }
+
+  // The tab above a refreshed section shows how many it holds.
+  function syncTabCount(section) {
+    var count = $('[data-count-of="' + section.id + '"]');
+    if (count && section.dataset.count !== undefined) { count.textContent = section.dataset.count; }
+  }
+
+  // ---- the projects page ----
+
+  var PROJECT_VIEW = 'aurora.projectView';
+
+  function openNewProject() {
+    var dialog = $('#new-project');
+    if (!dialog) { return; }
+    dialog.showModal();
+    $('#project-name', dialog).focus();
+  }
+
+  // Cards or rows; the choice is kept in this browser.
+  function setProjectView(view, keep) {
+    var page = $('#projects');
+    if (!page || (view !== 'cards' && view !== 'list')) { return; }
+    page.dataset.view = view;
+    $$('[data-action="project-view"]', page).forEach(function (button) {
+      var on = button.dataset.view === view;
+      button.setAttribute('aria-pressed', String(on));
+      button.dataset.variant = on ? 'secondary' : 'outline';
+    });
+    if (keep) { try { localStorage.setItem(PROJECT_VIEW, view); } catch (e) { /* private mode */ } }
+  }
+
+  function filterProjects() {
+    var words = ($('#project-filter') || { value: '' }).value.trim().toLowerCase();
+    var any = false;
+    $$('#projects [data-filter]').forEach(function (project) {
+      var shown = !words || project.dataset.filter.indexOf(words) !== -1;
+      project.hidden = !shown;
+      any = any || shown;
+    });
+    // The "New project" card and row step aside while a filter is on.
+    $$('#projects .new-card, #projects .new-row').forEach(function (tile) { tile.hidden = !!words; });
+    var none = $('#projects-none');
+    if (none) { none.hidden = any; }
+  }
+
+  function copyKey(key) {
+    if (!navigator.clipboard) { toast('Select the key and copy it by hand.', 'error'); return; }
+    navigator.clipboard.writeText(key).then(function () { toast('Copied ' + key + '.'); },
+      function () { toast('Could not copy the key.', 'error'); });
+  }
+
+  // A key from the name: the first letters of its words, or the start of a
+  // single word. Typing into the key stops the suggestions.
+  function suggestKey(name, keyInput) {
+    var words = name.toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+    var key = words.length > 1 ? words.map(function (w) { return w[0]; }).join('') : (words[0] || '').slice(0, 3);
+    keyInput.value = key.replace(/^[0-9]+/, '').slice(0, 10);
+  }
+
+  function startProjects() {
+    var page = $('#projects');
+    if (!page) { return; }
+    // The pages allow no inline style, so the bars get their width here.
+    $$('.progress[data-value] > span', page).forEach(function (bar) {
+      bar.style.width = Math.max(0, Math.min(100, Number(bar.parentNode.dataset.value) || 0)) + '%';
+    });
+    var kept = null;
+    try { kept = localStorage.getItem(PROJECT_VIEW); } catch (e) { /* private mode */ }
+    if (kept) { setProjectView(kept, false); }
+    var filter = $('#project-filter');
+    if (filter) { filter.addEventListener('input', filterProjects); }
+    var dialog = $('#new-project');
+    if (!dialog) { return; }
+    var name = $('#project-name', dialog);
+    var key = $('#project-key', dialog);
+    name.addEventListener('input', function () { if (!key.dataset.typed) { suggestKey(name.value, key); } });
+    key.addEventListener('input', function () {
+      key.dataset.typed = '1';
+      key.value = key.value.toUpperCase();
+    });
+    // A click on the backdrop lands on the dialog itself.
+    dialog.addEventListener('click', function (event) { if (event.target === dialog) { dialog.close(); } });
   }
 
   // ---- comments ----
@@ -2022,6 +2127,7 @@
       if (!fresh) { return; }
       current.replaceWith(fresh);
       localizeTimes(fresh);
+      syncTabCount(fresh);
     });
   }
 
@@ -3364,6 +3470,7 @@
   colorize(document);
   localizeTimes(document);
   $$('[data-field]').forEach(remember);
+  startProjects();
   initOutput();
   syncIssueOutput();
   startDashboard();

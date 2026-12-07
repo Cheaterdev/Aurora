@@ -397,6 +397,14 @@ async fn board_shows_columns_and_issues_in_order() {
     assert_eq!(resp.status, 200);
     assert!(resp.body.contains(r#"href="/p/WEB""#));
     assert!(resp.body.contains(r#"data-form="new-project""#));
+    // The card counts the issues by their column's state: two waiting, one done.
+    assert!(resp.body.contains("<b>2</b> to do"), "{}", resp.body);
+    assert!(resp.body.contains("<b>0</b> in progress"));
+    assert!(resp.body.contains("<b>1</b> done"));
+    assert!(resp.body.contains("1 of 3"));
+    assert!(resp.body.contains(r#"data-value="33""#));
+    assert!(resp.body.contains("No agent working"));
+    assert!(resp.body.contains("Updated "));
 
     let resp = get(server.addr, "/p/WEB", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
@@ -1063,7 +1071,7 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
         )
         .await;
     let lonely = get(server.addr, "/p/WEB/5", Some(&cookie)).await.body;
-    assert!(lonely.contains("No links."));
+    assert!(lonely.contains("No parent or child issues, links, areas or documents."));
     assert!(lonely.contains(r#"data-form="add-link""#));
     assert!(!lonely.contains("chip-blocked"));
 
@@ -1116,19 +1124,16 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
     assert!(index_of(&page, r#"id="card-text""#) < index_of(&page, r#"id="f-title""#));
     assert!(index_of(&page, r#"id="card-edit""#) < index_of(&page, r#"id="f-description""#));
 
-    // Nothing linked, no children, no runs: one line each, forms folded away.
-    assert!(page.contains(r#"<section class="related empty-section""#));
-    for id in ["links", "areas", "documents"] {
-        let open = format!(r#"<section class="empty-section" id="{id}""#);
-        assert!(page.contains(&open), "{id}: {page}");
+    // Nothing linked, no children, no runs: one line for all of it, forms
+    // folded away in its head.
+    assert!(page.contains(r#"<section class="related relations" id="relations""#));
+    for id in ["links", "documents"] {
+        assert!(!page.contains(&format!(r#"id="{id}""#)), "{id}: {page}");
     }
+    assert!(page.contains(r#"<details class="collapsed" id="areas">"#));
     assert!(page.contains(r#"<section class="runs empty-section" id="runs""#));
-    assert!(page.contains(
-        r#"<details class="collapsed"><summary class="btn" data-variant="outline">Add a link</summary>"#
-    ));
-    assert!(page.contains(
-        r#"<details class="collapsed"><summary class="btn" data-variant="outline">Declare areas</summary>"#
-    ));
+    assert!(page.contains(r#"data-size="sm">"#) && page.contains("Add a link</summary>"));
+    assert!(page.contains("Declare areas</summary>"));
     assert!(!page.contains("No description."));
 
     let js = get(server.addr, "/assets/app.js", None).await.body;

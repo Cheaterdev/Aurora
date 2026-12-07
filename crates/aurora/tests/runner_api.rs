@@ -1082,8 +1082,9 @@ async fn reported_usage_is_recorded_shown_on_the_issue_and_summed() {
         issue.body
     );
     assert!(issue.body.contains("cost $0.2500"), "{}", issue.body);
+    // One run needs no total beside it.
     assert!(
-        issue.body.contains("Total for this issue: 1 run"),
+        !issue.body.contains("Total for this issue"),
         "{}",
         issue.body
     );

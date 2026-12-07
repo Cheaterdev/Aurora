@@ -432,6 +432,74 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, StoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// What the projects page says about one project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectOverview {
+    /// Live issues in backlog and unstarted columns.
+    pub to_do: i64,
+    /// Live issues in started columns.
+    pub in_progress: i64,
+    /// Live issues in completed columns. Canceled ones are counted nowhere.
+    pub done: i64,
+    /// The names of the agents with a run starting or running now.
+    pub working: Vec<String>,
+    /// The time of the project's newest event, if it has any.
+    pub last_change: Option<i64>,
+}
+
+/// The overview of every project, by project id. A project with nothing in it
+/// has no entry.
+pub fn project_overviews(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<i64, ProjectOverview>, StoreError> {
+    let mut out: std::collections::HashMap<i64, ProjectOverview> = Default::default();
+    let mut counts = conn.prepare(
+        "SELECT i.project_id, c.state_type, count(*) FROM issue i
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.archived = 0
+         GROUP BY i.project_id, c.state_type",
+    )?;
+    let rows = counts.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (project, state, count) = row?;
+        let entry = out.entry(project).or_default();
+        match state.as_str() {
+            "backlog" | "unstarted" => entry.to_do += count,
+            "started" => entry.in_progress += count,
+            "completed" => entry.done += count,
+            _ => {}
+        }
+    }
+    let mut working = conn.prepare(
+        "SELECT DISTINCT r.project_id, u.name FROM run r
+         JOIN agent a ON a.id = r.agent_id
+         JOIN user u ON u.id = a.user_id
+         WHERE r.status IN ('starting', 'running')
+         ORDER BY r.project_id, u.name",
+    )?;
+    let rows = working.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (project, name) = row?;
+        out.entry(project).or_default().working.push(name);
+    }
+    let mut last = conn.prepare(
+        "SELECT project_id, max(time) FROM event
+         WHERE project_id IS NOT NULL GROUP BY project_id",
+    )?;
+    let rows = last.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (project, time) = row?;
+        out.entry(project).or_default().last_change = Some(time);
+    }
+    Ok(out)
+}
+
 /// Creates the project with `columns`, or the default columns when `None`.
 pub fn create_project(
     tx: &Transaction<'_>,

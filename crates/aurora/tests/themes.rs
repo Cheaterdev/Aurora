@@ -498,7 +498,12 @@ fn rules(css: &str) -> Vec<Rule> {
                     .collect();
                 if !declarations.is_empty() {
                     out.push(Rule {
-                        within: open.clone(),
+                        // Cascade layers order rules; they are not conditions.
+                        within: open
+                            .iter()
+                            .filter(|w| !w.starts_with("@layer"))
+                            .cloned()
+                            .collect(),
                         selector,
                         declarations,
                     });
@@ -700,7 +705,7 @@ fn the_stylesheet_does_not_override_the_libraries_colours() {
         // The two allowed places: the copied dark set, and the one grey that is
         // darkened for contrast.
         let in_auto_dark = rule.selector == ":root[data-theme=\"auto\"]"
-            || (rule.selector == ":root:where(:not(.dark))"
+            || (rule.selector == ":root:not(.dark)"
                 && rule.declarations.len() == 1
                 && rule.declarations[0].0 == "--muted-foreground");
         for (property, _) in &rule.declarations {

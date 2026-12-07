@@ -387,7 +387,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
     server.sign_up().await;
 
     for (path, text) in [
-        ("/?list=1", "No projects yet."),
+        ("/?list=1", "No projects yet"),
         ("/agents", "No agents yet."),
         ("/dashboards", "No dashboards are defined yet."),
         ("/dashboard", "No agent is running right now."),
@@ -401,8 +401,11 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
     }
     // The ones that have a place to start link to it.
     let home = server.page("/?list=1").await;
-    assert!(home.body.contains(r##"href="#new-project""##));
-    assert!(home.body.contains(r#"id="new-project""#));
+    assert!(home.body.contains(r#"data-action="new-project""#));
+    assert!(
+        home.body
+            .contains(r#"<dialog class="dialog" id="new-project""#)
+    );
     let agents = server.page("/agents").await;
     assert!(agents.body.contains(r##"href="#new-agent""##));
     assert!(agents.body.contains(r#"id="new-agent""#));

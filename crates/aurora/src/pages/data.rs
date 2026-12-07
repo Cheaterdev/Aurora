@@ -26,6 +26,8 @@ const ACTIVITY_LIMIT: i64 = 100;
 pub struct HomeData {
     pub user: User,
     pub projects: Vec<Project>,
+    /// By project id; a project with nothing in it has no entry.
+    pub overviews: HashMap<i64, projects::ProjectOverview>,
 }
 
 pub struct BoardData {
@@ -351,6 +353,7 @@ pub fn load_home(conn: &Connection, user_id: i64) -> Result<HomeData, StoreError
     Ok(HomeData {
         user: auth::get_user(conn, user_id)?,
         projects: projects::list_projects(conn)?,
+        overviews: projects::project_overviews(conn)?,
     })
 }
 

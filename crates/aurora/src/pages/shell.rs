@@ -125,7 +125,7 @@ const LOGO: &str = "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z";
 const ALL_PROJECTS: &str = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z";
 
 /// Decoration only: the name beside it is what is read out.
-fn icon(data: &str) -> Markup {
+pub(super) fn icon(data: &str) -> Markup {
     html! {
         svg.icon viewBox="0 0 24 24" aria-hidden="true" focusable="false" {
             path d=(data) {}

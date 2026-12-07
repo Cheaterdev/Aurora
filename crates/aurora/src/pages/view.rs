@@ -21,7 +21,7 @@ use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
-use aurora_store::projects::{Column, IssueType, Label, Project, StateType};
+use aurora_store::projects::{Column, IssueType, Label, Project, ProjectOverview, StateType};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
 use aurora_store::runs::{Run, RunStatus, UsageTotals, WorktreeState};
 use aurora_store::search::{Hit, Kind, Segment};
@@ -411,56 +411,285 @@ pub fn search_page(data: &SearchData) -> Markup {
 
 // ---- home ----
 
+const PROJECT_ABOUT: &str = "A project holds the issues of one piece of work.";
+
 pub fn home(data: &HomeData) -> Markup {
     let mut frame = Frame::new("Projects", "home");
     frame.user = Some(&data.user);
+    let none = ProjectOverview::default();
+    let overview = |project: &Project| data.overviews.get(&project.id).unwrap_or(&none);
+    let working: usize = data
+        .projects
+        .iter()
+        .map(|p| overview(p).working.len())
+        .sum();
+    let count = data.projects.len();
     layout(
         &frame,
         html! {
-            section.page {
-                h1 { "Projects" }
-                @if data.projects.is_empty() {
-                    div.empty {
-                        header {
-                            h2 { "No projects yet." }
-                            p { "A project holds the issues of one piece of work." }
-                        }
-                        section {
-                            a.btn data-variant="primary" href="#new-project" { "Create the first one" }
-                        }
-                    }
-                } @else {
-                    ul.project-list {
-                        @for project in &data.projects {
-                            li {
-                                a href={ "/p/" (project.key) } {
-                                    span.key { (project.key) }
-                                    " "
-                                    (project.name)
+            section.page.projects-page #projects data-view="cards" {
+                div.page-head {
+                    div.page-title {
+                        h1 { "Projects" }
+                        @if count > 0 {
+                            p.meta {
+                                (count) (if count == 1 { " project" } else { " projects" })
+                                @if working > 0 {
+                                    " · " (working) (if working == 1 { " agent" } else { " agents" }) " working now"
                                 }
                             }
                         }
                     }
-                }
-                h2 #new-project { "New project" }
-                form.inline-form data-form="new-project" {
-                    div.field {
-                        label.label for="project-key" { "Key" }
-                        input.input #project-key name="key" required minlength="2" maxlength="10"
-                            pattern="[A-Z][A-Z0-9]{1,9}" placeholder="TRK" autocomplete="off"
-                            title="2-10 characters: an uppercase letter, then uppercase letters or digits";
+                    @if count > 0 {
+                        div.page-tools {
+                            div.input-group {
+                                span data-align="inline-start" { (shell::icon(ICON_SEARCH)) }
+                                input #project-filter type="search" placeholder="Filter projects"
+                                    aria-label="Filter projects by name or key" autocomplete="off";
+                            }
+                            div.button-group role="group" aria-label="View" {
+                                (view_button("cards", "Cards", ICON_GRID, true))
+                                (view_button("list", "List", ICON_LIST, false))
+                            }
+                        }
                     }
-                    div.field {
-                        label.label for="project-name" { "Name" }
-                        input.input #project-name name="name" required maxlength="100"
-                            placeholder="Tracker" autocomplete="off";
-                    }
-                    button.btn data-variant="primary" type="submit" { "Create project" }
-                    p.field-msg role="alert" {}
                 }
+                @if count == 0 {
+                    div.empty {
+                        header {
+                            figure { (shell::icon(ICON_FOLDERS)) }
+                            h2 { "No projects yet" }
+                            p { (PROJECT_ABOUT) }
+                        }
+                        section {
+                            button.btn data-variant="primary" type="button" data-action="new-project"
+                                aria-controls="new-project" {
+                                (shell::icon(ICON_PLUS)) "Create the first project"
+                            }
+                        }
+                    }
+                } @else {
+                    div.project-grid {
+                        @for project in &data.projects { (project_card(project, overview(project))) }
+                        button.new-card type="button" data-action="new-project" aria-controls="new-project" {
+                            span.project-tile { (shell::icon(ICON_PLUS)) }
+                            span.new-card-name { "New project" }
+                            span.meta { (PROJECT_ABOUT) }
+                        }
+                    }
+                    div.item-group.project-rows role="list" {
+                        @for project in &data.projects { (project_row(project, overview(project))) }
+                        button.item.new-row type="button" data-action="new-project" aria-controls="new-project" {
+                            figure { span.project-tile { (shell::icon(ICON_PLUS)) } }
+                            section {
+                                h3 { "New project" }
+                                p { (PROJECT_ABOUT) }
+                            }
+                        }
+                    }
+                    div.empty #projects-none hidden {
+                        header {
+                            figure { (shell::icon(ICON_SEARCH)) }
+                            h2 { "No project matches the filter" }
+                            p { "Filter by a project's name or key." }
+                        }
+                        section {
+                            button.btn data-variant="outline" type="button" data-action="clear-project-filter" {
+                                "Clear the filter"
+                            }
+                        }
+                    }
+                }
+                (new_project_dialog())
             }
         },
     )
+}
+
+fn view_button(view: &str, name: &str, icon: &str, on: bool) -> Markup {
+    html! {
+        button.btn data-variant=(if on { "secondary" } else { "outline" }) data-size="icon" type="button"
+            data-action="project-view" data-view=(view) aria-pressed=(on.to_string()) title=(name) {
+            (shell::icon(icon))
+            span.sr-only { (name) }
+        }
+    }
+}
+
+/// One of six colours, from the key, so a project keeps its colour.
+fn project_hue(key: &str) -> u32 {
+    key.bytes().map(u32::from).sum::<u32>() % 6
+}
+
+/// The words the filter looks in.
+fn project_filter_text(project: &Project) -> String {
+    format!("{} {}", project.key, project.name).to_lowercase()
+}
+
+/// Key, repository folder and branch, as one muted line.
+fn project_place(project: &Project) -> Markup {
+    html! {
+        span.key { (project.key) }
+        @match &project.repo_path {
+            Some(path) => {
+                span.place title=(path) { (shell::icon(ICON_FOLDER)) (path) }
+                @if let Some(branch) = &project.base_branch {
+                    span.place { (shell::icon(ICON_BRANCH)) (branch) }
+                }
+            }
+            None => { span { "No repository set" } }
+        }
+    }
+}
+
+fn done_bar(overview: &ProjectOverview) -> Markup {
+    let total = overview.to_do + overview.in_progress + overview.done;
+    let percent = if total > 0 {
+        overview.done * 100 / total
+    } else {
+        0
+    };
+    html! {
+        // The script sets the bar's width: the pages allow no inline style.
+        div.progress role="progressbar" aria-label="Done" aria-valuemin="0" aria-valuemax="100"
+            aria-valuenow=(percent) data-value=(percent) { span {} }
+    }
+}
+
+fn project_menu(project: &Project) -> Markup {
+    let id = format!("project-menu-{}", project.id);
+    let base = format!("/p/{}", project.key);
+    html! {
+        div.card-action.dropdown-menu {
+            button.btn data-variant="ghost" data-size="icon-sm" type="button" id={ (id) "-trigger" }
+                aria-haspopup="menu" aria-controls=(id) aria-expanded="false" {
+                (shell::icon(ICON_MORE))
+                span.sr-only { (project.name) ": more" }
+            }
+            div id={ (id) "-popover" } data-popover aria-hidden="true" data-align="end" {
+                div role="menu" id=(id) aria-labelledby={ (id) "-trigger" } {
+                    a role="menuitem" href=(base) { (shell::icon(ICON_BOARD)) "Open board" }
+                    a role="menuitem" href={ (base) "/initiatives" } { (shell::icon(ICON_FLAG)) "Initiatives" }
+                    a role="menuitem" href={ (base) "/documents" } { (shell::icon(ICON_DOC)) "Documents" }
+                    a role="menuitem" href={ (base) "/ideas" } { (shell::icon(ICON_IDEA)) "Ideas" }
+                    hr role="separator";
+                    button role="menuitem" type="button" data-action="copy-key" data-key=(project.key) {
+                        (shell::icon(ICON_COPY)) "Copy key"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A card that opens the board; the name's link covers the whole card.
+fn project_card(project: &Project, overview: &ProjectOverview) -> Markup {
+    let total = overview.to_do + overview.in_progress + overview.done;
+    html! {
+        article.card.project data-filter=(project_filter_text(project)) {
+            header {
+                span.project-tile data-hue=(project_hue(&project.key)) aria-hidden="true" { (project.key) }
+                div.project-name {
+                    h2 { a href={ "/p/" (project.key) } { (project.name) } }
+                    p.meta { (project_place(project)) }
+                }
+                (project_menu(project))
+            }
+            section.project-counts {
+                span { b { (overview.to_do) } " to do" }
+                span { b { (overview.in_progress) } " in progress" }
+                span { b { (overview.done) } " done" }
+            }
+            section {
+                p.bar-label { span { "Done" } span { (overview.done) " of " (total) } }
+                (done_bar(overview))
+            }
+            footer {
+                (working_line(overview))
+                @if let Some(at) = overview.last_change {
+                    span.meta { "Updated " (when_tag(at)) }
+                }
+            }
+        }
+    }
+}
+
+fn working_line(overview: &ProjectOverview) -> Markup {
+    html! {
+        @match overview.working.as_slice() {
+            [] => { span.meta { "No agent working" } }
+            [one] => { span.working { span.pulse aria-hidden="true" {} (one) " is working" } }
+            many => { span.working { span.pulse aria-hidden="true" {} (many.len()) " agents working" } }
+        }
+    }
+}
+
+/// The same project as one row of the list view.
+fn project_row(project: &Project, overview: &ProjectOverview) -> Markup {
+    html! {
+        article.item.project-row data-variant="outline" role="listitem" data-filter=(project_filter_text(project)) {
+            figure { span.project-tile data-hue=(project_hue(&project.key)) aria-hidden="true" { (project.key) } }
+            section {
+                h3 { a href={ "/p/" (project.key) } { (project.name) } }
+                p.meta {
+                    (project_place(project))
+                    @if let Some(at) = overview.last_change { span { "updated " (when_tag(at)) } }
+                }
+            }
+            aside {
+                @if !overview.working.is_empty() {
+                    span.badge data-variant="secondary" {
+                        span.pulse aria-hidden="true" {} (overview.working.len()) " working"
+                    }
+                }
+                span.project-counts {
+                    span { b { (overview.to_do) } " to do" }
+                    span { b { (overview.done) } " done" }
+                }
+                (done_bar(overview))
+            }
+        }
+    }
+}
+
+/// The library's dialog, opened by any "New project" button. The name comes
+/// first; the script suggests a key from it until the key is typed into.
+fn new_project_dialog() -> Markup {
+    html! {
+        dialog.dialog #new-project aria-labelledby="new-project-title" aria-describedby="new-project-about" {
+            form data-form="new-project" {
+                header {
+                    h2 #new-project-title { "New project" }
+                    p #new-project-about { (PROJECT_ABOUT) }
+                }
+                section {
+                    div.field {
+                        label for="project-name" { "Name" }
+                        input.input #project-name name="name" required maxlength="100"
+                            placeholder="Tracker" autocomplete="off";
+                    }
+                    div.field {
+                        label for="project-key" { "Key" }
+                        input.input.key-input #project-key name="key" required minlength="2" maxlength="10"
+                            pattern="[A-Z][A-Z0-9]{1,9}" placeholder="TRK" autocomplete="off"
+                            aria-describedby="project-key-hint"
+                            title="2-10 characters: an uppercase letter, then uppercase letters or digits";
+                        p #project-key-hint {
+                            "Starts every issue number, as in TRK-12. 2–10 capital letters or digits, starting with a letter."
+                        }
+                    }
+                    p.field-msg role="alert" {}
+                }
+                footer {
+                    button.btn data-variant="outline" type="button" data-action="close-dialog" { "Cancel" }
+                    button.btn data-variant="primary" type="submit" { "Create project" }
+                }
+                button type="button" data-action="close-dialog" aria-label="Close" {
+                    (shell::icon(ICON_CLOSE))
+                }
+            }
+        }
+    }
 }
 
 // ---- lookups shared by the board and the issue page ----
@@ -606,34 +835,67 @@ fn original_section(data: &IssueData) -> Markup {
     if !changed && data.detail.readiness.is_none() {
         return html! {};
     }
+    let lines = line_changes(&original.description, &issue.description);
+    let added = lines
+        .iter()
+        .filter(|(c, _)| *c == LineChange::Added)
+        .count();
+    let removed = lines
+        .iter()
+        .filter(|(c, _)| *c == LineChange::Removed)
+        .count();
+    let mut summary: Vec<String> = Vec::new();
+    if original.title != issue.title {
+        summary.push("title changed".to_string());
+    }
+    for (count, word) in [(added, "added"), (removed, "removed")] {
+        if count > 0 {
+            let noun = if count == 1 { "line" } else { "lines" };
+            summary.push(format!("{count} {noun} {word}"));
+        }
+    }
+    // Folded by default: the card's text above is already the refined one.
     html! {
-        section.related.original #original-text aria-labelledby="original-heading" {
-            h2 #original-heading { "Original and refined text" }
-            h3 { "As first written" }
-            p { strong { (original.title) } }
-            pre { (original.description) }
-            @if changed {
-                h3 { "Refined text" }
-                p { strong { (issue.title) } }
-                pre { (issue.description) }
-                h3 { "What changed" }
-                @if original.title != issue.title {
-                    p { "Title: " del { (original.title) } " " ins { (issue.title) } }
-                }
-                @if original.description != issue.description {
-                    pre.text-changes {
-                        @for (change, line) in
-                            line_changes(&original.description, &issue.description) {
-                            @match change {
-                                LineChange::Same => { span { "  " (line) "\n" } }
-                                LineChange::Removed => { del { "- " (line) "\n" } }
-                                LineChange::Added => { ins { "+ " (line) "\n" } }
-                            }
+        section.accordion.original #original-text aria-labelledby="original-heading" {
+            details {
+                summary {
+                    span.original-label {
+                        (shell::icon(ICON_REFINED))
+                        h2 #original-heading { "Original and refined text" }
+                        span.badge data-variant="secondary" {
+                            @if changed { (summary.join(", ")) } @else { "unchanged" }
                         }
                     }
+                    (shell::icon(ICON_CHEVRON))
                 }
-            } @else {
-                p.empty { "The text has not been changed since." }
+                div.original-body {
+                    h3 { "As first written" }
+                    p { strong { (original.title) } }
+                    @if !original.description.trim().is_empty() {
+                        pre { (original.description) }
+                    }
+                    @if changed {
+                        h3 { "What changed" }
+                        @if original.title != issue.title {
+                            p { "Title: " del { (original.title) } " " ins { (issue.title) } }
+                        }
+                        @if original.description != issue.description {
+                            pre.text-changes {
+                                @for (change, line) in &lines {
+                                    @match change {
+                                        LineChange::Same => { span { "  " (line) "\n" } }
+                                        LineChange::Removed => { del { "- " (line) "\n" } }
+                                        LineChange::Added => { ins { "+ " (line) "\n" } }
+                                    }
+                                }
+                            }
+                        }
+                        h3 { "Refined text" }
+                        p.hint { "The title and description above." }
+                    } @else {
+                        p.empty { "The text has not been changed since." }
+                    }
+                }
             }
         }
     }
@@ -941,8 +1203,15 @@ fn card_panel() -> Markup {
     html! {
         dialog #card-panel.card-panel aria-label="Card" {
             div.panel-head {
-                a #card-panel-full { "Open full page" }
-                button.btn data-variant="outline" type="button" data-action="close-panel" { "Close" }
+                a.btn #card-panel-full data-variant="ghost" data-size="sm" {
+                    (shell::icon(ICON_EXTERNAL))
+                    "Open full page"
+                }
+                button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="close-panel"
+                    title="Close" {
+                    (shell::icon(ICON_CLOSE))
+                    span.sr-only { "Close" }
+                }
             }
             div #card-panel-body.panel-body tabindex="-1" {}
         }
@@ -2370,20 +2639,57 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
                 .unwrap_or_default();
             ("updated the issue".to_string(), lines)
         }
-        other => (other.to_string(), Vec::new()),
+        other => (event_words(other), Vec::new()),
     }
 }
 
-fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
-    // A mention is for the runner and the mentioned user; the comment line says enough.
-    let shown: Vec<&Event> = events
+/// An event without its own sentence above, said in words rather than as
+/// its stored name.
+fn event_words(kind: &str) -> String {
+    let words = match kind {
+        "issue.readiness_marked" => "marked the issue ready",
+        "issue.readiness_passed" => "found the issue ready",
+        "issue.readiness_refused" => "found the issue not ready",
+        "issue.readiness_skipped" => "skipped the readiness check",
+        "issue.triaged" => "triaged the issue",
+        "issue.triage_stuck" => "could not triage the issue",
+        "issue.sent_back" => "sent the issue back",
+        "issue.ready_for_confirmation" => "asked for the result to be confirmed",
+        "issue.confirmation_required" => "asked for a confirmation",
+        "issue.confirmed" => "confirmed the result",
+        "issue.completion_refused" => "was refused completion",
+        "issue.comments_moved" => "moved comments",
+        "issue.areas_changed" => "changed the declared areas",
+        "issue.removal_requested" => "asked to remove the issue",
+        "issue.removal_withdrawn" => "withdrew the removal request",
+        "issue.removal_decided" => "decided on the removal",
+        "issue.removal_restored" => "restored the issue",
+        "document.link_added" => "linked a document",
+        "document.link_removed" => "unlinked a document",
+        // Any other: its name without the prefix, as words.
+        other => {
+            let name = other.split_once('.').map_or(other, |(_, rest)| rest);
+            return name.replace('_', " ");
+        }
+    };
+    words.to_string()
+}
+
+/// The events the activity list shows, newest first. A mention is for the
+/// runner and the mentioned user; the comment line says enough.
+fn shown_events(events: &[Event]) -> Vec<&Event> {
+    events
         .iter()
         .rev()
         .filter(|e| e.kind != "mention.created")
-        .collect();
+        .collect()
+}
+
+fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
+    let shown = shown_events(events);
     html! {
-        section #activity.activity aria-labelledby="activity-heading" {
-            h2 #activity-heading { "Activity" }
+        section #activity.activity aria-labelledby="activity-heading" data-count=(shown.len()) {
+            h2.sr-only #activity-heading { "Activity" }
             @if shown.is_empty() {
                 p.empty { "Nothing yet." }
             } @else {
@@ -2485,18 +2791,7 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
     use aurora_store::areas::CheckState;
     // With nothing declared and no run to report on, only the form is left.
     let empty = check.areas.is_empty() && check.run_id.is_none();
-    let form = html! {
-        p.hint {
-            "The folders, files or named areas (such as @store) this task touches. "
-            "Runs that touch the same code do not start at the same time."
-        }
-        label for="f-areas" { "One area per line" }
-        textarea.textarea #f-areas rows="3" { "\n" (check.areas.join("\n")) }
-        div.row {
-            button.btn data-variant="outline" type="button" data-action="save-areas" { "Save areas" }
-        }
-        p.field-msg #areas-msg role="alert" {}
-    };
+    let form = areas_form(&check.areas);
     html! {
         section #areas.empty-section[empty] aria-labelledby="areas-heading" {
             h2 #areas-heading { "Areas" }
@@ -2538,10 +2833,7 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
                 (merge_hint(run, branch, check.base_ref.as_deref()))
             }
             @if empty {
-                details.collapsed {
-                    summary.btn data-variant="outline" { "Declare areas" }
-                    (form)
-                }
+                (folded("Declare areas", None, form))
             } @else {
                 (form)
             }
@@ -2565,27 +2857,133 @@ fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'
             (link_group("Related", &links.related, key, lookup))
             (link_group("Duplicate of", &links.duplicates, key, lookup))
             (link_group("Duplicated by", &links.duplicated_by, key, lookup))
-            details.collapsed {
-                summary.btn data-variant="outline" { "Add a link" }
-                form.inline-form data-form="add-link" {
-                    div.field {
-                        label for="link-kind" { "Link type" }
-                        select.select #link-kind name="kind" {
-                            option value="blocks" { "Blocks" }
-                            option value="blocked_by" { "Is blocked by" }
-                            option value="relates" { "Relates to" }
-                        }
-                    }
-                    div.field {
-                        label for="link-to" { "Issue number" }
-                        input.input #link-to name="to" type="number" min="1" inputmode="numeric" required;
-                    }
-                    button.btn data-variant="outline" type="submit" { "Add link" }
-                    p.field-msg role="alert" {}
-                }
-            }
+            (add_link_form())
             p.field-msg #links-msg role="alert" {}
         }
+    }
+}
+
+/// A folded form behind a quiet button: the button is the `summary`, so the
+/// form opens without the script.
+fn folded(label: &str, id: Option<&str>, form: Markup) -> Markup {
+    html! {
+        details.collapsed id=[id] {
+            summary.btn data-variant="ghost" data-size="sm" {
+                (shell::icon(ICON_PLUS))
+                (label)
+            }
+            (form)
+        }
+    }
+}
+
+fn add_link_form() -> Markup {
+    folded(
+        "Add a link",
+        None,
+        html! {
+            form.inline-form data-form="add-link" {
+                div.field {
+                    label for="link-kind" { "Link type" }
+                    select.select #link-kind name="kind" {
+                        option value="blocks" { "Blocks" }
+                        option value="blocked_by" { "Is blocked by" }
+                        option value="relates" { "Relates to" }
+                    }
+                }
+                div.field {
+                    label for="link-to" { "Issue number" }
+                    input.input #link-to name="to" type="number" min="1" inputmode="numeric" required;
+                }
+                button.btn data-variant="outline" type="submit" { "Add link" }
+                p.field-msg role="alert" {}
+            }
+        },
+    )
+}
+
+fn areas_form(areas: &[String]) -> Markup {
+    html! {
+        p.hint {
+            "The folders, files or named areas (such as @store) this task touches. "
+            "Runs that touch the same code do not start at the same time."
+        }
+        label for="f-areas" { "One area per line" }
+        textarea.textarea #f-areas rows="3" { "\n" (areas.join("\n")) }
+        div.row {
+            button.btn data-variant="outline" type="button" data-action="save-areas" { "Save areas" }
+        }
+        p.field-msg #areas-msg role="alert" {}
+    }
+}
+
+/// True when the card has no parent, children, links, requirements, areas or
+/// documents: then they are said in one line instead of five empty sections.
+fn nothing_related(data: &IssueData) -> bool {
+    let issue = &data.detail.issue;
+    issue.parent.is_none()
+        && !issue.blocked
+        && data.detail.children.is_empty()
+        && data.detail.links == IssueLinks::default()
+        && data.detail.serves.is_empty()
+        && data.areas.areas.is_empty()
+        && data.areas.run_id.is_none()
+        && data.detail.documents.is_empty()
+}
+
+/// Everything the card is tied to. With nothing at all, one quiet line and
+/// the two forms that start something; otherwise each part in its own section.
+fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
+    let issue = &data.detail.issue;
+    if nothing_related(data) {
+        return html! {
+            section.related.relations #relations aria-labelledby="relations-heading" {
+                div.section-head {
+                    h2 #relations-heading { "Related" }
+                    (add_link_form())
+                    // `#areas` is where the Touches line in the properties points.
+                    (folded("Declare areas", Some("areas"), areas_form(&data.areas.areas)))
+                }
+                p.empty {
+                    "No parent or child issues, links, areas or documents. "
+                    "Link a document from the document's page."
+                }
+            }
+        };
+    }
+    html! {
+        section.related.empty-section[issue.parent.is_none() && data.detail.children.is_empty()]
+            aria-labelledby="family-heading" {
+            h2 #family-heading { "Parent and children" }
+            @if let (Some(parent), Some(title)) = (issue.parent, &data.parent_title) {
+                p {
+                    "Parent: "
+                    a href={ "/p/" (key) "/" (parent) } {
+                        (key) "-" (parent) " " (title)
+                    }
+                }
+            }
+            @if data.detail.children.is_empty() {
+                p.empty { "No child issues." }
+            } @else {
+                ul.children {
+                    @for child in &data.detail.children {
+                        li {
+                            a href={ "/p/" (key) "/" (child.number) } {
+                                (key) "-" (child.number) " " (child.title)
+                            }
+                            " "
+                            span.badge data-variant="secondary" { (lookup.column(child.column_id)) }
+                            @if child.archived { " " span.badge data-variant="destructive" { "archived" } }
+                        }
+                    }
+                }
+            }
+        }
+        (links_section(&data.detail.links, issue.blocked, key, lookup))
+        (served_section(&data.detail.serves, key))
+        (areas_section(&data.areas))
+        (documents_section(&data.detail.documents, key))
     }
 }
 
@@ -2625,12 +3023,16 @@ fn comment_form(
         "add-reply" => "reply-form",
         _ => "comment-form",
     };
+    let new = kind == "add-comment";
     html! {
         form class=(class) data-form=(kind) data-parent-id=[parent] data-comment-id=[comment]
-            hidden[kind != "add-comment"] {
+            hidden[!new] {
             div.field {
-                label for=(id) { (label) }
-                textarea.textarea id=(id) name="body" rows="4" required maxlength="20000" data-mention {
+                // The new-comment box says what it is by its placeholder; the
+                // label stays for screen readers.
+                label.sr-only[new] for=(id) { (label) }
+                textarea.textarea id=(id) name="body" rows=(if new { "3" } else { "4" }) required
+                    maxlength="20000" data-mention placeholder=[new.then_some("Add a comment…")] {
                     "\n" (initial)
                 }
             }
@@ -2673,17 +3075,17 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
                 }
                 div.comment-actions {
                     @if top_level {
-                        button.btn data-variant="outline" type="button" data-action="show-reply" {
+                        button.btn data-variant="ghost" data-size="xs" type="button" data-action="show-reply" {
                             "Reply"
                             span.sr-only { " to " (comment.author.name) }
                         }
                     }
                     @if may_change {
-                        button.btn data-variant="outline" type="button" data-action="show-edit" {
+                        button.btn data-variant="ghost" data-size="xs" type="button" data-action="show-edit" {
                             "Edit"
                             span.sr-only { " comment by " (comment.author.name) }
                         }
-                        button.btn.danger data-variant="outline" type="button" data-action="delete-comment" {
+                        button.btn.danger data-variant="ghost" data-size="xs" type="button" data-action="delete-comment" {
                             "Delete"
                             span.sr-only { " comment by " (comment.author.name) }
                         }
@@ -2709,8 +3111,10 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
 
 fn comments_list(comments: &[Comment], viewer: &User) -> Markup {
     html! {
-        section #comments.comments aria-labelledby="comments-heading" {
-            h2 #comments-heading { "Comments" }
+        section #comments.comments aria-labelledby="comments-heading"
+            data-count=(comment_count(comments)) {
+            // The tab above names the section; the heading stays for screen readers.
+            h2.sr-only #comments-heading { "Comments" }
             @if comments.is_empty() {
                 p.empty { "No comments yet." }
             } @else {
@@ -2719,6 +3123,40 @@ fn comments_list(comments: &[Comment], viewer: &User) -> Markup {
                 }
             }
             (comment_form("add-comment", "Add a comment", "", None, None, "Comment"))
+        }
+    }
+}
+
+fn comment_count(comments: &[Comment]) -> usize {
+    comments.iter().map(|c| 1 + c.replies.len()).sum()
+}
+
+/// Comments and activity as two tabs of the library, comments first. The
+/// sections inside keep their ids, so the refreshed fragments replace them
+/// without touching which tab is open; the script copies a refreshed
+/// section's count into its tab.
+fn conversation(data: &IssueData, lookup: &Lookup<'_>) -> Markup {
+    let tab = |id: &str, name: &str, count: usize, open: bool| {
+        html! {
+            button type="button" role="tab" id={ "tab-" (id) } aria-controls={ "panel-" (id) }
+                aria-selected=(open.to_string()) tabindex=(if open { "0" } else { "-1" }) {
+                (name)
+                span.tab-count data-count-of=(id) { (count) }
+            }
+        }
+    };
+    html! {
+        div.tabs.conversation #conversation {
+            nav role="tablist" aria-orientation="horizontal" data-variant="line" aria-label="Comments and activity" {
+                (tab("comments", "Comments", comment_count(&data.comments), true))
+                (tab("activity", "Activity", shown_events(&data.activity).len(), false))
+            }
+            div role="tabpanel" #panel-comments aria-labelledby="tab-comments" tabindex="-1" {
+                (comments_list(&data.comments, &data.user))
+            }
+            div role="tabpanel" #panel-activity aria-labelledby="tab-activity" tabindex="-1" hidden {
+                (activity_list(&data.activity, lookup))
+            }
         }
     }
 }
@@ -2749,6 +3187,24 @@ pub(super) fn run_variant(word: &str) -> &'static str {
         "failed" | "interrupted" => "destructive",
         "queued" | "canceled" | "stopped_by_budget" | "needs_person" | "limit_reached" => "outline",
         _ => "secondary",
+    }
+}
+
+/// The mark before a run's name: how it ended, or that it is still going.
+/// Decoration only; the badge beside it says the same in words.
+fn run_mark(run: &Run) -> Markup {
+    if run.status.is_active() && run.status != RunStatus::Queued {
+        return html! { span.run-mark.work-spin aria-hidden="true" {} };
+    }
+    let word = run.outcome.map_or(run.status.as_str(), |o| o.as_str());
+    let (tone, path) = match (run.status, run_variant(word)) {
+        (RunStatus::Queued, _) => ("waiting", ICON_RUN_WAITING),
+        (_, "destructive") => ("bad", ICON_RUN_FAILED),
+        (_, "outline") => ("stopped", ICON_RUN_STOPPED),
+        _ => ("good", ICON_RUN_OK),
+    };
+    html! {
+        span.run-mark data-tone=(tone) { (shell::icon(path)) }
     }
 }
 
@@ -2960,22 +3416,6 @@ pub(super) fn tokens_text(input: Option<i64>, output: Option<i64>) -> Option<Str
     }
 }
 
-/// What one finished run took and reported; nothing for a run that has not
-/// started. Usage an agent did not report says so instead of showing 0.
-fn run_usage(run: &Run) -> Markup {
-    let Some(duration) = run.duration_ms else {
-        return html! {};
-    };
-    let tokens = tokens_text(run.input_tokens, run.output_tokens);
-    html! {
-        span.meta.usage {
-            "took " (duration_text(duration)) ", "
-            @if let Some(tokens) = &tokens { (tokens) ", " } @else { "tokens not reported, " }
-            @if let Some(cost) = run.cost_micros { "cost " (cost_text(cost)) } @else { "cost not reported" }
-        }
-    }
-}
-
 fn usage_total(usage: &UsageTotals) -> Markup {
     let tokens = (usage.runs_with_tokens > 0).then(|| {
         format!(
@@ -2984,11 +3424,13 @@ fn usage_total(usage: &UsageTotals) -> Markup {
             count_text(usage.output_tokens)
         )
     });
+    // Beside the heading, so it reads as the section's summary.
     html! {
-        p.meta.usage-total {
-            "Total for this issue: " (usage.runs) @if usage.runs == 1 { " run" } @else { " runs" }
-            ", " (duration_text(usage.duration_ms)) ", "
-            @if let Some(tokens) = &tokens { (tokens) ", " } @else { "tokens not reported, " }
+        span.meta.usage-total {
+            span.sr-only { "Total for this issue: " }
+            (usage.runs) @if usage.runs == 1 { " run" } @else { " runs" }
+            " · " (duration_text(usage.duration_ms)) " · "
+            @if let Some(tokens) = &tokens { (tokens) " · " } @else { "tokens not reported · " }
             @if usage.runs_with_cost > 0 {
                 "cost " (cost_text(usage.cost_micros))
                 @if usage.runs_with_cost < usage.runs {
@@ -2996,6 +3438,50 @@ fn usage_total(usage: &UsageTotals) -> Markup {
                 }
             } @else {
                 "cost not reported"
+            }
+        }
+    }
+}
+
+/// What a run took and left, as a line of facts separated by dots. Usage an
+/// agent did not report says so instead of showing 0.
+fn run_facts(run: &Run) -> Markup {
+    let tokens = tokens_text(run.input_tokens, run.output_tokens);
+    let mut facts: Vec<Markup> = Vec::new();
+    if let Some(duration) = run.duration_ms.filter(|_| run.finished.is_some()) {
+        facts.push(html! { "took " (duration_text(duration)) });
+        facts.push(html! { @if let Some(t) = &tokens { (t) } @else { "tokens not reported" } });
+        facts.push(html! {
+            @if let Some(cost) = run.cost_micros { "cost " (cost_text(cost)) } @else { "cost not reported" }
+        });
+    }
+    if let Some(code) = run.exit_code {
+        facts.push(html! { "exit " (code) });
+    }
+    if run.budget_stop.is_some() {
+        facts.push(html! { "stopped by budget limit" });
+    }
+    if run.limit_hit {
+        facts.push(html! { "usage limit reached" });
+    }
+    if let Some(name) = &run.context_name {
+        facts.push(html! {
+            span.run-context {
+                "context " (name)
+                @if let Some(reason) = &run.context_reason { " (" (reason) ")" }
+            }
+        });
+    }
+    if run.has_changes {
+        facts.push(html! { (run.changed_files) " changed files" });
+    }
+    html! {
+        @if !facts.is_empty() {
+            p.meta.run-facts {
+                @for (index, fact) in facts.into_iter().enumerate() {
+                    @if index > 0 { " · " }
+                    (fact)
+                }
             }
         }
     }
@@ -3010,71 +3496,56 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
     html! {
         section #runs.runs.empty-section[runs.is_empty()] aria-labelledby="runs-heading"
             data-live-run=[live] {
-            h2 #runs-heading { "Runs" }
+            div.section-head {
+                h2 #runs-heading { "Runs" }
+                // With one run its own row already says all of it.
+                @if runs.len() > 1 { (usage_total(usage)) }
+            }
             @if runs.is_empty() {
                 p.empty { "No runs yet." }
             } @else {
                 ul.run-list {
                     @for run in runs {
-                        li {
-                            a.run-link href={ "/p/" (key) "/runs/" (run.id) } { "Run " (run.id) }
-                            " "
-                            (run_chip(run))
-                            " "
-                            (outcome_chip(run))
+                        li.run-row {
+                            div.run-line {
+                                (run_mark(run))
+                                a.run-link href={ "/p/" (key) "/runs/" (run.id) } { "Run " (run.id) }
+                                span.meta.run-who {
+                                    (run.agent) ", " (run.reason.as_str()) " · "
+                                    @if run.finished.is_some() {
+                                        (run_time("finished", run.finished))
+                                    } @else if run.status == RunStatus::Queued {
+                                        (run_time("queued", run.queued_at.or(Some(run.created))))
+                                    } @else {
+                                        (run_time("started", run.started.or(Some(run.created))))
+                                    }
+                                }
+                                span.run-badges {
+                                    // A finished run's outcome says more than its status, so
+                                    // only one of them is shown.
+                                    @if run.outcome.is_some() { (outcome_chip(run)) } @else { (run_chip(run)) }
+                                    @if run.worktree_state != WorktreeState::None { " " (worktree_chip(run)) }
+                                    @if run.status.is_active() {
+                                        " "
+                                        button.btn data-variant="outline" data-size="xs" type="button"
+                                            data-action="cancel-run" data-run-id=(run.id) {
+                                            "Cancel"
+                                        }
+                                    }
+                                }
+                            }
                             @if let Some(reason) = run.outcome_reason.as_ref().filter(|_| {
                                 run.outcome != Some(RunOutcome::Success)
                             }) {
-                                " " span.meta.outcome-reason { (reason) }
+                                p.meta.outcome-reason { (reason) }
                             }
-                            " "
-                            span { (run.agent) }
-                            " "
-                            span.meta { (run.reason.as_str()) }
-                            " "
-                            @if run.status == RunStatus::Queued {
-                                (run_time("queued", run.queued_at.or(Some(run.created))))
-                            } @else {
-                                (run_time("started", run.started.or(Some(run.created))))
-                            }
-                            (run_time("finished", run.finished))
-                            @if let Some(code) = run.exit_code {
-                                " " span.meta { "exit " (code) }
-                            }
-                            @if run.budget_stop.is_some() {
-                                " " span.meta { "stopped by budget limit" }
-                            }
-                            @if run.limit_hit {
-                                " " span.meta { "usage limit reached" }
-                            }
-                            @if let Some(name) = &run.context_name {
-                                " " span.meta.run-context {
-                                    "context " (name)
-                                    @if let Some(reason) = &run.context_reason { " (" (reason) ")" }
-                                }
-                            }
-                            @if run.finished.is_some() {
-                                " " (run_usage(run))
-                            }
-                            @if run.status.is_active() {
-                                " "
-                                button.btn data-variant="outline" type="button" data-action="cancel-run" data-run-id=(run.id) {
-                                    "Cancel"
-                                }
-                            }
-                            @if run.worktree_state != WorktreeState::None {
-                                " " (worktree_chip(run))
-                                @if let Some(branch) = &run.branch {
-                                    " " code.branch { (branch) }
-                                }
-                                @if run.has_changes {
-                                    " " span.meta { (run.changed_files) " changed files" }
-                                }
+                            (run_facts(run))
+                            @if let Some(branch) = run.branch.as_ref().filter(|_| run.worktree_state != WorktreeState::None) {
+                                p.meta { "branch " code.branch { (branch) } }
                             }
                         }
                     }
                 }
-                (usage_total(usage))
             }
         }
     }
@@ -3975,6 +4446,56 @@ fn served_section(serves: &[Served], key: &str) -> Markup {
     }
 }
 
+// Line icons of the issue page, on a 24 by 24 grid (see `shell::icon`).
+const ICON_PENCIL: &str = "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
+const ICON_MORE: &str = "M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M17.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z";
+const ICON_ARCHIVE: &str = "M3 4h18v4H3z M5 8v12h14V8 M10 12h4";
+const ICON_PLUS: &str = "M12 5v14 M5 12h14";
+const ICON_SEARCH: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 20l-3.5-3.5";
+const ICON_GRID: &str = "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z";
+const ICON_LIST: &str = "M9 6h11 M9 12h11 M9 18h11 M4.5 6h.01 M4.5 12h.01 M4.5 18h.01";
+const ICON_FOLDER: &str = "M3 6h6l2 2h10v11H3z";
+const ICON_FOLDERS: &str = "M4 7h5l2 2h9v10H4z M7 4h4l2 2h8v2";
+const ICON_BRANCH: &str = "M6 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M18 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 8v8 M18 10c0 4-6 3-11 6.5";
+const ICON_BOARD: &str = "M4 4h16v16H4z M9 8v8 M12 8v4 M15 8v6";
+const ICON_FLAG: &str = "M6 21V4 M6 4h12l-3 4 3 4H6";
+const ICON_DOC: &str = "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6";
+const ICON_IDEA: &str = "M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8z M10 21h4";
+const ICON_COPY: &str = "M8 8h12v12H8z M16 8V4H4v12h4";
+const ICON_RUN_WAITING: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z";
+const ICON_RUN_OK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8.5 12.5l2.5 2.5 4.5-5";
+const ICON_RUN_FAILED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M9 9l6 6 M15 9l-6 6";
+const ICON_RUN_STOPPED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8 12h8";
+const ICON_CHEVRON: &str = "M6 9l6 6 6-6";
+const ICON_REFINED: &str =
+    "M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2 2 M16 16l2 2 M6 18l2-2 M16 8l2-2";
+const ICON_EXTERNAL: &str =
+    "M15 3h6v6 M10 14L21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
+const ICON_CLOSE: &str = "M18 6L6 18 M6 6l12 12";
+
+/// The card's rarely used actions, in the library's dropdown menu. Only
+/// Archive today; its item carries the same `data-action` the page script
+/// answers wherever the button is.
+fn issue_menu() -> Markup {
+    html! {
+        div.dropdown-menu.head-actions {
+            button.btn #issue-menu-trigger data-variant="ghost" data-size="icon-sm" type="button"
+                aria-haspopup="menu" aria-controls="issue-menu" aria-expanded="false" {
+                (shell::icon(ICON_MORE))
+                span.sr-only { "More actions" }
+            }
+            div #issue-menu-popover data-popover aria-hidden="true" data-align="end" {
+                div #issue-menu role="menu" aria-labelledby="issue-menu-trigger" {
+                    button.danger-item role="menuitem" type="button" data-action="archive" {
+                        (shell::icon(ICON_ARCHIVE))
+                        "Archive"
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The title and description as text, and the form the Edit button shows in
 /// their place. The script redraws `#card-text` alone after a save, so typed
 /// text elsewhere on the card is left as it is.
@@ -3989,9 +4510,10 @@ fn card_text(issue: &Issue) -> Markup {
                     div.markdown { (markdown::render(&issue.description)) }
                 }
             }
-            button.btn data-variant="outline" type="button" data-action="edit-card" aria-controls="card-edit" {
-                "Edit"
-                span.sr-only { " title and description" }
+            button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
+                aria-controls="card-edit" title="Edit" {
+                (shell::icon(ICON_PENCIL))
+                span.sr-only { "Edit title and description" }
             }
         }
         div.card-edit #card-edit hidden {
@@ -4058,9 +4580,10 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         a.badge data-variant="destructive" href="#workflow-limits" { "Waiting for a person" }
                     }
                     @if issue.archived {
-                        button.btn data-variant="outline" type="button" data-action="unarchive" { "Restore" }
+                        // An archived card is restored from the head, not from a menu.
+                        button.btn.head-actions data-variant="outline" data-size="sm" type="button" data-action="unarchive" { "Restore" }
                     } @else {
-                        button.btn.danger data-variant="outline" type="button" data-action="archive" { "Archive" }
+                        (issue_menu())
                     }
                 }
                 p.field-msg #page-msg role="alert" {}
@@ -4070,42 +4593,10 @@ pub fn issue_page(data: &IssueData) -> Markup {
                     div.issue-main {
                         (card_text(issue))
                         (original_section(data))
-                        section.related.empty-section[issue.parent.is_none() && data.detail.children.is_empty()]
-                            aria-labelledby="family-heading" {
-                            h2 #family-heading { "Parent and children" }
-                            @if let (Some(parent), Some(title)) = (issue.parent, &data.parent_title) {
-                                p {
-                                    "Parent: "
-                                    a href={ "/p/" (key) "/" (parent) } {
-                                        (key) "-" (parent) " " (title)
-                                    }
-                                }
-                            }
-                            @if data.detail.children.is_empty() {
-                                p.empty { "No child issues." }
-                            } @else {
-                                ul.children {
-                                    @for child in &data.detail.children {
-                                        li {
-                                            a href={ "/p/" (key) "/" (child.number) } {
-                                                (key) "-" (child.number) " " (child.title)
-                                            }
-                                            " "
-                                            span.badge data-variant="secondary" { (lookup.column(child.column_id)) }
-                                            @if child.archived { " " span.badge data-variant="destructive" { "archived" } }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        (links_section(&data.detail.links, issue.blocked, key, &lookup))
-                        (served_section(&data.detail.serves, key))
-                        (areas_section(&data.areas))
-                        (documents_section(&data.detail.documents, key))
+                        (relations(data, key, &lookup))
                         (runs_list(key, &data.runs, &data.usage))
                         (output_panel("issue-output", None, ""))
-                        (comments_list(&data.comments, &data.user))
-                        (activity_list(&data.activity, &lookup))
+                        (conversation(data, &lookup))
                     }
                     aside.issue-side aria-label="Fields" {
                         div.field {
@@ -4170,9 +4661,9 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             p.field-msg role="alert" {}
                         }
                         div.field {
-                            label for="f-parent" { "Parent issue number" }
+                            label for="f-parent" { "Parent" span.sr-only { " issue number" } }
                             input.input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"
-                                value=[issue.parent];
+                                placeholder="None" value=[issue.parent];
                             p.field-msg role="alert" {}
                         }
                         fieldset.field data-field="labels" {
