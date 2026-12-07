@@ -307,6 +307,7 @@
       if (link) { link.focus({ preventScroll: true }); }
       colorize(fresh);
       tickElapsed();
+      applyBoardFilter();
       slideCards(places);
     });
   }
@@ -373,7 +374,7 @@
   function updateCounts() {
     $$('#board .column').forEach(function (column) {
       var count = $('.count', column);
-      if (count) { count.textContent = String($$('.card', column).length); }
+      if (count) { count.textContent = String($$('.card:not([hidden])', column).length); }
     });
   }
 
@@ -408,8 +409,6 @@
     if (list === origin.parent && card.nextElementSibling === origin.next) { return; }
     var payload = moveBody(card);
     card.dataset.columnId = String(payload.column_id);
-    var select = $('.move-select', card);
-    if (select) { select.value = String(payload.column_id); }
     updateCounts();
     api('POST', '/projects/' + encodeURIComponent(project) + '/issues/' + card.dataset.number + '/move', payload)
       .then(function (moved) {
@@ -477,54 +476,120 @@
     if (refreshWanted) { scheduleBoardRefresh(); }
   });
 
-  // The Move button a touch screen gets: it shows or hides the card's list.
-  function toggleMove(button) {
-    var card = button.closest('.card');
-    var open = card.classList.toggle('moving');
-    button.setAttribute('aria-expanded', String(open));
-    var select = $('.move-select', card);
-    // A list that keeps the focus stays in sight.
-    if (open) { select.focus(); } else { select.blur(); }
-  }
-
-  // "Move to" select on every card: the way to move without dragging.
-  document.addEventListener('change', function (event) {
-    var select = event.target.closest && event.target.closest('.move-select');
-    if (!select) { return; }
-    var path = '/projects/' + encodeURIComponent(project) + '/issues/' + select.dataset.number + '/move';
-    select.disabled = true;
-    api('POST', path, { column_id: Number(select.value) })
-      .catch(function (err) { toast(err.message, 'error'); })
-      .then(function () { return refreshBoard(true); });
-  });
-
   // ---- buttons and forms ----
 
-  function showAddForm(button) {
-    var form = $('.add-form', button.parentNode);
-    if (!form) { return; }
-    button.hidden = true;
-    form.hidden = false;
-    $('input[name="title"]', form).focus();
+  // ---- board: new issue, filter, settings ----
+
+  // A picker is the library's dropdown with radio items: the chosen item's
+  // icon and words show on its button, its value goes in the hidden input.
+  function setPicker(picker, value) {
+    var items = $$('[role="menuitemradio"]', picker);
+    var chosen = items.filter(function (item) { return item.dataset.value === value; })[0] || items[0];
+    if (!chosen) { return; }
+    items.forEach(function (item) { item.setAttribute('aria-checked', String(item === chosen)); });
+    $('input[type="hidden"]', picker).value = chosen.dataset.value;
+    $('.chosen', picker).innerHTML = chosen.innerHTML;
   }
 
-  function hideAddForm(form) {
-    form.hidden = true;
-    var button = $('.add-btn', form.parentNode);
-    if (button) { button.hidden = false; button.focus(); }
+  // After the library has ticked the item and closed the menu.
+  document.addEventListener('click', function (event) {
+    var item = event.target.closest && event.target.closest('.picker [role="menuitemradio"]');
+    if (item) { setPicker(item.closest('.picker'), item.dataset.value); }
+  });
+
+  // Status starts at the column whose "+" was pressed.
+  function openNewIssue(columnId) {
+    var dialog = $('#new-issue');
+    if (!dialog) { return; }
+    var form = $('form', dialog);
+    var again = form.elements.again.checked;
+    form.reset();
+    form.elements.again.checked = again;
+    // A hidden input keeps what was set in it through a reset.
+    $$('.picker', form).forEach(function (picker) { setPicker(picker, picker.dataset.default); });
+    setPicker($('#ni-column'), String(columnId));
+    $$('#ni-labels-menu [aria-checked]').forEach(function (item) { item.setAttribute('aria-checked', 'false'); });
+    showChosenLabels();
     message($('.field-msg', form), '');
+    dialog.showModal();
+    form.elements.title.focus();
   }
+
+  function showChosenLabels() {
+    var chosen = $('#ni-labels-trigger .chosen');
+    if (!chosen) { return; }
+    var names = $$('#ni-labels-menu [aria-checked="true"]').map(function (item) { return item.textContent.trim(); });
+    chosen.textContent = names.length ? names.join(', ') : 'None';
+    chosen.classList.toggle('none', !names.length);
+  }
+
+  // Within a group any tick matches; every group with a tick must match.
+  function applyBoardFilter() {
+    var board = $('#board');
+    var input = $('#board-filter');
+    if (!board || !input) { return; }
+    var words = input.value.trim().toLowerCase();
+    var ticked = $$('#board-filter-menu [aria-checked="true"]');
+    var rules = {};
+    ticked.forEach(function (item) {
+      (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
+    });
+    var field = { label: 'labels', assignee: 'assignee', initiative: 'initiative' };
+    $$('.card', board).forEach(function (card) {
+      var shown = !words || (card.dataset.text || '').indexOf(words) !== -1;
+      Object.keys(rules).forEach(function (rule) {
+        var have = (card.dataset[field[rule]] || '').split(' ').filter(Boolean);
+        shown = shown && rules[rule].some(function (value) {
+          return value === '' ? have.length === 0 : have.indexOf(value) !== -1;
+        });
+      });
+      card.hidden = !shown;
+    });
+    updateCounts();
+    var count = $('#board-filter-trigger .filter-count');
+    if (count) { count.textContent = String(ticked.length); count.hidden = !ticked.length; }
+  }
+
+  function clearBoardFilter() {
+    $$('#board-filter-menu [aria-checked="true"]').forEach(function (item) { item.setAttribute('aria-checked', 'false'); });
+    var input = $('#board-filter');
+    if (input) { input.value = ''; }
+    applyBoardFilter();
+  }
+
+  // A tickable menu line flips and the menu stays open, so several can be
+  // picked. Taken while capturing, before the library closes the menu.
+  document.addEventListener('click', function (event) {
+    var item = event.target.closest && event.target.closest('#board-filter-menu [role="menuitemcheckbox"], #ni-labels-menu [role="menuitemcheckbox"]');
+    if (!item) { return; }
+    event.stopPropagation();
+    item.setAttribute('aria-checked', String(item.getAttribute('aria-checked') !== 'true'));
+    if (item.closest('#ni-labels-menu')) { showChosenLabels(); } else { applyBoardFilter(); }
+  }, true);
+
+  document.addEventListener('input', function (event) {
+    if (event.target.id === 'board-filter') { applyBoardFilter(); }
+  });
+
+  // A click on the backdrop of the library's dialog or sheet lands on the
+  // dialog itself.
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    if (target.tagName === 'DIALOG' && (target.classList.contains('dialog') || target.classList.contains('sheet'))) {
+      target.close();
+    }
+  });
 
   document.addEventListener('click', function (event) {
     var button = event.target.closest && event.target.closest('[data-action]');
     if (!button) { return; }
     var action = button.dataset.action;
-    if (action === 'show-add') {
-      showAddForm(button);
-    } else if (action === 'hide-add') {
-      hideAddForm(button.closest('form'));
-    } else if (action === 'show-move') {
-      toggleMove(button);
+    if (action === 'new-issue') {
+      openNewIssue(button.dataset.columnId);
+    } else if (action === 'open-settings') {
+      $('#board-settings').showModal();
+    } else if (action === 'clear-board-filter') {
+      clearBoardFilter();
     } else if (action === 'close-panel') {
       closePanel();
     } else if (action === 'new-project') {
@@ -630,8 +695,6 @@
 
   document.addEventListener('keydown', function (event) {
     if (event.key !== 'Escape') { return; }
-    var form = event.target.closest && event.target.closest('.add-form');
-    if (form) { hideAddForm(form); return; }
     var commentForm = event.target.closest && event.target.closest('.reply-form, .comment-edit');
     // Escape closes the reply or edit form first, not the panel around it.
     if (commentForm) { event.preventDefault(); hideCommentForm(commentForm); return; }
@@ -1707,11 +1770,29 @@
       });
     },
     'add-issue': function (form) {
-      var payload = { title: form.elements.title.value.trim(), column_id: Number(form.dataset.columnId) };
-      if (form.elements.type_id) { payload.type_id = Number(form.elements.type_id.value); }
+      var el = form.elements;
+      var payload = {
+        title: el.title.value.trim(),
+        column_id: Number(el.column_id.value),
+        type_id: Number(el.type_id.value)
+      };
+      if (el.description.value.trim()) { payload.description = el.description.value; }
+      if (el.priority.value) { payload.priority = el.priority.value; }
+      if (el.assignee_id.value) { payload.assignee_id = Number(el.assignee_id.value); }
+      if (el.initiative.value) { payload.initiative = Number(el.initiative.value); }
+      if (el.parent.value) { payload.parent = Number(el.parent.value); }
+      var labels = $$('#ni-labels-menu [aria-checked="true"]').map(function (item) { return Number(item.dataset.value); });
+      if (labels.length) { payload.labels = labels; }
       return api('POST', '/projects/' + encodeURIComponent(project) + '/issues', payload).then(function (made) {
-        form.reset();
-        hideAddForm(form);
+        if (el.again.checked) {
+          // The rest stays as it was, for the next issue of the same kind.
+          el.title.value = '';
+          el.description.value = '';
+          message($('.field-msg', form), 'Created ' + made.identifier, 'saved');
+          el.title.focus();
+          return refreshBoard(true);
+        }
+        form.closest('dialog').close();
         // The board first: closing the panel puts the focus on the card there.
         return refreshBoard(true).then(function () { openNewCard(made.number); });
       });
@@ -2026,8 +2107,6 @@
 
   // ---- the projects page ----
 
-  var PROJECT_VIEW = 'aurora.projectView';
-
   function openNewProject() {
     var dialog = $('#new-project');
     if (!dialog) { return; }
@@ -2035,7 +2114,8 @@
     $('#project-name', dialog).focus();
   }
 
-  // Cards or rows; the choice is kept in this browser.
+  // Cards or rows. The choice lives in the address, so a reload or a shared
+  // link keeps it; this script stores nothing in the browser.
   function setProjectView(view, keep) {
     var page = $('#projects');
     if (!page || (view !== 'cards' && view !== 'list')) { return; }
@@ -2045,7 +2125,11 @@
       button.setAttribute('aria-pressed', String(on));
       button.dataset.variant = on ? 'secondary' : 'outline';
     });
-    if (keep) { try { localStorage.setItem(PROJECT_VIEW, view); } catch (e) { /* private mode */ } }
+    if (keep) {
+      var url = new URL(location.href);
+      if (view === 'list') { url.searchParams.set('view', 'list'); } else { url.searchParams.delete('view'); }
+      history.replaceState(history.state, '', url);
+    }
   }
 
   function filterProjects() {
@@ -2083,8 +2167,7 @@
     $$('.progress[data-value] > span', page).forEach(function (bar) {
       bar.style.width = Math.max(0, Math.min(100, Number(bar.parentNode.dataset.value) || 0)) + '%';
     });
-    var kept = null;
-    try { kept = localStorage.getItem(PROJECT_VIEW); } catch (e) { /* private mode */ }
+    var kept = new URLSearchParams(location.search).get('view');
     if (kept) { setProjectView(kept, false); }
     var filter = $('#project-filter');
     if (filter) { filter.addEventListener('input', filterProjects); }
@@ -2097,8 +2180,6 @@
       key.dataset.typed = '1';
       key.value = key.value.toUpperCase();
     });
-    // A click on the backdrop lands on the dialog itself.
-    dialog.addEventListener('click', function (event) { if (event.target === dialog) { dialog.close(); } });
   }
 
   // ---- comments ----

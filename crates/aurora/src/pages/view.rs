@@ -762,34 +762,284 @@ impl<'a> Lookup<'a> {
 
 // ---- board ----
 
-fn add_form(column: &Column, types: &[IssueType]) -> Markup {
+/// The users an issue can be given to: people and agents, not extensions or
+/// disabled accounts.
+fn assignable(users: &[User]) -> impl Iterator<Item = &User> {
+    users
+        .iter()
+        .filter(|user| !user.disabled && user.kind != "extension")
+}
+
+/// "6 issues · 1 in progress · claude is working", under the board's title.
+fn board_summary(data: &BoardData) -> String {
+    let started: Vec<i64> = data
+        .columns
+        .iter()
+        .filter(|column| column.state_type == StateType::Started)
+        .map(|column| column.id)
+        .collect();
+    let total = data.issues.len();
+    let in_progress = data
+        .issues
+        .iter()
+        .filter(|issue| started.contains(&issue.column_id))
+        .count();
+    let mut agents: Vec<&str> = data.running.iter().map(|run| run.agent.as_str()).collect();
+    agents.sort_unstable();
+    agents.dedup();
+    let mut parts = vec![
+        format!("{total} {}", if total == 1 { "issue" } else { "issues" }),
+        format!("{in_progress} in progress"),
+    ];
+    match agents.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("{one} is working")),
+        many => parts.push(format!("{} agents working", many.len())),
+    }
+    parts.join(" · ")
+}
+
+/// A user in a menu: the card's avatar, small, then the name.
+fn menu_user(user: &User) -> Markup {
+    let agent = user.kind != "human";
     html! {
-        div.add {
-            @if types.is_empty() {
-                p.hint { "Add an issue type under Project tools to create issues." }
-            } @else {
-                button.btn.add-btn data-variant="outline" type="button" data-action="show-add" { "+ Add issue" }
-                form.add-form data-form="add-issue" data-column-id=(column.id) hidden {
-                    label.sr-only for={ "title-" (column.id) } { "Title of the new issue" }
-                    input.input id={ "title-" (column.id) } name="title" required maxlength="300"
-                        placeholder="Issue title" autocomplete="off";
-                    @if types.len() > 1 {
-                        label.sr-only for={ "type-" (column.id) } { "Type" }
-                        select.select id={ "type-" (column.id) } name="type_id" {
-                            @for kind in types {
-                                option value=(kind.id) { (kind.name) }
-                            }
+        span.avatar.avatar-sm.avatar-agent[agent] aria-hidden="true" { (avatar_face(agent, &user.name)) }
+        (user.name)
+        @if agent { span.sr-only { " (agent)" } }
+    }
+}
+
+/// "No one": an empty dashed avatar.
+fn menu_nobody(text: &str) -> Markup {
+    html! {
+        span.avatar.avatar-sm.avatar-none aria-hidden="true" {}
+        (text)
+    }
+}
+
+/// A field whose control is a [`picker`]: its label names the picker's menu.
+fn picker_field(id: &str, name: &str, label: &str, options: &[(String, Markup)]) -> Markup {
+    html! {
+        div.field {
+            label id={ (id) "-label" } { (label) }
+            (picker(id, name, options))
+        }
+    }
+}
+
+/// A dropdown of the library that picks one value: radio items, each with its
+/// icon, and a hidden input the form sends. The script keeps them in step.
+fn picker(id: &str, name: &str, options: &[(String, Markup)]) -> Markup {
+    let first = options.first();
+    html! {
+        div.dropdown-menu.picker #(id) data-default=(first.map_or("", |o| o.0.as_str())) {
+            button.btn data-variant="outline" type="button" id={ (id) "-trigger" } aria-haspopup="menu"
+                aria-controls={ (id) "-menu" } aria-expanded="false"
+                aria-labelledby={ (id) "-label " (id) "-trigger" } {
+                span.chosen { @if let Some((_, body)) = first { (body) } }
+                (shell::icon(ICON_CHEVRON))
+            }
+            div id={ (id) "-popover" } data-popover aria-hidden="true" data-align="start" {
+                div role="menu" id={ (id) "-menu" } aria-labelledby={ (id) "-label" } {
+                    @for (n, (value, body)) in options.iter().enumerate() {
+                        div role="menuitemradio" aria-checked=((n == 0).to_string()) data-value=(value) {
+                            (body)
                         }
                     }
-                    div.row {
-                        button.btn data-variant="primary" type="submit" { "Add" }
-                        button.btn data-variant="outline" type="button" data-action="hide-add" { "Cancel" }
+                }
+            }
+            input type="hidden" name=(name) value=(first.map_or("", |o| o.0.as_str()));
+        }
+    }
+}
+
+/// One tickable line of a menu. The script flips `aria-checked`.
+fn check_item(rule: &str, value: &str, body: Markup) -> Markup {
+    html! {
+        div role="menuitemcheckbox" aria-checked="false" data-rule=(rule) data-value=(value) {
+            (body)
+        }
+    }
+}
+
+/// Labels, assignee and initiative. Ticks in one group widen the match, ticks
+/// in different groups narrow it; the script does the matching.
+fn filter_menu(data: &BoardData) -> Markup {
+    html! {
+        div.dropdown-menu.board-filter {
+            button.btn data-variant="outline" type="button" #board-filter-trigger aria-haspopup="menu"
+                aria-controls="board-filter-menu" aria-expanded="false" {
+                (shell::icon(ICON_FILTER))
+                "Filter"
+                span.badge.filter-count data-variant="secondary" hidden { "0" }
+            }
+            div #board-filter-popover data-popover aria-hidden="true" data-align="end" {
+                div role="menu" #board-filter-menu aria-labelledby="board-filter-trigger" {
+                    @if !data.labels.is_empty() {
+                        div role="group" aria-labelledby="filter-labels" {
+                            div role="heading" #filter-labels { "Labels" }
+                            @for label in &data.labels {
+                                (check_item("label", &label.id.to_string(), html! {
+                                    span.dot data-color=(label.color) {} (label.name)
+                                }))
+                            }
+                        }
+                        hr role="separator";
                     }
-                    p.field-msg role="alert" {}
+                    div role="group" aria-labelledby="filter-assignee" {
+                        div role="heading" #filter-assignee { "Assignee" }
+                        @for user in assignable(&data.users) {
+                            (check_item("assignee", &user.id.to_string(), menu_user(user)))
+                        }
+                        (check_item("assignee", "", menu_nobody("No one")))
+                    }
+                    hr role="separator";
+                    div role="group" aria-labelledby="filter-initiative" {
+                        div role="heading" #filter-initiative { "Initiative" }
+                        @for initiative in &data.initiatives {
+                            (check_item("initiative", &initiative.id.to_string(), html! {
+                                (shell::icon(ICON_FLAG)) (initiative.name)
+                            }))
+                        }
+                        (check_item("initiative", "", html! { (shell::icon(ICON_FLAG_OFF)) "No initiative" }))
+                    }
+                    hr role="separator";
+                    div role="menuitem" data-action="clear-board-filter" { (shell::icon(ICON_CLOSE)) "Clear filters" }
                 }
             }
         }
     }
+}
+
+/// The library's dialog behind every column's "+": each field an issue can be
+/// created with. Status starts at the column whose "+" opened it.
+fn new_issue_dialog(data: &BoardData) -> Markup {
+    let project = &data.project;
+    let status: Vec<(String, Markup)> = data
+        .columns
+        .iter()
+        .map(|c| {
+            (
+                c.id.to_string(),
+                html! { (state_icon(c.state_type)) (c.name) },
+            )
+        })
+        .collect();
+    let types: Vec<(String, Markup)> = data
+        .types
+        .iter()
+        .map(|t| {
+            (
+                t.id.to_string(),
+                html! { (shell::icon(ICON_TYPE)) (t.name) },
+            )
+        })
+        .collect();
+    let mut priorities = vec![(
+        String::new(),
+        html! { span.prio-icon { (priority_svg(None)) } "No priority" },
+    )];
+    for priority in [
+        Priority::Urgent,
+        Priority::High,
+        Priority::Medium,
+        Priority::Low,
+    ] {
+        priorities.push((
+            priority.as_str().to_string(),
+            html! {
+                span.prio-icon data-priority=(priority.as_str()) { (priority_svg(Some(priority))) }
+                (capitalized(priority.as_str()))
+            },
+        ));
+    }
+    let mut people = vec![(String::new(), menu_nobody("No one"))];
+    people.extend(assignable(&data.users).map(|u| (u.id.to_string(), menu_user(u))));
+    let mut initiatives = vec![(String::new(), html! { (shell::icon(ICON_FLAG_OFF)) "None" })];
+    initiatives.extend(data.initiatives.iter().map(|i| {
+        (
+            i.id.to_string(),
+            html! { (shell::icon(ICON_FLAG)) (i.name) },
+        )
+    }));
+    html! {
+        dialog.dialog #new-issue aria-labelledby="new-issue-title" aria-describedby="new-issue-about" {
+            form data-form="add-issue" {
+                header {
+                    h2 #new-issue-title { "New issue" }
+                    p #new-issue-about { (project.name) " · " (project.key) }
+                }
+                section {
+                    div.field {
+                        label for="ni-title" { "Title" }
+                        input.input #ni-title name="title" required maxlength="300"
+                            placeholder="What needs doing" autocomplete="off";
+                    }
+                    div.field {
+                        label for="ni-description" { "Description " span.optional { "(optional)" } }
+                        textarea.textarea #ni-description name="description" rows="4" maxlength="50000"
+                            placeholder="Details, steps, what done looks like. Markdown works." {}
+                    }
+                    div.issue-props {
+                        (picker_field("ni-column", "column_id", "Status", &status))
+                        (picker_field("ni-type", "type_id", "Type", &types))
+                        (picker_field("ni-priority", "priority", "Priority", &priorities))
+                        (picker_field("ni-assignee", "assignee_id", "Assignee", &people))
+                        div.field {
+                            label #ni-labels-label { "Labels" }
+                            @if data.labels.is_empty() {
+                                p.hint { "None yet: add them in Project settings." }
+                            } @else {
+                                div.dropdown-menu.label-picker {
+                                    button.btn data-variant="outline" type="button" #ni-labels-trigger
+                                        aria-haspopup="menu" aria-controls="ni-labels-menu" aria-expanded="false"
+                                        aria-labelledby="ni-labels-label ni-labels-trigger" {
+                                        span.chosen { "None" }
+                                        (shell::icon(ICON_CHEVRON))
+                                    }
+                                    div #ni-labels-popover data-popover aria-hidden="true" data-align="start" {
+                                        div role="menu" #ni-labels-menu aria-labelledby="ni-labels-trigger" {
+                                            @for label in &data.labels {
+                                                (check_item("label", &label.id.to_string(), html! {
+                                                    span.dot data-color=(label.color) {} (label.name)
+                                                }))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        (picker_field("ni-initiative", "initiative", "Initiative", &initiatives))
+                        div.field {
+                            label for="ni-parent" { "Parent issue" }
+                            input.input #ni-parent name="parent" type="number" min="1" inputmode="numeric"
+                                placeholder="Number, such as 4";
+                        }
+                    }
+                    p.field-msg role="alert" {}
+                }
+                footer {
+                    label.again {
+                        input.input type="checkbox" role="switch" name="again";
+                        "Create another"
+                    }
+                    button.btn data-variant="outline" type="button" data-action="close-dialog" { "Cancel" }
+                    button.btn data-variant="primary" type="submit" { "Create issue" }
+                }
+                button type="button" data-action="close-dialog" aria-label="Close" {
+                    (shell::icon(ICON_CLOSE))
+                }
+            }
+        }
+    }
+}
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn blocker_names(blockers: &[Blocker]) -> String {
@@ -920,23 +1170,31 @@ fn state_icon(state: StateType) -> Markup {
 /// Bars that rise with the priority; urgent has a shape of its own.
 fn priority_marker(priority: Priority) -> Markup {
     let name = priority.as_str();
-    let bars = match priority {
-        Priority::Low => 1,
-        Priority::Medium => 2,
-        Priority::High | Priority::Urgent => 3,
-    };
     html! {
         span.prio data-priority=(name) title={ "Priority: " (name) } {
-            svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
-                @if priority == Priority::Urgent {
-                    path d="M2 2h12v12H2zM7 4.5v4.5h2V4.5zM7 10.5v2h2v-2z" fill-rule="evenodd" {}
-                } @else {
-                    @for (n, (x, y)) in [(2, 10), (6, 6), (10, 2)].into_iter().enumerate() {
-                        rect.off[n >= bars] x=(x) y=(y) width="3" height=(14 - y) rx="1" {}
-                    }
+            (priority_svg(Some(priority)))
+            span.sr-only { "Priority: " (name) }
+        }
+    }
+}
+
+/// The bars alone, hidden from screen readers; no priority is three faint bars.
+fn priority_svg(priority: Option<Priority>) -> Markup {
+    let bars = match priority {
+        None => 0,
+        Some(Priority::Low) => 1,
+        Some(Priority::Medium) => 2,
+        Some(Priority::High | Priority::Urgent) => 3,
+    };
+    html! {
+        svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
+            @if priority == Some(Priority::Urgent) {
+                path d="M2 2h12v12H2zM7 4.5v4.5h2V4.5zM7 10.5v2h2v-2z" fill-rule="evenodd" {}
+            } @else {
+                @for (n, (x, y)) in [(2, 10), (6, 6), (10, 2)].into_iter().enumerate() {
+                    rect.off[n >= bars] x=(x) y=(y) width="3" height=(14 - y) rx="1" {}
                 }
             }
-            span.sr-only { "Priority: " (name) }
         }
     }
 }
@@ -1004,7 +1262,12 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
         .collect();
     html! {
         li.card.blocked[issue.blocked].running[!running.is_empty()] draggable="true"
-            data-number=(issue.number) data-column-id=(issue.column_id) {
+            data-number=(issue.number) data-column-id=(issue.column_id)
+            // What the board's filter matches on.
+            data-text=(format!("{} {}", issue.identifier, issue.title).to_lowercase())
+            data-labels=(issue.labels.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))
+            data-assignee=(issue.assignee_id.map(|id| id.to_string()).unwrap_or_default())
+            data-initiative=(issue.initiative_id.map(|id| id.to_string()).unwrap_or_default()) {
             a.card-link href={ "/p/" (key) "/" (issue.number) } draggable="false" {
                 span.ident { (issue.identifier) }
                 " "
@@ -1043,27 +1306,13 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             @for run in &running {
                 (work_block(run, key, data.now))
             }
-            div.card-foot.bare[issue.assignee_id.is_none()] {
-                // Only the stylesheet shows it, to a finger, once the script runs.
-                button.move-toggle type="button" data-action="show-move" aria-expanded="false" {
-                    "Move"
-                    span.sr-only { " " (issue.identifier) }
-                }
-                @if let Some(assignee) = issue.assignee_id {
+            // Cards move by dragging, or from the Column field of the card's panel.
+            @if let Some(assignee) = issue.assignee_id {
+                div.card-foot {
                     (avatar(
                         data.users.iter().find(|user| user.id == assignee),
                         &lookup.user(assignee),
                     ))
-                }
-            }
-            label.move-to {
-                span.sr-only { "Move " (issue.identifier) " to column" }
-                select.move-select data-number=(issue.number) {
-                    @for column in &data.columns {
-                        option value=(column.id) selected[column.id == issue.column_id] {
-                            (column.name)
-                        }
-                    }
                 }
             }
         }
@@ -1091,7 +1340,15 @@ pub fn board_fragment(data: &BoardData) -> Markup {
                         (state_icon(column.state_type))
                         h2 id={ "column-" (column.id) } { (column.name) }
                         span.sr-only { "State: " (column.state_type.as_str()) }
-                        span.count { (cards.len()) }
+                        span.count.badge data-variant="secondary" { (cards.len()) }
+                        @if !data.types.is_empty() {
+                            button.btn.column-add data-variant="ghost" data-size="icon-sm" type="button"
+                                data-action="new-issue" data-column-id=(column.id) aria-controls="new-issue"
+                                title={ "Add an issue to " (column.name) } {
+                                (shell::icon(ICON_PLUS))
+                                span.sr-only { "Add an issue to " (column.name) }
+                            }
+                        }
                     }
                     ol.cards data-column-id=(column.id) {
                         @for issue in &cards {
@@ -1101,7 +1358,6 @@ pub fn board_fragment(data: &BoardData) -> Markup {
                     @if cards.is_empty() {
                         p.empty.column-empty { "No issues in " (column.name) "." }
                     }
-                    (add_form(column, &data.types))
                 }
             }
         }
@@ -1112,8 +1368,7 @@ pub fn board_fragment(data: &BoardData) -> Markup {
 /// does not build it for anyone else.
 fn repository_form(project: &Project) -> Markup {
     html! {
-        form.inline-form data-form="repo-settings" {
-            h3 { "Repository" }
+        form.settings-form data-form="repo-settings" {
             p.hint {
                 "Each run of an agent without a fixed working folder gets its own git worktree of this repository. "
                 "Leave it empty to give runs an empty folder instead."
@@ -1136,27 +1391,20 @@ fn repository_form(project: &Project) -> Markup {
     }
 }
 
-/// Shown only while a document is pinned, closed until asked for.
-fn coordinator_notes_box(data: &BoardData) -> Markup {
+/// One line, the library's Alert, while a document is pinned. Pinning and
+/// unpinning are in the settings sheet.
+fn coordinator_notes_line(data: &BoardData) -> Markup {
     let key = &data.project.key;
     html! {
         @if let Some(pinned) = &data.notes.pinned {
-            details.notes-box {
-                summary {
-                    h2 #notes-heading { "Coordinator notes" }
-                    " "
-                    span.notes-title { (pinned.title) }
-                }
-                p.notes-pinned {
-                    a href={ "/p/" (key) "/documents/" (pinned.document_id) } { (pinned.title) }
-                    " · " (pinned.chars) " characters · changed " (when_tag(pinned.updated))
-                    " · "
-                    a href={ "/p/" (key) "/documents/" (pinned.document_id) } { "Edit" }
-                }
-                @if data.user.role == Role::Owner {
-                    form.inline-form data-form="unpin-notes" {
-                        button.btn data-variant="outline" type="submit" { "Unpin" }
-                        p.field-msg role="alert" {}
+            div.alert.board-notes role="note" aria-labelledby="notes-heading" {
+                (shell::icon(ICON_PIN))
+                h2 #notes-heading { "Coordinator notes: " span.notes-title { (pinned.title) } }
+                section {
+                    p {
+                        "Pinned for the agents · " (pinned.chars) " characters · changed "
+                        (when_tag(pinned.updated)) " · "
+                        a href={ "/p/" (key) "/documents/" (pinned.document_id) } { "Open" }
                     }
                 }
             }
@@ -1164,21 +1412,18 @@ fn coordinator_notes_box(data: &BoardData) -> Markup {
     }
 }
 
-/// Part of the project tools. Owner only: the caller does not build it for
-/// anyone else.
+/// The Notes tab of the settings sheet. Owner only: the caller does not build
+/// it for anyone else.
 fn pin_notes_form(data: &BoardData) -> Markup {
     html! {
+        p.hint { "A pinned document is given to every agent that works in this project." }
         @if data.documents.is_empty() {
-            div.inline-form {
-                h3 { "Coordinator notes" }
-                p.hint {
-                    a href={ "/p/" (data.project.key) "/documents" } { "Create a document" }
-                    " first; it can then be pinned here."
-                }
+            p.hint {
+                a href={ "/p/" (data.project.key) "/documents" } { "Create a document" }
+                " first; it can then be pinned here."
             }
         } @else {
-            form.inline-form data-form="pin-notes" {
-                h3 { "Coordinator notes" }
+            form.settings-form data-form="pin-notes" {
                 div.field {
                     label.label for="notes-document" { "Document to pin" }
                     select.select #notes-document name="document" {
@@ -1192,6 +1437,112 @@ fn pin_notes_form(data: &BoardData) -> Markup {
                 }
                 button.btn data-variant="outline" type="submit" { "Pin as coordinator notes" }
                 p.field-msg role="alert" {}
+            }
+        }
+        @if data.notes.pinned.is_some() {
+            form.settings-form data-form="unpin-notes" {
+                button.btn data-variant="ghost" type="submit" { "Unpin" }
+                p.field-msg role="alert" {}
+            }
+        }
+    }
+}
+
+/// A tab of the settings sheet and its panel; the library switches them.
+fn settings_tab(id: &str, name: &str, first: bool) -> Markup {
+    html! {
+        button type="button" role="tab" id={ "settings-tab-" (id) } aria-controls={ "settings-" (id) }
+            aria-selected=(first.to_string()) tabindex=(if first { "0" } else { "-1" }) { (name) }
+    }
+}
+
+fn settings_panel(id: &str, first: bool, body: Markup) -> Markup {
+    html! {
+        div role="tabpanel" id={ "settings-" (id) } aria-labelledby={ "settings-tab-" (id) } tabindex="-1"
+            hidden[!first] { (body) }
+    }
+}
+
+/// The project's settings: the library's Sheet from the right, with Tabs.
+/// Notes and the repository are for an owner only.
+fn settings_sheet(data: &BoardData) -> Markup {
+    let owner = data.user.role == Role::Owner;
+    let used = |pick: &dyn Fn(&Issue) -> bool| data.issues.iter().filter(|i| pick(i)).count();
+    let issues = |count: usize| format!("{count} {}", if count == 1 { "issue" } else { "issues" });
+    html! {
+        dialog.sheet #board-settings data-side="right" aria-labelledby="settings-title"
+            aria-describedby="settings-about" {
+            div {
+                header {
+                    h2 #settings-title { "Project settings" }
+                    p #settings-about { (data.project.name) " · " (data.project.key) }
+                }
+                section {
+                    div.tabs #settings-tabs {
+                        nav role="tablist" aria-orientation="horizontal" data-variant="line" {
+                            (settings_tab("types", "Issue types", true))
+                            (settings_tab("labels", "Labels", false))
+                            @if owner {
+                                (settings_tab("notes", "Notes", false))
+                                (settings_tab("repository", "Repository", false))
+                            }
+                        }
+                        (settings_panel("types", true, html! {
+                            @if data.types.is_empty() {
+                                p.hint { "No issue types yet. Issues need one, such as Task or Bug." }
+                            } @else {
+                                ul.set-list {
+                                    @for kind in &data.types {
+                                        li { span { (kind.name) } span.meta { (issues(used(&|i| i.type_id == kind.id))) } }
+                                    }
+                                }
+                            }
+                            form.settings-form data-form="new-type" {
+                                div.add-row {
+                                    label.sr-only for="type-name" { "Name of the new type" }
+                                    input.input #type-name name="name" required maxlength="100"
+                                        placeholder="New type, such as Task" autocomplete="off";
+                                    button.btn data-variant="outline" type="submit" { "Add type" }
+                                }
+                                p.field-msg role="alert" {}
+                            }
+                        }))
+                        (settings_panel("labels", false, html! {
+                            @if data.labels.is_empty() {
+                                p.hint { "No labels yet." }
+                            } @else {
+                                ul.set-list {
+                                    @for label in &data.labels {
+                                        li {
+                                            span { span.dot data-color=(label.color) {} (label.name) }
+                                            span.meta { (issues(used(&|i| i.labels.contains(&label.id)))) }
+                                        }
+                                    }
+                                }
+                            }
+                            form.settings-form data-form="new-label" {
+                                div.add-row {
+                                    label.swatch title="Colour" {
+                                        span.sr-only { "Colour of the new label" }
+                                        input #label-color name="color" type="color" value="#808080";
+                                    }
+                                    label.sr-only for="label-name" { "Name of the new label" }
+                                    input.input #label-name name="name" required maxlength="100"
+                                        placeholder="New label, such as bug" autocomplete="off";
+                                    button.btn data-variant="outline" type="submit" { "Add label" }
+                                }
+                                p.field-msg role="alert" {}
+                            }
+                        }))
+                        @if owner {
+                            (settings_panel("notes", false, pin_notes_form(data)))
+                            (settings_panel("repository", false, repository_form(&data.project)))
+                        }
+                    }
+                }
+                button type="button" data-action="close-dialog" aria-label="Close" {
+                    (shell::icon(ICON_CLOSE))
+                }
             }
         }
     }
@@ -1227,49 +1578,42 @@ pub fn board_page(data: &BoardData) -> Markup {
         &frame,
         html! {
             section.board-page {
-                // The top bar names the project; screen readers get a heading too.
-                h1.sr-only { (data.project.name) }
-                (coordinator_notes_box(data))
+                div.board-head {
+                    div.board-title {
+                        h1 {
+                            span.project-tile data-hue=(project_hue(&data.project.key)) aria-hidden="true" {
+                                (data.project.key)
+                            }
+                            (data.project.name)
+                        }
+                        p.meta { (board_summary(data)) }
+                    }
+                    div.board-tools {
+                        div.input-group {
+                            span data-align="inline-start" { (shell::icon(ICON_SEARCH)) }
+                            input #board-filter type="search" placeholder="Filter cards"
+                                aria-label="Filter cards by title or number" autocomplete="off";
+                        }
+                        (filter_menu(data))
+                        button.btn data-variant="outline" data-size="icon" type="button" data-action="open-settings"
+                            aria-controls="board-settings" title="Project settings" {
+                            (shell::icon(ICON_GEAR))
+                            span.sr-only { "Project settings" }
+                        }
+                    }
+                }
+                (coordinator_notes_line(data))
                 @if data.types.is_empty() {
                     p.notice {
-                        "This project has no issue types yet. Add one under Project tools below."
+                        "This project has no issue types yet. Add one in Project settings, the gear above the board."
                     }
                 }
                 (board_fragment(data))
                 (card_panel())
-                details.tools {
-                    summary { "Project tools" }
-                    div.tools-body {
-                        form.inline-form data-form="new-type" {
-                            h3 { "New issue type" }
-                            div.field {
-                                label.label for="type-name" { "Name" }
-                                input.input #type-name name="name" required maxlength="100"
-                                    placeholder="Task" autocomplete="off";
-                            }
-                            button.btn data-variant="outline" type="submit" { "Add type" }
-                            p.field-msg role="alert" {}
-                        }
-                        form.inline-form data-form="new-label" {
-                            h3 { "New label" }
-                            div.field {
-                                label.label for="label-name" { "Name" }
-                                input.input #label-name name="name" required maxlength="100"
-                                    placeholder="bug" autocomplete="off";
-                            }
-                            div.field {
-                                label.label for="label-color" { "Color" }
-                                input #label-color name="color" type="color" value="#808080";
-                            }
-                            button.btn data-variant="outline" type="submit" { "Add label" }
-                            p.field-msg role="alert" {}
-                        }
-                        @if data.user.role == Role::Owner {
-                            (pin_notes_form(data))
-                            (repository_form(&data.project))
-                        }
-                    }
+                @if !data.types.is_empty() {
+                    (new_issue_dialog(data))
                 }
+                (settings_sheet(data))
             }
         },
     )
@@ -4467,6 +4811,11 @@ const ICON_RUN_OK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8.5 12.5l2.5 2.
 const ICON_RUN_FAILED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M9 9l6 6 M15 9l-6 6";
 const ICON_RUN_STOPPED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8 12h8";
 const ICON_CHEVRON: &str = "M6 9l6 6 6-6";
+const ICON_FLAG_OFF: &str = "M6 21V4 M6 4h12l-3 4 3 4H6 M3 3l18 18";
+const ICON_TYPE: &str = "M5 5h14v14H5z";
+const ICON_FILTER: &str = "M4 5h16l-6 7.5V19l-4-2v-4.5z";
+const ICON_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3z M12 13v7";
+const ICON_GEAR: &str = "M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
 const ICON_REFINED: &str =
     "M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2 2 M16 16l2 2 M6 18l2-2 M16 8l2-2";
 const ICON_EXTERNAL: &str =

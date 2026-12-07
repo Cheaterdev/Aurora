@@ -1060,32 +1060,22 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
 // ---- the calm board ----
 
 #[tokio::test]
-async fn the_board_keeps_its_heading_for_screen_readers_and_names_a_type_only_among_several() {
-    let (server, number) = full().await;
+async fn the_board_has_one_heading_naming_the_project_and_names_a_type_only_among_several() {
+    let (server, _) = full().await;
     let html = server.page("/p/WEB").await.body;
-    assert!(html.contains(r#"<h1 class="sr-only">Website</h1>"#));
+    let all = tags(&html);
+    let h1 = all
+        .iter()
+        .find(|t| !t.closing && t.name == "h1")
+        .expect("the heading");
+    // The key's tile is beside the name; the name is what the heading says.
+    assert!(text_after(&html, h1, &all).ends_with("Website"));
     assert_eq!(headings(&html).iter().filter(|l| **l == 1).count(), 1);
-    assert!(!html.contains("board-head"));
+    assert!(html.contains(r#"class="board-head""#));
     assert!(!html.contains("chip-type"));
 
-    // The move list is in the page as it was; the button for a finger names its card.
-    let all = tags(&html);
-    let select = all
-        .iter()
-        .find(|t| t.attr("class") == Some("move-select"))
-        .expect("the list");
-    assert!(!select.has("hidden") && !select.has("tabindex"));
-    let toggle = all
-        .iter()
-        .find(|t| t.attr("class") == Some("move-toggle"))
-        .expect("the button");
-    assert_eq!(toggle.attr("type"), Some("button"));
-    assert_eq!(toggle.attr("data-action"), Some("show-move"));
-    assert_eq!(toggle.attr("aria-expanded"), Some("false"));
-    assert_eq!(
-        text_after(&html, toggle, &all),
-        format!("Move WEB-{number}")
-    );
+    // Cards move by dragging; neither a list nor a Move button is on them.
+    assert!(!html.contains("move-select") && !html.contains("move-toggle"));
 
     let (status, _) = server
         .api("POST", "/projects/WEB/issue-types", json!({"name": "Bug"}))
@@ -1099,49 +1089,6 @@ async fn the_board_keeps_its_heading_for_screen_readers_and_names_a_type_only_am
         );
     }
     server.shutdown().await;
-}
-
-/// The rules and the script this rests on; how it behaves needs a browser.
-#[test]
-fn the_move_list_is_put_away_only_with_the_script_and_stays_reachable() {
-    let css = stylesheet();
-    let block = |selector: &str| {
-        let at = css
-            .find(&format!("{selector} {{"))
-            .unwrap_or_else(|| panic!("{selector}"));
-        &css[at..at + css[at..].find('}').unwrap()]
-    };
-    // Without the script nothing hides the list and no button is offered.
-    assert!(!block("\n.move-to select").contains("opacity"));
-    assert!(block("\n.move-toggle").contains("display: none"));
-    // See-through, never removed, so the keyboard still reaches it.
-    let away = block("\n.js .card .move-to");
-    assert!(away.contains("opacity: 0;") && away.contains("pointer-events: none;"));
-    assert!(!away.contains("display") && !away.contains("visibility"));
-    for shown in [
-        ".js .card:hover .move-to",
-        ".js .card:has(:focus-visible) .move-to",
-        ".js .card .move-to:focus-within",
-        ".js .card.moving .move-to",
-    ] {
-        assert!(block(shown).contains("opacity: 1;"), "{shown}");
-    }
-    assert!(css.contains("@media (hover: hover) {\n  .js .card:hover .move-to {"));
-    let touch = &css[css
-        .find("@media (any-pointer: coarse) {\n  .js .card-foot.bare")
-        .expect("the touch rules")..];
-    assert!(touch.contains(".js .move-toggle {\n    display: inline-block;"));
-
-    let js =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.js")).unwrap();
-    for needle in [
-        "document.documentElement.classList.add('js');",
-        "action === 'show-move'",
-        "card.classList.toggle('moving')",
-        "button.setAttribute('aria-expanded', String(open));",
-    ] {
-        assert!(js.contains(needle), "app.js lacks {needle}");
-    }
 }
 
 // ---- coordinator notes and the agent role ----
@@ -1160,17 +1107,21 @@ fn forms(html: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_notes_box_names_its_controls_and_shows_them_only_to_an_owner() {
+async fn the_notes_line_names_its_controls_and_shows_them_only_to_an_owner() {
     let (server, _) = full().await;
     let member = server.member_cookie().await;
 
-    // Nothing pinned: no block, and an owner pins from the project tools.
+    // Nothing pinned: no line, and an owner pins from the settings sheet.
     let html = server.page("/p/WEB").await.body;
     let all = tags(&html);
     assert!(tag_with_id(&all, "h2", "notes-heading").is_none());
-    assert!(!html.contains(r#"class="notes-box""#));
-    let tools = html.find(r#"<details class="tools">"#).expect("the tools");
-    assert!(html.find(r#"data-form="pin-notes""#).expect("the form") > tools);
+    assert!(!html.contains("board-notes"));
+    let sheet = html
+        .find(r#"id="board-settings""#)
+        .expect("the settings sheet");
+    let tab = html.find(r#"id="settings-notes""#).expect("the notes tab");
+    let form = html.find(r#"data-form="pin-notes""#).expect("the form");
+    assert!(sheet < tab && tab < form);
     let label = all
         .iter()
         .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("notes-document"))
@@ -1212,18 +1163,18 @@ async fn the_notes_box_names_its_controls_and_shows_them_only_to_an_owner() {
         .find(|t| !t.closing && t.name == "form" && t.attr("data-form") == Some("unpin-notes"))
         .expect("the unpin form");
     assert!(text_after(&html, unpin, &all).starts_with("Unpin"));
-    // The block is closed until asked for, and its first line names the notes.
+    // One line above the board names the notes.
     let notes = all
         .iter()
-        .find(|t| t.name == "details" && t.attr("class") == Some("notes-box"))
-        .expect("the block");
-    assert!(!notes.has("open"));
+        .find(|t| !t.closing && t.attr("class") == Some("alert board-notes"))
+        .expect("the line");
+    assert_eq!(notes.attr("role"), Some("note"));
     let heading = tag_with_id(&all, "h2", "notes-heading").expect("the heading");
-    assert_eq!(text_after(&html, heading, &all), "Coordinator notes");
+    assert_eq!(text_after(&html, heading, &all), "Coordinator notes: Notes");
     assert!(heading.at > notes.at);
     assert!(html.contains(r#"<span class="notes-title">Notes</span>"#));
     let html = server.page_as(&member, "/p/WEB").await.body;
-    assert!(html.contains(r#"class="notes-box""#));
+    assert!(html.contains(r#"class="alert board-notes""#));
     assert!(html.contains("/p/WEB/documents/1"));
     assert!(!forms(&html).iter().any(|f| f.ends_with("-notes")));
 

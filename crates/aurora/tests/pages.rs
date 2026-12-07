@@ -436,7 +436,8 @@ async fn board_shows_columns_and_issues_in_order() {
     );
     assert!(body.contains(r#"<span class="ident">WEB-1</span>"#));
     assert!(body.contains(r#"href="/p/WEB/1""#));
-    assert!(body.contains(r#"class="move-select""#));
+    // Cards move by dragging; there is no list of columns on them.
+    assert!(!body.contains("move-select"));
     assert!(body.contains(r#"draggable="true""#));
     assert!(body.contains(r#"<meta name="viewport""#));
     assert!(body.contains("data-last-event="));
@@ -1442,13 +1443,38 @@ async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
     seed(&server, &cookie).await;
     let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
     let column = board
-        .split(r#"data-form="add-issue" data-column-id=""#)
+        .split(r#"data-action="new-issue" data-column-id=""#)
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .and_then(|id| id.parse::<i64>().ok())
-        .expect("the board has an add form");
+        .expect("every column has a + button");
+    // One dialog behind every "+", with each field an issue is created with.
+    assert_eq!(board.matches(r#"data-form="add-issue""#).count(), 1);
+    for name in [
+        "title",
+        "description",
+        "column_id",
+        "type_id",
+        "priority",
+        "assignee_id",
+        "initiative",
+        "parent",
+    ] {
+        assert!(
+            board.contains(&format!(r#"name="{name}""#)),
+            "the dialog lacks {name}"
+        );
+    }
+    // The filter matches on assignee and initiative, and labels once there are any.
+    for rule in ["assignee", "initiative"] {
+        assert!(
+            board.contains(&format!(r#"data-rule="{rule}""#)),
+            "the filter lacks {rule}"
+        );
+    }
+    assert!(board.contains("data-initiative=") && board.contains("data-assignee="));
 
-    // What the add form sends; the answer's number is what the panel opens.
+    // What the dialog sends; the answer's number is what the panel opens.
     let (status, made) = server
         .api(
             &cookie,
