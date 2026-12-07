@@ -515,8 +515,9 @@ async fn user_content_is_escaped_and_pages_have_no_inline_script_or_style() {
         assert!(!body.contains("<i>"), "{path}: raw i\n{body}");
         for (i, _) in body.match_indices("<script") {
             assert!(
-                body[i..].starts_with("<script src=\"/assets/app.js?v=")
-                    || body[i..].starts_with("<script src=\"/assets/basecoat.js?v="),
+                ["app.js", "basecoat.js", "chat.js", "message-scroller.js"]
+                    .iter()
+                    .any(|n| body[i..].starts_with(&format!("<script src=\"/assets/{n}?v="))),
                 "{path}: inline script"
             );
         }
@@ -537,7 +538,7 @@ async fn user_content_is_escaped_and_pages_have_no_inline_script_or_style() {
         page.body
             .contains("&lt;/textarea&gt;&lt;script&gt;alert(2)&lt;/script&gt;")
     );
-    assert_eq!(page.body.matches("<script").count(), 2);
+    assert_eq!(page.body.matches("<script").count(), 4);
 
     server.shutdown().await;
 }
@@ -1038,8 +1039,8 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
     );
     assert_eq!(
         body.matches("<script").count(),
-        2,
-        "component and app script"
+        4,
+        "component, scroller, chat and app script"
     );
     assert!(!body.contains(" style="));
 
@@ -1656,7 +1657,7 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     assert!(!body.contains("<b>Evil"));
     assert!(!body.contains(" style="));
     assert!(!body.contains("<style"));
-    assert_eq!(body.matches("<script").count(), 2);
+    assert_eq!(body.matches("<script").count(), 4);
     let _ = evil;
 
     // The list fragment on its own, behind the session.
@@ -1771,7 +1772,7 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
     assert!(body.contains("Ship &lt;it&gt;"));
     assert!(!body.contains("Ship <it>"));
     assert!(body.contains("&lt;/textarea&gt;&lt;script&gt;alert(2)&lt;/script&gt;"));
-    assert_eq!(body.matches("<script").count(), 2);
+    assert_eq!(body.matches("<script").count(), 4);
     assert!(!body.contains(" style="));
 
     // The progress fragment on its own.
@@ -2043,8 +2044,8 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     assert!(page.body.contains("https://example.com"));
     assert_eq!(
         page.body.matches("<script").count(),
-        2,
-        "only the component and app scripts: {}",
+        4,
+        "only the four asset scripts: {}",
         page.body
     );
     // The editor's textarea holds the source as escaped text; the rendered part has no such address.

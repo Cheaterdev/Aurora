@@ -106,7 +106,10 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 link rel="icon" type="image/svg+xml" href=(assets::icon_url());
                 link rel="stylesheet" href=(assets::basecoat_css_url());
                 link rel="stylesheet" href=(assets::css_url());
+                link rel="stylesheet" href=(assets::chat_css_url());
                 script src=(assets::basecoat_js_url()) defer {}
+                script src=(assets::scroller_js_url()) defer {}
+                script src=(assets::chat_js_url()) defer {}
                 script src=(assets::js_url()) defer {}
             }
             body data-page=(frame.page)
@@ -3649,12 +3652,21 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                     "The process printed nothing."
                 }
             }
-            ol.session data-role="session" tabindex="0"
-                aria-labelledby={ (id) "-heading" } hidden {}
-            pre.run-text.transcript data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
-            button.btn.session-jump data-variant="secondary" type="button" data-action="jump-output" data-role="jump" hidden {
-                "Jump to latest"
+            div.chat data-slot="message-scroller" data-role="chat" hidden {
+                div.chat-viewport data-slot="message-scroller-viewport" data-role="viewport"
+                    role="region" aria-labelledby={ (id) "-heading" } tabindex="0" {
+                    ol.chat-content data-slot="message-scroller-content" data-role="session" {}
+                }
+                button.btn.chat-jump data-variant="secondary" type="button" data-role="jump"
+                    data-slot="message-scroller-button" data-active="false" {
+                    svg viewBox="0 0 20 20" aria-hidden="true" focusable="false" {
+                        path d="M10 4v12M5 11l5 5 5-5" {}
+                    }
+                    span.sr-only { "Scroll to latest" }
+                }
             }
+            div.sr-only data-role="live" role="status" aria-live="polite" {}
+            pre.run-text.transcript data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
             button.btn data-variant="outline" type="button" data-action="more-output" data-role="more" hidden { "Load more" }
         }
     }

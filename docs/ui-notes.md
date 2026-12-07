@@ -324,6 +324,84 @@ use in a browser has not been measured:
 - With `prefers-reduced-motion: reduce` the animation is removed and the
   gradient stands still.
 
+## The run chat
+
+The output of a run (the run's page, and the card page while a run is active)
+is drawn as a chat. The items come from the server as plain fields
+(`GET /api/v1/runs/{id}/transcript?view=session`, see docs/api.md); no JSON text
+is shown anywhere except behind the **Raw output** switch, which shows the
+frames as the process printed them.
+
+- **The thread** fills the window under the top bar (the panel is as tall as
+  the window; the thread is its one scroller, so the page itself has no second
+  box inside the thread). It is a list (`ol`) in a labelled region; a polite
+  status line says "The agent replied." or "n new steps." at most every five
+  seconds, only while the reader is at the live edge, and when the run ends,
+  instead of announcing every line.
+- **Scrolling** follows shadcn's message scroller: the person's message is the
+  scroll anchor (a new one settles near the top with the previous turn peeking
+  above it, and the reply streams in below), the view follows the live edge
+  only while the reader is there, any wheel, touch or scroll key lets go, and a
+  round button ("Scroll to latest") appears while there is more below. The
+  **Follow** box mirrors that state and can set it. A run that is over opens at
+  its start.
+- **Messages:** the person's prompt is a muted bubble on the right (clipped to
+  eight lines with "Show all"), the agent's words are plain text on the left
+  with the server's markdown. Code blocks of the agent get a header with the
+  language and a copy button.
+- **Steps** are one quiet line each in a Trace: an icon and a sentence
+  (`Ran cargo test`, `Read issue AUR-1`, `Searched for “foo”` with `9 matches`).
+  A line with detail is a button with a chevron; the detail opens below it, with
+  a left border. Closed unless the call failed (`Failed to run …`, in the error
+  colour, open); a line the reader opened or closed is never changed again, and
+  nothing already drawn is rebuilt when more arrives. A call that is still
+  running shimmers (not with reduced motion). Details are: the terminal (command
+  and output) for Bash, a small diff for an edit, the written text, keys and
+  values for other inputs and structured results, a table for a list of records.
+  Thinking is a closed "Thought" line; hooks that follow each other and system
+  lines are one quiet line each, grouped.
+- **Other pieces:** the agent's task list is a Plan that is rewritten as it
+  changes; a sub-agent is its own block with its task and what came back; a
+  refused action and a usage limit are Confirmation blocks; the end of the run
+  is a Context block (outcome, duration, turns, tokens, cost); the start of the
+  session is a Checkpoint line.
+- **Keyboard and screen readers:** the viewport is a focusable region; every
+  fold is a real `button` with `aria-expanded` and `aria-controls`; the scroll
+  button is out of the tab order and inert while it is hidden; icons are hidden
+  from screen readers; each message says who spoke (`You:`, `Agent:`).
+
+Text is only put in with `textContent`; the one thing parsed as markup is the
+agent's markdown, which the server has already rendered with its safe renderer
+(parsed inert). Nothing uses a font file, an image, a CDN or an inline style
+(the scroller sets one height, its spacer's, through the style object, which a
+`style-src 'self'` policy allows).
+
+### Where each piece came from
+
+The pieces are ported from shadcn/ui (https://github.com/shadcn-ui/ui, MIT
+licence, "Copyright (c) 2023 shadcn"; the licence text is kept in
+`crates/aurora/assets/chat/LICENSE.md`, and each derived file names it in its
+first lines). The @shadcn/react package (0.3.1) declares the same licence and
+has no separate licence file. React and Tailwind are not used: the markup is
+built by `chat.js`, the rules are plain CSS on Basecoat's theme variables.
+
+| File | Derived from |
+|---|---|
+| `assets/chat/message-scroller.js` | `packages/react/src/message-scroller`: `geometry.ts`, `use-message-scroller-controller.ts`, `use-message-scroller-commands.ts`, `use-message-scroller-refs.ts`, `stores.ts`, `components.tsx`, `types.ts` (modes, options, commands, constants and `data-*` attributes keep their names) |
+| `assets/chat/chat.js`: Message, Bubble | `apps/v4/registry/bases/base/ui/message.tsx`, `bubble.tsx`; the person as `Message align="end"` with a `muted` Bubble, the agent as a `ghost` Bubble, as in `apps/v4/examples/base/chat-demo.tsx` |
+| `assets/chat/chat.js`: Trace, TraceLine, TraceCollapsible | `ui/trace.tsx`, `ui/collapsible.tsx`; the pattern of `examples/base/trace-tool-calls.tsx` (consecutive steps are one Trace, text in between ends it) |
+| `assets/chat/chat.js`: CodeBlock and its copy button | `ui/code-block.tsx` (`size="sm"`, wrapped, scrolling, a destructive variant, added and removed lines) |
+| `assets/chat/chat.js`: Plan, Subagent, Confirmation, Context, Checkpoint | named after the examples of the same names in `apps/v4/examples/base` (`plan-*`, `subagent-*`, `confirmation-demo`, `context-demo`, `checkpoint-demo`), which compose the pieces above; they are drawn here from this server's own data with the same slot and variant conventions, and their source was not copied |
+| `assets/chat/chat.css` | the class lists of the files above and `apps/v4/registry/styles/style-nova.css` (`cn-message`, `cn-bubble*`, `cn-trace*`, `cn-code-block*`, `cn-message-scroller-content`), translated to plain CSS |
+
+Changes from the originals: no React (closures hold the state the refs held);
+the scroller publishes state to plain callbacks instead of external stores; rows
+marked `data-message-scroller-transient` (the "Working" line) count for the
+height but not as turns; the content list keeps its list role (`ol`) and a
+separate polite status line replaces `role="log"`; the shimmer and the bottom
+fade are written in CSS; the names of the slots (`data-slot="trace-line"` and
+so on) are kept so the two can be compared.
+
 ## Component library
 
 The ready-made components come from Basecoat (https://github.com/hunvreus/basecoat),
@@ -374,8 +452,9 @@ save as an `alert`, the "Add a link" and "Declare areas" folds as outline
 `summary` buttons), the board (add-issue form, project tools, pinned notes, card
 panel), the agents page and an agent's page (every form field, buttons,
 the override and preview forms) and the API keys page. The run's output view
-(the chat) builds its fold heads (ghost buttons), "Show all" and "Copy"
-buttons with the library's `btn`; its cards keep the site's own frame.
+(the chat, see "The run chat") uses the library's `btn` for "Show all", the
+copy button and the scroll button; everything else in it is ported from
+shadcn's chat and styled on the library's variables.
 
 Buttons are `btn` with `data-variant` `primary` (the one main action of a
 form), `outline` (the rest) or, for a destructive action, `outline` together

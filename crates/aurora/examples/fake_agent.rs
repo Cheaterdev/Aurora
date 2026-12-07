@@ -156,32 +156,35 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
-    println!("STDIN-BEGIN\n{input}\nSTDIN-END");
-    let mut names: Vec<String> = std::env::vars()
-        .map(|(name, _)| name)
-        .filter(|name| name.starts_with("AURORA_"))
-        .collect();
-    names.sort();
-    println!("ENV: {}", names.join(","));
-    for name in [
-        "AURORA_ISSUE",
-        "AURORA_RUN_ID",
-        "AURORA_TRIGGER",
-        "AURORA_PROJECT",
-        "AURORA_URL",
-        "AURORA_WORKDIR",
-        "AURORA_BRANCH",
-    ] {
-        println!("{name}={}", std::env::var(name).unwrap_or_default());
+    // A replayed session is only its recorded lines.
+    if !args.iter().any(|a| a == "--replay") {
+        println!("STDIN-BEGIN\n{input}\nSTDIN-END");
+        let mut names: Vec<String> = std::env::vars()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with("AURORA_"))
+            .collect();
+        names.sort();
+        println!("ENV: {}", names.join(","));
+        for name in [
+            "AURORA_ISSUE",
+            "AURORA_RUN_ID",
+            "AURORA_TRIGGER",
+            "AURORA_PROJECT",
+            "AURORA_URL",
+            "AURORA_WORKDIR",
+            "AURORA_BRANCH",
+        ] {
+            println!("{name}={}", std::env::var(name).unwrap_or_default());
+        }
+        println!("ARGS: {}", args.join("|"));
+        println!(
+            "CWD: {}",
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+        let _ = std::io::stdout().flush();
     }
-    println!("ARGS: {}", args.join("|"));
-    println!(
-        "CWD: {}",
-        std::env::current_dir()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    );
-    let _ = std::io::stdout().flush();
 
     let option = |name: &str| {
         args.iter()
@@ -261,6 +264,14 @@ fn main() {
                 let _ = std::io::stdout().flush();
             }
             "--stderr" => eprintln!("{value}"),
+            // Prints a file line by line, `--line-ms` apart: a recorded session.
+            "--replay" => {
+                for line in std::fs::read_to_string(&value).unwrap_or_default().lines() {
+                    println!("{line}");
+                    let _ = std::io::stdout().flush();
+                    std::thread::sleep(Duration::from_millis(line_ms));
+                }
+            }
             "--say" => {
                 println!("{value}");
                 let _ = std::io::stdout().flush();

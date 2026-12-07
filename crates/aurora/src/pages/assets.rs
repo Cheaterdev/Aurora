@@ -13,6 +13,9 @@ const JS: &str = include_str!("../../assets/app.js");
 const ICON: &str = include_str!("../../assets/icon.svg");
 const BASECOAT_CSS: &str = include_str!("../../assets/basecoat/basecoat.css");
 const BASECOAT_JS: &str = include_str!("../../assets/basecoat/basecoat.js");
+const CHAT_CSS: &str = include_str!("../../assets/chat/chat.css");
+const CHAT_JS: &str = include_str!("../../assets/chat/chat.js");
+const SCROLLER_JS: &str = include_str!("../../assets/chat/message-scroller.js");
 
 /// FNV-1a: only a cache-busting fingerprint, not a security measure.
 const fn fingerprint(bytes: &[u8]) -> u64 {
@@ -31,6 +34,21 @@ const JS_HASH: u64 = fingerprint(JS.as_bytes());
 const ICON_HASH: u64 = fingerprint(ICON.as_bytes());
 const BASECOAT_CSS_HASH: u64 = fingerprint(BASECOAT_CSS.as_bytes());
 const BASECOAT_JS_HASH: u64 = fingerprint(BASECOAT_JS.as_bytes());
+const CHAT_CSS_HASH: u64 = fingerprint(CHAT_CSS.as_bytes());
+const CHAT_JS_HASH: u64 = fingerprint(CHAT_JS.as_bytes());
+const SCROLLER_JS_HASH: u64 = fingerprint(SCROLLER_JS.as_bytes());
+
+pub fn chat_css_url() -> String {
+    format!("/assets/chat.css?v={CHAT_CSS_HASH:016x}")
+}
+
+pub fn chat_js_url() -> String {
+    format!("/assets/chat.js?v={CHAT_JS_HASH:016x}")
+}
+
+pub fn scroller_js_url() -> String {
+    format!("/assets/message-scroller.js?v={SCROLLER_JS_HASH:016x}")
+}
 
 pub fn css_url() -> String {
     format!("/assets/app.css?v={CSS_HASH:016x}")
@@ -70,6 +88,13 @@ pub async fn serve_asset(
             BASECOAT_JS,
             "text/javascript; charset=utf-8",
             BASECOAT_JS_HASH,
+        ),
+        "chat.css" => (CHAT_CSS, "text/css; charset=utf-8", CHAT_CSS_HASH),
+        "chat.js" => (CHAT_JS, "text/javascript; charset=utf-8", CHAT_JS_HASH),
+        "message-scroller.js" => (
+            SCROLLER_JS,
+            "text/javascript; charset=utf-8",
+            SCROLLER_JS_HASH,
         ),
         "icon.svg" => (ICON, "image/svg+xml", ICON_HASH),
         _ => return StatusCode::NOT_FOUND.into_response(),

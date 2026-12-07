@@ -2913,9 +2913,10 @@ JSON lines of a coding agent (`stream-json`), each with a `kind`:
 | `prompt` | `text`: a message to the agent. The first item of the first page (`after` 0) is the run's first message, which is not in the transcript. |
 | `agent` | `html` (safe markdown) or `text` when too long to render. |
 | `thinking` | `text`. |
-| `tool` | `id`, `name`, `class` (`shell`, `read`, `edit`, `write`, `search`, `web`, `agent`, `mcp` or `tool`), `target` (the command, file or address, one line), `input` (the input as pretty JSON), and when they apply `body` (a command, or the text a write puts in a file), `old` and `new` (an edit). |
+| `tool` | `id`, `name` (the tool's own name, for a tooltip), `display` (how it reads: `aurora · get_issue` for the MCP tool `mcp__aurora__get_issue`), `class` (`shell`, `read`, `edit`, `write`, `search`, `web`, `agent`, `mcp` or `tool`), `summary` (what the call does, as a sentence: `Read issue AUR-1`, `Ran cargo test`, `Searched for “foo”`), `target` (the command, file or address, one line), and when they apply `fields` (the other top-level inputs as `[{key, value}]`, values flat text, nested data as a count such as `3 items`), `body` (a command, or the text a write puts in a file), `old` and `new` (an edit). |
 | `todos` | `id`, `todos`: `[{text, status}]` with `status` `pending`, `in_progress` or `completed`. The agent's task list (`TodoWrite`, or a plan update); a later item replaces the earlier. Its result is not an item of interest. |
-| `result` | `id` (that of its `tool` or `todos` item, possibly on another page), `text`, `error`. |
+| `result` | `id` (that of its `tool` or `todos` item, possibly on another page), `text` (plain text only), `error`, and when they apply `fields` (`[{key, value}]` for a result that was a JSON object), `table` (`{columns, rows, more}` for a result that was a list of records: the first rows, and `more` the number left out) and `summary` (a short phrase worked out by the server, such as `12 matches`). |
+| `record` | `fields`, `table`: a line of the transcript that was a JSON object or list, as its top-level fields or a table. |
 | `start` | `model`, `cwd`: the session's first line. |
 | `hook` | `id`, `event`, `name`, `finished` (false for the start line), `ok`, `output`: a hook of the agent program. |
 | `status` | `label`, `text`: any other system line. |
@@ -2931,6 +2932,21 @@ other field is untrusted plain text. A JSON line that is not complete yet is lef
 for the next page, so `next` may stop before it. Earlier versions had `note`
 items that carried the whole line and showed `user` text as a note; the whole
 line is no longer sent, and a text message to the agent is a `prompt`.
+
+**No item holds JSON text.** The server reads the JSON of the agent program and
+sends what it says in words and plain fields, so a page never has to parse text
+it was given: structured results arrive as `fields` and `table`, nested values
+as counts (`3 items`, `2 fields`), and a line that was a JSON object or list as
+a `record`. Only the raw frames (`entries`, `transcript.txt`) still contain the
+program's own lines.
+
+**Changes since the first version of `view=session`** (all inside `items`, the
+frames and the rest of the answer are unchanged): `tool` lost `input` (the
+input as pretty JSON), which a reader should replace by `summary` and `fields`;
+`tool` gained `display`, `summary` and `fields`; `result` gained `fields`,
+`table` and `summary`; the `record` item is new. Every other field and kind is
+as before, and a reader that ignores fields it does not know keeps working,
+except that it no longer receives `input`.
 
 ### `GET /api/v1/runs/{id}/transcript.txt`
 

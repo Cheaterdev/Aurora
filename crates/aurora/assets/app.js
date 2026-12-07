@@ -612,14 +612,6 @@
     } else if (action === 'more-output') {
       var panel = button.closest('.run-output');
       if (panel && panel.outputState) { button.hidden = true; outputFetch(panel.outputState); }
-    } else if (action === 'jump-output') {
-      var output = button.closest('.run-output');
-      if (output && output.outputState) {
-        outputRole(output, 'follow').checked = true;
-        outputToEnd(output.outputState);
-        outputBox(output.outputState).focus({ preventScroll: true });
-        button.hidden = true;
-      }
     }
   });
 
@@ -1407,513 +1399,50 @@
   // Polling, no sockets: GET /runs/{id}/transcript?after=<next> every second
   // while the run is active (every 3 s once nothing new has come for a while),
   // until the answer says `done`. The answer holds the raw frames (`entries`)
-  // and the same lines read as a session (`items`). Every piece of text goes in
-  // with textContent; the one exception is the agent's markdown, which the
+  // and the same lines read as a session (`items`), which assets/chat/chat.js
+  // draws as a chat (and message-scroller.js scrolls). Every piece of text goes
+  // in with textContent; the one exception is the agent's markdown, which the
   // server renders with its safe renderer. The server-rendered tail inside the
   // panel is what shows without script; it is replaced here.
 
   var PAGE_BYTES = 262144;
   var MAX_RENDERED_CHARS = 1500000;
-  var MAX_ITEMS = 1000;
-  var LONG_CHARS = 4000;
 
   function outputRole(panel, name) { return $('[data-role="' + name + '"]', panel); }
 
   function atBottom(view) { return view.scrollTop + view.clientHeight >= view.scrollHeight - 8; }
 
-  // The view the reader sees: the session or the raw output.
+  // The view the reader sees: the chat or the raw output.
   function outputBox(st) {
     var raw = outputRole(st.panel, 'raw');
-    return outputRole(st.panel, raw && raw.checked ? 'view' : 'session');
+    return outputRole(st.panel, raw && raw.checked ? 'view' : 'viewport');
   }
 
   function outputToEnd(st) {
-    var box = outputBox(st);
-    box.scrollTop = box.scrollHeight;
+    var raw = outputRole(st.panel, 'raw');
+    if (raw && raw.checked) {
+      var view = outputRole(st.panel, 'view');
+      view.scrollTop = view.scrollHeight;
+    } else if (st.chat) {
+      st.chat.follow(true);
+    }
   }
 
-  function outputJump(st) {
+  // The Follow box tells whether the chat follows its live edge.
+  function outputFollowing(st) {
     var follow = outputRole(st.panel, 'follow');
-    var jump = outputRole(st.panel, 'jump');
-    if (jump) { jump.hidden = !st.active || st.done || !follow || follow.checked; }
-  }
-
-  function make(tag, className, text) {
-    var el = document.createElement(tag);
-    if (className) { el.className = className; }
-    if (text !== undefined) { el.textContent = text; }
-    return el;
-  }
-
-  var SHOWN_LINES = 40;
-  var SVG_NS = 'http://www.w3.org/2000/svg';
-  var foldCount = 0;
-
-  // Icons of the tool kinds: one stroke path each, drawn in currentColor.
-  var ICONS = {
-    shell: 'M4 6l4 4-4 4M10 15h6',
-    read: 'M5 3h7l4 4v10H5zM12 3v4h4M8 11h5M8 14h5',
-    edit: 'M4 16l1-4 8-8 3 3-8 8zM12 5l3 3',
-    write: 'M5 3h7l4 4v10H5zM12 3v4h4M10 9v6M7 12h6',
-    search: 'M9 3a6 6 0 100 12 6 6 0 000-12zM14 14l4 4',
-    web: 'M10 2a8 8 0 100 16 8 8 0 000-16zM2 10h16M10 2c3 3 3 13 0 16M10 2c-3 3-3 13 0 16',
-    agent: 'M10 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z',
-    mcp: 'M7 3v5M13 3v5M5 8h10v3a5 5 0 01-10 0zM10 16v2',
-    tool: 'M13 3a4 4 0 00-3 6l-7 7 1 1 7-7a4 4 0 006-3l-3 2-2-2z',
-    thinking: 'M10 3a5 5 0 00-3 9v2h6v-2a5 5 0 00-3-9zM8 17h4',
-    hook: 'M6 4v8a4 4 0 008 0V9M14 9l-2 2M14 9l2 2'
-  };
-
-  function icon(name) {
-    var svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 20 20');
-    svg.setAttribute('class', 'session-icon');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    var path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', ICONS[name] || ICONS.tool);
-    svg.appendChild(path);
-    return svg;
-  }
-
-  // The first lines of a text, or null when all of it fits.
-  function clipLines(text, most) {
-    var lines = text.split('\n');
-    if (text.length <= LONG_CHARS && lines.length <= most) { return null; }
-    var cut = lines.slice(0, most).join('\n');
-    return cut.length > LONG_CHARS ? cut.slice(0, LONG_CHARS) : cut;
-  }
-
-  // A long text is cut, with a button that shows all of it.
-  function longText(text, className, most) {
-    var holder = document.createDocumentFragment();
-    var cut = clipLines(text, most || SHOWN_LINES);
-    var pre = make('pre', className || 'session-text', cut === null ? text : cut);
-    holder.appendChild(pre);
-    if (cut !== null) {
-      var all = make('button', 'btn session-more', 'Show all (' + text.split('\n').length + ' lines)');
-      all.type = 'button';
-      all.setAttribute('data-variant', 'outline');
-      all.onclick = function () {
-        pre.textContent = text;
-        pre.tabIndex = -1;
-        pre.focus({ preventScroll: true });
-        all.remove();
-      };
-      holder.appendChild(all);
-    }
-    return holder;
-  }
-
-  // A fold is a button that shows or hides its body; closed unless asked.
-  function fold(className, open) {
-    foldCount += 1;
-    var root = make('div', 'session-fold ' + (className || ''));
-    var button = make('button', 'btn session-fold-head');
-    var body = make('div', 'session-fold-body');
-    button.type = 'button';
-    button.setAttribute('data-variant', 'ghost');
-    body.id = 'session-fold-' + foldCount;
-    button.setAttribute('aria-controls', body.id);
-    var set = function (value) {
-      button.setAttribute('aria-expanded', value ? 'true' : 'false');
-      body.hidden = !value;
-    };
-    button.onclick = function () { set(body.hidden); };
-    set(!!open);
-    root.appendChild(button);
-    root.appendChild(body);
-    return { root: root, button: button, body: body, set: set };
-  }
-
-  function foldHead(f, glyph, label, detail) {
-    f.button.textContent = '';
-    f.button.appendChild(make('span', 'session-chevron'));
-    if (glyph) { f.button.appendChild(icon(glyph)); }
-    f.button.appendChild(make('span', 'session-label', label));
-    if (detail) { f.button.appendChild(make('span', 'session-detail', detail)); }
-  }
-
-  function textFold(label, text, className, glyph) {
-    var f = fold(className);
-    foldHead(f, glyph, label);
-    if (text) { f.body.appendChild(longText(text)); }
-    return f.root;
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) { return navigator.clipboard.writeText(text); }
-    return Promise.reject(new Error('no clipboard'));
-  }
-
-  // Each code block of the agent's text gets a copy button.
-  function codeBlocks(body) {
-    $$('pre', body).forEach(function (pre) {
-      var wrap = make('div', 'session-code');
-      var button = make('button', 'btn session-copy', 'Copy');
-      button.type = 'button';
-      button.setAttribute('data-variant', 'outline');
-      button.setAttribute('data-size', 'sm');
-      button.onclick = function () {
-        copyText(pre.textContent).then(function () {
-          button.textContent = 'Copied';
-        }, function () {
-          button.textContent = 'Not copied';
-        }).then(function () {
-          setTimeout(function () { button.textContent = 'Copy'; }, 1500);
-        });
-      };
-      pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
-      wrap.appendChild(button);
-    });
-  }
-
-  function listItem(kind) { return make('li', 'session-item session-' + kind); }
-
-  // A message with the agent's text; markup from the server's markdown
-  // renderer only, parsed inert.
-  function agentItem(item) {
-    var el = listItem('agent');
-    if (typeof item.html !== 'string') {
-      el.appendChild(longText(String(item.text)));
-      return el;
-    }
-    var body = make('div', 'markdown');
-    var parsed = new DOMParser().parseFromString(item.html, 'text/html');
-    while (parsed.body.firstChild) { body.appendChild(document.adoptNode(parsed.body.firstChild)); }
-    codeBlocks(body);
-    el.appendChild(body);
-    if (body.textContent.length > LONG_CHARS) {
-      body.classList.add('session-clamped');
-      var all = make('button', 'btn session-more', 'Show all');
-      all.type = 'button';
-      all.setAttribute('data-variant', 'outline');
-      all.onclick = function () { body.classList.remove('session-clamped'); all.remove(); };
-      el.appendChild(all);
-    }
-    return el;
-  }
-
-  function promptItem(item) {
-    var el = listItem('prompt');
-    el.appendChild(make('p', 'session-who', 'You'));
-    el.appendChild(longText(item.text, 'session-text session-prose', 8));
-    return el;
-  }
-
-  function thinkingItem(item) {
-    var el = listItem('thinking');
-    var f = fold('session-quiet');
-    foldHead(f, 'thinking', 'Thinking');
-    f.body.appendChild(longText(item.text || '(empty)', 'session-text session-prose'));
-    el.appendChild(f.root);
-    return el;
-  }
-
-  function line(kind, text, strong) {
-    var el = listItem(kind);
-    el.classList.add('session-line');
-    if (strong) { el.appendChild(make('strong', '', strong)); }
-    el.appendChild(document.createTextNode(text));
-    return el;
-  }
-
-  // An edit as a small diff: removed lines, then added lines.
-  function diffView(oldText, newText) {
-    var pre = make('pre', 'session-diff');
-    [[oldText, '-', 'session-del'], [newText, '+', 'session-add']].forEach(function (part) {
-      if (!part[0]) { return; }
-      part[0].split('\n').forEach(function (text) {
-        pre.appendChild(make('span', part[2], part[1] + ' ' + text + '\n'));
-      });
-    });
-    return pre;
-  }
-
-  function toolBody(item) {
-    var body = document.createDocumentFragment();
-    var label = function (text) { body.appendChild(make('p', 'session-sub', text)); };
-    if (item.class === 'shell' && item.body) {
-      label('Command');
-      body.appendChild(longText(item.body, 'session-text session-command'));
-    } else if (item.class === 'edit' && (item.old || item.new)) {
-      label(item.target || 'Edit');
-      body.appendChild(diffView(item.old, item.new));
-    } else if (item.class === 'write' && item.body !== undefined) {
-      label(item.target || 'File');
-      body.appendChild(longText(item.body));
-    } else if (item.fields && item.fields.length) {
-      label('Input');
-      body.appendChild(longText(pairs(item.fields)));
-    }
-    return body;
-  }
-
-  // Fields as lines of "Key: value"; the server never sends JSON text.
-  function pairs(fields) {
-    return fields.map(function (f) { return f.key + ': ' + f.value; }).join('\n');
-  }
-
-  function tableText(table) {
-    var rows = [table.columns.join(' | ')].concat(table.rows.map(function (r) { return r.join(' | '); }));
-    if (table.more) { rows.push('… ' + table.more + ' more'); }
-    return rows.join('\n');
-  }
-
-  function toolItem(st, item) {
-    var el = listItem('tool');
-    var f = fold('session-card session-pending');
-    foldHead(f, item.class || 'tool', item.name || 'Tool', item.target);
-    f.body.appendChild(toolBody(item));
-    el.appendChild(f.root);
-    if (item.id) { st.tools.set(item.id, { el: el, fold: f }); }
-    return el;
-  }
-
-  function resultBody(item) {
-    var parts = [];
-    if (item.summary) { parts.push(item.summary); }
-    if (item.text) { parts.push(item.text); }
-    if (item.fields && item.fields.length) { parts.push(pairs(item.fields)); }
-    if (item.table) { parts.push(tableText(item.table)); }
-    return parts.length ? longText(parts.join('\n\n'), 'session-text session-output')
-      : make('p', 'session-empty', '(empty)');
-  }
-
-  // The result goes inside its call; an error is marked and opened.
-  function attachResult(call, item) {
-    var f = call.fold;
-    f.root.classList.remove('session-pending');
-    f.body.appendChild(make('p', 'session-sub', item.error ? 'Error' : 'Result'));
-    f.body.appendChild(resultBody(item));
-    if (item.error) {
-      f.root.classList.add('session-error');
-      f.set(true);
-    }
-  }
-
-  function resultItem(item) {
-    // A result whose call is no longer here stands on its own.
-    var el = listItem('result');
-    var f = fold('session-card' + (item.error ? ' session-error' : ''), item.error);
-    foldHead(f, 'tool', item.error ? 'Error' : 'Result');
-    f.body.appendChild(resultBody(item));
-    el.appendChild(f.root);
-    return el;
-  }
-
-  var TODO_WORDS = { completed: 'Done: ', in_progress: 'In progress: ', pending: 'To do: ' };
-
-  // The task list is one element that is rewritten as the agent updates it.
-  function todoFill(el, todos) {
-    el.textContent = '';
-    var done = todos.filter(function (t) { return t.status === 'completed'; }).length;
-    var head = make('p', 'session-who', 'Tasks');
-    head.appendChild(make('span', 'session-detail', done + ' of ' + todos.length + ' done'));
-    el.appendChild(head);
-    var list = make('ul', 'session-todo-list');
-    todos.forEach(function (todo) {
-      var row = make('li', 'session-todo session-todo-' + todo.status);
-      row.appendChild(make('span', 'session-box'));
-      row.appendChild(make('span', 'session-sr', TODO_WORDS[todo.status] || ''));
-      row.appendChild(document.createTextNode(todo.text));
-      list.appendChild(row);
-    });
-    el.appendChild(list);
-  }
-
-  function startItem(item) {
-    var el = listItem('start');
-    var parts = ['Session started'];
-    if (item.model) { parts.push(item.model); }
-    if (item.cwd) { parts.push(item.cwd); }
-    el.appendChild(make('span', 'session-start-text', parts.join(' · ')));
-    return el;
-  }
-
-  // Hooks that follow each other read as one group, one line when closed.
-  function hookSummary(group) {
-    var events = [];
-    var running = 0;
-    var failed = 0;
-    group.hooks.forEach(function (row) {
-      if (events.indexOf(row.event) < 0) { events.push(row.event); }
-      if (!row.finished) { running += 1; }
-      if (!row.ok) { failed += 1; }
-    });
-    var name = events.join(', ');
-    var what = group.hooks.length === 1 ? 'Hook ' + name : group.hooks.length + ' hooks (' + name + ')';
-    var state = running ? 'running' : (failed ? 'finished, ' + failed + ' failed' : 'finished');
-    foldHead(group.fold, 'hook', what + ' ' + state);
-    group.fold.root.classList.toggle('session-error', failed > 0 && !running);
-    group.fold.root.classList.toggle('session-pending', running > 0);
-  }
-
-  function hookRow(row) {
-    row.el.textContent = '';
-    row.el.appendChild(make('p', 'session-sub', row.name + (row.finished ? '' : ' (running)')));
-    if (row.output) { row.el.appendChild(longText(row.output)); }
-  }
-
-  function hookItem(st, item) {
-    var box = outputRole(st.panel, 'session');
-    var group = st.hookGroup;
-    var tail = lastItem(st, box);
-    if (!group || !tail || tail !== group.el) {
-      var fresh = listItem('hooks');
-      var f = fold('session-card session-quiet');
-      fresh.appendChild(f.root);
-      group = { el: fresh, fold: f, hooks: [], byId: new Map() };
-      st.hookGroup = group;
-      place(st, box, fresh);
-    }
-    var row = item.id ? group.byId.get(item.id) : null;
-    if (!row) {
-      row = { el: make('div', 'session-hook'), event: item.event, name: item.name || item.event };
-      group.hooks.push(row);
-      group.fold.body.appendChild(row.el);
-      if (item.id) { group.byId.set(item.id, row); }
-    }
-    row.finished = item.finished;
-    row.ok = item.ok;
-    row.output = item.output;
-    hookRow(row);
-    hookSummary(group);
-  }
-
-  function finalItem(item) {
-    var el = listItem('final');
-    el.classList.add(item.ok ? 'session-ok' : 'session-error');
-    el.appendChild(make('p', 'session-who', 'Finished: ' + item.outcome));
-    var facts = make('dl', 'session-facts');
-    item.facts.forEach(function (fact) {
-      var pair = make('div');
-      pair.appendChild(make('dt', '', fact[0]));
-      pair.appendChild(make('dd', '', fact[1]));
-      facts.appendChild(pair);
-    });
-    el.appendChild(facts);
-    if (item.text) { el.appendChild(textFold('Final answer', item.text, 'session-quiet')); }
-    return el;
-  }
-
-  function plainItem(item) {
-    var el = listItem('plain');
-    var text = item.stream === 'x' ? '— ' + item.text + ' —' : item.text;
-    el.classList.add('session-stream-' + item.stream);
-    el.appendChild(longText(text));
-    return el;
-  }
-
-  // Nothing here is a whole line of JSON: an unknown kind is its type and text.
-  function sessionItem(st, item) {
-    switch (item.kind) {
-      case 'agent': return agentItem(item);
-      case 'prompt': return promptItem(item);
-      case 'thinking': return thinkingItem(item);
-      case 'tool': return toolItem(st, item);
-      case 'result': return resultItem(item);
-      case 'final': return finalItem(item);
-      case 'start': return startItem(item);
-      case 'denial': return line('denial', ' ' + item.tool + ' ' + item.target, 'Permission denied:');
-      case 'limit':
-        var limit = listItem('limit');
-        limit.appendChild(make('p', 'session-who', 'Usage limit'));
-        limit.appendChild(longText(item.text));
-        return limit;
-      case 'status':
-      case 'other':
-        return line('status', item.text ? ': ' + item.text : '', item.label);
-      case 'record':
-        var rec = listItem('plain');
-        rec.appendChild(longText([item.fields && pairs(item.fields), item.table && tableText(item.table)]
-          .filter(Boolean).join('\n\n')));
-        return rec;
-      case 'note': return null;
-      default: return plainItem(item);
-    }
-  }
-
-  function lastItem(st, box) {
-    var last = box.lastElementChild;
-    return last && last === st.working ? last.previousElementSibling : last;
-  }
-
-  // New items go before the "working" line, which stays the last.
-  function place(st, box, el) { box.insertBefore(el, st.working || null); }
-
-  function sessionWorking(st, on) {
-    var box = outputRole(st.panel, 'session');
-    if (on && !st.working) {
-      st.working = make('li', 'session-working');
-      st.working.appendChild(make('span', 'work-dot'));
-      st.working.appendChild(make('span', 'session-label', 'Working'));
-      box.appendChild(st.working);
-    } else if (!on && st.working) {
-      st.working.remove();
-      st.working = null;
-    }
-  }
-
-  // The run is over: calls still waiting for a result are not running.
-  function sessionFinish(st) {
-    sessionWorking(st, false);
-    $$('.session-pending', outputRole(st.panel, 'session')).forEach(function (el) {
-      el.classList.remove('session-pending');
-    });
-  }
-
-  function sessionOne(st, box, item) {
-    // The prompt comes with every answer that starts at the beginning.
-    if (item.kind === 'prompt' && item.text && st.prompted === item.text) { return; }
-    if (item.kind === 'prompt') { st.prompted = item.text; }
-    if (item.kind === 'todos') {
-      if (item.id) { st.skip.add(item.id); }
-      if (!st.todo || !st.todo.isConnected) {
-        st.todo = listItem('todos');
-        place(st, box, st.todo);
-      }
-      todoFill(st.todo, item.todos);
-      return;
-    }
-    if (item.kind === 'hook') { hookItem(st, item); return; }
-    if (item.kind === 'result') {
-      if (st.skip.has(item.id)) { return; }
-      var call = st.tools.get(item.id);
-      if (call && call.el.isConnected) {
-        attachResult(call, item);
-        st.tools.delete(item.id);
-        return;
-      }
-    }
-    var last = lastItem(st, box);
-    // Lines of plain output read as one block.
-    if (item.kind === 'plain' && item.stream !== 'x' && last &&
-        last.classList.contains('session-stream-' + item.stream) &&
-        !$('button', last) && last.textContent.length + item.text.length < LONG_CHARS) {
-      $('pre', last).appendChild(document.createTextNode('\n' + item.text));
-      return;
-    }
-    var el = sessionItem(st, item);
-    if (el) { place(st, box, el); }
+    if (follow && st.chat && !outputRole(st.panel, 'raw').checked) { follow.checked = st.chat.scroller.isFollowing(); }
   }
 
   function sessionAppend(st, items) {
-    var box = outputRole(st.panel, 'session');
-    var follow = outputRole(st.panel, 'follow');
-    var stick = st.active && !!(follow && follow.checked);
-    items.forEach(function (item) { sessionOne(st, box, item); });
-    sessionWorking(st, st.active && !st.done);
-    while (box.children.length > MAX_ITEMS) {
-      var height = box.scrollHeight;
-      box.removeChild(box.firstElementChild);
-      // A reader who scrolled up stays at the same place.
-      if (!stick) { box.scrollTop -= height - box.scrollHeight; }
-      st.trimmed = true;
+    st.chat.append(items);
+    if (st.done) {
+      st.chat.finish(st.active ? 'The run finished.' : '');
+      // Nothing is left to follow.
+      var label = outputRole(st.panel, 'follow-label');
+      if (label) { label.hidden = true; }
     }
-    if (st.done) { sessionFinish(st); }
-    if (stick) { box.scrollTop = box.scrollHeight; }
+    outputFollowing(st);
   }
 
   function outputState(st, text) {
@@ -1955,7 +1484,7 @@
     var box = outputBox(st);
     var label = outputRole(st.panel, 'raw-label');
     view.hidden = !hasText || box !== view;
-    outputRole(st.panel, 'session').hidden = !hasText || box === view;
+    outputRole(st.panel, 'chat').hidden = !hasText || box === view;
     if (label) { label.hidden = !hasText; }
     if (empty) {
       empty.hidden = hasText;
@@ -1987,7 +1516,6 @@
       outputShow(st, st.chars > 0 || data.entries.length > 0);
       if (data.entries.length > 0) { outputAppend(st, data.entries); st.idle = 0; } else { st.idle += 1; }
       sessionAppend(st, data.items || []);
-      outputJump(st);
       var note = [];
       if (data.truncated) { note.push('Output was cut at the size limit.'); }
       if (st.trimmed) { note.push('Showing the latest part; download for everything.'); }
@@ -2014,7 +1542,6 @@
       if (err.status === 404) {
         st.started = true;
         outputRole(st.panel, 'view').textContent = '';
-        outputRole(st.panel, 'session').textContent = '';
         st.chars = 0;
         outputShow(st, false);
         outputRole(st.panel, 'empty').textContent = 'No output was recorded for this run.';
@@ -2028,18 +1555,18 @@
   }
 
   function startOutput(panel, runId, active) {
-    if (panel.outputState) { outputStop(panel.outputState); }
+    if (panel.outputState) {
+      outputStop(panel.outputState);
+      panel.outputState.chat.destroy();
+    }
     var view = outputRole(panel, 'view');
     var st = {
       panel: panel, runId: runId, active: active, next: 0, chars: 0, idle: 0, started: false,
       loading: false, stopped: false, done: false, trimmed: false, lastNewline: true, timer: null,
-      tools: new Map(), skip: new Set(), hookGroup: null, working: null, todo: null, prompted: null
+      chat: window.AuroraChat.create(panel, active)
     };
-    var session = outputRole(panel, 'session');
     var raw = outputRole(panel, 'raw');
-    session.textContent = '';
-    session.hidden = true;
-    outputRole(panel, 'jump').hidden = true;
+    outputRole(panel, 'chat').hidden = true;
     panel.outputState = st;
     panel.dataset.runId = String(runId);
     panel.dataset.active = active ? 'true' : 'false';
@@ -2050,16 +1577,20 @@
     var follow = outputRole(panel, 'follow');
     if (label) { label.hidden = !active; }
     if (follow) { follow.checked = true; }
-    [view, session].forEach(function (box) {
-      box.onscroll = function () {
-        // A hidden box reports a position that means nothing.
-        if (follow && !box.hidden) { follow.checked = atBottom(box); outputJump(st); }
-      };
-    });
+    view.onscroll = function () {
+      // A hidden box reports a position that means nothing.
+      if (follow && !view.hidden) { follow.checked = atBottom(view); }
+    };
+    // The chat tells the box whether it follows its live edge; the box tells
+    // the chat to follow or to let go.
+    st.chat.setFollowListener(function () { outputFollowing(st); });
     if (follow) {
       follow.onchange = function () {
-        if (follow.checked) { outputToEnd(st); }
-        outputJump(st);
+        if (outputRole(panel, 'raw').checked) {
+          if (follow.checked) { outputToEnd(st); }
+        } else {
+          st.chat.follow(follow.checked);
+        }
       };
     }
     raw.onchange = function () {
