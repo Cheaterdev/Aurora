@@ -1643,11 +1643,22 @@
     } else if (item.class === 'write' && item.body !== undefined) {
       label(item.target || 'File');
       body.appendChild(longText(item.body));
-    } else if (item.input) {
+    } else if (item.fields && item.fields.length) {
       label('Input');
-      body.appendChild(longText(item.input));
+      body.appendChild(longText(pairs(item.fields)));
     }
     return body;
+  }
+
+  // Fields as lines of "Key: value"; the server never sends JSON text.
+  function pairs(fields) {
+    return fields.map(function (f) { return f.key + ': ' + f.value; }).join('\n');
+  }
+
+  function tableText(table) {
+    var rows = [table.columns.join(' | ')].concat(table.rows.map(function (r) { return r.join(' | '); }));
+    if (table.more) { rows.push('… ' + table.more + ' more'); }
+    return rows.join('\n');
   }
 
   function toolItem(st, item) {
@@ -1661,7 +1672,12 @@
   }
 
   function resultBody(item) {
-    return item.text ? longText(item.text, 'session-text session-output')
+    var parts = [];
+    if (item.summary) { parts.push(item.summary); }
+    if (item.text) { parts.push(item.text); }
+    if (item.fields && item.fields.length) { parts.push(pairs(item.fields)); }
+    if (item.table) { parts.push(tableText(item.table)); }
+    return parts.length ? longText(parts.join('\n\n'), 'session-text session-output')
       : make('p', 'session-empty', '(empty)');
   }
 
@@ -1809,6 +1825,11 @@
       case 'status':
       case 'other':
         return line('status', item.text ? ': ' + item.text : '', item.label);
+      case 'record':
+        var rec = listItem('plain');
+        rec.appendChild(longText([item.fields && pairs(item.fields), item.table && tableText(item.table)]
+          .filter(Boolean).join('\n\n')));
+        return rec;
       case 'note': return null;
       default: return plainItem(item);
     }

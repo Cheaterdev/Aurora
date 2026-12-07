@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::markdown;
 use crate::runner::limit;
+use crate::session_words::{self as words, Data, Field, Table};
 use crate::transcript::{self, Entry, Page};
 
 /// A longer unfinished line is no longer waited for.
@@ -49,14 +50,20 @@ pub enum Item {
         text: String,
     },
     /// `class` groups tools for the icon: `shell`, `read`, `edit`, `write`,
-    /// `search`, `web`, `agent`, `mcp` or `tool`. `body` is the readable main
-    /// input (a command, the text written); an edit has `old` and `new`.
+    /// `search`, `web`, `agent`, `mcp` or `tool`. `name` is the tool's own name
+    /// (the tooltip), `display` how it reads ("aurora · get_issue") and
+    /// `summary` what the call does in words. `body` is the readable main input
+    /// (a command, the text written); an edit has `old` and `new`; `fields`
+    /// are the other top-level inputs as plain pairs, never JSON text.
     Tool {
         id: String,
         name: String,
+        display: String,
         class: &'static str,
+        summary: String,
         target: String,
-        input: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<Field>,
         #[serde(skip_serializing_if = "Option::is_none")]
         body: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,10 +76,25 @@ pub enum Item {
         id: String,
         todos: Vec<Todo>,
     },
+    /// What a call returned: `text` is its plain text; structured data is in
+    /// `fields` or `table`, never as JSON text. `summary` is a short phrase
+    /// the server could work out ("12 matches").
     Result {
         id: String,
         text: String,
         error: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<Field>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        table: Option<Table>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    /// A line that held a JSON object or list: its top-level fields.
+    Record {
+        fields: Vec<Field>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        table: Option<Table>,
     },
     Final {
         ok: bool,
@@ -137,12 +159,16 @@ fn plain(stream: &'static str, text: &str) -> Item {
     }
 }
 
-fn string<'a>(object: &'a Map<String, Value>, name: &str) -> &'a str {
-    object.get(name).and_then(Value::as_str).unwrap_or("")
+fn record(value: &Value) -> Item {
+    let data = words::data(value);
+    Item::Record {
+        fields: data.fields,
+        table: data.table,
+    }
 }
 
-fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+fn string<'a>(object: &'a Map<String, Value>, name: &str) -> &'a str {
+    object.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
 fn clip(text: &str) -> String {
@@ -175,26 +201,53 @@ fn target(input: Option<&Value>) -> String {
     clip(found.unwrap_or("").lines().next().unwrap_or(""))
 }
 
-/// The text of a tool result: a string, or a list of blocks.
-fn result_text(content: Option<&Value>) -> String {
+/// What a tool result holds: its plain text, and any structured data (text
+/// that is a whole JSON object or list) as fields or a table.
+fn result_parts(content: Option<&Value>) -> (String, Data) {
+    let mut texts: Vec<String> = Vec::new();
+    let mut data = Data::default();
+    fn take(text: &str, texts: &mut Vec<String>, data: &mut Data) {
+        match words::structured(text) {
+            Some(value) if data.is_empty() => *data = words::data(&value),
+            Some(value) => texts.push(summary_of(&value)),
+            None => texts.push(text.to_string()),
+        }
+    }
     match content {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(blocks)) => blocks
-            .iter()
-            .map(|block| match block.get("type").and_then(Value::as_str) {
-                Some("text") => block
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                // The data of a picture says nothing as text.
-                Some("image") => "[image]".to_string(),
-                _ => pretty(block),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Some(other) => pretty(other),
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) => take(text, &mut texts, &mut data),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => take(
+                        block.get("text").and_then(Value::as_str).unwrap_or(""),
+                        &mut texts,
+                        &mut data,
+                    ),
+                    // The data of a picture says nothing as text.
+                    Some("image") => texts.push("[image]".to_string()),
+                    Some(kind) => texts.push(format!("[{}]", clip(&kind.replace('_', " ")))),
+                    None => texts.push("[content]".to_string()),
+                }
+            }
+        }
+        Some(other) => data = words::data(other),
+    }
+    (
+        texts.join(
+            "
+",
+        ),
+        data,
+    )
+}
+
+/// A second structured block, as a phrase: what it is made of.
+fn summary_of(value: &Value) -> String {
+    match value {
+        Value::Array(items) => format!("[{} items]", items.len()),
+        Value::Object(map) => format!("[{} fields]", map.len()),
+        _ => String::new(),
     }
 }
 
@@ -328,10 +381,12 @@ fn tool(block: &Map<String, Value>) -> Item {
     }
     Item::Tool {
         id,
-        name,
+        display: words::display_name(&name),
         class,
+        summary: words::call_summary(&name, input),
         target: target(input),
-        input: input.map(pretty).unwrap_or_default(),
+        fields: words::input_fields(&name, input),
+        name,
         body,
         old,
         new,
@@ -363,11 +418,17 @@ fn message(object: &Map<String, Value>, from_agent: bool) -> Vec<Item> {
                     text: string(block_object, "thinking").to_string(),
                 },
                 "tool_use" | "server_tool_use" => tool(block_object),
-                "tool_result" => Item::Result {
-                    id: string(block_object, "tool_use_id").to_string(),
-                    text: result_text(block_object.get("content")),
-                    error: block_object.get("is_error").and_then(Value::as_bool) == Some(true),
-                },
+                "tool_result" => {
+                    let (text, data) = result_parts(block_object.get("content"));
+                    Item::Result {
+                        id: string(block_object, "tool_use_id").to_string(),
+                        text,
+                        error: block_object.get("is_error").and_then(Value::as_bool) == Some(true),
+                        fields: data.fields,
+                        table: data.table,
+                        summary: None,
+                    }
+                }
                 other_type => other(other_type, block_object),
             }
         })
@@ -529,7 +590,10 @@ fn limit_item(line: &str) -> Option<Item> {
                     .map(str::to_string)
             })
         })
-        .unwrap_or_else(|| line.to_string());
+        .unwrap_or_else(|| match words::structured(line) {
+            Some(_) => "A usage limit was reached.".to_string(),
+            None => line.to_string(),
+        });
     Some(Item::Limit { text })
 }
 
@@ -548,6 +612,7 @@ pub fn parse_line(stream: &'static str, line: &str) -> Vec<Item> {
     }
     let object = match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::Object(object)) if trimmed.starts_with('{') => object,
+        Ok(list @ Value::Array(_)) if trimmed.starts_with('[') => return vec![record(&list)],
         _ => return vec![plain(stream, line)],
     };
     let note = |label: &str| {
@@ -573,7 +638,15 @@ pub fn parse_line(stream: &'static str, line: &str) -> Vec<Item> {
                 note("Rate limit status")
             } else {
                 vec![Item::Limit {
-                    text: info.map_or_else(|| trimmed.to_string(), pretty),
+                    text: info
+                        .and_then(Value::as_object)
+                        .map_or_else(String::new, |i| {
+                            words::fields(i)
+                                .iter()
+                                .map(|f| format!("{}: {}", f.key, f.value))
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        }),
                 }]
             }
         }
@@ -583,13 +656,45 @@ pub fn parse_line(stream: &'static str, line: &str) -> Vec<Item> {
             .chain(limit_item(trimmed))
             .collect(),
     };
-    if items.is_empty() {
-        vec![plain(stream, line)]
-    } else if kind.is_empty() {
-        // An object without a type is shown as written, beside the notice.
-        std::iter::once(plain(stream, line)).chain(items).collect()
+    if kind.is_empty() {
+        // An object without a type is shown by its fields, beside any notice.
+        std::iter::once(record(&Value::Object(object)))
+            .chain(items)
+            .collect()
+    } else if items.is_empty() {
+        // A known kind with nothing in it is still shown, as its type.
+        vec![other(kind, &Map::new())]
     } else {
         items
+    }
+}
+
+/// Words only the pair of a call and its result can say: how many matches a
+/// search found. A result whose call is on another page gets none.
+fn annotate(items: &mut [Item]) {
+    let mut searches: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in items.iter_mut() {
+        match item {
+            Item::Tool { id, name, .. } if matches!(name.as_str(), "Grep" | "Glob") => {
+                searches.insert(id.clone());
+            }
+            Item::Result {
+                id,
+                text,
+                error: false,
+                summary,
+                ..
+            } if searches.contains(id.as_str()) => {
+                let found = words::match_lines(text);
+                *summary = Some(match found {
+                    0 => "No matches".to_string(),
+                    _ if text.trim_start().starts_with("No ") => "No matches".to_string(),
+                    1 => "1 match".to_string(),
+                    n => format!("{n} matches"),
+                });
+            }
+            _ => {}
+        }
     }
 }
 
@@ -677,6 +782,7 @@ pub fn read(
             at_end = at_end && !complete;
         }
     }
+    annotate(&mut items);
     let truncated = entries
         .iter()
         .any(|e| e.is_marker() && e.d.starts_with("transcript truncated"));
@@ -758,7 +864,10 @@ mod tests {
             Item::Result {
                 id: "t1".into(),
                 text: "out".into(),
-                error: false
+                error: false,
+                fields: vec![],
+                table: None,
+                summary: None,
             }
         );
         let bad = one(
@@ -769,7 +878,10 @@ mod tests {
             Item::Result {
                 id: "t2".into(),
                 text: "no\n[image]".into(),
-                error: true
+                error: true,
+                fields: vec![],
+                table: None,
+                summary: None,
             }
         );
     }
@@ -977,14 +1089,25 @@ mod tests {
             ))
         };
         let Item::Tool {
-            class, body, input, ..
-        } = call("Bash", r#"{"command":"cargo test\necho 2"}"#)
+            class,
+            body,
+            fields,
+            summary,
+            ..
+        } = call("Bash", r#"{"command":"cargo test\necho 2","timeout":5}"#)
         else {
             panic!("not a tool");
         };
         assert_eq!(class, "shell");
         assert_eq!(body.as_deref(), Some("cargo test\necho 2"));
-        assert!(input.contains("\"command\""));
+        assert_eq!(summary, "Ran cargo test");
+        assert_eq!(
+            fields,
+            [Field {
+                key: "Timeout".into(),
+                value: "5".into()
+            }]
+        );
         let Item::Tool {
             class,
             target,
@@ -1099,14 +1222,24 @@ mod tests {
         for line in [
             "building the project",
             r#"{"type":"assistant","message":{"content":["#,
-            r#"{"total_cost_usd":1}"#,
-            r#"{"type":"assistant"}"#,
-            "[1,2]",
             "null",
             "<script>alert(1)</script>",
         ] {
             assert_eq!(one(line), plain("o", line));
         }
+        // Objects and lists are shown by their fields, never as written.
+        assert!(matches!(
+            one(r#"{"total_cost_usd":1}"#),
+            Item::Record { fields, .. } if fields[0].value == "1"
+        ));
+        assert!(matches!(one("[1,2]"), Item::Record { fields, .. } if fields.len() == 2));
+        assert_eq!(
+            one(r#"{"type":"assistant"}"#),
+            Item::Other {
+                label: "assistant".into(),
+                text: String::new()
+            }
+        );
         let deep = "{\"a\":".repeat(5000);
         assert_eq!(one(&deep), plain("o", &deep));
         assert!(parse_line("o", "  ").is_empty());
@@ -1151,5 +1284,180 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Every text an item carries, to look for JSON in.
+    fn texts(item: &Item) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut fields = |fields: &[Field], table: &Option<Table>| {
+            for f in fields {
+                out.extend([f.key.clone(), f.value.clone()]);
+            }
+            if let Some(t) = table {
+                out.extend(t.columns.iter().cloned());
+                out.extend(t.rows.iter().flatten().cloned());
+            }
+        };
+        match item {
+            Item::Tool {
+                display,
+                summary,
+                target,
+                fields: f,
+                ..
+            } => {
+                fields(f, &None);
+                return [display, summary, target]
+                    .into_iter()
+                    .cloned()
+                    .chain(out)
+                    .collect();
+            }
+            Item::Result {
+                text,
+                fields: f,
+                table,
+                summary,
+                ..
+            } => {
+                fields(f, table);
+                out.push(text.clone());
+                out.extend(summary.clone());
+            }
+            Item::Record { fields: f, table } => fields(f, table),
+            Item::Limit { text } | Item::Other { text, .. } | Item::Status { text, .. } => {
+                out.push(text.clone());
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn looks_like_json(text: &str) -> bool {
+        let t = text.trim();
+        t.starts_with('{') || t.starts_with('[') || t.contains("\":") || t.contains("{\"")
+    }
+
+    #[test]
+    fn an_aurora_result_with_large_json_is_words_and_fields() {
+        let data = serde_json::json!({
+            "id": 5, "identifier": "AUR-1", "title": "Write a hello file",
+            "column": {"id": 4, "name": "Canceled"}, "label_names": ["a", "b"],
+            "children": [{"id": 1}, {"id": 2}],
+            "description": "d".repeat(9000)
+        });
+        let line = serde_json::json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"m1","content":[
+                {"type":"text","text":"AUR-1 \"Write a hello file\" in Canceled (canceled)"},
+                {"type":"text","text":data.to_string()}]}]}})
+        .to_string();
+        let item = one(&line);
+        let Item::Result {
+            text,
+            fields,
+            table,
+            ..
+        } = &item
+        else {
+            panic!("{item:?}");
+        };
+        assert_eq!(text, "AUR-1 \"Write a hello file\" in Canceled (canceled)");
+        assert!(table.is_none());
+        let get = |key: &str| {
+            fields
+                .iter()
+                .find(|f| f.key == key)
+                .map(|f| f.value.as_str())
+        };
+        assert_eq!(get("Title"), Some("Write a hello file"));
+        assert_eq!(get("Column"), Some("2 fields"));
+        assert_eq!(get("Children"), Some("2 items"));
+        assert_eq!(get("Label names"), Some("a, b"));
+        assert!(get("Description").is_some_and(|d| d.chars().count() > 1000));
+        // The one JSON-looking string is the summary the program wrote itself.
+        for part in texts(&item) {
+            assert!(!part.contains("\"id\""), "{part}");
+        }
+        // A result that is only JSON text has no text left.
+        let only = one(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m2","content":"{\"ok\":true,\"data\":[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]}"}]}}"#,
+        );
+        let Item::Result { text, table, .. } = &only else {
+            panic!("{only:?}");
+        };
+        assert_eq!(text, "");
+        assert_eq!(table.as_ref().map(|t| t.rows.len()), Some(2));
+    }
+
+    #[test]
+    fn nothing_in_the_items_is_json_whatever_the_tool() {
+        let nested = r#"{"a":{"b":[1,2,{"c":"d"}]},"list":[{"x":1},{"x":2}],"s":"t"}"#;
+        let call = |name: &str, input: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"u","name":"{name}","input":{input}}}]}}}}"#
+            )
+        };
+        let result = |content: &str| {
+            serde_json::json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":"u","content":content}]}})
+            .to_string()
+        };
+        let mut lines = Vec::new();
+        for name in [
+            "Bash",
+            "Read",
+            "Edit",
+            "Write",
+            "Grep",
+            "Glob",
+            "WebFetch",
+            "WebSearch",
+            "Task",
+            "Unknown",
+            "mcp__aurora__get_issue",
+            "mcp__other__thing",
+        ] {
+            lines.push(call(name, nested));
+            lines.push(result(nested));
+            lines.push(result("[1,2,3]"));
+        }
+        lines.push(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":5,"nest":{"a":1}}}"#.into());
+        lines.push(r#"{"type":"brand_new","message":"hi","blob":{"a":1}}"#.into());
+        lines.push(r#"{"no_type":{"a":[1]}}"#.into());
+        lines.push(r#"[{"a":1}]"#.into());
+        for line in &lines {
+            for item in parse_line("o", line) {
+                for part in texts(&item) {
+                    assert!(!looks_like_json(&part), "{part:?} from {item:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_result_says_how_many_matches_and_an_mcp_name_reads_plainly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.log");
+        let writer =
+            TranscriptWriter::create(&path, transcript::DEFAULT_MAX_BYTES, Scrubber::new())
+                .unwrap();
+        writer.push(
+            Stream::Out,
+            br#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g","name":"Grep","input":{"pattern":"fn "}},{"type":"tool_use","id":"m","name":"mcp__aurora__get_issue","input":{"issue":"AUR-1"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"g","content":"a.rs\nb.rs\n"},{"type":"tool_result","tool_use_id":"m","content":"x"}]}}
+"#,
+        );
+        writer.finish(None);
+        let items = read(&path, 0, transcript::MAX_PAGE_BYTES, true)
+            .unwrap()
+            .unwrap()
+            .items;
+        assert!(
+            matches!(&items[1], Item::Tool { display, name, summary, .. }
+            if display == "aurora · get_issue" && name == "mcp__aurora__get_issue"
+                && summary == "Read issue AUR-1")
+        );
+        assert!(matches!(&items[2], Item::Result { summary: Some(s), .. } if s == "2 matches"));
+        assert!(matches!(&items[3], Item::Result { summary: None, .. }));
     }
 }

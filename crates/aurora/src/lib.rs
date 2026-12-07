@@ -33,6 +33,7 @@ pub mod runner;
 pub mod runs;
 pub mod service;
 pub mod session;
+pub mod session_words;
 pub mod shield;
 pub mod shutdown;
 #[cfg_attr(windows, path = "signal/windows.rs")]
