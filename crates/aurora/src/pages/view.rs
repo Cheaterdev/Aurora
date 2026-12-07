@@ -150,16 +150,16 @@ fn account_error_field(error: Option<&str>) -> &'static str {
 fn account_fields(error: Option<&str>, bad: &str, name: &str, new_password: bool) -> Markup {
     html! {
         div.field {
-            label for="name" { (label_text("Name", true)) }
-            input #name name="name" autocomplete="username" required autofocus
+            label.label for="name" { (label_text("Name", true)) }
+            input.input #name name="name" autocomplete="username" required autofocus
                 value=(name)
                 aria-invalid=[(error.is_some() && bad == "name").then_some("true")]
                 aria-describedby=[(error.is_some() && bad == "name").then_some("name-error")];
             (field_error("name", error.filter(|_| bad == "name")))
         }
         div.field {
-            label for="password" { (label_text("Password", true)) }
-            input #password name="password" type="password" required
+            label.label for="password" { (label_text("Password", true)) }
+            input.input #password name="password" type="password" required
                 autocomplete=(if new_password { "new-password" } else { "current-password" })
                 aria-invalid=[(error.is_some() && bad == "password").then_some("true")]
                 aria-describedby=[(error.is_some() && bad == "password").then_some("password-error")];
@@ -186,7 +186,7 @@ pub fn sign_in(next: Option<&str>, error: Option<&str>, name: &str) -> Markup {
                     @if let Some(next) = next {
                         input type="hidden" name="next" value=(next);
                     }
-                    button.primary type="submit" { "Sign in" }
+                    button.btn data-variant="primary" type="submit" { "Sign in" }
                 }
             }
         },
@@ -207,7 +207,7 @@ pub fn setup(error: Option<&str>, name: &str) -> Markup {
                 }
                 form method="post" action="/setup" data-busy="Creating\u{2026}" {
                     (account_fields(error, bad, name, true))
-                    button.primary type="submit" { "Create owner" }
+                    button.btn data-variant="primary" type="submit" { "Create owner" }
                 }
             }
         },
@@ -223,7 +223,7 @@ pub fn message(title: &str, text: &str, user: Option<&User>) -> Markup {
             section.card-form {
                 h1 { (title) }
                 p { (text) }
-                p { a href="/" { "Back to the projects" } }
+                p { a.btn data-variant="outline" href="/" { "Back to the projects" } }
             }
         },
     )
@@ -406,9 +406,14 @@ pub fn home(data: &HomeData) -> Markup {
             section.page {
                 h1 { "Projects" }
                 @if data.projects.is_empty() {
-                    p.empty {
-                        "No projects yet. "
-                        a href="#new-project" { "Create the first one" } "."
+                    div.empty {
+                        header {
+                            h2 { "No projects yet." }
+                            p { "A project holds the issues of one piece of work." }
+                        }
+                        section {
+                            a.btn data-variant="primary" href="#new-project" { "Create the first one" }
+                        }
                     }
                 } @else {
                     ul.project-list {
@@ -426,17 +431,17 @@ pub fn home(data: &HomeData) -> Markup {
                 h2 #new-project { "New project" }
                 form.inline-form data-form="new-project" {
                     div.field {
-                        label for="project-key" { "Key" }
-                        input #project-key name="key" required minlength="2" maxlength="10"
+                        label.label for="project-key" { "Key" }
+                        input.input #project-key name="key" required minlength="2" maxlength="10"
                             pattern="[A-Z][A-Z0-9]{1,9}" placeholder="TRK" autocomplete="off"
                             title="2-10 characters: an uppercase letter, then uppercase letters or digits";
                     }
                     div.field {
-                        label for="project-name" { "Name" }
-                        input #project-name name="name" required maxlength="100"
+                        label.label for="project-name" { "Name" }
+                        input.input #project-name name="name" required maxlength="100"
                             placeholder="Tracker" autocomplete="off";
                     }
-                    button.primary type="submit" { "Create project" }
+                    button.btn data-variant="primary" type="submit" { "Create project" }
                     p.field-msg role="alert" {}
                 }
             }

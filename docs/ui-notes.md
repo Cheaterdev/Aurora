@@ -53,10 +53,13 @@ The keyboard goes through the skip link, the sidebar, the top bar and the page.
 
 ### Narrow screens
 
-The sidebar stays as a rail at every width, so every page is reached without a
-script or a menu. Up to 480px the rail is as narrow as its targets allow, the top
-bar is tighter and the name on the user menu is cut shorter. Up to 700px the top
-bar may wrap. Wide content scrolls inside its own box (board, tables, graphs,
+Above 700px the sidebar is a rail. Up to 700px the rail is hidden and the top
+bar starts with a **Menu** button (a `details`, so it opens without script) that
+lists the same pages, one below the other, as ghost buttons; the current page is
+marked with `aria-current` and bold text. The rail and the menu are two lists of
+the same links, only one of them shown at any width. Up to 480px the top bar is
+tighter and the name on the user menu is cut shorter. Up to 700px the top bar may
+wrap. Wide content scrolls inside its own box (board, tables, graphs,
 preformatted text); fieldsets and fields are never wider than their place.
 
 Measured in headless Edge as a touch screen, at 360px and 320px wide, with long
@@ -375,7 +378,14 @@ board's "Move to column" list and "Move" button (see-through list over the
 card), the variable chips of the prompt editor, status chips (the library has
 no equivalent of their meaning), toasts (built by `app.js` and tied to its
 redraws; not switched to the library's), tabs and tooltips (the site has none on these pages; the sidebar names are a
-CSS tooltip). Pages not moved: sign-in and setup, search, projects,
+CSS tooltip). The shell uses the library too: Search, the user menu's button
+and entries and the phone menu are `btn`s. Sign-in, setup, the message pages
+(including "Not found") and the project list use `input`, `label`, `btn` and
+the library's `empty` (a header and a section; the site's plain-text `empty`
+applies only to an element without a `header` child). The frames
+(`card-form`, `project-list`) stay the site's own, drawn with the library's
+colour variables, because the library's `card` is the site's board card. Pages
+not moved: search,
 initiatives, documents, ideas and graph, areas, automations, workflows,
 webhooks, contexts, dashboards, notifications, appearance, the list of runs
 and the pages beside them. They still work, since the plain rules apply to

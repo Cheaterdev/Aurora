@@ -210,6 +210,17 @@ a {
   color: var(--accent);
 }
 
+/* The plain link colour above would win over the library's layered colours on
+   a link made into a button. */
+a.btn {
+  color: var(--color-foreground);
+  text-decoration: none;
+}
+
+a.btn[data-variant="primary"] {
+  color: var(--color-primary-foreground);
+}
+
 h1,
 h2,
 h3 {
@@ -267,6 +278,13 @@ input,
 select,
 textarea {
   font: inherit;
+}
+
+/* Not on a `btn`: this unlayered colour would win over the library's. */
+button:where(:not(.btn)),
+input,
+select,
+textarea {
   color: inherit;
 }
 
@@ -640,7 +658,7 @@ main pre {
 /* `empty` and `card` are also names of library components. The site's
    elements with these names are plain text and board cards, so the library's
    layout, border and text rules are put back. */
-.empty {
+.empty:not(:has(> header)) {
   display: block;
   width: auto;
   min-width: 0;
@@ -834,6 +852,9 @@ main pre {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
   font-weight: 700;
   text-decoration: none;
   color: var(--text);
@@ -2350,7 +2371,7 @@ a.button {
 
 /* ---- search ---- */
 
-a.button.search-open {
+a.search-open {
   gap: var(--space-2);
   flex: none;
   min-height: var(--target);
@@ -2485,22 +2506,50 @@ a.button.search-open {
   }
 }
 
-/* Phones. The sidebar stays as a narrower rail, and the space beside it goes to
-   the page. */
-@media (max-width: 480px) {
+/* Phones. The rail gives way to a menu in the top bar (a `details`, so it opens
+   without script) and the whole width goes to the page. */
+.nav-menu {
+  display: none;
+}
+
+@media (max-width: 700px) {
   .rail {
-    width: calc(var(--target) + 4px);
+    display: none;
   }
 
-  .rail-link {
-    width: var(--target);
+  .nav-menu {
+    display: block;
+    flex: none;
   }
 
-  /* No room for the number past the icon's right edge. */
-  .rail-badge {
+  .menu-panel {
+    position: absolute;
+    left: 0;
     right: 0;
+    top: 100%;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - var(--topbar-height));
+    overflow-y: auto;
+    padding: var(--space-2);
+    background: var(--popover);
+    border-bottom: 1px solid var(--border);
+    box-shadow: var(--shadow);
   }
 
+  .menu-link {
+    justify-content: flex-start;
+    min-height: var(--target);
+  }
+
+  .menu-link[aria-current="page"] {
+    background: var(--chip-bg);
+    font-weight: 700;
+  }
+}
+
+@media (max-width: 480px) {
   .topbar {
     gap: var(--space-2);
     padding: 4px var(--space-2);

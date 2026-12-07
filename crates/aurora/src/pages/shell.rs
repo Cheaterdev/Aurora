@@ -204,6 +204,48 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
     }
 }
 
+fn menu_link(frame: &Frame<'_>, entry: &Entry, href: &str) -> Markup {
+    let unread = if entry.path == "/notifications" {
+        notifications::unread()
+    } else {
+        0
+    };
+    html! {
+        a.btn.menu-link data-variant="ghost" href=(href)
+            aria-current=[is_current(frame, entry).then_some("page")] {
+            (icon(entry.icon))
+            (entry.name)
+            @if unread > 0 { " (" (unread) " unread)" }
+        }
+    }
+}
+
+/// The pages of the sidebar as a menu for phones, where the rail is hidden. It
+/// is a `details`, so it opens without script.
+fn nav_menu(frame: &Frame<'_>) -> Markup {
+    html! {
+        @if frame.user.is_some() || frame.project.is_some() {
+            details.nav-menu {
+                summary.btn data-variant="outline" { "Menu" }
+                nav.menu-panel aria-label="Pages" {
+                    a.btn.menu-link data-variant="ghost" href="/" { (icon(LOGO)) "Aurora" }
+                    @if frame.user.is_some() {
+                        @for entry in &GLOBAL { (menu_link(frame, entry, entry.path)) }
+                    }
+                    @if let Some(project) = frame.project {
+                        @for entry in &PROJECT {
+                            (menu_link(frame, entry, &format!("/p/{}{}", project.key, entry.path)))
+                        }
+                        a.btn.menu-link data-variant="ghost" href="/?list=1" {
+                            (icon(ALL_PROJECTS)) "All projects"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Project, then the section the page belongs to. The section is a link only
 /// on a page below the section's own.
 fn location(frame: &Frame<'_>) -> Markup {
@@ -276,6 +318,7 @@ pub(super) fn command_search() -> Markup {
 pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
     html! {
         header.topbar {
+            (nav_menu(frame))
             @if frame.user.is_none() && frame.project.is_none() {
                 a.brand href="/" { "Aurora" }
             } @else {
@@ -286,7 +329,7 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
             }
             @if frame.user.is_some() {
                 // The script opens the command search instead of following it.
-                a #search-button.button.search-open href="/search"
+                a #search-button.btn.search-open data-variant="outline" href="/search"
                     aria-keyshortcuts="Control+K Meta+K /"
                     title="Search. Ctrl+K, Cmd+K or /" {
                     "Search"
@@ -295,10 +338,10 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
             }
             @if let Some(user) = frame.user {
                 details.user-menu {
-                    summary title=(user.name) { (user.name) }
+                    summary.btn data-variant="ghost" title=(user.name) { (user.name) }
                     div.menu {
-                        a href="/appearance" { "Appearance" }
-                        button type="button" data-action="sign-out" { "Sign out" }
+                        a.btn href="/appearance" data-variant="ghost" { "Appearance" }
+                        button.btn type="button" data-variant="ghost" data-action="sign-out" { "Sign out" }
                     }
                 }
             }

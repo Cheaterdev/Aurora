@@ -280,7 +280,7 @@ async fn sign_in_form_sets_the_cookie_and_only_follows_local_next() {
         resp.body
     );
     assert!(resp.body.contains(r#"type="password""#));
-    assert!(resp.body.contains(r#"<label for="name">"#));
+    assert!(resp.body.contains(r#"<label class="label" for="name">"#));
 
     let resp = form(
         server.addr,
@@ -2708,16 +2708,18 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
     ] {
         let resp = get(server.addr, path, Some(&cookie)).await;
         assert!(resp.body.contains(link), "{path}: {link}");
+        // The rail and the phone menu each mark the one current entry; only one
+        // of the two is shown at any width.
         assert_eq!(
             resp.body.matches("aria-current=\"page\"").count(),
-            1,
+            2,
             "{path}"
         );
     }
     server.shutdown().await;
 }
 
-/// On a phone the sidebar stays as a rail that needs no script, and nothing on
+/// On a phone the sidebar gives way to a menu that needs no script, and nothing on
 /// a page is allowed to be wider than it. Whether a page really fits is seen
 /// only in a browser; these are the rules and markup it rests on.
 #[tokio::test]
@@ -2761,12 +2763,14 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
     let css = get(server.addr, "/assets/app.css", None).await.body;
     let css = css.replace('\r', "");
     let phone = css
-        .split_once("@media (max-width: 480px) {\n  .rail {")
+        .split_once("@media (max-width: 480px) {\n  .topbar {")
         .expect("the phone rules")
         .1;
     assert!(phone.contains(".user-menu summary"));
-    // The rail is never hidden, so no menu or script is needed to reach a page.
-    assert!(!css.contains(".rail {\n    display: none"));
+    // The rail gives way to the menu on phones; the menu is a `details`, so no
+    // script is needed to reach a page.
+    assert!(css.contains("  .rail {\n    display: none;"));
+    assert!(css.contains(".nav-menu {\n    display: block;"));
     for rule in [
         "fieldset {\n  min-width: 0;\n}",
         "main pre {\n  max-width: 100%;\n  overflow: auto;\n}",
