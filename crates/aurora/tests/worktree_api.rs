@@ -1392,7 +1392,7 @@ async fn the_pages_show_the_working_copy_and_only_the_owner_sets_the_repository(
         "{}",
         page.body
     );
-    assert!(page.body.contains("chip-worktree"));
+    assert!(page.body.contains("data-state=\"kept\""));
     assert!(page.body.contains("worktree kept"));
     assert!(page.body.contains("Started from"));
     assert!(page.body.contains("1 changed files"));
@@ -1402,7 +1402,7 @@ async fn the_pages_show_the_working_copy_and_only_the_owner_sets_the_repository(
         "{}",
         issue.body
     );
-    assert!(issue.body.contains("chip-worktree"));
+    assert!(issue.body.contains("data-state=\"kept\""));
 
     // Whatever git or the runner said is escaped.
     let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();

@@ -233,8 +233,8 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         r#"id="theme-auto-hint""#,
         "moves slowly",
         "reduce motion",
-        r#"<button class="primary" type="submit">Save</button>"#,
-        r#"<button type="reset">Cancel</button>"#,
+        r#"<button class="btn" data-variant="primary" type="submit">Save</button>"#,
+        r#"<button class="btn" data-variant="outline" type="reset">Cancel</button>"#,
         r#"href="/appearance" aria-current="page""#,
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);

@@ -533,8 +533,8 @@ board's card already uses the name `card`.
 Own glue on purpose: the workflow canvas and its toolbar rows (`wf-canvas`,
 `wf-view`), the on/off `switch` of a workflow (a submit button, so it works
 without script), the charts of the dashboard and the "No nodes yet." line inside
-the canvas. `.chip-archived` is gone from the stylesheet; `chip-run` and the
-other chips stay because the agent's page and the run page still use them.
+the canvas. `.chip-archived` is gone from the stylesheet. The run chips are
+`badge`s now (see below).
 
 Measured in headless Edge at 360, 390, 768 and 1280, light and dark, with touch
 on below 800: `/dashboard`, `/runs`, the documents list, a document (with and
@@ -542,3 +542,39 @@ without text, and with a long title), its history and a revision, the
 initiatives list and an initiative, and the workflow list, editor and import
 page. Not measured: a real phone, and the pages with data these views did not
 show (a workflow with nodes, a long run list).
+
+## Agents, keys, named dashboards, appearance and the run chips, in library elements
+
+The agent list and page (fields, the prompt section, run-now, the queue panel,
+the housekeeping lists), the keys page, the named dashboards (`/dashboards` and
+a dashboard), the Appearance page and the project tools under the board use the
+library's `label`, `input`, `select`, `textarea`, `btn` (primary for the one
+action of a form, outline for the rest, `btn danger` for the destructive ones),
+`breadcrumb`, `alert` (a widget or a dashboard that cannot be shown is the
+destructive `alert`) and the dashed `empty` box (`empty_box`). Checkbox rows are
+a `label` with the site's `check` class (the row keeps its 44px height).
+
+The status words are `badge`s: "disabled", the scope of a key and "from
+extension" are `secondary` or `outline`, "revoked" and "folder missing" are
+`destructive`. The run chips on the run page, the issue's run list, the agent's
+queue, the notifications list and the run list use one mapping (`run_variant`):
+running is `primary`, a failure is `destructive`, a run that waits or was
+stopped is `outline`, the rest `secondary`. The word always says which. The
+workspace chip is `destructive` when a kept copy has no changes, `secondary`
+otherwise. A running run keeps the aurora theme's gradient underline
+(`.badge[data-status="running"]`).
+
+Gone from the stylesheet: `chip-run`, `chip-outcome` and `chip-worktree`. The
+general `chip` and its variants stay: the board's cards (type, label, blocked,
+initiative), the contexts, ideas, automations and webhooks pages and the
+progress bars still use them.
+
+What `app.css` holds now is glue and special views: the layout of the shell, the
+board and its card panel, the workflow canvas, the run chat's host, the
+dashboard's charts and tiles, the theme cards and the aurora theme, plus the
+rules of lists and sections that the library has no element for (`doc-tree`,
+`run-index`, `agent-list`, `rule-card`, ...), all on the library's variables.
+
+Not moved (not part of this change): the contexts, ideas, automations and
+webhooks pages, and the issue page's edit form and link/comment forms, which
+still use the plain `label`, `chip` and `button.primary` rules.

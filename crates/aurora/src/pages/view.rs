@@ -36,7 +36,7 @@ use super::data::{
     DocumentsData, HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData,
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
-use super::forms::{self, FieldError, error_summary, field_error, label_text};
+use super::forms::{self, FieldError, empty_box, error_summary, field_error, label_text};
 use super::shell;
 use super::theme;
 use super::time::{utc_iso, utc_text, when_tag};
@@ -856,13 +856,13 @@ fn repository_form(project: &Project) -> Markup {
                 "Leave it empty to give runs an empty folder instead."
             }
             div.field {
-                label for="repo-path" { "Repository folder" }
+                label.label for="repo-path" { "Repository folder" }
                 input.input #repo-path name="repo_path" maxlength="1000" autocomplete="off"
                     value=(project.repo_path.as_deref().unwrap_or(""))
                     placeholder="The folder of an existing git repository";
             }
             div.field {
-                label for="base-branch" { "Base branch" }
+                label.label for="base-branch" { "Base branch" }
                 input.input #base-branch name="base_branch" maxlength="200" autocomplete="off"
                     value=(project.base_branch.as_deref().unwrap_or(""))
                     placeholder="Empty: the repository's default branch";
@@ -917,7 +917,7 @@ fn pin_notes_form(data: &BoardData) -> Markup {
             form.inline-form data-form="pin-notes" {
                 h3 { "Coordinator notes" }
                 div.field {
-                    label for="notes-document" { "Document to pin" }
+                    label.label for="notes-document" { "Document to pin" }
                     select.select #notes-document name="document" {
                         @for doc in &data.documents {
                             option value=(doc.id)
@@ -973,7 +973,7 @@ pub fn board_page(data: &BoardData) -> Markup {
                         form.inline-form data-form="new-type" {
                             h3 { "New issue type" }
                             div.field {
-                                label for="type-name" { "Name" }
+                                label.label for="type-name" { "Name" }
                                 input.input #type-name name="name" required maxlength="100"
                                     placeholder="Task" autocomplete="off";
                             }
@@ -983,12 +983,12 @@ pub fn board_page(data: &BoardData) -> Markup {
                         form.inline-form data-form="new-label" {
                             h3 { "New label" }
                             div.field {
-                                label for="label-name" { "Name" }
+                                label.label for="label-name" { "Name" }
                                 input.input #label-name name="name" required maxlength="100"
                                     placeholder="bug" autocomplete="off";
                             }
                             div.field {
-                                label for="label-color" { "Color" }
+                                label.label for="label-color" { "Color" }
                                 input #label-color name="color" type="color" value="#808080";
                             }
                             button.btn data-variant="outline" type="submit" { "Add label" }
@@ -1548,45 +1548,45 @@ fn agent_fields(
     html! {
         @if agent.is_none() {
             div.field {
-                label for="a-name" { "Name" }
+                label.label for="a-name" { "Name" }
                 input.input #a-name name="name" required maxlength="100" autocomplete="off"
                     placeholder="claude-code";
             }
         }
         div.field {
-            label for="a-description" { "Description" }
+            label.label for="a-description" { "Description" }
             input.input #a-description name="description" maxlength="1000" autocomplete="off"
                 value=[agent.map(|a| a.description.as_str())];
         }
         div.field {
-            label for="a-command" { "Command" }
+            label.label for="a-command" { "Command" }
             input.input #a-command name="command" required maxlength="500" autocomplete="off"
                 placeholder="claude" value=[private.map(|p| p.command.as_str())];
         }
         div.field data-plain hidden[claude] {
-            label for="a-args" { "Arguments, one per line" }
+            label.label for="a-args" { "Arguments, one per line" }
             textarea.textarea #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
         }
         div.field {
-            label for="a-model" { "Model (optional)" }
+            label.label for="a-model" { "Model (optional)" }
             input.input #a-model name="model" maxlength="200" autocomplete="off"
                 value=[private.and_then(|p| p.model.as_deref())];
         }
         (claude_form::fields(agent, default_context))
         div.field {
-            label for="a-work-dir" { "Working directory (optional, absolute path)" }
+            label.label for="a-work-dir" { "Working directory (optional, absolute path)" }
             input.input #a-work-dir name="work_dir" maxlength="1000" autocomplete="off"
                 value=[private.and_then(|p| p.work_dir.as_deref())];
         }
         div.field {
-            label for="a-instructions" { "Instructions" }
+            label.label for="a-instructions" { "Instructions" }
             textarea.textarea #a-instructions name="instructions" rows="6" maxlength="20000"
                 data-prompt-field {
                 "\n" (private.map_or("", |p| p.instructions.as_str()))
             }
         }
         div.field {
-            label for="a-role" { "Role" }
+            label.label for="a-role" { "Role" }
             select.select #a-role name="role" {
                 option value="worker" selected[agent.is_none_or(|a| a.role != "coordinator")] {
                     "Worker: does the cards it is given"
@@ -1599,31 +1599,31 @@ fn agent_fields(
         }
         fieldset.field.checks {
             legend { "Start a run when" }
-            label.check {
+            label.label.check {
                 input.input type="checkbox" name="on_assign" checked[on_assign];
                 " an issue is assigned to this agent"
             }
-            label.check {
+            label.label.check {
                 input.input type="checkbox" name="on_mention" checked[on_mention];
                 " this agent is mentioned in a comment"
             }
         }
         div.field {
-            label for="a-max" { "Max concurrent runs (1-16)" }
+            label.label for="a-max" { "Max concurrent runs (1-16)" }
             input.input #a-max name="max_concurrent" type="number" min="1" max="16" value=(max_concurrent);
         }
         div.field {
-            label for="a-timeout" { "Timeout in seconds (60-86400)" }
+            label.label for="a-timeout" { "Timeout in seconds (60-86400)" }
             input.input #a-timeout name="timeout_seconds" type="number" min="60" max="86400"
                 value=(timeout);
         }
         div.field {
-            label for="a-max-run" { "Budget: stop a run after this many seconds (optional)" }
+            label.label for="a-max-run" { "Budget: stop a run after this many seconds (optional)" }
             input.input #a-max-run name="max_run_seconds" type="number" min="1" max="86400"
                 value=[agent.and_then(|a| a.max_run_seconds)];
         }
         div.field {
-            label for="a-max-cost" { "Budget: stop a run above this cost in US dollars (optional)" }
+            label.label for="a-max-cost" { "Budget: stop a run above this cost in US dollars (optional)" }
             input.input #a-max-cost name="max_cost_usd" type="number" min="0.000001" step="any"
                 value=[agent.and_then(|a| a.max_cost_micros).map(|m| format!("{}", m as f64 / 1e6))];
             p.hint {
@@ -1636,10 +1636,10 @@ fn agent_fields(
                 "An agent with no project ticked can access no project at all."
             }
             @if projects.is_empty() {
-                p.empty { "There are no projects yet." }
+                (empty_box(html! { "There are no projects yet." }))
             }
             @for project in projects {
-                label.check {
+                label.label.check {
                     input.input type="checkbox" name="project" value=(project.key)
                         checked[agent.is_some_and(|a| a.projects.contains(&project.key))];
                     " "
@@ -1668,16 +1668,16 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     button.btn data-variant="outline" type="button" data-action="copy-key" { "Copy key" }
                 }
                 @if data.agents.is_empty() {
-                    p.empty {
+                    (empty_box(html! {
                         "No agents yet. "
                         @if data.owner { a href="#new-agent" { "Create the first agent" } "." }
-                    }
+                    }))
                 } @else {
                     ul.agent-list {
                         @for agent in &data.agents {
                             li {
                                 a href={ "/agents/" (agent.id) } { (agent.name) }
-                                @if !agent.enabled { " " span.chip { "disabled" } }
+                                @if !agent.enabled { " " span.badge data-variant="outline" { "disabled" } }
                                 " "
                                 span.hint {
                                     @if agent.projects.is_empty() {
@@ -1694,7 +1694,7 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     h2 #new-agent { "New agent" }
                     form.agent-form data-form="new-agent" {
                         (agent_fields(None, &data.projects, None))
-                        label.check {
+                        label.label.check {
                             input.input type="checkbox" name="create_key" checked;
                             " Create a key for this agent"
                         }
@@ -1725,7 +1725,7 @@ fn housekeeping_panel(report: &crate::housekeeping::Report) -> Markup {
             }
             h3 { "Working copies the database does not know" }
             @if report.unknown_working_copies.is_empty() {
-                p.empty { "None." }
+                (empty_box(html! { "None." }))
             } @else {
                 ul.unknown-copies {
                     @for copy in &report.unknown_working_copies {
@@ -1735,22 +1735,24 @@ fn housekeeping_panel(report: &crate::housekeeping::Report) -> Markup {
             }
             h3 { "Kept working copies" }
             @if report.kept_working_copies.is_empty() {
-                p.empty { "None." }
+                (empty_box(html! { "None." }))
             } @else {
                 ul.kept-copies {
                     @for copy in &report.kept_working_copies {
                         li {
                             "Run " (copy.run) ", "
                             @if let Some(branch) = &copy.branch { code { (branch) } } @else { "no branch" }
-                            " " span.chip { (copy.state.as_str()) }
-                            @if !copy.folder_exists { " " span.chip { "folder missing" } }
+                            " " span.badge data-variant="secondary" { (copy.state.as_str()) }
+                            @if !copy.folder_exists {
+                                " " span.badge data-variant="destructive" { "folder missing" }
+                            }
                         }
                     }
                 }
             }
             h3 { "Processes found at start-up" }
             @if report.leftover_processes.is_empty() {
-                p.empty { "None." }
+                (empty_box(html! { "None." }))
             } @else {
                 ul.reaped {
                     @for left in &report.leftover_processes {
@@ -1816,7 +1818,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
 
             h3 { "Overrides" }
             @if prompt.templates.is_empty() {
-                p.empty { "No overrides." }
+                (empty_box(html! { "No overrides." }))
             } @else {
                 ul.template-list {
                     @for template in &prompt.templates {
@@ -1844,7 +1846,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
             }
             form.prompt-form data-form="save-template" {
                 div.field {
-                    label for="t-project" { "Project" }
+                    label.label for="t-project" { "Project" }
                     select.select #t-project name="project" required {
                         @for project in projects {
                             option value=(project.key) { (project.key) " \u{2013} " (project.name) }
@@ -1852,7 +1854,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                     }
                 }
                 div.field {
-                    label for="t-type" { "Issue type" }
+                    label.label for="t-type" { "Issue type" }
                     select.select #t-type name="issue_type_id" {
                         option value="" { "Any issue type" }
                         @for (key, types) in &prompt.issue_types {
@@ -1863,7 +1865,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                     }
                 }
                 div.field {
-                    label for="t-body" { "Override text" }
+                    label.label for="t-body" { "Override text" }
                     textarea.textarea #t-body name="body" rows="10" maxlength="20000" required
                         spellcheck="false" data-prompt-field { "\n" }
                 }
@@ -1884,7 +1886,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
             }
             div.prompt-preview {
                 div.field {
-                    label for="pv-project" { "Project" }
+                    label.label for="pv-project" { "Project" }
                     select.select #pv-project {
                         @for project in projects {
                             option value=(project.key) { (project.key) }
@@ -1892,11 +1894,11 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                     }
                 }
                 div.field {
-                    label for="pv-number" { "Issue number" }
+                    label.label for="pv-number" { "Issue number" }
                     input.input #pv-number type="number" min="1" value="1" inputmode="numeric";
                 }
                 div.field {
-                    label for="pv-trigger" { "Started because" }
+                    label.label for="pv-trigger" { "Started because" }
                     select.select #pv-trigger {
                         option value="manual" { "a person started it" }
                         option value="assigned" { "the issue was assigned" }
@@ -1962,14 +1964,16 @@ pub fn agent_page(data: &AgentData) -> Markup {
         &frame,
         html! {
             article.page data-agent-id=(agent.id) {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href="/agents" { "Agents" }
-                    " / "
-                    span { (agent.name) }
+                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+                    ol {
+                        li { a href="/agents" { "Agents" } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { span aria-current="page" { (agent.name) } }
+                    }
                 }
                 div.issue-head {
                     h1 { (agent.name) }
-                    @if !agent.enabled { span.chip { "disabled" } }
+                    @if !agent.enabled { span.badge data-variant="outline" { "disabled" } }
                 }
                 p.field-msg #page-msg role="alert" {}
                 p {
@@ -1997,7 +2001,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                     (queue_panel(data))
                     h2 { "Keys" }
                     @if data.keys.is_empty() {
-                        p.empty { "This agent has no keys." }
+                        (empty_box(html! { "This agent has no keys." }))
                     } @else {
                         ul.key-list {
                             @for key in &data.keys {
@@ -2006,7 +2010,7 @@ pub fn agent_page(data: &AgentData) -> Markup {
                                     " "
                                     code { (key.prefix) "\u{2026}" }
                                     @if key.revoked.is_some() {
-                                        " " span.chip { "revoked" }
+                                        " " span.badge data-variant="destructive" { "revoked" }
                                     } @else {
                                         " "
                                         button.btn.danger data-variant="outline" type="button" data-action="revoke-key"
@@ -2077,12 +2081,12 @@ fn queue_panel(data: &AgentData) -> Markup {
                 "."
             }
             @if data.queue.queued.is_empty() {
-                p.empty { "No run is waiting." }
+                (empty_box(html! { "No run is waiting." }))
             } @else {
                 ol.run-list {
                     @for entry in &data.queue.queued {
                         li {
-                            span.chip.chip-run data-status="queued" {
+                            span.badge data-variant=(run_variant("queued")) data-status="queued" {
                                 "Queued (position " (entry.position) ")"
                             }
                             " "
@@ -2138,18 +2142,18 @@ fn run_now_section(agent: &Agent) -> Markup {
             } @else {
                 form.agent-form data-form="start-run" {
                     div.field {
-                        label for="rn-project" { "Project" }
+                        label.label for="rn-project" { "Project" }
                         select.select #rn-project name="project" {
                             @for key in &agent.projects { option value=(key) { (key) } }
                         }
                     }
                     div.field {
-                        label for="rn-number" { "Issue number" }
+                        label.label for="rn-number" { "Issue number" }
                         input.input #rn-number name="number" type="number" min="1"
                             inputmode="numeric" required;
                     }
                     div.field {
-                        label for="rn-message" { "First message (optional)" }
+                        label.label for="rn-message" { "First message (optional)" }
                         textarea.textarea #rn-message name="message" rows="8" {}
                     }
                     p.hint {
@@ -2747,7 +2751,7 @@ pub(super) fn run_variant(word: &str) -> &'static str {
 
 fn run_chip(run: &Run) -> Markup {
     html! {
-        span.chip.chip-run data-status=(run.status.as_str()) {
+        span.badge data-variant=(run_variant(run.status.as_str())) data-status=(run.status.as_str()) {
             @if let (RunStatus::Queued, Some(position)) = (run.status, run.queue_position) {
                 "Queued (position " (position) ")"
             } @else {
@@ -2768,10 +2772,11 @@ fn left_uncommitted(run: &Run) -> bool {
 fn outcome_chip(run: &Run) -> Markup {
     html! {
         @if let Some(outcome) = run.outcome {
-            span.chip.chip-outcome data-outcome=(outcome.as_str()) { (outcome.label()) }
+            span.badge data-variant=(run_variant(outcome.as_str()))
+                data-outcome=(outcome.as_str()) { (outcome.label()) }
             @if left_uncommitted(run) {
                 " "
-                span.chip.chip-outcome data-outcome="uncommitted" {
+                span.badge data-variant="outline" data-outcome="uncommitted" {
                     "Finished with uncommitted changes"
                 }
             }
@@ -2877,10 +2882,19 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
 }
 
+/// A kept copy with nothing changed in it is the one worth a second look.
+fn worktree_variant(run: &Run) -> &'static str {
+    if run.worktree_state == WorktreeState::Kept && !run.has_changes {
+        "destructive"
+    } else {
+        "secondary"
+    }
+}
+
 fn worktree_chip(run: &Run) -> Markup {
     html! {
         @if run.worktree_state != WorktreeState::None {
-            span.chip.chip-worktree data-state=(run.worktree_state.as_str())
+            span.badge data-variant=(worktree_variant(run)) data-state=(run.worktree_state.as_str())
                 data-changes=(run.has_changes) {
                 (worktree_text(run))
             }

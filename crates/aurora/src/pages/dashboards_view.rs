@@ -7,6 +7,7 @@ use maud::{Markup, html};
 use serde_json::Value;
 
 use super::dashboards::{ListData, ViewData};
+use super::forms::empty_box;
 use super::time::{utc_iso, utc_text};
 use super::view::{Frame, cost_text, count_text, duration_text, layout};
 
@@ -24,10 +25,10 @@ pub fn list_page(data: &ListData) -> Markup {
                     "The built-in " a href="/dashboard" { "live view of the agents" } " is separate."
                 }
                 @if data.dashboards.is_empty() {
-                    p.empty {
+                    (empty_box(html! {
                         "No dashboards are defined yet. Save a definition through the API "
                         "(POST /api/v1/dashboards); docs/dashboards.md describes the format."
-                    }
+                    }))
                 } @else {
                     ul.dash-index {
                         @for d in &data.dashboards {
@@ -39,7 +40,7 @@ pub fn list_page(data: &ListData) -> Markup {
                                 }
                                 @if let Some(extension) = &d.extension {
                                     " "
-                                    span.chip { "from extension " (extension) }
+                                    span.badge data-variant="secondary" { "from extension " (extension) }
                                 }
                                 @if !d.description.is_empty() {
                                     p.hint { (d.description) }
@@ -61,10 +62,12 @@ pub fn view_page(page: &ViewData) -> Markup {
         &frame,
         html! {
             section.page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href="/dashboards" { "Dashboards" }
-                    " / "
-                    span { (data.title) }
+                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+                    ol {
+                        li { a href="/dashboards" { "Dashboards" } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { span aria-current="page" { (data.title) } }
+                    }
                 }
                 h1 { (data.title) }
                 @if !data.description.is_empty() {
@@ -79,7 +82,7 @@ pub fn view_page(page: &ViewData) -> Markup {
                     }
                 }
                 @if let Some(error) = &data.error {
-                    p.form-error role="alert" { (error) }
+                    div.alert data-variant="destructive" role="alert" { section { (error) } }
                 } @else {
                     div.widgets {
                         @for widget in &data.widgets {
@@ -97,13 +100,15 @@ fn widget_box(widget: &WidgetResult) -> Markup {
         section.widget.(format!("widget-{}", widget.width)) data-type=(widget.kind) {
             h2 { (widget.title) }
             @if let Some(error) = &widget.error {
-                p.form-error role="alert" { "This widget cannot be shown: " (error) }
+                div.alert data-variant="destructive" role="alert" {
+                    section { "This widget cannot be shown: " (error) }
+                }
             } @else {
                 @match &widget.data {
                     Some(Data::Count(count)) => (count_view(count, widget.source)),
                     Some(Data::Chart(chart)) => (chart_view(chart, &widget.title)),
                     Some(Data::Table(table)) => (table_view(table)),
-                    None => p.empty { "Nothing to show." },
+                    None => (empty_box(html! { "Nothing to show." })),
                 }
             }
         }

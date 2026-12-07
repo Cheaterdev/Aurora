@@ -34,7 +34,7 @@ pub async fn compose(Json(wanted): Json<Wanted>) -> Response {
 
 fn check(name: &str, checked: bool, label: &str) -> Markup {
     html! {
-        label.check {
+        label.label.check {
             input.input type="checkbox" name=(name) checked[checked];
             " " (label)
         }
@@ -71,20 +71,20 @@ pub fn fields(agent: Option<&Agent>, default_context: Option<&str>) -> Markup {
                     "Use only Aurora's tool connection (and any given in the extra arguments)"))
                 (check("claude_run", found.run_commands, "Run commands"))
                 div.field {
-                    label for="a-patterns" { "Allowed command patterns, one per line" }
+                    label.label for="a-patterns" { "Allowed command patterns, one per line" }
                     textarea.textarea #a-patterns name="claude_patterns" rows="3" spellcheck="false"
                         placeholder="cargo test *" disabled[!found.run_commands] {
                         "\n" (found.patterns.join("\n"))
                     }
                 }
                 div.field {
-                    label for="a-folders" { "Extra folders the agent may access, one per line" }
+                    label.label for="a-folders" { "Extra folders the agent may access, one per line" }
                     textarea.textarea #a-folders name="claude_folders" rows="2" spellcheck="false" {
                         "\n" (found.folders.join("\n"))
                     }
                 }
                 (check("claude_model", found.pass_model, "Pass the Model field to the program"))
-                label.check {
+                label.label.check {
                     input.input type="checkbox" name="claude_session"
                         checked[single || default_context.is_some()] disabled[single]
                         aria-describedby="a-session-hint";
@@ -103,7 +103,7 @@ pub fn fields(agent: Option<&Agent>, default_context: Option<&str>) -> Markup {
                     "the working copy as an extra folder. Context rules still apply."
                 }
                 div.field {
-                    label for="a-extra" { "Extra arguments, one per line" }
+                    label.label for="a-extra" { "Extra arguments, one per line" }
                     textarea.textarea #a-extra name="extra_args" rows="3" spellcheck="false" {
                         "\n" (found.extra.join("\n"))
                     }

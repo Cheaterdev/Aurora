@@ -2632,47 +2632,8 @@ mark {
   min-height: var(--target);
 }
 
-.chip-run[data-status="succeeded"] {
-  color: var(--success);
-}
-
-.chip-run[data-status="failed"],
-.chip-run[data-status="interrupted"] {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-/* The words say the outcome; colour and outline only repeat it. */
-.chip-outcome[data-outcome="success"] {
-  color: var(--success);
-}
-
-.chip-outcome[data-outcome="failed"],
-.chip-outcome[data-outcome="interrupted"] {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.chip-outcome[data-outcome="needs_person"],
-.chip-outcome[data-outcome="limit_reached"],
-.chip-outcome[data-outcome="uncommitted"] {
-  border: 1px solid currentColor;
-  font-weight: 600;
-}
-
-.chip-outcome[data-outcome="canceled"],
-.chip-outcome[data-outcome="stopped_by_budget"] {
-  border: 1px dashed currentColor;
-}
-
 .run-outcome {
   overflow-wrap: anywhere;
-}
-
-/* A queued run waits for a slot: dashed, so it never reads as a live run. */
-.chip-run[data-status="queued"] {
-  border: 1px dashed currentColor;
-  font-weight: 600;
 }
 
 .queue-note {
@@ -2681,15 +2642,6 @@ mark {
 
 .queue-panel .queue-summary {
   margin: 0 0 8px;
-}
-
-.chip-worktree[data-state="kept"][data-changes="true"] {
-  color: var(--success);
-}
-
-.chip-worktree[data-state="kept"][data-changes="false"] {
-  background: var(--danger-bg);
-  color: var(--danger);
 }
 
 .run-text {
@@ -2802,22 +2754,6 @@ mark {
 
 .dash-total {
   margin: 4px 0 8px;
-}
-
-/* An outcome is always its word first; colour only supports it. */
-.chip-run[data-outcome="finished"] {
-  color: var(--success);
-}
-
-.chip-run[data-outcome="failed"],
-.chip-run[data-outcome="interrupted"] {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.chip-run[data-outcome="canceled"],
-.chip-run[data-outcome="stopped_by_budget"] {
-  border: 1px dashed currentColor;
 }
 
 .run-index {
@@ -4144,7 +4080,7 @@ ul.wf-problems {
 }
 
 /* The mark of an agent at work. */
-:root[data-theme="aurora"] .chip-run[data-status="running"] {
+:root[data-theme="aurora"] .badge[data-status="running"] {
   border-bottom: 2px solid var(--aurora-2);
   border-image: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3)) 1;
 }

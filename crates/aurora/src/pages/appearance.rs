@@ -198,9 +198,9 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                         (field_error(ACCENT_FIELD.0, message_for(ACCENT_FIELD)))
                     }
                     div.row {
-                        button.primary type="submit" { "Save" }
+                        button.btn data-variant="primary" type="submit" { "Save" }
                         // Back to what is stored.
-                        button type="reset" { "Cancel" }
+                        button.btn data-variant="outline" type="reset" { "Cancel" }
                     }
                 }
             }

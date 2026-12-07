@@ -3,7 +3,7 @@
 use aurora_store::auth::{ApiKey, Scope};
 use maud::{Markup, html};
 
-use super::forms::{flash, label_text};
+use super::forms::{empty_box, flash, label_text};
 use super::keys::{Fresh, Holder, PageData};
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, layout};
@@ -42,7 +42,7 @@ fn key_card(data: &PageData, key: &ApiKey) -> Markup {
         li.rule-card data-key-id=(key.id) data-revoked=(key.revoked.is_some()) {
             div.rule-head {
                 h3.rule-name { (key.name) }
-                span.chip { (scope_word(key.scope)) }
+                span.badge data-variant="secondary" { (scope_word(key.scope)) }
             }
             p.rule-meta {
                 "Starts with " code { (key.prefix) }
@@ -51,7 +51,7 @@ fn key_card(data: &PageData, key: &ApiKey) -> Markup {
                 @if let Some(used) = key.last_used { (when(data.now, used)) } @else { "never" }
             }
             @if let Some(revoked) = key.revoked {
-                p.rule-meta { span.chip.chip-warn { "revoked" } " " (when(data.now, revoked)) }
+                p.rule-meta { span.badge data-variant="destructive" { "revoked" } " " (when(data.now, revoked)) }
             } @else {
                 (confirmed(data, key, "rotate", "Rotate",
                     "The old secret stops working at once and a new one is shown."))
@@ -71,11 +71,11 @@ fn create_form(data: &PageData, holder: &Holder) -> Markup {
                 input type="hidden" name="request_id" value=(data.request_id);
                 input type="hidden" name="user_id" value=(holder.user.id);
                 div.field {
-                    label for={ (id) "-name" } { (label_text("Name", true)) }
+                    label.label for={ (id) "-name" } { (label_text("Name", true)) }
                     input.input #{ (id) "-name" } type="text" name="name" required maxlength="80";
                 }
                 div.field {
-                    label for={ (id) "-scope" } { (label_text("Scope", true)) }
+                    label.label for={ (id) "-scope" } { (label_text("Scope", true)) }
                     select.select #{ (id) "-scope" } name="scope" {
                         option value="write" { "write: read and change" }
                         option value="read" { "read: look only" }
@@ -164,7 +164,7 @@ pub fn page(data: &PageData) -> Markup {
                             @if holder.user.id == data.user.id { " (you)" }
                         }
                         @if holder.keys.is_empty() {
-                            p.empty { "No keys yet." }
+                            (empty_box(html! { "No keys yet." }))
                         } @else {
                             ul.rule-list {
                                 @for key in &holder.keys {
@@ -184,7 +184,7 @@ pub fn page(data: &PageData) -> Markup {
                         form.agent-form method="post" action="/keys/agents" data-busy="Creating\u{2026}" {
                             input type="hidden" name="request_id" value=(data.request_id);
                             div.field {
-                                label for="agent-name" { (label_text("Name", true)) }
+                                label.label for="agent-name" { (label_text("Name", true)) }
                                 input.input #agent-name type="text" name="name" required maxlength="80";
                             }
                             div.row { button.btn data-variant="primary" type="submit" { "Create agent user" } }

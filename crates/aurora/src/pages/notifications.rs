@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use super::contexts::{apply, fresh_request_id};
 use super::time::when_tag;
-use super::view::{Frame, layout};
+use super::view::{Frame, layout, run_variant};
 use super::{html_response, no_store};
 use crate::routes::ApiError;
 
@@ -58,7 +58,8 @@ fn view(user: &User, list: &[Notification]) -> Markup {
                             li {
                                 @if n.read_at.is_none() { strong { "New " } }
                                 @if let Some(outcome) = n.outcome {
-                                    span.chip.chip-outcome data-outcome=(outcome.as_str()) {
+                                    span.badge data-variant=(run_variant(outcome.as_str()))
+                                        data-outcome=(outcome.as_str()) {
                                         (outcome.label())
                                     }
                                 } @else if n.kind == "workflow_limit" {
