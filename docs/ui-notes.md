@@ -495,3 +495,17 @@ Measured in headless Edge at 360, 390, 768 and 1280px wide, light and dark
 agents page, an agent's page and the API keys page: no page wider than the
 window, no control under 44px high where touch is on (checkboxes are measured
 by their label), no script error. How the pages look still needs a person.
+
+## Search and the card page, in library elements
+
+The search page's fields, selects, checkbox and buttons are the library's
+(`label`, `input`, `select`, `btn`); the kind and state words (Issue, Comment,
+Document, Archived, Identifier match, a linked card's column) are `badge`s, red
+(`destructive`) for archived, blocked and removal; the empty and refused states
+are the library's `empty` and `alert`. The card page's crumbs are the library's
+`breadcrumb`. Links that are badges, crumbs, linked and child cards and the
+"Touches" link get a 44px target where a pointer is a finger. The card side
+panel is still the site's own `dialog` (`card-panel`), driven by the script. A
+result is a framed list item (`search-hit`) in the library's colours, not a
+library `card`, whose name the board's card already uses. Label chips and the
+state chips of board cards stay `chip`, as the board and other pages share them.

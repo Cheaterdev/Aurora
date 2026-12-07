@@ -1027,7 +1027,10 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
     assert!(body.contains(r#"name="to" type="number""#));
     assert_eq!(body.matches(r#"data-action="remove-link""#).count(), 3);
     assert!(body.contains("data-link-id="));
-    assert!(body.contains("chip chip-blocked"), "header marker");
+    assert!(
+        body.contains(r#"<span class="badge" data-variant="destructive">Blocked</span>"#),
+        "header marker"
+    );
     assert!(body.contains("Blocked</strong> until its blockers are done"));
     // Titles are escaped in the links, in the form of the blocker's own page and in activity.
     assert!(body.contains("&lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot;"));
@@ -2370,17 +2373,17 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
     assert!(
         found
             .body
-            .contains(r#"<span class="chip kind-badge">Issue</span>"#)
+            .contains(r#"<span class="badge" data-variant="secondary">Issue</span>"#)
     );
     assert!(
         found
             .body
-            .contains(r#"<span class="chip kind-badge">Comment</span>"#)
+            .contains(r#"<span class="badge" data-variant="secondary">Comment</span>"#)
     );
     assert!(
         found
             .body
-            .contains(r#"<span class="chip kind-badge">Document</span>"#)
+            .contains(r#"<span class="badge" data-variant="secondary">Document</span>"#)
     );
     assert!(found.body.contains(r#"href="/p/WEB/1""#));
     assert!(
@@ -2413,7 +2416,7 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
     )
     .await;
     assert!(docs.body.contains(&format!("/p/WEB/documents/{doc}")));
-    assert!(!docs.body.contains("kind-badge\">Issue"));
+    assert!(!docs.body.contains(">Issue</span>"));
     assert!(docs.body.contains(r#"<option value="document" selected>"#));
     let project = get(server.addr, "/search?q=flicker&project=WEB", Some(&cookie)).await;
     assert!(project.body.contains(r#"<option value="WEB" selected>"#));
@@ -2436,7 +2439,11 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
         Some(&cookie),
     )
     .await;
-    assert!(shown.body.contains("chip-archived"));
+    assert!(
+        shown
+            .body
+            .contains(r#"<span class="badge" data-variant="destructive">Archived</span>"#)
+    );
     assert!(shown.body.contains("Archived"));
     assert!(shown.body.contains("checked"));
 

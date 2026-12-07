@@ -284,7 +284,7 @@ fn search_hit(hit: &Hit) -> Markup {
     html! {
         li.search-hit {
             div.hit-head {
-                span.chip.kind-badge { (kind_label(hit.kind)) }
+                span.badge data-variant="secondary" { (kind_label(hit.kind)) }
                 a.hit-title href=(href) {
                     @if let Some(issue) = &hit.issue {
                         span.key { (issue.identifier) }
@@ -297,8 +297,8 @@ fn search_hit(hit: &Hit) -> Markup {
                         @if hit.title.is_empty() { (document.title) } @else { (marked(&hit.title)) }
                     }
                 }
-                @if hit.archived { span.chip.chip-archived { "Archived" } }
-                @if hit.exact { span.chip { "Identifier match" } }
+                @if hit.archived { span.badge data-variant="destructive" { "Archived" } }
+                @if hit.exact { span.badge data-variant="outline" { "Identifier match" } }
             }
             @if !hit.snippet.is_empty() {
                 p.hit-snippet { (marked(&hit.snippet)) }
@@ -323,13 +323,13 @@ pub fn search_page(data: &SearchData) -> Markup {
                 h1 { "Search" }
                 form.search-filters method="get" action="/search" {
                     div.field {
-                        label for="search-page-q" { "Words" }
-                        input #search-page-q type="search" name="q" value=(data.q)
+                        label.label for="search-page-q" { "Words" }
+                        input.input #search-page-q type="search" name="q" value=(data.q)
                             maxlength="200" autocomplete="off";
                     }
                     div.field {
-                        label for="search-project" { "Project" }
-                        select #search-project name="project" {
+                        label.label for="search-project" { "Project" }
+                        select.select #search-project name="project" {
                             option value="" selected[data.project.is_none()] { "All projects" }
                             @for project in &data.projects {
                                 option value=(project.key)
@@ -340,8 +340,8 @@ pub fn search_page(data: &SearchData) -> Markup {
                         }
                     }
                     div.field {
-                        label for="search-kind" { "Look in" }
-                        select #search-kind name="kind" {
+                        label.label for="search-kind" { "Look in" }
+                        select.select #search-kind name="kind" {
                             @for (kind, label) in kinds {
                                 option value=(kind.map_or("", Kind::as_str)) selected[data.kind == kind] {
                                     (label)
@@ -350,26 +350,36 @@ pub fn search_page(data: &SearchData) -> Markup {
                         }
                     }
                     div.field.check {
-                        input #search-archived type="checkbox" name="include_archived" value="1"
+                        input.input #search-archived type="checkbox" name="include_archived" value="1"
                             checked[data.include_archived];
-                        label for="search-archived" { "Include archived" }
+                        label.label for="search-archived" { "Include archived" }
                     }
-                    button.primary type="submit" { "Search" }
+                    button.btn data-variant="primary" type="submit" { "Search" }
                 }
                 @match &data.outcome {
                     SearchOutcome::Idle => {
-                        p.empty {
-                            "Type words to find issues, comments and documents. "
-                            "An identifier such as TRK-12 jumps to that issue."
+                        div.empty {
+                            header {
+                                h2 { "Nothing searched yet." }
+                                p {
+                                    "Type words to find issues, comments and documents. "
+                                    "An identifier such as TRK-12 jumps to that issue."
+                                }
+                            }
                         }
                     }
                     SearchOutcome::Refused { message, .. } => {
-                        p.form-error role="alert" { (message) }
+                        div.alert data-variant="destructive" role="alert" {
+                            h2 { "The search was refused" }
+                            section { p { (message) } }
+                        }
                     }
                     SearchOutcome::Found(results) if results.hits.is_empty() => {
-                        p.empty role="status" {
-                            "Nothing found for \u{201c}" (data.q) "\u{201d}. "
-                            "Try fewer or different words, or loosen the filters."
+                        div.empty role="status" {
+                            header {
+                                h2 { "Nothing found for \u{201c}" (data.q) "\u{201d}." }
+                                p { "Try fewer or different words, or loosen the filters." }
+                            }
                         }
                     }
                     SearchOutcome::Found(results) => {
@@ -384,11 +394,11 @@ pub fn search_page(data: &SearchData) -> Markup {
                         }
                         nav.pager aria-label="Result pages" {
                             @if data.page > 1 {
-                                a.button href=(search_url(data, data.page - 1)) { "Previous" }
+                                a.btn data-variant="outline" href=(search_url(data, data.page - 1)) { "Previous" }
                             }
                             span.pager-page { "Page " (data.page) }
                             @if last < results.total {
-                                a.button href=(search_url(data, data.page + 1)) { "Next" }
+                                a.btn data-variant="outline" href=(search_url(data, data.page + 1)) { "Next" }
                             }
                         }
                     }
@@ -2405,8 +2415,8 @@ fn link_group(title: &str, items: &[LinkedIssue], key: &str, lookup: &Lookup<'_>
                             (item.title)
                         }
                         " "
-                        span.chip data-state=(item.state_type.as_str()) { (lookup.column(item.column_id)) }
-                        @if item.archived { " " span.chip.chip-archived { "archived" } }
+                        span.badge data-variant="secondary" data-state=(item.state_type.as_str()) { (lookup.column(item.column_id)) }
+                        @if item.archived { " " span.badge data-variant="destructive" { "archived" } }
                         " "
                         button.btn.danger data-variant="outline" type="button" data-action="remove-link" data-link-id=(item.link_id) {
                             "Remove"
@@ -3986,24 +3996,26 @@ pub fn issue_page(data: &IssueData) -> Markup {
         &frame,
         html! {
             article.issue {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    span { (issue.identifier) }
+                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+                    ol {
+                        li { a href={ "/p/" (key) } { (data.project.name) } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { span aria-current="page" { (issue.identifier) } }
+                    }
                 }
                 div.issue-head {
                     @if let Some(column) = data.columns.iter().find(|c| c.id == issue.column_id) {
                         (state_icon(column.state_type))
                     }
                     h1 { span.ident { (issue.identifier) } }
-                    @if issue.archived { span.chip.chip-archived { "archived" } }
-                    @if issue.blocked { span.chip.chip-blocked { "Blocked" } }
+                    @if issue.archived { span.badge data-variant="destructive" { "archived" } }
+                    @if issue.blocked { span.badge data-variant="destructive" { "Blocked" } }
                     (triage_chip(data.detail.readiness.as_ref().and_then(|r| r.status)))
                     @if data.detail.removal.is_some() {
-                        span.chip.chip-blocked { "Removal requested" }
+                        span.badge data-variant="destructive" { "Removal requested" }
                     }
                     @if !data.limit_markers.is_empty() {
-                        a.chip.chip-blocked href="#workflow-limits" { "Waiting for a person" }
+                        a.badge data-variant="destructive" href="#workflow-limits" { "Waiting for a person" }
                     }
                     @if issue.archived {
                         button.btn data-variant="outline" type="button" data-action="unarchive" { "Restore" }
@@ -4039,8 +4051,8 @@ pub fn issue_page(data: &IssueData) -> Markup {
                                                 (key) "-" (child.number) " " (child.title)
                                             }
                                             " "
-                                            span.chip { (lookup.column(child.column_id)) }
-                                            @if child.archived { " " span.chip.chip-archived { "archived" } }
+                                            span.badge data-variant="secondary" { (lookup.column(child.column_id)) }
+                                            @if child.archived { " " span.badge data-variant="destructive" { "archived" } }
                                         }
                                     }
                                 }
