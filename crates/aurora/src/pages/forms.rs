@@ -24,6 +24,11 @@ pub fn flash(notice: Option<&str>, error: Option<&str>) -> Markup {
     }
 }
 
+/// The library's empty box with one sentence in it (a link may be part of it).
+pub fn empty_box(text: Markup) -> Markup {
+    html! { div.empty { header { p { (text) } } } }
+}
+
 /// The list of problems at the top of a long form; each links to its field.
 pub fn error_summary(errors: &[FieldError<'_>]) -> Markup {
     html! {

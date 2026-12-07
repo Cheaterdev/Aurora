@@ -509,3 +509,36 @@ panel is still the site's own `dialog` (`card-panel`), driven by the script. A
 result is a framed list item (`search-hit`) in the library's colours, not a
 library `card`, whose name the board's card already uses. Label chips and the
 state chips of board cards stay `chip`, as the board and other pages share them.
+
+## Documents, initiatives, workflows, runs and the dashboard, in library elements
+
+On these pages the fields, selects, textareas and buttons are the library's
+(`label`, `input`, `select`, `textarea`, `btn`: primary for the one action of a
+form, outline for the rest, `btn danger` for archive, delete and unlink). The
+crumbs of the document, revision, history, initiative and workflow pages are the
+library's `breadcrumb`. The status words (a run's status and outcome, an
+initiative's status, "current", "archived", a workflow's version, a linked
+initiative, an issue's column on an initiative) are `badge`s: a run that is going
+on is `primary`, a failure is `destructive`, a run that waits or was stopped is
+`outline`, the rest `secondary`; the word always says which. The sentences for
+"nothing here" on the document tree, a document's body, sub-documents and links,
+the initiative list and its issues, the runs list, the dashboard's sections and
+the workflow list are the library's dashed `empty` box (`empty_box` in
+`pages/forms.rs`), with less padding than the library's 48px, and less again up
+to 480px. The lists and the section frames stay the site's own (`doc-tree`,
+`links-list`, `run-index`, `dash-section`, `tile`), in the library's colours. They are not library
+`card`s or `table`s: a document tree and a run row are lists of links, and the
+board's card already uses the name `card`.
+
+Own glue on purpose: the workflow canvas and its toolbar rows (`wf-canvas`,
+`wf-view`), the on/off `switch` of a workflow (a submit button, so it works
+without script), the charts of the dashboard and the "No nodes yet." line inside
+the canvas. `.chip-archived` is gone from the stylesheet; `chip-run` and the
+other chips stay because the agent's page and the run page still use them.
+
+Measured in headless Edge at 360, 390, 768 and 1280, light and dark, with touch
+on below 800: `/dashboard`, `/runs`, the documents list, a document (with and
+without text, and with a long title), its history and a revision, the
+initiatives list and an initiative, and the workflow list, editor and import
+page. Not measured: a real phone, and the pages with data these views did not
+show (a workflow with nodes, a long run list).

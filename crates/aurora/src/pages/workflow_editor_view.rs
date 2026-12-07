@@ -6,7 +6,7 @@ use aurora_store::workflows::{Problem, Workflow};
 use maud::{Markup, html};
 
 use super::encode_component;
-use super::forms::{flash, label_text};
+use super::forms::{empty_box, flash, label_text};
 use super::time::{utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::workflow_canvas::{canvas, items, text};
@@ -22,10 +22,12 @@ fn frame_page(shell: &Shell, title: &str, body: Markup) -> Markup {
         &frame,
         html! {
             article.page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (shell.project.name) }
-                    " / "
-                    a href={ "/p/" (key) "/workflows" } { "Workflows" }
+                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+                    ol {
+                        li { a href={ "/p/" (key) } { (shell.project.name) } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { a href={ "/p/" (key) "/workflows" } { "Workflows" } }
+                    }
                 }
                 div.issue-head { h1 { (title) } }
                 (flash(shell.notice, shell.error.as_deref()))
@@ -84,11 +86,11 @@ pub fn list(data: &ListData) -> Markup {
                 "Which agents do what, and in which order. A workflow acts only while it is on."
             }
             p.row {
-                a href={ "/p/" (key) "/workflow-new" } { "New workflow" }
-                a href={ "/p/" (key) "/workflow-import" } { "Import a template" }
+                a.btn data-variant="primary" href={ "/p/" (key) "/workflow-new" } { "New workflow" }
+                a.btn data-variant="outline" href={ "/p/" (key) "/workflow-import" } { "Import a template" }
             }
             @if data.workflows.is_empty() {
-                p.empty { "No workflows yet." }
+                (empty_box(html! { "No workflows yet." }))
             } @else {
                 ul.rule-list {
                     @for workflow in &data.workflows {
@@ -125,14 +127,14 @@ fn control(data: &EditorData, field: &Field) -> Markup {
     let name = &field.name;
     html! {
         div.field {
-            label for=(id) { (label_text(field.label, field.kind == Kind::Required)) }
+            label.label for=(id) { (label_text(field.label, field.kind == Kind::Required)) }
             @if field.kind == Kind::Flag {
-                select #(id) name=(name) {
+                select.select #(id) name=(name) {
                     option value="no" selected[value != "yes"] { "No" }
                     option value="yes" selected[value == "yes"] { "Yes" }
                 }
             } @else if !field.choices.is_empty() {
-                select #(id) name=(name) {
+                select.select #(id) name=(name) {
                     option value="" selected[value.is_empty()] { "(none)" }
                     @for (choice, label) in &field.choices {
                         option value=(choice) selected[*choice == value] { (label) }
@@ -146,10 +148,10 @@ fn control(data: &EditorData, field: &Field) -> Markup {
             } @else if matches!(field.kind, Kind::Long | Kind::Json) || value.contains('\n') {
                 // The newline first: a browser drops one at the start of a textarea.
                 // A link's comment text is posted as a comment, so its mentions count.
-                textarea #(id) name=(name) rows="3" aria-describedby=[described]
+                textarea.textarea #(id) name=(name) rows="3" aria-describedby=[described]
                     data-mention[name.ends_with(".action.text")] { "\n" (value) }
             } @else {
-                input #(id) type="text" name=(name) value=(value) aria-describedby=[described];
+                input.input #(id) type="text" name=(name) value=(value) aria-describedby=[described];
             }
             @if let Some(help) = &help { p.hint id=(help_id) { (help) } }
         }
@@ -189,7 +191,7 @@ fn group(data: &EditorData, group: &Group) -> Markup {
             @if !group.ops.is_empty() {
                 div.row {
                     @for (op, label) in &group.ops {
-                        button type="submit" name="op" value=(op) { (label) }
+                        button.btn data-variant="outline" type="submit" name="op" value=(op) { (label) }
                     }
                 }
             }
@@ -201,8 +203,8 @@ fn group(data: &EditorData, group: &Group) -> Markup {
 fn end_choice(data: &EditorData, name: &str, id: &str, label: &str, none: &str) -> Markup {
     html! {
         div.field {
-            label for=(id) { (label) }
-            select #(id) name=(name) {
+            label.label for=(id) { (label) }
+            select.select #(id) name=(name) {
                 option value="" { (none) }
                 @for node in items(&data.base, "nodes") {
                     option value=(text(node, "key")) { (text(node, "key")) }
@@ -219,23 +221,23 @@ fn tools(data: &EditorData) -> Markup {
             fieldset {
                 legend { "Add a node" }
                 div.field {
-                    label for="wf-new-node" { "Key of the new node" }
-                    input #wf-new-node type="text" name="new.node" placeholder="node";
+                    label.label for="wf-new-node" { "Key of the new node" }
+                    input.input #wf-new-node type="text" name="new.node" placeholder="node";
                 }
-                button type="submit" name="op" value="add-node" { "Add node" }
+                button.btn data-variant="outline" type="submit" name="op" value="add-node" { "Add node" }
             }
             fieldset {
                 legend { "Draw a link" }
                 (end_choice(data, "new.from", "wf-new-from", "From", "(an event of the project)"))
                 (end_choice(data, "new.to", "wf-new-to", "To", "(no node)"))
                 div.field {
-                    label for="wf-new-on" { "On the event" }
-                    select #wf-new-on name="new.on" {
+                    label.label for="wf-new-on" { "On the event" }
+                    select.select #wf-new-on name="new.on" {
                         option value="" { "(the usual one)" }
                         @for trigger in TRIGGERS { option value=(trigger) { (trigger) } }
                     }
                 }
-                button type="submit" name="op" value="add-link" { "Draw link" }
+                button.btn data-variant="outline" type="submit" name="op" value="add-link" { "Draw link" }
             }
         }
         p.hint {
@@ -270,18 +272,18 @@ pub fn editor(data: &EditorData) -> Markup {
             @if let Some(workflow) = &data.saved {
                 div.row {
                     (switch(&data.shell, workflow))
-                    span.chip { "version " (workflow.version) }
-                    a href={
+                    span.badge data-variant="secondary" { "version " (workflow.version) }
+                    a.btn data-variant="outline" href={
                         "/api/v1/projects/" (key) "/workflows/"
                         (encode_component(&workflow.definition.name)) "/template"
                     } download={ (workflow.definition.name) ".workflow.json" } { "Export template" }
-                    a href={ "/p/" (key) "/workflow-import" } { "Import a template" }
+                    a.btn data-variant="outline" href={ "/p/" (key) "/workflow-import" } { "Import a template" }
                 }
                 (pause_state(workflow))
             }
             form #wf-editor.agent-form method="post" action=(action) {
                 // The first button is the one Enter presses; it must change nothing.
-                button type="submit" name="op" value="check" hidden { "Check" }
+                button.btn data-variant="outline" type="submit" name="op" value="check" hidden { "Check" }
                 div #wf-draft {
                     input type="hidden" name="request_id" value=(data.shell.request_id);
                     input type="hidden" name="version" value=(data.version);
@@ -314,16 +316,16 @@ pub fn editor(data: &EditorData) -> Markup {
                     section aria-labelledby="wf-picture" {
                         h2 #wf-picture { "Picture" }
                         div.row.wf-view data-wf-view {
-                            button type="button" data-wf-do="in" { "Zoom in" }
-                            button type="button" data-wf-do="out" { "Zoom out" }
-                            button type="button" data-wf-do="fit" { "Fit to view" }
-                            button type="button" data-wf-do="arrange" { "Automatic layout" }
-                            button type="button" data-wf-do="undo" disabled { "Undo" }
-                            button type="button" data-wf-do="redo" disabled { "Redo" }
-                            button type="button" data-wf-do="link" disabled {
+                            button.btn data-variant="outline" type="button" data-wf-do="in" { "Zoom in" }
+                            button.btn data-variant="outline" type="button" data-wf-do="out" { "Zoom out" }
+                            button.btn data-variant="outline" type="button" data-wf-do="fit" { "Fit to view" }
+                            button.btn data-variant="outline" type="button" data-wf-do="arrange" { "Automatic layout" }
+                            button.btn data-variant="outline" type="button" data-wf-do="undo" disabled { "Undo" }
+                            button.btn data-variant="outline" type="button" data-wf-do="redo" disabled { "Redo" }
+                            button.btn data-variant="outline" type="button" data-wf-do="link" disabled {
                                 "Link from selected"
                             }
-                            button type="button" data-wf-do="delete" disabled {
+                            button.btn.danger data-variant="outline" type="button" data-wf-do="delete" disabled {
                                 "Delete selected"
                             }
                         }
@@ -331,7 +333,7 @@ pub fn editor(data: &EditorData) -> Markup {
                             aria-label="Add a node for an agent" {
                             span { "Add a node:" }
                             @for agent in &data.choices.agents {
-                                button type="button" data-wf-add=(agent) { "+ " (agent) }
+                                button.btn data-variant="outline" type="button" data-wf-add=(agent) { "+ " (agent) }
                             }
                         }
                         p.wf-linking role="status" {}
@@ -353,16 +355,16 @@ pub fn editor(data: &EditorData) -> Markup {
                     details.wf-advanced open[data.shell.error.is_some()] {
                         summary { "Advanced: the definition as text" }
                         div.field {
-                            label for="wf-text" { (label_text("Definition as JSON", true)) }
-                            textarea.json-box #wf-text name="text" rows="20" spellcheck="false" {
+                            label.label for="wf-text" { (label_text("Definition as JSON", true)) }
+                            textarea.textarea.json-box #wf-text name="text" rows="20" spellcheck="false" {
                                 "\n" (data.text)
                             }
                         }
                     }
                 }
                 div.row {
-                    button type="submit" name="op" value="check" { "Check" }
-                    button.primary type="submit" name="op" value="save" { "Save" }
+                    button.btn data-variant="outline" type="submit" name="op" value="check" { "Check" }
+                    button.btn data-variant="primary" type="submit" name="op" value="save" { "Save" }
                 }
             }
         },
@@ -407,8 +409,8 @@ pub fn import(data: &ImportData) -> Markup {
                     input type="hidden" name="update" value=(update.workflow_version);
                 }
                 div.field {
-                    label for="wf-template" { (label_text("Template file", true)) }
-                    textarea.json-box #wf-template name="template" rows="12" spellcheck="false" required {
+                    label.label for="wf-template" { (label_text("Template file", true)) }
+                    textarea.textarea.json-box #wf-template name="template" rows="12" spellcheck="false" required {
                         "\n" (form.template)
                     }
                     p.hint {
@@ -417,8 +419,8 @@ pub fn import(data: &ImportData) -> Markup {
                     }
                 }
                 div.field {
-                    label for="wf-roles" { (label_text("Agent for each role", false)) }
-                    textarea #wf-roles name="roles" rows="7" spellcheck="false" {
+                    label.label for="wf-roles" { (label_text("Agent for each role", false)) }
+                    textarea.textarea #wf-roles name="roles" rows="7" spellcheck="false" {
                         "\n" (form.roles)
                     }
                     p.hint {
@@ -427,16 +429,16 @@ pub fn import(data: &ImportData) -> Markup {
                     }
                 }
                 div.field {
-                    label for="wf-name" { (label_text("Name", false)) }
-                    input #wf-name type="text" name="name" value=(form.name) maxlength="80";
+                    label.label for="wf-name" { (label_text("Name", false)) }
+                    input.input #wf-name type="text" name="name" value=(form.name) maxlength="80";
                 }
                 div.field {
-                    label for="wf-plan" { (label_text("Plan document id, if asked for", false)) }
-                    input #wf-plan type="text" name="plan_document" value=(form.plan_document)
+                    label.label for="wf-plan" { (label_text("Plan document id, if asked for", false)) }
+                    input.input #wf-plan type="text" name="plan_document" value=(form.plan_document)
                         inputmode="numeric";
                 }
                 div.row {
-                    button.primary type="submit" {
+                    button.btn data-variant="primary" type="submit" {
                         @if data.offer.is_some() { "Apply the update" } @else { "Import" }
                     }
                 }

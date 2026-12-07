@@ -6,8 +6,9 @@ use maud::{Markup, html};
 
 use super::data::RunListData;
 use super::encode_component;
+use super::forms::empty_box;
 use super::time::when_tag;
-use super::view::{Frame, duration_text, layout, tokens_text};
+use super::view::{Frame, duration_text, layout, run_variant, tokens_text};
 
 const STATUSES: [RunStatus; 7] = [
     RunStatus::Queued,
@@ -53,8 +54,8 @@ pub fn page(data: &RunListData) -> Markup {
                 p.hint { "Every agent run, newest first. The list updates by itself." }
                 form.search-filters method="get" action="/runs" {
                     div.field {
-                        label for="runs-status" { "Status" }
-                        select #runs-status name="status" {
+                        label.label for="runs-status" { "Status" }
+                        select.select #runs-status name="status" {
                             option value="" { "Any status" }
                             @for status in STATUSES {
                                 option value=(status.as_str())
@@ -65,8 +66,8 @@ pub fn page(data: &RunListData) -> Markup {
                         }
                     }
                     div.field {
-                        label for="runs-agent" { "Agent" }
-                        select #runs-agent name="agent" {
+                        label.label for="runs-agent" { "Agent" }
+                        select.select #runs-agent name="agent" {
                             option value="" { "All agents" }
                             @for (id, name) in &data.listing.agents {
                                 option value=(id) selected[filter.agent_id == Some(*id)] {
@@ -76,8 +77,8 @@ pub fn page(data: &RunListData) -> Markup {
                         }
                     }
                     div.field {
-                        label for="runs-project" { "Project" }
-                        select #runs-project name="project" {
+                        label.label for="runs-project" { "Project" }
+                        select.select #runs-project name="project" {
                             option value="" { "All projects" }
                             @for (key, name) in &data.listing.projects {
                                 option value=(key)
@@ -87,9 +88,9 @@ pub fn page(data: &RunListData) -> Markup {
                             }
                         }
                     }
-                    button.primary type="submit" { "Filter" }
+                    button.btn data-variant="primary" type="submit" { "Filter" }
                     @if !filter.is_empty() {
-                        a.button href="/runs" { "Clear filters" }
+                        a.btn data-variant="outline" href="/runs" { "Clear filters" }
                     }
                 }
                 (fragment(data))
@@ -108,32 +109,32 @@ pub fn fragment(data: &RunListData) -> Markup {
                     @for run in &listing.rows { (row(data.now, run)) }
                 }
             } @else if !listing.any {
-                p.empty {
+                (empty_box(html! {
                     "No runs yet. Start one from an issue or an "
                     a href="/agents" { "agent's page" }
                     "."
-                }
+                }))
             } @else if data.page > 1 {
-                p.empty {
+                (empty_box(html! {
                     "No runs on this page. "
                     a href=(address(&data.filter, 1)) { "Go to the newest" }
                     "."
-                }
+                }))
             } @else {
-                p.empty {
+                (empty_box(html! {
                     "No runs match these filters. "
                     a href="/runs" { "Clear the filters" }
                     "."
-                }
+                }))
             }
             @if data.page > 1 || listing.more {
                 nav.pager aria-label="Run pages" {
                     @if data.page > 1 {
-                        a.button href=(address(&data.filter, data.page - 1)) { "Newer" }
+                        a.btn data-variant="outline" href=(address(&data.filter, data.page - 1)) { "Newer" }
                     }
                     span.pager-page { "Page " (data.page) }
                     @if listing.more {
-                        a.button href=(address(&data.filter, data.page + 1)) { "Older" }
+                        a.btn data-variant="outline" href=(address(&data.filter, data.page + 1)) { "Older" }
                     }
                 }
             }
@@ -144,7 +145,8 @@ pub fn fragment(data: &RunListData) -> Markup {
 fn row(now: i64, run: &Row) -> Markup {
     html! {
         li data-run=(run.run_id) {
-            span.chip.chip-run data-status=(run.status.as_str()) { (run.status.as_str()) }
+            span.badge data-variant=(run_variant(run.status.as_str()))
+                data-status=(run.status.as_str()) { (run.status.as_str()) }
             // The one link of a row; the stylesheet stretches it over the row.
             a.run-open href={ "/p/" (run.project) "/runs/" (run.run_id) } {
                 span.key { (run.project) "-" (run.issue_number) }

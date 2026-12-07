@@ -899,7 +899,11 @@ async fn the_runs_entry_is_in_the_main_navigation_and_opens_the_list_of_runs() {
     assert!(current, "marked on the list");
     let dashboard = server.page("/dashboard").await;
     assert!(dashboard.body.contains(r#"id="dash-recent-h""#));
-    assert!(dashboard.body.contains(r#"<a href="/runs">All runs</a>"#));
+    assert!(
+        dashboard
+            .body
+            .contains(r#"<a class="btn" data-variant="outline" href="/runs">All runs</a>"#)
+    );
     server.shutdown().await;
 }
 

@@ -1051,7 +1051,7 @@ fn initiative_item(view: &InitiativeView, key: &str) -> Markup {
                 a.initiative-name href={ "/p/" (key) "/initiatives/" (initiative.id) } {
                     (initiative.name)
                 }
-                span.chip.chip-status data-status=(initiative.status.as_str()) {
+                span.badge data-variant="secondary" data-status=(initiative.status.as_str()) {
                     (initiative.status.as_str())
                 }
                 span.meta {
@@ -1072,7 +1072,7 @@ fn initiative_list(data: &InitiativesData) -> Markup {
     html! {
         section #initiative-list aria-label="Initiatives" {
             @if data.initiatives.is_empty() {
-                p.empty { "No initiatives yet. Create the first one below." }
+                (forms::empty_box(html! { "No initiatives yet. Create the first one below." }))
             } @else {
                 ul.initiative-list {
                     @for view in &data.initiatives { (initiative_item(view, key)) }
@@ -1101,15 +1101,15 @@ pub fn initiatives_page(data: &InitiativesData) -> Markup {
                 h2 { "New initiative" }
                 form.inline-form data-form="new-initiative" {
                     div.field {
-                        label for="initiative-name" { "Name" }
-                        input #initiative-name name="name" required maxlength="200"
+                        label.label for="initiative-name" { "Name" }
+                        input.input #initiative-name name="name" required maxlength="200"
                             placeholder="Launch" autocomplete="off";
                     }
                     div.field {
-                        label for="initiative-target" { "Target date (optional)" }
-                        input #initiative-target name="target_date" type="date";
+                        label.label for="initiative-target" { "Target date (optional)" }
+                        input.input #initiative-target name="target_date" type="date";
                     }
-                    button.primary type="submit" { "Create initiative" }
+                    button.btn data-variant="primary" type="submit" { "Create initiative" }
                     p.field-msg role="alert" {}
                 }
             }
@@ -1142,7 +1142,7 @@ pub fn initiative_progress_fragment(data: &InitiativeData) -> Markup {
             }
             h2 #issues-heading { "Issues" }
             @if data.detail.issues.is_empty() {
-                p.empty { "No issues yet. Pick this initiative on an issue's page to add it." }
+                (forms::empty_box(html! { "No issues yet. Pick this initiative on an issue's page to add it." }))
             } @else {
                 ul.links-list {
                     @for issue in &data.detail.issues {
@@ -1153,7 +1153,7 @@ pub fn initiative_progress_fragment(data: &InitiativeData) -> Markup {
                                 (issue.title)
                             }
                             " "
-                            span.chip data-state=(issue.state_type.as_str()) {
+                            span.badge data-variant="secondary" data-state=(issue.state_type.as_str()) {
                                 (columns.get(&issue.column_id).copied().unwrap_or("column"))
                             }
                             " "
@@ -1181,33 +1181,35 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
         &frame,
         html! {
             article.issue.initiative-page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    a href={ "/p/" (key) "/initiatives" } { "Initiatives" }
-                    " / "
-                    span { (initiative.name) }
+                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+                    ol {
+                        li { a href={ "/p/" (key) } { (data.project.name) } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { a href={ "/p/" (key) "/initiatives" } { "Initiatives" } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { span aria-current="page" { (initiative.name) } }
+                    }
                 }
                 div.issue-head {
                     h1 #initiative-title { (initiative.name) }
-                    button.danger type="button" data-action="delete-initiative" { "Delete" }
+                    button.btn.danger data-variant="outline" type="button" data-action="delete-initiative" { "Delete" }
                 }
                 p.field-msg #page-msg role="alert" {}
                 div.issue-grid {
                     div.issue-main {
                         div.initiative-details {
                             div.field {
-                                label for="f-name" { "Name" }
-                                input #f-name data-field="name" value=(initiative.name) maxlength="200";
+                                label.label for="f-name" { "Name" }
+                                input.input #f-name data-field="name" value=(initiative.name) maxlength="200";
                                 p.field-msg role="alert" {}
                             }
                             div.field {
-                                label for="f-description" { "Description" }
-                                textarea #f-description data-field="description" rows="8" {
+                                label.label for="f-description" { "Description" }
+                                textarea.textarea #f-description data-field="description" rows="8" {
                                     "\n" (initiative.description)
                                 }
                                 div.row {
-                                    button type="button" data-action="save-description" { "Save description" }
+                                    button.btn data-variant="outline" type="button" data-action="save-description" { "Save description" }
                                 }
                                 p.field-msg role="alert" {}
                             }
@@ -1217,8 +1219,8 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                     }
                     aside.issue-side aria-label="Fields" {
                         div.field {
-                            label for="f-status" { "Status" }
-                            select #f-status data-field="status" {
+                            label.label for="f-status" { "Status" }
+                            select.select #f-status data-field="status" {
                                 @for status in STATUSES {
                                     option value=(status.as_str())
                                         selected[status == initiative.status] {
@@ -1229,8 +1231,8 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                             p.field-msg role="alert" {}
                         }
                         div.field {
-                            label for="f-target" { "Target date" }
-                            input #f-target data-field="target_date" type="date"
+                            label.label for="f-target" { "Target date" }
+                            input.input #f-target data-field="target_date" type="date"
                                 value=[initiative.target_date.as_deref()];
                             p.field-msg role="alert" {}
                         }
@@ -1261,7 +1263,7 @@ fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
                         li {
                             a href={ "/p/" (key) "/documents/" (doc.id) } { (doc.title) }
                             " "
-                            button.danger type="button" data-action="remove-doc-link"
+                            button.btn.danger data-variant="outline" type="button" data-action="remove-doc-link"
                                 data-document-id=(doc.id) data-link-id=(doc.link_id) {
                                 "Unlink"
                                 span.sr-only { " " (doc.title) }
@@ -1290,7 +1292,7 @@ fn document_tree(data: &DocumentsData) -> Markup {
     html! {
         section #doc-tree aria-label="Documents" {
             @if data.documents.is_empty() {
-                p.empty { "No documents yet. Create the first one below." }
+                (forms::empty_box(html! { "No documents yet. Create the first one below." }))
             } @else {
                 ul.doc-tree {
                     @for (depth, doc) in &data.documents {
@@ -1328,17 +1330,17 @@ pub fn documents_page(data: &DocumentsData) -> Markup {
                 h2 { "New document" }
                 form.inline-form data-form="new-document" {
                     div.field {
-                        label for="document-title" { "Title" }
-                        input #document-title name="title" required maxlength="200"
+                        label.label for="document-title" { "Title" }
+                        input.input #document-title name="title" required maxlength="200"
                             placeholder="Design notes" autocomplete="off";
                     }
                     div.field {
-                        label for="document-parent" { "Parent" }
-                        select #document-parent name="parent" {
+                        label.label for="document-parent" { "Parent" }
+                        select.select #document-parent name="parent" {
                             (document_options(&data.documents, data.parent))
                         }
                     }
-                    button.primary type="submit" { "Create document" }
+                    button.btn data-variant="primary" type="submit" { "Create document" }
                     p.field-msg role="alert" {}
                 }
             }
@@ -1352,7 +1354,7 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
         section #doc-links aria-labelledby="doc-links-heading" {
             h2 #doc-links-heading { "Linked to" }
             @if none {
-                p.empty { "Not linked to any issue or initiative." }
+                (forms::empty_box(html! { "Not linked to any issue or initiative." }))
             } @else {
                 ul.links-list {
                     @for issue in &links.issues {
@@ -1363,7 +1365,7 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
                                 (issue.title)
                             }
                             " "
-                            button.danger type="button" data-action="remove-doc-link" data-link-id=(issue.link_id) {
+                            button.btn.danger data-variant="outline" type="button" data-action="remove-doc-link" data-link-id=(issue.link_id) {
                                 "Unlink"
                                 span.sr-only { " " (issue.identifier) }
                             }
@@ -1372,12 +1374,12 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
                     @for initiative in &links.initiatives {
                         li {
                             a href={ "/p/" (key) "/initiatives/" (initiative.id) } {
-                                span.chip { "initiative" }
+                                span.badge data-variant="secondary" { "initiative" }
                                 " "
                                 (initiative.name)
                             }
                             " "
-                            button.danger type="button" data-action="remove-doc-link" data-link-id=(initiative.link_id) {
+                            button.btn.danger data-variant="outline" type="button" data-action="remove-doc-link" data-link-id=(initiative.link_id) {
                                 "Unlink"
                                 span.sr-only { " " (initiative.name) }
                             }
@@ -1389,18 +1391,18 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
                 form.inline-form data-form="add-doc-link" {
                     h3 { "Link to an issue or initiative" }
                     div.field {
-                        label for="doc-link-kind" { "Kind" }
-                        select #doc-link-kind name="kind" {
+                        label.label for="doc-link-kind" { "Kind" }
+                        select.select #doc-link-kind name="kind" {
                             option value="issue" { "Issue number" }
                             option value="initiative" { "Initiative id" }
                         }
                     }
                     div.field {
-                        label for="doc-link-target" { "Number" }
-                        input #doc-link-target name="target" type="number" min="1"
+                        label.label for="doc-link-target" { "Number" }
+                        input.input #doc-link-target name="target" type="number" min="1"
                             inputmode="numeric" required;
                     }
-                    button type="submit" { "Add link" }
+                    button.btn data-variant="outline" type="submit" { "Add link" }
                     p.field-msg role="alert" {}
                 }
             }
@@ -1417,16 +1419,16 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
         article #doc data-revision=(doc.revision) data-archived=(doc.archived) {
             div.issue-head {
                 h1 #doc-title { (doc.title) }
-                @if doc.archived { span.chip.chip-archived { "archived" } }
+                @if doc.archived { span.badge data-variant="destructive" { "archived" } }
                 @if !doc.archived {
-                    button type="button" data-action="edit-document" { "Edit" }
+                    button.btn data-variant="outline" type="button" data-action="edit-document" { "Edit" }
                 }
                 @if doc.archived {
-                    button type="button" data-action="unarchive-document" { "Restore" }
+                    button.btn data-variant="outline" type="button" data-action="unarchive-document" { "Restore" }
                 } @else {
-                    button.danger type="button" data-action="archive-document" { "Archive" }
+                    button.btn.danger data-variant="outline" type="button" data-action="archive-document" { "Archive" }
                 }
-                a.button href={ "/p/" (key) "/documents/" (doc.id) "/history" } {
+                a.btn data-variant="outline" href={ "/p/" (key) "/documents/" (doc.id) "/history" } {
                     "History (" (doc.revision) ")"
                 }
             }
@@ -1438,7 +1440,7 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
             p.field-msg #page-msg role="alert" {}
             section.markdown #doc-body aria-label="Document" {
                 @if doc.body.trim().is_empty() {
-                    p.empty { "This document is empty." }
+                    (forms::empty_box(html! { "This document is empty." }))
                 } @else {
                     (markdown::render(&doc.body))
                 }
@@ -1446,20 +1448,20 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
             @if !doc.archived {
                 form.doc-editor #doc-editor data-form="save-document" hidden {
                     div.field {
-                        label for="doc-edit-title" { "Title" }
-                        input #doc-edit-title name="title" value=(doc.title) required maxlength="200";
+                        label.label for="doc-edit-title" { "Title" }
+                        input.input #doc-edit-title name="title" value=(doc.title) required maxlength="200";
                     }
                     div.field {
-                        label for="doc-edit-body" { "Body (Markdown)" }
-                        textarea #doc-edit-body name="body" rows="20" maxlength="200000" {
+                        label.label for="doc-edit-body" { "Body (Markdown)" }
+                        textarea.textarea #doc-edit-body name="body" rows="20" maxlength="200000" {
                             "\n" (doc.body)
                         }
                     }
                     div.row {
-                        button.primary type="submit" { "Save" }
-                        button type="button" data-action="preview-document" { "Preview" }
-                        button type="button" data-action="cancel-edit" { "Cancel" }
-                        button type="button" data-action="reload-page" #doc-reload hidden {
+                        button.btn data-variant="primary" type="submit" { "Save" }
+                        button.btn data-variant="outline" type="button" data-action="preview-document" { "Preview" }
+                        button.btn data-variant="outline" type="button" data-action="cancel-edit" { "Cancel" }
+                        button.btn data-variant="outline" type="button" data-action="reload-page" #doc-reload hidden {
                             "Reload the latest version"
                         }
                     }
@@ -1470,7 +1472,7 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
             section #doc-children aria-labelledby="doc-children-heading" {
                 h2 #doc-children-heading { "Sub-documents" }
                 @if data.detail.children.is_empty() {
-                    p.empty { "No sub-documents." }
+                    (forms::empty_box(html! { "No sub-documents." }))
                 } @else {
                     ul.links-list {
                         @for child in &data.detail.children {
@@ -1492,16 +1494,18 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
 fn document_crumbs(project: &Project, detail: &DocumentDetail) -> Markup {
     let key = project.key.as_str();
     html! {
-        nav.crumbs aria-label="Breadcrumb" {
-            a href={ "/p/" (key) } { (project.name) }
-            " / "
-            a href={ "/p/" (key) "/documents" } { "Documents" }
-            @for ancestor in &detail.ancestors {
-                " / "
-                a href={ "/p/" (key) "/documents/" (ancestor.id) } { (ancestor.title) }
+        nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+            ol {
+                li { a href={ "/p/" (key) } { (project.name) } }
+                li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                li { a href={ "/p/" (key) "/documents" } { "Documents" } }
+                @for ancestor in &detail.ancestors {
+                    li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                    li { a href={ "/p/" (key) "/documents/" (ancestor.id) } { (ancestor.title) } }
+                }
+                li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                li { a href={ "/p/" (key) "/documents/" (detail.document.id) } aria-current="page" { (detail.document.title) } }
             }
-            " / "
-            a href={ "/p/" (key) "/documents/" (detail.document.id) } { (detail.document.title) }
         }
     }
 }
@@ -2185,7 +2189,7 @@ pub fn history_page(data: &HistoryData) -> Markup {
                             }
                             " "
                             @if revision.number == doc.revision {
-                                span.chip { "current" }
+                                span.badge data-variant="secondary" { "current" }
                                 " "
                             }
                             span.meta {
@@ -2216,17 +2220,19 @@ pub fn revision_page(data: &RevisionData) -> Markup {
         html! {
             section.page {
                 (document_crumbs(&data.project, &data.detail))
-                nav.crumbs aria-label="History" {
-                    a href={ "/p/" (key) "/documents/" (doc.id) "/history" } { "History" }
-                    " / "
-                    span { "Revision " (revision.number) }
+                nav.breadcrumb.crumbs aria-label="History" {
+                    ol {
+                        li { a href={ "/p/" (key) "/documents/" (doc.id) "/history" } { "History" } }
+                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                        li { span aria-current="page" { "Revision " (revision.number) } }
+                    }
                 }
                 div.issue-head {
                     h1 { (revision.title) }
                     @if revision.number == doc.revision {
-                        span.chip { "current" }
+                        span.badge data-variant="secondary" { "current" }
                     } @else if !doc.archived {
-                        button type="button" data-action="restore-revision"
+                        button.btn data-variant="outline" type="button" data-action="restore-revision"
                             data-revision=(revision.number) data-base-revision=(doc.revision) {
                             "Restore this revision"
                         }
@@ -2727,6 +2733,18 @@ pub fn activity_fragment(data: &ActivityData) -> Markup {
 
 // ---- runs ----
 
+/// The badge variant for a run's status or outcome word: what is going on is
+/// the primary colour, a failure is red, a run that is waiting or was
+/// stopped is outlined. The word itself always says which.
+pub(super) fn run_variant(word: &str) -> &'static str {
+    match word {
+        "running" | "starting" => "primary",
+        "failed" | "interrupted" => "destructive",
+        "queued" | "canceled" | "stopped_by_budget" | "needs_person" | "limit_reached" => "outline",
+        _ => "secondary",
+    }
+}
+
 fn run_chip(run: &Run) -> Markup {
     html! {
         span.chip.chip-run data-status=(run.status.as_str()) {
@@ -3144,7 +3162,10 @@ fn dash_active(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-active-h" {
             h2 #dash-active-h { "Active runs " span.count { "(" (d.active.len()) ")" } }
             @if d.active.is_empty() {
-                p.empty { "No agent is running right now. Start a run from an issue or an " a href="/agents" { "agent's page" } "." }
+                (forms::empty_box(html! {
+                    "No agent is running right now. Start a run from an issue or an "
+                    a href="/agents" { "agent's page" } "."
+                }))
             } @else {
                 ul.dash-list {
                     @for run in &d.active {
@@ -3153,7 +3174,8 @@ fn dash_active(d: &Dashboard) -> Markup {
                             " "
                             a href={ "/agents/" (run.agent_id) } { (run.agent) }
                             " "
-                            span.chip.chip-run data-status=(run.status.as_str()) {
+                            span.badge data-variant=(run_variant(run.status.as_str()))
+                                data-status=(run.status.as_str()) {
                                 (run.status.as_str())
                             }
                             " "
@@ -3175,7 +3197,7 @@ fn dash_queue(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-queue-h" {
             h2 #dash-queue-h { "Queue " span.count { "(" (d.queued_total) ")" } }
             @if d.queued.is_empty() {
-                p.empty { "Nothing is waiting for a slot." }
+                (forms::empty_box(html! { "Nothing is waiting for a slot." }))
             } @else {
                 ol.dash-list {
                     @for run in &d.queued {
@@ -3213,14 +3235,15 @@ fn dash_recent(d: &Dashboard) -> Markup {
     html! {
         section.dash-section aria-labelledby="dash-recent-h" {
             h2 #dash-recent-h { "Recent finishes and failures" }
-            p { a href="/runs" { "All runs" } }
+            p { a.btn data-variant="outline" href="/runs" { "All runs" } }
             @if d.recent.is_empty() {
-                p.empty { "No run has ended yet. Runs appear here when they finish or fail." }
+                (forms::empty_box(html! { "No run has ended yet. Runs appear here when they finish or fail." }))
             } @else {
                 ul.dash-list {
                     @for run in &d.recent {
                         li {
-                            span.chip.chip-run data-outcome=(run.outcome.as_str()) {
+                            span.badge data-variant=(run_variant(run.outcome.as_str()))
+                                data-outcome=(run.outcome.as_str()) {
                                 (run.outcome.label())
                             }
                             " "
@@ -3276,7 +3299,7 @@ fn dash_cost(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-cost-h" {
             h2 #dash-cost-h { "Cost today " span.count { "(UTC day " (today.day) ")" } }
             @if today.total.runs == 0 {
-                p.empty { "No run has ended today, so there is nothing to add up." }
+                (forms::empty_box(html! { "No run has ended today, so there is nothing to add up." }))
             } @else {
                 p.dash-total {
                     strong { (cost_or_unreported(&today.total)) }
@@ -3330,7 +3353,7 @@ fn dash_agents(d: &Dashboard) -> Markup {
         section.dash-section aria-labelledby="dash-agents-h" {
             h2 #dash-agents-h { "Agent usage " span.count { "(UTC days; by when runs ended)" } }
             @if d.agents.is_empty() {
-                p.empty { "No agent has finished a run in the last 7 days." }
+                (forms::empty_box(html! { "No agent has finished a run in the last 7 days." }))
             } @else {
                 ul.dash-list {
                     @for agent in &d.agents {
@@ -3431,13 +3454,13 @@ fn dash_throughput(d: &Dashboard) -> Markup {
             }
             h3 { "Last 24 hours, per hour" }
             @if hourly == 0 {
-                p.empty { "No run ended in the last 24 hours." }
+                (forms::empty_box(html! { "No run ended in the last 24 hours." }))
             } @else {
                 (bar_chart(&t.hourly, "hour", hour_label))
             }
             h3 { "Last 14 days, per day" }
             @if daily == 0 {
-                p.empty { "No run ended in the last 14 days." }
+                (forms::empty_box(html! { "No run ended in the last 14 days." }))
             } @else {
                 (bar_chart(&t.daily, "day", day_label))
             }

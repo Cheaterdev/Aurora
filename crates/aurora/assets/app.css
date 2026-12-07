@@ -623,6 +623,19 @@ main pre {
   text-wrap: wrap;
 }
 
+/* The library's empty box has 48px of padding; inside a section or on a phone
+   that leaves little room for the sentence. */
+.empty:has(> header) {
+  padding: var(--space-5) var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+
+@media (max-width: 480px) {
+  .empty:has(> header) {
+    padding: var(--space-4) var(--space-3);
+  }
+}
+
 /* Requirements are plain text: the line breaks people typed stay. */
 .requirement-text {
   white-space: pre-wrap;
@@ -1553,11 +1566,6 @@ main {
   background: var(--label-color, var(--muted-foreground));
 }
 
-.chip-archived {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
 /* The word "Blocked" carries the meaning; the border and colour only reinforce it. */
 .chip-blocked {
   background: var(--danger-bg);
@@ -1739,6 +1747,7 @@ main {
 
   .breadcrumb.crumbs a,
   .links-list li > a,
+  .doc-tree li > a,
   .children li > a,
   #touches a {
     display: inline-flex;
