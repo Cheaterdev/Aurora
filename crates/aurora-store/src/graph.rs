@@ -36,10 +36,19 @@ pub struct GraphNode {
     pub identifier: String,
     pub title: String,
     pub state_type: StateType,
+    /// The name of the column the issue is in.
+    pub column: String,
     pub initiative_id: Option<i64>,
+    pub assignee: Option<GraphAssignee>,
     pub layer: usize,
     pub ready: bool,
     pub cyclic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GraphAssignee {
+    pub name: String,
+    pub agent: bool,
 }
 
 /// `from` blocks `to`; both are issue numbers.
@@ -62,8 +71,10 @@ struct Row {
     number: i64,
     title: String,
     state: StateType,
+    column: String,
     archived: bool,
     initiative: Option<i64>,
+    assignee: Option<GraphAssignee>,
 }
 
 fn is_open(state: StateType) -> bool {
@@ -77,20 +88,33 @@ pub fn dependency_graph(
 ) -> Result<Graph, StoreError> {
     let project = get_project(conn, project_key)?;
     let mut stmt = conn.prepare(
-        "SELECT i.id, i.number, i.title, c.state_type, i.archived, i.initiative_id
+        "SELECT i.id, i.number, i.title, c.state_type, i.archived, i.initiative_id,
+                c.name, u.name, u.kind
          FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         LEFT JOIN user u ON u.id = i.assignee_id
          WHERE i.project_id = ?1 ORDER BY i.number",
     )?;
     let mut by_id: HashMap<i64, Row> = HashMap::new();
     let rows = stmt.query_map([project.id], |row| {
+        let assignee = row
+            .get::<_, Option<String>>(7)?
+            .map(|name| -> rusqlite::Result<GraphAssignee> {
+                Ok(GraphAssignee {
+                    name,
+                    agent: row.get::<_, Option<String>>(8)?.as_deref() == Some("agent"),
+                })
+            })
+            .transpose()?;
         Ok((
             row.get::<_, i64>(0)?,
             Row {
                 number: row.get(1)?,
                 title: row.get(2)?,
                 state: row.get(3)?,
+                column: row.get(6)?,
                 archived: row.get(4)?,
                 initiative: row.get(5)?,
+                assignee,
             },
         ))
     })?;
@@ -167,7 +191,9 @@ pub fn dependency_graph(
             identifier: format!("{}-{}", project.key, row.number),
             title: row.title.clone(),
             state_type: row.state,
+            column: row.column.clone(),
             initiative_id: row.initiative,
+            assignee: row.assignee.clone(),
             layer: layers[component[at]],
             ready: matches!(row.state, StateType::Backlog | StateType::Unstarted)
                 && !has_open_blocker.contains_key(id),

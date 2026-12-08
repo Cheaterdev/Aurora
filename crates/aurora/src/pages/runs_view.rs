@@ -48,7 +48,7 @@ fn address(filter: &Filter, page: i64) -> String {
 }
 
 /// A picker of the filter form with its name before it.
-fn filter_picker(
+pub(super) fn filter_picker(
     id: &str,
     name: &str,
     label: &str,

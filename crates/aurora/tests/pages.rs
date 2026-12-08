@@ -2910,18 +2910,19 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
     server.shutdown().await;
 }
 
-/// The `<a class="gnode ...">` element of one issue in the dependency graph.
+/// The `<a class="dg-node" ...>` element of one issue in the dependency graph.
 fn gnode<'a>(body: &'a str, key: &str, number: i64) -> &'a str {
-    let marker = format!("href=\"/p/{key}/{number}\" aria-label");
+    let marker = format!("href=\"/p/{key}/{number}\" transform");
     let at = index_of(body, &marker);
     let start = body[..at].rfind("<a ").unwrap();
     let end = at + body[at..].find("</a>").unwrap();
     &body[start..end]
 }
 
+/// Where a box sits from the left: its `translate(x y)`.
 fn gnode_x(node: &str) -> i64 {
-    let rect = &node[index_of(node, "<rect x=\"") + 9..];
-    rect[..rect.find('"').unwrap()].parse().unwrap()
+    let at = &node[index_of(node, "translate(") + 10..];
+    at[..at.find(' ').unwrap()].parse().unwrap()
 }
 
 async fn link(server: &Server, cookie: &str, from: i64, to: i64) {
@@ -2947,9 +2948,9 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200, "{}", resp.body);
     let body = resp.body;
-    assert!(body.contains(r#"<svg class="depgraph""#), "{body}");
+    assert!(body.contains(r#"<svg class="depgraph dg""#), "{body}");
     assert!(
-        body.contains("3 issues, 2 links, 1 ready to start."),
+        body.contains("3 issues · 2 links · <b class=\"dg-ready-count\">1 ready to start</b>"),
         "{body}"
     );
     let (a, b, c) = (
@@ -2958,11 +2959,19 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
         gnode(&body, "WEB", 3),
     );
     assert!(gnode_x(a) < gnode_x(b) && gnode_x(b) < gnode_x(c));
-    assert!(a.contains("is-ready") && a.contains(">ready<"), "{a}");
-    assert!(!b.contains("is-ready") && b.contains(">blocked<"), "{b}");
-    assert!(!c.contains("is-ready"), "{c}");
-    assert_eq!(body.matches("class=\"gedge\"").count(), 2);
+    assert!(
+        a.contains("data-s=\"ready\"") && a.contains(">Ready<"),
+        "{a}"
+    );
+    assert!(
+        b.contains("data-s=\"blocked\"") && b.contains(">Blocked<"),
+        "{b}"
+    );
+    assert!(!c.contains("data-s=\"ready\""), "{c}");
+    assert_eq!(body.matches("data-kind=\"open\"").count(), 2);
     assert!(body.contains("WEB-1 blocks WEB-2"));
+    assert!(body.contains("Can start first"));
+    assert!(body.contains("id=\"graph-issue\""), "the sheet of an issue");
     assert!(body.contains("aria-current=\"page\""));
     assert!(!body.contains(" style="), "no inline style in the page");
 
@@ -2984,9 +2993,12 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
         assert_eq!(status, 200);
     }
     let body = get(server.addr, "/p/WEB/graph", Some(&cookie)).await.body;
-    assert!(gnode(&body, "WEB", 1).contains("gs-done"));
-    assert!(gnode(&body, "WEB", 2).contains("is-ready"));
-    assert!(gnode(&body, "WEB", 3).contains("gs-started"));
+    assert!(gnode(&body, "WEB", 1).contains("data-s=\"done\""));
+    assert!(gnode(&body, "WEB", 2).contains("data-s=\"ready\""));
+    assert!(gnode(&body, "WEB", 3).contains("data-s=\"started\""));
+    // The arrow from a finished blocker is faint and says it no longer holds.
+    assert!(body.contains("data-kind=\"faint\""));
+    assert!(body.contains("WEB-1 blocked WEB-2"));
 
     let body = get(server.addr, "/p/WEB/graph?q=third", Some(&cookie))
         .await
@@ -2995,7 +3007,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     let body = get(server.addr, "/p/WEB/graph?open=1", Some(&cookie))
         .await
         .body;
-    assert!(!body.contains("href=\"/p/WEB/1\" aria-label") && body.contains("2 issues"));
+    assert!(!body.contains("href=\"/p/WEB/1\" transform") && body.contains("2 issues"));
     let body = get(
         server.addr,
         "/p/WEB/graph?q=nothing-like-this",
@@ -3003,7 +3015,8 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     )
     .await
     .body;
-    assert!(body.contains("No issues match this filter."));
+    assert!(body.contains("No issues match these filters"));
+    assert!(body.contains("Clear filters"));
     let resp = get(server.addr, "/p/WEB/graph?initiative=abc", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
 
@@ -3042,7 +3055,7 @@ async fn graph_page_escapes_titles_and_handles_empty_projects() {
     assert_eq!(status, 201);
     let resp = get(server.addr, "/p/EMP/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
-    assert!(resp.body.contains("This project has no issues yet."));
+    assert!(resp.body.contains("This project has no issues yet"));
     // The sidebar has icons of its own; no graph is drawn.
     assert!(!resp.body.contains("depgraph"));
     let (status, graph) = server
@@ -3091,8 +3104,8 @@ async fn graph_page_shows_a_cycle_instead_of_breaking() {
     let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200, "{}", resp.body);
     assert!(resp.body.contains("block one another in a loop"));
-    assert!(resp.body.contains("gedge gedge-cycle"));
-    assert!(gnode(&resp.body, "WEB", 2).contains("is-cycle"));
+    assert!(resp.body.contains("data-kind=\"loop\""));
+    assert!(gnode(&resp.body, "WEB", 2).contains("data-s=\"loop\""));
 
     let (status, graph) = server
         .api(
@@ -3129,8 +3142,8 @@ async fn graph_api_returns_nodes_and_edges() {
     assert_eq!(
         nodes[1],
         json!({"number": 2, "identifier": "WEB-2", "title": "Second",
-               "state_type": "backlog", "initiative_id": null, "layer": 1,
-               "ready": false, "cyclic": false})
+               "state_type": "backlog", "column": "Backlog", "initiative_id": null,
+               "assignee": null, "layer": 1, "ready": false, "cyclic": false})
     );
     assert_eq!(nodes[0]["ready"], true);
     let (status, only) = server

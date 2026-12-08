@@ -1183,8 +1183,10 @@ completed and canceled issues), `q` (text the identifier or title contains,
 ignoring case). Archived issues are never included. Response
 `{"nodes": [...], "edges": [...], "cycles": [...], "truncated"}`.
 
-A node is `{number, identifier, title, state_type, initiative_id, layer,
-ready, cyclic}`. `layer` is 0 for an issue nothing blocks and one more than its
+A node is `{number, identifier, title, state_type, column, initiative_id,
+assignee, layer, ready, cyclic}`. `column` is the name of the issue's column;
+`assignee` is `null` or `{name, agent}`, where `agent` is true for an agent
+user. `layer` is 0 for an issue nothing blocks and one more than its
 deepest blocker otherwise, so the issues of one layer do not block each other
 and a blocker always has a lower layer. `ready` is true for an issue in a
 backlog or unstarted column with no open blocker (a blocker is open until it is

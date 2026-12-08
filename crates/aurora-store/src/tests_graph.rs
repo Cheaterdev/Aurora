@@ -248,6 +248,32 @@ async fn a_cycle_is_reported_and_does_not_break_the_layers() {
 }
 
 #[tokio::test]
+async fn a_node_carries_its_column_and_assignee() {
+    let s = setup(2).await;
+    s.store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind) VALUES (900, 'Alex Kim', 'human'), (901, 'bot', 'agent')",
+                [],
+            )?;
+            tx.execute("UPDATE issue SET assignee_id = 900 WHERE number = 1", [])?;
+            tx.execute("UPDATE issue SET assignee_id = 901 WHERE number = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    s.mv(2, 2).await;
+    let g = s.graph(GraphFilter::default()).await;
+    let one = &g.nodes[0];
+    assert_eq!(one.column, "Backlog");
+    let person = one.assignee.as_ref().unwrap();
+    assert_eq!((person.name.as_str(), person.agent), ("Alex Kim", false));
+    let two = &g.nodes[1];
+    assert_eq!(two.state_type, StateType::Started);
+    assert!(two.assignee.as_ref().unwrap().agent);
+}
+
+#[tokio::test]
 async fn an_unknown_project_is_refused() {
     let s = setup(0).await;
     let result = s

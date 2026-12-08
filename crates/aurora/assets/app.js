@@ -3279,12 +3279,14 @@
     if (!svg || !scroll) { return; }
     var natural = { w: Number(svg.dataset.width) || 1, h: Number(svg.dataset.height) || 1 };
     var scale = 1;
+    var level = $('.dg-level', view);
 
     function apply(next, anchorX, anchorY) {
       var before = scale;
       scale = Math.max(0.2, Math.min(3, next));
       svg.setAttribute('width', String(Math.round(natural.w * scale)));
       svg.setAttribute('height', String(Math.round(natural.h * scale)));
+      if (level) { level.textContent = Math.round(scale * 100) + '%'; }
       if (anchorX !== undefined) {
         scroll.scrollLeft = (scroll.scrollLeft + anchorX) * (scale / before) - anchorX;
         scroll.scrollTop = (scroll.scrollTop + anchorY) * (scale / before) - anchorY;
@@ -3320,6 +3322,180 @@
 
     // A narrow screen starts with the whole width in view.
     if (scroll.clientWidth && natural.w > scroll.clientWidth && scroll.clientWidth < 700) { fit(); }
+    if (svg.classList.contains('dg')) { startChains(view, svg, scroll); }
+  }
+
+  // The dependency graph: pointing at a box lights up its chain both ways,
+  // clicking it opens the sheet with its links, and dragging moves the view.
+  function startChains(view, svg, scroll) {
+    var nodes = Array.prototype.slice.call(svg.querySelectorAll('.dg-node'));
+    var edges = Array.prototype.slice.call(svg.querySelectorAll('.dg-edge'));
+    var byId = {};
+    nodes.forEach(function (node) { byId[node.dataset.id] = node; });
+    var focused = null;
+    var moved = false;
+
+    function chain(id) {
+      var lit = { nodes: {}, edges: [] };
+      lit.nodes[id] = true;
+      [['to', 'from'], ['from', 'to']].forEach(function (way) {
+        var todo = [id];
+        var seen = {};
+        seen[id] = true;
+        while (todo.length) {
+          var at = todo.pop();
+          edges.forEach(function (edge) {
+            if (edge.dataset[way[0]] !== at) { return; }
+            if (lit.edges.indexOf(edge) < 0) { lit.edges.push(edge); }
+            var next = edge.dataset[way[1]];
+            if (!seen[next]) { seen[next] = true; lit.nodes[next] = true; todo.push(next); }
+          });
+        }
+      });
+      return lit;
+    }
+
+    function marker(edge, hot) {
+      var kind = edge.dataset.kind;
+      var name = hot ? 'dg-ah-hot' : (kind === 'loop' ? 'dg-ah-loop' : (kind === 'faint' ? 'dg-ah-faint' : 'dg-ah'));
+      edge.setAttribute('marker-end', 'url(#' + name + ')');
+    }
+
+    function light(id) {
+      var lit = chain(id);
+      svg.classList.add('lit');
+      nodes.forEach(function (node) { node.classList.toggle('hot', !!lit.nodes[node.dataset.id]); });
+      edges.forEach(function (edge) {
+        var hot = lit.edges.indexOf(edge) >= 0;
+        edge.classList.toggle('hot', hot);
+        marker(edge, hot);
+      });
+    }
+
+    function unlight() {
+      if (focused) { light(focused); return; }
+      svg.classList.remove('lit');
+      nodes.forEach(function (node) { node.classList.remove('hot'); });
+      edges.forEach(function (edge) { edge.classList.remove('hot'); marker(edge, false); });
+    }
+
+    function setFocus(id) {
+      focused = id;
+      var note = $('#graph-focus');
+      var plain = $('#graph-plain');
+      if (note) { note.hidden = !id; }
+      if (plain) { plain.hidden = !!id; }
+      if (id) { $('#graph-focus-id').textContent = id; light(id); } else { unlight(); }
+    }
+
+    function nodeOf(target) { return target && target.closest ? target.closest('.dg-node') : null; }
+
+    svg.addEventListener('mouseover', function (event) {
+      var node = nodeOf(event.target);
+      if (node && !focused) { light(node.dataset.id); }
+    });
+    svg.addEventListener('mouseout', function (event) {
+      var node = nodeOf(event.target);
+      if (node && !node.contains(event.relatedTarget)) { unlight(); }
+    });
+    svg.addEventListener('focusin', function (event) {
+      var node = nodeOf(event.target);
+      if (node && !focused) { light(node.dataset.id); }
+    });
+    svg.addEventListener('focusout', function () { unlight(); });
+
+    function linkItem(id) {
+      var node = byId[id];
+      var li = document.createElement('li');
+      li.dataset.s = node.dataset.s;
+      var a = document.createElement('a');
+      a.href = node.getAttribute('href');
+      var key = document.createElement('span');
+      key.className = 'dg-key';
+      key.textContent = id;
+      var title = document.createElement('span');
+      title.className = 'dg-link-title';
+      title.textContent = node.dataset.title;
+      var badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.setAttribute('data-variant', 'outline');
+      badge.textContent = node.dataset.word;
+      a.appendChild(key);
+      a.appendChild(title);
+      a.appendChild(badge);
+      li.appendChild(a);
+      return li;
+    }
+
+    function fill(list, count, ids, none) {
+      list.textContent = '';
+      count.textContent = String(ids.length);
+      ids.forEach(function (id) { list.appendChild(linkItem(id)); });
+      if (!ids.length) {
+        var li = document.createElement('li');
+        li.className = 'dg-none';
+        li.textContent = none;
+        list.appendChild(li);
+      }
+    }
+
+    function openSheet(node) {
+      var sheet = $('#graph-issue');
+      if (!sheet) { return false; }
+      var id = node.dataset.id;
+      $('#graph-issue-title').textContent = id + ' ' + node.dataset.title;
+      var who = node.dataset.who;
+      $('#graph-issue-about').textContent = 'In ' + node.dataset.column + ' · ' + (who ? 'assigned to ' + who : 'not assigned');
+      $('#graph-issue-state').textContent = node.dataset.word;
+      $('#graph-issue-open').href = node.getAttribute('href');
+      var waits = [];
+      var blocks = [];
+      edges.forEach(function (edge) {
+        if (edge.dataset.to === id) { waits.push(edge.dataset.from); }
+        if (edge.dataset.from === id) { blocks.push(edge.dataset.to); }
+      });
+      fill($('#graph-wait'), $('#graph-wait-n'), waits, 'Nothing.');
+      fill($('#graph-block'), $('#graph-block-n'), blocks, 'Nothing waits for it.');
+      $('#graph-issue-focus').onclick = function () { sheet.close(); setFocus(id); };
+      sheet.showModal();
+      return true;
+    }
+
+    svg.addEventListener('click', function (event) {
+      var node = nodeOf(event.target);
+      // A new tab or window still opens the issue itself.
+      if (!node || event.ctrlKey || event.metaKey || event.shiftKey || event.button) { return; }
+      event.preventDefault();
+      if (!moved) { openSheet(node); }
+    });
+
+    var clear = $('#graph-focus-clear');
+    if (clear) { clear.addEventListener('click', function () { setFocus(null); }); }
+
+    // Dragging the background or a box moves the view; a drag is not a click.
+    var drag = null;
+    scroll.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0 || event.pointerType === 'touch') { return; }
+      moved = false;
+      drag = { x: event.clientX, y: event.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
+    });
+    window.addEventListener('pointermove', function (event) {
+      if (!drag) { return; }
+      var dx = event.clientX - drag.x;
+      var dy = event.clientY - drag.y;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 5) { return; }
+      moved = true;
+      scroll.classList.add('dragging');
+      scroll.scrollLeft = drag.left - dx;
+      scroll.scrollTop = drag.top - dy;
+    });
+    window.addEventListener('pointerup', function () {
+      if (!drag) { return; }
+      drag = null;
+      scroll.classList.remove('dragging');
+      // The click that ends a drag comes first; only then is the next one a click.
+      setTimeout(function () { moved = false; }, 0);
+    });
   }
 
   // ---- workflow canvas ----
