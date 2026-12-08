@@ -70,6 +70,11 @@ pub enum Item {
         old: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         new: Option<String>,
+        /// Lines a file write or edit adds and removes (see [`file_change`]).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        added: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        removed: Option<usize>,
     },
     /// The agent's task list (`TodoWrite`); a later one replaces the earlier.
     Todos {
@@ -319,11 +324,11 @@ fn text_of(input: Option<&Value>, name: &str) -> Option<String> {
 }
 
 /// The task list of a `TodoWrite` call, or of a plan update of another
-/// program; `None` when the call holds none.
-fn todos(name: &str, input: Option<&Value>) -> Option<Vec<Todo>> {
+/// program or of Aurora's own MCP tool; `None` when the call holds none.
+pub(crate) fn todos(name: &str, input: Option<&Value>) -> Option<Vec<Todo>> {
     let (list, text_name) = match name {
         "TodoWrite" => ("todos", "content"),
-        "update_plan" => ("plan", "step"),
+        _ if name == "update_plan" || name.ends_with("__update_plan") => ("plan", "step"),
         _ => return None,
     };
     let list = input?.get(list)?.as_array()?;
@@ -344,6 +349,62 @@ fn todos(name: &str, input: Option<&Value>) -> Option<Vec<Todo>> {
             })
             .collect(),
     )
+}
+
+/// What a file write or edit changes: its file and the lines added and
+/// removed. A write counts every line it writes as added: what the file held
+/// before is not in the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileChange {
+    pub file: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Lines that differ between two texts, as added and removed: what is left
+/// once the lines they start and end with alike are set aside.
+pub(crate) fn changed_lines(old: &str, new: &str) -> (usize, usize) {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (new.len() - head - tail, old.len() - head - tail)
+}
+
+pub(crate) fn file_change(name: &str, input: Option<&Value>) -> Option<FileChange> {
+    let input = input?;
+    let file = input.get("file_path").and_then(Value::as_str)?.to_string();
+    let text =
+        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let (added, removed) = match name {
+        "Write" => (text(input, "content")?.lines().count(), 0),
+        "Edit" => changed_lines(
+            &text(input, "old_string").unwrap_or_default(),
+            &text(input, "new_string").unwrap_or_default(),
+        ),
+        "MultiEdit" => input
+            .get("edits")
+            .and_then(Value::as_array)?
+            .iter()
+            .map(|edit| {
+                changed_lines(
+                    &text(edit, "old_string").unwrap_or_default(),
+                    &text(edit, "new_string").unwrap_or_default(),
+                )
+            })
+            .fold((0, 0), |(a, r), (add, rem)| (a + add, r + rem)),
+        _ => return None,
+    };
+    Some(FileChange {
+        file,
+        added,
+        removed,
+    })
 }
 
 fn tool(block: &Map<String, Value>) -> Item {
@@ -379,6 +440,7 @@ fn tool(block: &Map<String, Value>) -> Item {
         }
         _ => {}
     }
+    let change = file_change(&name, input);
     Item::Tool {
         id,
         display: words::display_name(&name),
@@ -386,6 +448,8 @@ fn tool(block: &Map<String, Value>) -> Item {
         summary: words::call_summary(&name, input),
         target: target(input),
         fields: words::input_fields(&name, input),
+        added: change.as_ref().map(|c| c.added),
+        removed: change.as_ref().map(|c| c.removed),
         name,
         body,
         old,
@@ -1455,7 +1519,7 @@ mod tests {
         assert!(
             matches!(&items[1], Item::Tool { display, name, summary, .. }
             if display == "aurora · get_issue" && name == "mcp__aurora__get_issue"
-                && summary == "Read issue AUR-1")
+                && summary == "Read the task AUR-1")
         );
         assert!(matches!(&items[2], Item::Result { summary: Some(s), .. } if s == "2 matches"));
         assert!(matches!(&items[3], Item::Result { summary: None, .. }));

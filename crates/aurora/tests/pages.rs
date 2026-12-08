@@ -2091,12 +2091,12 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     );
     // The editor's textarea holds the source as escaped text; the rendered part has no such address.
     let rendered = &page.body[index_of(&page.body, r#"id="doc-body""#)
-        ..index_of(&page.body, r#"<form class="doc-editor""#)];
+        ..index_of(&page.body, r#"<form id="doc-editor""#)];
     assert!(!rendered.contains("javascript:"), "{rendered}");
     assert!(!page.body.contains("<img"), "no image is ever loaded");
     assert!(!page.body.contains("onerror=alert(2)>"), "{}", page.body);
     assert!(page.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-    assert!(page.body.contains(r#"data-action="preview-document""#));
+    assert!(page.body.contains(r#"id="doc-tab-preview""#));
     // The sub-document is listed, and the crumbs of the child lead back to the parent.
     assert!(page.body.contains("Child doc"));
     let page_child = get(
@@ -2235,7 +2235,11 @@ async fn document_fragments_need_a_session_and_issue_and_initiative_pages_list_d
         Some(&cookie),
     )
     .await;
-    assert!(fragment.body.starts_with("<article"), "{}", fragment.body);
+    assert!(
+        fragment.body.starts_with(r#"<div id="doc""#),
+        "{}",
+        fragment.body
+    );
 
     // Both sides show the link, with the title escaped and an unlink button.
     for path in [
@@ -2557,7 +2561,7 @@ async fn every_signed_in_page_carries_the_command_search_and_one_control_for_it(
         ".top-crumbs li.section {\n  flex: none;",
         "width: min(620px, calc(100vw - 24px));",
         ".search-filters,\n.search-hit,\n.project-list a,\n.initiative-item,",
-        ".run-live > .facts",
+        ".run-side .facts {\n  display: grid;",
         ".project-list a .key {\n  flex: none;",
         ".hit-title {\n  display: inline-block;",
     ] {

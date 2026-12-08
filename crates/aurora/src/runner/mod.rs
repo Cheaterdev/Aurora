@@ -105,6 +105,7 @@ pub const CONSUMER: &str = runs::CONSUMER;
 const BATCH: i64 = 100;
 const FINISH_ATTEMPTS: u32 = 5;
 const READER_GRACE: Duration = Duration::from_secs(2);
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// How long a cancel waits for the runner to stop the process tree and settle
 /// the run before it answers with what it has.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
@@ -1430,6 +1431,19 @@ impl Runner {
             })
         };
         let mut saver = start_saver();
+        // The plan, changed lines and last action, saved as they change but
+        // at most about once a second; the end saves them once more.
+        let progress_saver = {
+            let me = self.clone();
+            let mut changes = feed.progress_changes();
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    tokio::time::sleep(PROGRESS_EVERY).await;
+                    let progress = changes.borrow_and_update().clone();
+                    me.save_progress(run_id, progress).await;
+                }
+            })
+        };
         let mut stop = control.stop.subscribe();
         enum End {
             Exited(std::io::Result<std::process::ExitStatus>),
@@ -1618,6 +1632,8 @@ impl Runner {
         if let Some(saver) = saver.take() {
             saver.abort();
         }
+        progress_saver.abort();
+        self.save_progress(run_id, feed.final_progress()).await;
         // The session the run ends with, saved again: the last report may have
         // come after the saver last looked. Only the latest run of a context
         // may write it.
@@ -1756,6 +1772,20 @@ impl Runner {
     /// Saves the session a run reported (or, `None`, only that the run used
     /// the context) on its context. A failure is logged without the session
     /// and never fails the run.
+    async fn save_progress(&self, run_id: i64, progress: runs::Progress) {
+        if progress == runs::Progress::default() {
+            return;
+        }
+        let result = self
+            .inner
+            .store
+            .write_background(move |tx| runs::record_progress(tx, run_id, &progress).map(|_| ()))
+            .await;
+        if let Err(err) = result {
+            tracing::warn!(run = run_id, error = %err, "could not save the progress of a run");
+        }
+    }
+
     async fn save_session(&self, run_id: i64, context_id: i64, session: Option<String>) {
         let result = self
             .inner

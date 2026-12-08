@@ -1037,7 +1037,8 @@ async fn the_agent_pages_list_create_edit_and_escape() {
     assert!(list.body.contains("data-form=\"new-agent\""));
     assert!(list.body.contains("href=\"/agents/") && list.body.contains("pager"));
     assert!(list.body.contains("name=\"create_key\""));
-    assert!(list.body.contains("id=\"key-box\"") && list.body.contains("hidden"));
+    assert!(list.body.contains("id=\"key-ready\"") && list.body.contains("AURORA-NEW-KEY"));
+    assert!(!list.body.contains("id=\"key-ready\" aria-labelledby=\"key-ready-title\" aria-describedby=\"key-ready-about\" data-open-on-load"));
     assert!(
         !list.body.contains(&secret),
         "the key must not be in the list page"

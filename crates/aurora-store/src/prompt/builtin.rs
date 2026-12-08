@@ -188,7 +188,7 @@ Before you start, check whether they really prevent the work. If they do, say so
 {{/if}}
 
 ## How to work
-1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({{server.url}}): get_issue, list_comments, update_issue, move_issue, add_comment and the others.
+1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({{server.url}}): get_issue, list_comments, update_issue, move_issue, add_comment and the others. Once you know the steps, keep a short plan with update_plan and send it again as each step starts and ends.
 2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type "started". When the Done-when conditions are met, move it to a column of state type "completed".
 3. Add a comment only for what is left undone or for a decision the next person needs: one short handoff comment. It is not a diary.
 4. Never commit, push or change git history unless the task explicitly asks you to.

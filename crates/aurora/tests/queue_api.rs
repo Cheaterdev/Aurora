@@ -1016,7 +1016,7 @@ async fn the_pages_show_the_queue_position_a_cancel_button_and_the_agent_panel()
     assert_eq!(run.status, 200);
     assert!(run.body.contains("Queued (position 1)"));
     assert!(run.body.contains("Waiting for a free slot"), "{}", run.body);
-    assert!(run.body.contains("It is written when the run starts"));
+    assert!(run.body.contains("is written when the run starts"));
     assert!(run.body.contains("data-action=\"cancel-run\""));
     assert!(!run.body.contains("<script>alert"));
     let live = server.page(&format!("/p/AA/runs/{r2}/live")).await;
@@ -1062,7 +1062,7 @@ async fn an_interrupted_run_says_what_that_means_on_its_page() {
     let page = again.page(&format!("/p/AA/runs/{r1}")).await;
     assert!(
         page.body
-            .contains("Interrupted: the server stopped or crashed"),
+            .contains("The server stopped or crashed while this run was active"),
         "{}",
         page.body
     );

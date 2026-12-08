@@ -507,8 +507,118 @@ pub struct Run {
     /// The evidence: `question`, `refused`, `reset_at`, `budget`,
     /// `uncommitted` and `repo`, each only when there is something to say.
     pub outcome_detail: Option<serde_json::Value>,
+    /// What the run is doing or did, read from its output (see [`Progress`]).
+    pub progress: Progress,
     /// The workflow link that started the run; `None` for every other run.
     pub workflow_step: Option<RunStep>,
+}
+
+/// A step of the plan an agent keeps while it works.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct PlanStep {
+    pub text: String,
+    /// `pending`, `in_progress` or `completed`.
+    pub status: String,
+}
+
+impl PlanStep {
+    pub fn done(&self) -> bool {
+        self.status == "completed"
+    }
+}
+
+/// What the runner read from a run's output while it went: the agent's plan,
+/// the lines its file writes and edits changed, and what it did last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    /// `None` when the agent made no plan.
+    pub plan: Option<Vec<PlanStep>>,
+    pub lines_added: i64,
+    pub lines_removed: i64,
+    pub files_edited: i64,
+    pub activity: Option<String>,
+}
+
+/// Plan steps kept, and the characters kept of a step and of the activity.
+pub const MAX_PLAN_STEPS: usize = 50;
+pub const MAX_PROGRESS_TEXT: usize = 200;
+
+fn clip_text(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(MAX_PROGRESS_TEXT) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
+}
+
+impl Progress {
+    /// Within the limits the table keeps.
+    fn sane(&self) -> Progress {
+        Progress {
+            plan: self.plan.as_ref().map(|steps| {
+                steps
+                    .iter()
+                    .take(MAX_PLAN_STEPS)
+                    .map(|step| PlanStep {
+                        text: clip_text(&step.text),
+                        status: match step.status.as_str() {
+                            "completed" | "in_progress" => step.status.clone(),
+                            _ => "pending".to_string(),
+                        },
+                    })
+                    .collect()
+            }),
+            lines_added: self.lines_added.max(0),
+            lines_removed: self.lines_removed.max(0),
+            files_edited: self.files_edited.max(0),
+            activity: self
+                .activity
+                .as_deref()
+                .map(clip_text)
+                .filter(|text| !text.is_empty()),
+        }
+    }
+
+    /// The step being worked on (1-based) and the number of steps: the first
+    /// step not done, or the last one when all are.
+    pub fn plan_place(&self) -> Option<(usize, usize)> {
+        let plan = self.plan.as_ref().filter(|steps| !steps.is_empty())?;
+        let at = plan
+            .iter()
+            .position(|step| !step.done())
+            .map_or(plan.len(), |i| i + 1);
+        Some((at, plan.len()))
+    }
+}
+
+/// Records what the runner read of a run's progress. Absolute values: a
+/// repeated write changes nothing. Returns whether it changed the run.
+pub fn record_progress(
+    tx: &Transaction<'_>,
+    run_id: i64,
+    progress: &Progress,
+) -> Result<bool, StoreError> {
+    let progress = progress.sane();
+    // Plain strings serialize without fail.
+    let plan = progress
+        .plan
+        .as_ref()
+        .and_then(|steps| serde_json::to_string(steps).ok());
+    let changed = tx.execute(
+        "UPDATE run SET plan_json = ?1, lines_added = ?2, lines_removed = ?3,
+                        files_edited = ?4, activity = ?5
+         WHERE id = ?6 AND (plan_json IS NOT ?1 OR lines_added IS NOT ?2
+             OR lines_removed IS NOT ?3 OR files_edited IS NOT ?4 OR activity IS NOT ?5)",
+        params![
+            plan,
+            progress.lines_added,
+            progress.lines_removed,
+            progress.files_edited,
+            progress.activity,
+            run_id
+        ],
+    )?;
+    Ok(changed > 0)
 }
 
 /// A run with the sensitive text. Owner and members only.
@@ -537,7 +647,8 @@ const RUN_SELECT: &str = concat!(
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
         COALESCE(cx.name, 'deleted context ' || r.context_deleted_name),
         r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut,
-        r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence, ",
+        r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence,
+        r.plan_json, r.lines_added, r.lines_removed, r.files_edited, r.activity, ",
     step_columns!(),
     "
      FROM run r
@@ -616,7 +727,16 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
                 ),
                 row.get::<_, Option<String>>(20)?.as_deref(),
             ),
-            workflow_step: step_row(row, 55)?,
+            progress: Progress {
+                plan: row
+                    .get::<_, Option<String>>(55)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok()),
+                lines_added: row.get(56)?,
+                lines_removed: row.get(57)?,
+                files_edited: row.get(58)?,
+                activity: row.get(59)?,
+            },
+            workflow_step: step_row(row, 60)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,

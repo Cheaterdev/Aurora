@@ -5,8 +5,8 @@
 use aurora_store::preferences::Theme;
 use maud::{Markup, html};
 
-use super::notifications;
 use super::view::Frame;
+use super::{listing, notifications};
 
 /// One entry of the sidebar.
 struct Entry {
@@ -41,19 +41,19 @@ const GLOBAL: [Entry; 7] = [
     Entry {
         name: "Agents",
         path: "/agents",
-        icon: "M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M12 9V4 M9 13v2 M15 13v2",
+        icon: listing::ICON_BOT,
         pages: &["agents", "agent", "contexts"],
     },
     Entry {
         name: "API keys",
         path: "/keys",
-        icon: "M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M12 12h9 M18 12v4 M21 12v3",
+        icon: listing::ICON_KEY,
         pages: &["keys"],
     },
     Entry {
         name: "Notifications",
         path: "/notifications",
-        icon: "M6 17v-6a6 6 0 0 1 12 0v6 M4 17h16 M10 20h4",
+        icon: listing::ICON_BELL,
         pages: &["notifications"],
     },
     Entry {

@@ -621,6 +621,18 @@ sees no working copy folder, note or process information.
 
 `id`. Read only. One run, as in `list_runs`.
 
+### `update_plan`
+
+`plan`: a list of at most 50 steps, each `{"step": "...", "status": "pending" | "in_progress" | "completed"}`.
+The agent's short plan for the run it is in, sent again whole as steps start
+and end. The tool stores nothing itself: the runner reads the call from the
+agent's output and shows the plan on the run's page and in the runs list
+("Step 2 of 4").
+
+```json
+{"name": "update_plan", "arguments": {"plan": [{"step": "Read the handler", "status": "completed"}, {"step": "Fix the redirect", "status": "in_progress"}]}}
+```
+
 ### `list_contexts`
 
 Optional `agent` (registry id; default: your own entry when you are a

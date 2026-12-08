@@ -233,6 +233,61 @@
     return holder;
   }
 
+  // "+12 −3", each side only when it is not zero.
+  function diffstat(added, removed) {
+    var el = make('span', 'diffstat');
+    if (added) { el.appendChild(make('ins', '', '+' + added)); }
+    if (removed) { el.appendChild(make('del', '', '−' + removed)); }
+    if (!added && !removed) { el.appendChild(make('span', '', '0')); }
+    el.setAttribute('aria-label', added + ' lines added, ' + removed + ' removed');
+    return el;
+  }
+
+  var CONTEXT_LINES = 3;
+
+  // An edit as a diff: the lines both sides share at the head and tail are
+  // context, of which only the nearest few are shown.
+  function drawDiff(block, before, after) {
+    var a = before === '' ? [] : before.split('\n');
+    var b = after === '' ? [] : after.split('\n');
+    var head = 0;
+    while (head < a.length && head < b.length && a[head] === b[head]) { head += 1; }
+    var tail = 0;
+    while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) { tail += 1; }
+    var shown = Math.min(head, CONTEXT_LINES);
+    if (head > shown) { block.lines('⋯', 'skipped'); }
+    a.slice(head - shown, head).forEach(function (l) { block.lines(l, 'default'); });
+    a.slice(head, a.length - tail).forEach(function (l) { block.lines(l, 'removed'); });
+    b.slice(head, b.length - tail).forEach(function (l) { block.lines(l, 'added'); });
+    var after3 = Math.min(tail, CONTEXT_LINES);
+    a.slice(a.length - tail, a.length - tail + after3).forEach(function (l) { block.lines(l, 'default'); });
+    if (tail > after3) { block.lines('⋯', 'skipped'); }
+  }
+
+  function fieldValue(fields, key) {
+    var found = (fields || []).filter(function (f) { return f.key === key; })[0];
+    return found ? String(found.value) : '';
+  }
+
+  // An issue the agent read: its identifier and title, the description, and
+  // every field below a fold.
+  function taskCard(data) {
+    var card = make('div', 'task-card');
+    var head = make('p', 'task-card-title');
+    var ident = fieldValue(data.fields, 'Identifier');
+    if (ident) { head.appendChild(make('span', 'task-card-ident', ident)); }
+    head.appendChild(document.createTextNode(fieldValue(data.fields, 'Title')));
+    card.appendChild(head);
+    if (data.text) { card.appendChild(make('p', 'task-card-meta', data.text)); }
+    var description = fieldValue(data.fields, 'Description');
+    if (description) { card.appendChild(prose(description, 8)); }
+    var more = make('details', 'task-card-more');
+    more.appendChild(make('summary', '', 'All fields'));
+    more.appendChild(keyValues(data.fields));
+    card.appendChild(more);
+    return card;
+  }
+
   // Each code block of the agent's markdown becomes a CodeBlock with a header
   // (the language) and a copy button; the `pre` is moved, not copied.
   function wrapMarkdownCode(body) {
@@ -413,6 +468,10 @@
       hooks: null,
       notes: null,
       todo: null,
+      // The agent's turn has begun: its first item carries the avatar.
+      turn: false,
+      failed: [],
+      lastSaid: '',
       working: null,
       count: 0,
       lastAnnounce: 0,
@@ -462,9 +521,24 @@
       return bubbleContent;
     }
 
+    // The first item of the agent's turn says who speaks: its avatar and name.
+    function turnStart(entry) {
+      if (st.turn) { return; }
+      st.turn = true;
+      entry.li.setAttribute('data-turn-start', '');
+      var who = make('div', 'chat-who');
+      var avatar = make('span', 'chat-avatar');
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.appendChild(icon('agent'));
+      who.appendChild(avatar);
+      who.appendChild(make('span', 'chat-who-name', panel.dataset.agent || 'Agent'));
+      entry.li.insertBefore(who, entry.li.firstChild);
+    }
+
     function addPrompt(data) {
       if (data.text && st.prompted === data.text) { return; }
       st.prompted = data.text;
+      st.turn = false;
       var entry = plainItem('prompt', true);
       var body = message(entry, 'end', 'muted');
       body.appendChild(srOnly('You: '));
@@ -475,9 +549,11 @@
     function addAgent(data) {
       var entry = plainItem('agent', false);
       var body = message(entry, 'start', 'ghost');
+      turnStart(entry);
       body.appendChild(srOnly('Agent: '));
       st.news.agent += 1;
       if (typeof data.html !== 'string') {
+        st.lastSaid = String(data.text);
         body.appendChild(prose(String(data.text)));
         put(entry);
         return;
@@ -487,6 +563,7 @@
       while (parsed.body.firstChild) { md.appendChild(document.adoptNode(parsed.body.firstChild)); }
       wrapMarkdownCode(md);
       body.appendChild(md);
+      st.lastSaid = md.textContent;
       if (md.textContent.length > LONG_CHARS) {
         md.classList.add('clamped');
         var all = make('button', 'btn', 'Show all');
@@ -499,10 +576,12 @@
       put(entry);
     }
 
-    // A step goes into the Trace at the end of the list, or opens one.
+    // A step goes into the Trace at the end of the list, or opens one. A trace
+    // of system lines only is hidden with them until a step of the agent joins.
     function trace() {
       if (st.trace && st.trace.li.isConnected && st.trace.li === lastItem()) { return st.trace; }
       var entry = item('trace', false);
+      entry.li.setAttribute('data-system', '');
       var el = slot(make('div', 'trace'), 'trace');
       var wrap = slot(make('div', 'message'), 'message', { align: 'start' });
       var holder = slot(make('div', 'message-content'), 'message-content');
@@ -526,6 +605,8 @@
     function step(part) {
       var entry = trace();
       entry.trace.appendChild(part.root);
+      entry.li.removeAttribute('data-system');
+      turnStart(entry);
       st.news.steps += 1;
     }
 
@@ -544,18 +625,31 @@
       }
       if (data.class === 'edit' && (data.old || data.new)) {
         var diff = codeBlock({ title: data.target || 'Edit', glyph: 'edit', copy: false });
-        if (data.old) { diff.lines(data.old, 'removed'); }
-        if (data.new) { diff.lines(data.new, 'added'); }
+        drawDiff(diff, data.old || '', data.new || '');
         d.appendChild(diff.root);
         call.hasDetail = true;
         return;
       }
       if (data.class === 'write' && data.body !== undefined && data.body !== null) {
-        var written = codeBlock({ title: data.target || 'File', glyph: 'write', copy: true });
-        written.setText(data.body);
+        var written = codeBlock({ title: data.target || 'File', glyph: 'write', copy: true,
+          copyValue: function () { return data.body; } });
+        // A short file reads as the lines it adds; a long one is cut, as text.
+        if (clipLines(data.body, SHOWN_LINES) === null) { written.lines(String(data.body).replace(/\n$/, ''), 'added'); } else { written.setText(data.body); }
         d.appendChild(written.root);
         call.hasDetail = true;
         return;
+      }
+      if (data.class === 'mcp' && /__add_comment$/.test(data.name || '') && data.fields) {
+        var said = data.fields.filter(function (f) { return /^(body|text|comment)$/i.test(f.key); })[0];
+        if (said) {
+          var quote = make('blockquote', 'said-quote');
+          quote.appendChild(prose(String(said.value), 12));
+          d.appendChild(quote);
+          var rest = data.fields.filter(function (f) { return f !== said; });
+          if (rest.length) { d.appendChild(keyValues(rest)); }
+          call.hasDetail = true;
+          return;
+        }
       }
       if (data.class === 'agent' && data.body) {
         d.appendChild(make('p', 'detail-label', 'Task'));
@@ -579,6 +673,9 @@
         tooltip: tooltip,
         collapsible: true
       });
+      if (typeof data.added === 'number' || typeof data.removed === 'number') {
+        part.line.insertBefore(diffstat(data.added || 0, data.removed || 0), part.description);
+      }
       var call = { part: part, data: data, hasDetail: false, subagent: false };
       // The name beside the sentence gives way on a narrow screen.
       if (part.description && data.class === 'mcp') { part.description.setAttribute('data-kind', 'name'); }
@@ -611,6 +708,10 @@
     function resultBlocks(call, data) {
       var d = call.part.detail;
       var shown = false;
+      if (!data.error && /(^|__)get_issue$/.test(call.data.name || '') && fieldValue(data.fields, 'Title')) {
+        d.appendChild(taskCard(data));
+        return;
+      }
       if (data.summary && call.data.class !== 'search') {
         d.appendChild(make('p', 'detail-label', data.summary));
         shown = true;
@@ -647,6 +748,7 @@
       resultBlocks(call, data);
       // Errors are marked and open, unless the reader has chosen.
       if (failed && !part.touched) { part.setOpen(true); }
+      if (failed) { st.failed.push(call); }
     }
 
     function addResult(data) {
@@ -677,6 +779,7 @@
       var group = st.hooks;
       if (!group || group.entry !== st.trace || group.part.root !== group.entry.trace.lastElementChild) {
         var part = traceLine({ glyph: 'hook', title: '', collapsible: true });
+        part.root.setAttribute('data-system', '');
         var entry = trace();
         entry.trace.appendChild(part.root);
         group = { part: part, entry: entry, rows: [], byId: new Map() };
@@ -714,6 +817,7 @@
       var group = st.notes;
       if (!group || group.entry !== st.trace || group.part.root !== group.entry.trace.lastElementChild) {
         var part = traceLine({ glyph: 'note', title: '', collapsible: true });
+        part.root.setAttribute('data-system', '');
         var entry = trace();
         entry.trace.appendChild(part.root);
         group = { part: part, entry: entry, n: 0, first: '' };
@@ -728,9 +832,10 @@
 
     function addRecord(data) {
       var part = traceLine({ glyph: 'note', title: 'Data', collapsible: true });
+      part.root.setAttribute('data-system', '');
       if (data.fields && data.fields.length) { part.detail.appendChild(keyValues(data.fields)); }
       if (data.table) { part.detail.appendChild(tableView(data.table)); }
-      step(part);
+      trace().trace.appendChild(part.root);
     }
 
     var TODO_WORDS = { completed: 'Done: ', in_progress: 'In progress: ', pending: 'To do: ' };
@@ -768,6 +873,7 @@
     // Checkpoint: where the session began.
     function addStart(data) {
       var entry = plainItem('checkpoint', false);
+      entry.li.setAttribute('data-system', '');
       var cp = slot(make('div', 'checkpoint'), 'checkpoint');
       var parts = ['Session started'];
       if (data.model) { parts.push(data.model); }
@@ -780,6 +886,25 @@
 
     // Confirmation: an action that was refused.
     function addDenial(data) {
+      // The refused call is already a failed step: it is marked there, not
+      // twice. The stream may also repeat a refusal in its final summary, and
+      // may send it before the call's result.
+      var calls = st.failed.concat(Array.from(st.tools.values()));
+      var matches = calls.filter(function (c) {
+        return c.data.name === data.tool && (!data.target || !c.data.target || c.data.target === data.target);
+      });
+      var fresh = matches.filter(function (c) { return !c.denied; });
+      if (!fresh.length && matches.length) { return; }
+      var call = fresh[0];
+      if (call && call.part.root.isConnected) {
+        call.denied = true;
+        var badge = make('span', 'badge', 'Not allowed');
+        badge.setAttribute('data-variant', 'destructive');
+        call.part.line.appendChild(badge);
+        call.part.setStatus('error');
+        if (call.part.detail) { call.part.detail.insertBefore(make('p', 'detail-label', 'The run’s permissions did not allow this call.'), call.part.detail.firstChild); }
+        return;
+      }
       var entry = plainItem('confirmation', false);
       var box = slot(make('div', 'confirmation'), 'confirmation', { state: 'denied' });
       box.setAttribute('role', 'group');
@@ -815,18 +940,15 @@
       var head = make('header', 'context-header');
       head.appendChild(icon(data.ok ? 'done' : 'alert'));
       head.appendChild(make('h3', 'context-title', 'Finished: ' + data.outcome));
-      box.appendChild(head);
       if (data.facts && data.facts.length) {
-        var dl = make('dl', 'context-facts');
-        data.facts.forEach(function (fact) {
-          var pair = make('div');
-          pair.appendChild(make('dt', '', fact[0]));
-          pair.appendChild(make('dd', '', fact[1]));
-          dl.appendChild(pair);
-        });
-        box.appendChild(dl);
+        var facts = data.facts.map(function (fact) { return fact[0] + ' ' + fact[1]; }).join(' · ');
+        head.appendChild(make('span', 'context-facts', facts));
       }
-      if (data.text) {
+      box.appendChild(head);
+      // The last thing the agent said is usually the final answer: not twice.
+      var bare = function (s) { return String(s).replace(/[^\p{L}\p{N}]+/gu, ''); };
+      var same = data.text && bare(data.text) === bare(st.lastSaid);
+      if (data.text && !same) {
         var part = traceLine({ glyph: 'note', title: 'Final answer', collapsible: true });
         part.detail.appendChild(prose(data.text));
         var tr = slot(make('div', 'trace'), 'trace');

@@ -1078,6 +1078,8 @@ mod tests_0028;
 #[cfg(test)]
 mod tests_0040;
 #[cfg(test)]
+mod tests_0066;
+#[cfg(test)]
 mod tests_actor;
 #[cfg(test)]
 mod tests_agents;

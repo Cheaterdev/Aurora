@@ -311,7 +311,7 @@ fn the_seeded_run_holds_every_kind_the_chat_draws_and_shows_no_json() {
         .find(|i| i["kind"] == "tool" && i["name"] == "mcp__aurora__get_issue")
         .expect("the issue call");
     assert_eq!(get["display"], "aurora · get_issue");
-    assert_eq!(get["summary"], "Read issue AUR-1");
+    assert_eq!(get["summary"], "Read the task AUR-1");
     // The large JSON result is fields or a table, with a count of what was left.
     let list = items
         .iter()
@@ -364,7 +364,7 @@ fn a_copy_of_a_real_claude_runs_shape_reads_as_a_chat_with_no_json() {
         assert!(results.contains(id), "a result for {id}");
     }
     let summaries: Vec<&str> = calls.iter().filter_map(|c| c["summary"].as_str()).collect();
-    assert!(summaries.contains(&"Read issue AUR-7"), "{summaries:?}");
+    assert!(summaries.contains(&"Read the task AUR-7"), "{summaries:?}");
     assert!(
         summaries.iter().any(|s| s.starts_with("Commented on")),
         "{summaries:?}"

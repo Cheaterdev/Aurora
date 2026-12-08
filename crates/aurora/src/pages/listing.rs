@@ -28,6 +28,27 @@ pub(super) const ICON_DOC: &str = "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6";
 pub(super) const ICON_DOCS: &str = "M8 3h7l4 4v12H8z M15 3v4h4 M5 7v14h11";
 pub(super) const ICON_FOLDERS: &str = "M4 7h5l2 2h9v10H4z M7 4h4l2 2h8v2";
 pub(super) const ICON_FLAG: &str = "M6 21V4 M6 4h12l-3 4 3 4H6";
+pub(super) const ICON_BOT: &str = "M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M12 9V4 M9 13v2 M15 13v2";
+pub(super) const ICON_KEY: &str = "M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M12 12h9 M18 12v4 M21 12v3";
+pub(super) const ICON_BELL: &str = "M6 17v-6a6 6 0 0 1 12 0v6 M4 17h16 M10 20h4";
+pub(super) const ICON_CHECK_ALL: &str = "M2 12l5 5L18 6 M12 16l1 1 9-11";
+pub(super) const ICON_PAUSE: &str = "M9 5v14 M15 5v14";
+pub(super) const ICON_INBOX: &str = "M3 13l3-8h12l3 8v6H3z M3 13h5l1.5 3h5L16 13h5";
+pub(super) const ICON_HAND: &str = "M8 13V5a1.5 1.5 0 0 1 3 0v6 M11 10V4a1.5 1.5 0 0 1 3 0v6 M14 10V5.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-.5a6 6 0 0 1-4.7-2.3L3.5 15.5a1.6 1.6 0 0 1 2.4-2.1L8 15";
+pub(super) const ICON_FLOW: &str = "M4.5 3h4A1.5 1.5 0 0 1 10 4.5v3A1.5 1.5 0 0 1 8.5 9h-4A1.5 1.5 0 0 1 3 7.5v-3A1.5 1.5 0 0 1 4.5 3z M15.5 15h4a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-3a1.5 1.5 0 0 1 1.5-1.5z M6.5 9v4a2 2 0 0 0 2 2H14";
+pub(super) const ICON_PLAY: &str = "M7 4l13 8-13 8z";
+pub(super) const ICON_EYE: &str =
+    "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z";
+pub(super) const ICON_ROTATE: &str = "M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7";
+pub(super) const ICON_BAN: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M5.6 5.6l12.8 12.8";
+pub(super) const ICON_COPY: &str = "M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3";
+pub(super) const ICON_WRENCH: &str =
+    "M14.7 6.3a4 4 0 0 0 5 5L21 13l-8 8-3-3 8-8z M14.7 6.3 12 9 M3 21l6-6";
+pub(super) const ICON_BROOM: &str = "M19 3l-7 7 M8 11l5 5-2 5H5l-2-6z M7 17l1 4 M10 17v4";
+pub(super) const ICON_BRAIN: &str = "M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1z M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1";
+pub(super) const ICON_POWER: &str = "M12 3v8 M6.3 6.3a8 8 0 1 0 11.4 0";
+pub(super) const ICON_TERMINAL: &str = "M4 17l6-5-6-5 M12 19h8";
+pub(super) const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 7v5l3 2";
 
 /// The title, a one-line summary under it, and the tools on the right.
 pub(super) fn head(title: &str, summary: Option<Markup>, tools: Markup) -> Markup {

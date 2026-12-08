@@ -15,9 +15,10 @@
 //! Anything else on the output is ignored. A run whose agent reports nothing
 //! has no usage, which is not the same as zero.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
-use aurora_store::runs::Usage;
+use aurora_store::runs::{PlanStep, Progress, Usage};
 use aurora_store::workflow_marks::ItemMark;
 use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::Value;
@@ -54,7 +55,17 @@ pub struct Scanner {
     items: Vec<ItemMark>,
     /// The latest result line of an agent that streams JSON.
     last_report: Option<FinalReport>,
+    /// The plan, changed lines and last action, from the tool calls of an
+    /// agent that streams JSON.
+    progress: Progress,
+    files: BTreeSet<String>,
+    /// File writes and edits by call id, counted once their result says
+    /// they succeeded.
+    pending: HashMap<String, crate::session::FileChange>,
 }
+
+/// File writes and edits waiting for their result; more are not counted.
+const MAX_PENDING: usize = 256;
 
 /// A usage-limit line only explains a run's end when it is among the last
 /// lines the agent printed.
@@ -127,6 +138,11 @@ impl Scanner {
             self.verdict = PlanVerdict::in_line(text);
         }
         ItemMark::follow(&mut self.items, text);
+        if text.starts_with('{')
+            && (text.contains("\"tool_use\"") || text.contains("\"tool_result\""))
+        {
+            self.follow_tools(text);
+        }
         // Cheap test first: most lines are not reports.
         let may_report = ["usage", "cost", "result"]
             .iter()
@@ -182,6 +198,70 @@ impl Scanner {
     }
 }
 
+impl Scanner {
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
+    fn follow_tools(&mut self, text: &str) {
+        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let Some(blocks) = object
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                    let input = block.get("input");
+                    if let Some(todos) = crate::session::todos(name, input) {
+                        self.progress.plan = Some(
+                            todos
+                                .into_iter()
+                                .map(|todo| PlanStep {
+                                    text: todo.text,
+                                    status: todo.status,
+                                })
+                                .collect(),
+                        );
+                        continue;
+                    }
+                    self.progress.activity = Some(crate::session_words::call_summary(name, input));
+                    if let (Some(change), Some(id)) = (
+                        crate::session::file_change(name, input),
+                        block.get("id").and_then(Value::as_str),
+                    ) && self.pending.len() < MAX_PENDING
+                    {
+                        self.pending.insert(id.to_string(), change);
+                    }
+                }
+                Some("tool_result") => {
+                    let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                    if let Some(change) = self.pending.remove(id)
+                        && !failed
+                    {
+                        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+                        let p = &mut self.progress;
+                        p.lines_added = p.lines_added.saturating_add(count(change.added));
+                        p.lines_removed = p.lines_removed.saturating_add(count(change.removed));
+                        self.files.insert(change.file);
+                        p.files_edited = count(self.files.len());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn cost_micros(dollars: f64) -> Option<i64> {
     if dollars.is_finite() && (0.0..=MAX_COST_USD).contains(&dollars) {
         // In range by the test above.
@@ -197,6 +277,7 @@ pub struct Feed {
     scanner: Mutex<Scanner>,
     cost: watch::Sender<Option<i64>>,
     session: watch::Sender<Option<String>>,
+    progress: watch::Sender<Progress>,
 }
 
 impl Feed {
@@ -209,11 +290,12 @@ impl Feed {
             }),
             cost: watch::channel(None).0,
             session: watch::channel(None).0,
+            progress: watch::channel(Progress::default()).0,
         }
     }
 
     pub fn push(&self, bytes: &[u8]) {
-        let (changed, cost, session) = {
+        let (changed, cost, session, progress) = {
             let mut scanner = self
                 .scanner
                 .lock()
@@ -222,8 +304,16 @@ impl Feed {
                 scanner.feed(bytes),
                 scanner.latest().cost_micros,
                 scanner.session().map(str::to_string),
+                scanner.progress().clone(),
             )
         };
+        self.progress.send_if_modified(|seen| {
+            let differs = *seen != progress;
+            if differs {
+                *seen = progress;
+            }
+            differs
+        });
         if changed {
             self.cost.send_replace(cost);
         }
@@ -262,6 +352,21 @@ impl Feed {
     /// only with the feed.
     pub fn sessions(&self) -> watch::Receiver<Option<String>> {
         self.session.subscribe()
+    }
+
+    /// Resolves with each change of the run's progress.
+    pub fn progress_changes(&self) -> watch::Receiver<Progress> {
+        self.progress.subscribe()
+    }
+
+    /// The progress once the output has ended, the last line included.
+    pub fn final_progress(&self) -> Progress {
+        let mut scanner = self
+            .scanner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        scanner.finish();
+        scanner.progress().clone()
     }
 
     /// The final report: what is known once the output has ended.
@@ -397,6 +502,43 @@ mod tests {
         assert!(scan("{\"total_cost_usd\":1e30}\n").is_empty());
         let usage = scan("{\"type\":\"result\",\"usage\":{\"output_tokens\":-4}}\n");
         assert_eq!(usage.output_tokens, None);
+    }
+
+    fn progress_of(lines: &[&str]) -> Progress {
+        let mut scanner = Scanner::default();
+        for line in lines {
+            scanner.feed(format!("{line}\n").as_bytes());
+        }
+        scanner.progress().clone()
+    }
+
+    #[test]
+    fn a_plan_and_edits_that_succeeded_are_followed() {
+        let progress = progress_of(&[
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"mcp__aurora__update_plan","input":{"plan":[{"step":"Read","status":"completed"},{"step":"Write","status":"in_progress"}]}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"a.rs","old_string":"x\ny\nz","new_string":"x\nY\nY2\nz"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"ok"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"b.txt","content":"1\n2\n3"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"denied","is_error":true}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w2","name":"Write","input":{"file_path":"a.rs","content":"q"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w2","content":"ok"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+        ]);
+        let plan = progress.plan.clone().expect("a plan");
+        assert_eq!(plan.len(), 2);
+        assert_eq!(progress.plan_place(), Some((2, 2)));
+        // The edit: one line out, two in; the refused write is not counted.
+        assert_eq!((progress.lines_added, progress.lines_removed), (3, 1));
+        assert_eq!(progress.files_edited, 1);
+        assert_eq!(progress.activity.as_deref(), Some("Ran cargo test"));
+    }
+
+    #[test]
+    fn plain_output_has_no_progress() {
+        assert_eq!(
+            progress_of(&["hello", "{\"type\":\"result\"}"]),
+            Progress::default()
+        );
     }
 
     #[test]

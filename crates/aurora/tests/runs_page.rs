@@ -156,7 +156,7 @@ impl Server {
 
 /// The ids of the listed runs, top to bottom.
 fn listed(body: &str) -> Vec<i64> {
-    body.split("<li data-run=\"")
+    body.split(" data-run=\"")
         .skip(1)
         .map(|rest| rest.split('"').next().unwrap().parse().unwrap())
         .collect()
@@ -194,12 +194,12 @@ async fn runs_are_newest_first_with_their_facts_and_each_filter_narrows_them() {
         "href=\"/p/AA/runs/1\"",
         "href=\"/p/BB/runs/3\"",
         "Title of AA",
-        "Agent bee",
-        "Project BB",
-        ">queued</span>",
-        ">running</span>",
-        "running for",
-        "took 5 s",
+        ">bee</div>",
+        "data-value=\"BB\"",
+        "Queued ",
+        "running for ",
+        "1 running · 1 queued",
+        "took <span class=\"num\">5 s</span>",
         "tokens not reported",
         "href=\"/runs\" aria-current=\"page\"",
     ] {
@@ -222,7 +222,7 @@ async fn runs_are_newest_first_with_their_facts_and_each_filter_narrows_them() {
     }
     let chosen = server.page("/runs?status=failed").await;
     assert!(
-        chosen.contains("<option value=\"failed\" selected>"),
+        chosen.contains("aria-checked=\"true\" data-value=\"failed\""),
         "{chosen}"
     );
 }

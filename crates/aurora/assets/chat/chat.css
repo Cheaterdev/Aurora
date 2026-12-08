@@ -615,11 +615,16 @@
 }
 
 [data-slot="code-block-line"][data-variant="added"] {
-  background: var(--muted);
+  background: color-mix(in oklab, var(--success) 12%, transparent);
 }
 
 [data-slot="code-block-line"][data-variant="added"]::after {
   content: "+";
+  color: var(--success);
+}
+
+[data-slot="code-block-line"][data-variant="default"],
+[data-slot="code-block-line"][data-variant="skipped"] {
   color: var(--muted-foreground);
 }
 
@@ -869,25 +874,15 @@
   color: var(--destructive);
 }
 
-.context-facts {
-  display: flex;
+.context-header {
   flex-wrap: wrap;
-  gap: 0.25rem 1.25rem;
-  margin: 0.5rem 0 0;
-  font-size: 0.8125rem;
 }
 
-.context-facts div {
-  display: flex;
-  gap: 0.375rem;
-}
-
-.context-facts dt {
+.context-facts {
+  min-width: 0;
   color: var(--muted-foreground);
-}
-
-.context-facts dd {
-  margin: 0;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
 }
 
 [data-slot="context"] > [data-slot="trace"] {
@@ -912,4 +907,107 @@
 .checkpoint-text {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* ---- who speaks, system events, run facts ---- */
+
+.chat-who {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.chat-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.chat-avatar svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* Hidden unless the reader turns System events on. */
+.chat:not([data-show-system]) [data-system] {
+  display: none;
+}
+
+.diffstat {
+  display: inline-flex;
+  gap: 0.375rem;
+  flex: none;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffstat ins {
+  color: var(--success);
+  text-decoration: none;
+}
+
+.diffstat del {
+  color: var(--destructive);
+  text-decoration: none;
+}
+
+[data-slot="trace-line"] .badge {
+  flex: none;
+}
+
+.said-quote {
+  margin: 0;
+  padding: 0.25rem 0 0.25rem 0.75rem;
+  border-left: 3px solid var(--border);
+  color: var(--foreground);
+}
+
+.said-quote + .kv {
+  margin-top: 0.5rem;
+}
+
+.task-card {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.task-card-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.task-card-ident {
+  margin-right: 0.5rem;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-card-meta {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.task-card-more summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.task-card-more .kv {
+  margin-top: 0.375rem;
 }

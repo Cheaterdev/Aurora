@@ -494,7 +494,10 @@
   // After the library has ticked the item and closed the menu.
   document.addEventListener('click', function (event) {
     var item = event.target.closest && event.target.closest('.picker [role="menuitemradio"]');
-    if (item) { setPicker(item.closest('.picker'), item.dataset.value); }
+    if (!item) { return; }
+    setPicker(item.closest('.picker'), item.dataset.value);
+    var form = item.closest('form[data-autosubmit]');
+    if (form) { form.requestSubmit(); }
   });
 
   // Status starts at the column whose "+" was pressed.
@@ -666,6 +669,13 @@
       copyKey(button);
     } else if (action === 'copy-text') {
       copyText(button);
+    } else if (action === 'enable-agent-row' || action === 'disable-agent-row') {
+      api('POST', '/agents/' + button.dataset.agentId + '/' + (action === 'enable-agent-row' ? 'enable' : 'disable'))
+        .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
+    } else if (action === 'delete-agent-row') {
+      if (!window.confirm('Delete ' + button.dataset.name + '? Its user and keys stay; the registry entry goes.')) { return; }
+      api('DELETE', '/agents/' + button.dataset.agentId)
+        .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
     } else if (action === 'enable-agent' || action === 'disable-agent') {
       agentAction(button, function () {
         return api('POST', agentPath() + '/' + (action === 'enable-agent' ? 'enable' : 'disable'));
@@ -688,8 +698,11 @@
       editDocument(true);
     } else if (action === 'cancel-edit') {
       editDocument(false);
-    } else if (action === 'preview-document') {
-      previewDocument(button);
+    } else if (action === 'copy-page-link') {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(location.origin + location.pathname)
+          .then(function () { toast('Link copied.'); }, function () { toast('Copy the address from the address bar.', 'error'); });
+      }
     } else if (action === 'archive-document' || action === 'unarchive-document') {
       archiveDocument(button, action === 'archive-document' ? 'archive' : 'unarchive');
     } else if (action === 'remove-doc-link') {
@@ -1319,6 +1332,20 @@
     box.scrollIntoView({ block: 'center' });
   }
 
+  // The agents page's key dialog comes with placeholders for the key and the
+  // address; the page reloads when it closes, to show the new agent.
+  function showKeyDialog(name, secret) {
+    var dialog = $('#key-ready');
+    $('#key-ready-name', dialog).textContent = name;
+    $$('code', dialog).forEach(function (code) {
+      if (code.dataset.template === undefined) { code.dataset.template = code.textContent; }
+      code.textContent = code.dataset.template.split('AURORA-NEW-KEY').join(secret)
+        .split('AURORA-ADDRESS').join(location.origin);
+    });
+    dialog.addEventListener('close', function () { location.reload(); }, { once: true });
+    dialog.showModal();
+  }
+
   function copyKey(button) {
     var secret = $('#key-value').textContent;
     if (!navigator.clipboard) { toast('Select the key and copy it by hand.', 'error'); return; }
@@ -1473,6 +1500,17 @@
     });
   }
 
+  // The plan, the edits and the usage move without an event while the run
+  // goes: the page looks again every few seconds until it ends.
+  function pollRun() {
+    setInterval(function () {
+      var live = $('#run-live');
+      if (!document.hidden && live && live.hasAttribute('data-active') && !$('[aria-expanded="true"]', live)) {
+        refreshRun();
+      }
+    }, 4000);
+  }
+
   function refreshRuns() {
     var number = cardNumber();
     if (number === null) { return Promise.resolve(); }
@@ -1495,13 +1533,13 @@
     button.disabled = true;
     button.textContent = 'Canceling…';
     api('POST', '/runs/' + button.dataset.runId + '/cancel').then(function () {
-      if (page === 'run') { refreshRun(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
+      if (page === 'run') { refreshRun(); } else if (page === 'runs') { refreshRunList(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
     }, function (err) {
       button.disabled = false;
       button.textContent = label;
       // The run may have ended on its own meanwhile: show what is true now.
       if (err.status === 409) {
-        if (page === 'run') { refreshRun(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
+        if (page === 'run') { refreshRun(); } else if (page === 'runs') { refreshRunList(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
       }
       toast(err.message, 'error');
     });
@@ -1598,6 +1636,8 @@
     view.hidden = !hasText || box !== view;
     outputRole(st.panel, 'chat').hidden = !hasText || box === view;
     if (label) { label.hidden = !hasText; }
+    var systemLabel = outputRole(st.panel, 'system-label');
+    if (systemLabel) { systemLabel.hidden = !hasText || box === view; }
     if (empty) {
       empty.hidden = hasText;
       empty.textContent = st.active ? 'Nothing yet.' : 'The process printed nothing.';
@@ -1705,6 +1745,13 @@
         }
       };
     }
+    var system = outputRole(panel, 'system');
+    if (system) {
+      var chatEl = outputRole(panel, 'chat');
+      var showSystem = function () { chatEl.toggleAttribute('data-show-system', system.checked); };
+      showSystem();
+      system.onchange = showSystem;
+    }
     raw.onchange = function () {
       var stick = st.active && follow && follow.checked;
       outputShow(st, true);
@@ -1762,6 +1809,12 @@
           if (!made.key && !problem) { location.href = '/agents/' + agent.id; return; }
           form.reset();
           refreshClaude(form);
+          if (made.key && $('#key-ready')) {
+            if (problem) { toast(problem.trim(), 'error'); }
+            form.closest('dialog').close();
+            showKeyDialog(agent.name, made.key);
+            return;
+          }
           if (made.key) { showKey(made.key); }
           out.textContent = 'Created.' + problem + ' The agent is ';
           var link = document.createElement('a');
@@ -1897,16 +1950,25 @@
         location.reload();
       }, function (err) {
         if (err.status === 409) {
-          var reload = $('#doc-reload');
-          if (reload) { reload.hidden = false; }
-          throw new Error('Someone else changed this document since you opened it. Your text is still here; copy it, then reload to see the latest version.');
+          // The text stays; the alert says what happened and offers the reload.
+          $('#doc-conflict').hidden = false;
+          return;
         }
         throw err;
       });
     },
     'add-doc-link': function (form) {
+      var chosen = $('input[name="target"]:checked', form);
+      var typed = ($('#doc-link-filter') || { value: '' }).value.trim().replace(/^.*-/, '');
       var payload = {};
-      payload[form.elements.kind.value] = Number(form.elements.target.value);
+      if (chosen) {
+        var parts = chosen.value.split(':');
+        payload[parts[0]] = Number(parts[1]);
+      } else if (/^\d+$/.test(typed)) {
+        payload.issue = Number(typed);
+      } else {
+        return Promise.reject(new Error('Choose an issue or an initiative, or type an issue number.'));
+      }
       return api('POST', documentApi(body.dataset.documentId) + '/links', payload).then(function () {
         location.reload();
       });
@@ -2255,6 +2317,10 @@
     var filtering = !!words || ticked.length > 0;
     // The dashed "New" card and row step aside while a filter is on.
     $$('.new-card, .new-row', list).forEach(function (tile) { tile.hidden = filtering; });
+    // A headed group (a day, a key's holder) goes when none of its rows is left.
+    $$('.list-section', list).forEach(function (section) {
+      section.hidden = filtering && !$$('[data-filter]', section).some(function (row) { return !row.hidden; });
+    });
     var none = $('.list-none', list);
     if (none) { none.hidden = any || !filtering || !rows.length; }
     var count = $('.filter-count', list);
@@ -2310,6 +2376,8 @@
     var list = $('#list-page');
     if (!list) { return; }
     sizeBars(list);
+    groupNotesByDay();
+    startWizards();
     var kept = new URLSearchParams(location.search).get('view');
     if (kept) { setProjectView(kept, false); }
     // A form the server refused comes back open, with its message.
@@ -2321,6 +2389,102 @@
     if (list.dataset.parent && $('#new-document')) {
       openDialog({ dataset: { dialog: 'new-document', fillParent: list.dataset.parent } });
     }
+  }
+
+  // ---- a dialog in steps (New agent): one section of the form at a time ----
+
+  function wizardStep(dialog, n) {
+    var panels = $$('[data-step]', dialog);
+    var last = panels.length - 1;
+    dialog.step = n;
+    panels.forEach(function (panel) { panel.hidden = Number(panel.dataset.step) !== n; });
+    $$('[data-step-tab]', dialog).forEach(function (tab) {
+      var k = Number(tab.dataset.stepTab);
+      tab.setAttribute('aria-selected', String(k === n));
+      tab.dataset.done = String(k < n);
+    });
+    $('[data-step-back]', dialog).hidden = n === 0;
+    $('[data-step-next]', dialog).hidden = n === last;
+    $('[data-step-last]', dialog).hidden = n !== last;
+    $('.step-count', dialog).textContent = 'Step ' + (n + 1) + ' of ' + (last + 1);
+  }
+
+  // The fields of the step shown must be valid before going on.
+  function wizardStepValid(dialog) {
+    var panel = $('[data-step="' + dialog.step + '"]', dialog);
+    var bad = $$('input, textarea, select', panel).filter(function (field) {
+      return !field.disabled && !field.checkValidity();
+    })[0];
+    if (bad) { bad.reportValidity(); return false; }
+    return true;
+  }
+
+  function startWizards() {
+    $$('dialog.wizard').forEach(function (dialog) {
+      wizardStep(dialog, 0);
+      dialog.addEventListener('close', function () { wizardStep(dialog, 0); });
+      dialog.addEventListener('click', function (event) {
+        var target = event.target.closest('[data-step-next], [data-step-back], [data-step-tab]');
+        if (!target) { return; }
+        if (target.hasAttribute('data-step-back')) {
+          wizardStep(dialog, dialog.step - 1);
+        } else if (target.hasAttribute('data-step-next')) {
+          if (wizardStepValid(dialog)) { wizardStep(dialog, dialog.step + 1); }
+        } else {
+          var n = Number(target.dataset.stepTab);
+          // Back freely; forward one step at a time, each one checked.
+          while (dialog.step < n && wizardStepValid(dialog)) { wizardStep(dialog, dialog.step + 1); }
+          if (n < dialog.step) { wizardStep(dialog, n); }
+        }
+      });
+    });
+  }
+
+  // Enter in a field before the last step goes on instead of sending the
+  // form, which would stop at an empty field of a later step.
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' || event.isComposing || !event.target.matches('input')) { return; }
+    var dialog = event.target.closest('dialog.wizard');
+    if (!dialog || dialog.step >= $$('[data-step]', dialog).length - 1) { return; }
+    event.preventDefault();
+    if (wizardStepValid(dialog)) { wizardStep(dialog, dialog.step + 1); }
+  });
+
+  // Notifications and runs come newest first; the days are the reader's own.
+  function groupNotesByDay() {
+    groupByDay($('#note-list'), '.note-row');
+    groupByDay($('#run-rows'), '.run-row');
+  }
+
+  function groupByDay(flat, rowSelector) {
+    if (!flat) { return; }
+    var midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    var today = midnight.getTime();
+    var yesterday = new Date(midnight.getFullYear(), midnight.getMonth(), midnight.getDate() - 1).getTime();
+    var groups = {};
+    ['Today', 'Yesterday', 'Earlier'].forEach(function (day) {
+      var section = document.createElement('section');
+      section.className = 'list-section note-day';
+      var heading = document.createElement('h2');
+      heading.className = 'day-head';
+      heading.textContent = day;
+      var group = document.createElement('div');
+      group.className = 'item-group';
+      section.appendChild(heading);
+      section.appendChild(group);
+      flat.parentNode.insertBefore(section, flat);
+      groups[day] = group;
+    });
+    $$(rowSelector, flat).forEach(function (row) {
+      var time = $('time[data-ts]', row);
+      var ts = time ? Number(time.dataset.ts) : 0;
+      groups[ts >= today ? 'Today' : ts >= yesterday ? 'Yesterday' : 'Earlier'].appendChild(row);
+    });
+    Object.keys(groups).forEach(function (day) {
+      if (!groups[day].children.length) { groups[day].parentNode.remove(); }
+    });
+    flat.remove();
   }
 
   function documentRowAction(button, method, path, payload, done) {
@@ -2516,48 +2680,174 @@
     return !!(editor && !editor.hidden);
   }
 
+  function documentChanged(editor) {
+    var title = editor.elements.title;
+    var area = editor.elements.body;
+    return title.value !== title.defaultValue || area.value !== area.defaultValue;
+  }
+
+  function showWriteTab(on) {
+    var write = $('#doc-tab-write');
+    var preview = $('#doc-tab-preview');
+    if (!write || !preview) { return; }
+    write.setAttribute('aria-selected', String(on));
+    preview.setAttribute('aria-selected', String(!on));
+    write.tabIndex = on ? 0 : -1;
+    preview.tabIndex = on ? -1 : 0;
+    $('#doc-write-panel').hidden = !on;
+    $('#doc-preview-panel').hidden = on;
+  }
+
   function editDocument(on) {
     var editor = $('#doc-editor');
     var view = $('#doc-body');
+    var doc = $('#doc');
     if (!editor || !view) { return; }
+    if (!on && documentChanged(editor) && !window.confirm('Throw away your changes?')) { return; }
     editor.hidden = !on;
     view.hidden = on;
-    var preview = $('#doc-preview');
-    if (preview) { preview.hidden = true; preview.textContent = ''; }
+    doc.dataset.editing = String(on);
+    showWriteTab(true);
+    $('#doc-preview').textContent = '';
     if (on) {
       $('#doc-edit-body').focus();
     } else {
       editor.reset();
+      $('#doc-conflict').hidden = true;
       message($('.field-msg', editor), '');
       if (documentWanted) { refreshDocument(); }
     }
   }
 
-  function previewDocument(button) {
+  function previewDocument() {
     var preview = $('#doc-preview');
     var area = $('#doc-edit-body');
-    var out = $('.field-msg', button.closest('form'));
+    var out = $('.field-msg', $('#doc-editor'));
     if (!preview || !area) { return; }
-    button.disabled = true;
     message(out, '');
+    preview.textContent = 'Loading the preview…';
     api('POST', '/projects/' + encodeURIComponent(project) + '/documents/preview', { body: area.value })
       .then(function (made) {
         // The server's renderer is the only producer of this markup; see markdown.rs.
-        preview.innerHTML = made.html;
-        preview.hidden = false;
-        button.disabled = false;
+        preview.innerHTML = made.html || '<p>Nothing written yet.</p>';
       }, function (err) {
-        button.disabled = false;
+        preview.textContent = '';
         message(out, err.message, 'error');
       });
   }
 
+  // The toolbar puts Markdown around the selection, or at the start of each
+  // selected line for headings, lists and quotes.
+  var markdownMarks = {
+    bold: ['**', '**', 'bold text'],
+    italic: ['_', '_', 'italic text'],
+    code: ['`', '`', 'code'],
+    link: ['[', '](https://)', 'link text'],
+    heading: '## ',
+    bullets: '- ',
+    numbers: '1. ',
+    quote: '> '
+  };
+
+  function applyMarkdown(area, mark) {
+    var how = markdownMarks[mark];
+    if (!how) { return; }
+    var start = area.selectionStart;
+    var end = area.selectionEnd;
+    var text = area.value;
+    var chosen = text.slice(start, end);
+    var insert;
+    var from;
+    var to;
+    if (typeof how === 'string') {
+      var lineStart = text.lastIndexOf('\n', start - 1) + 1;
+      var lines = text.slice(lineStart, end).split('\n');
+      insert = lines.map(function (line, n) {
+        return (mark === 'numbers' ? (n + 1) + '. ' : how) + line;
+      }).join('\n');
+      start = lineStart;
+      from = start + insert.length;
+      to = from;
+    } else {
+      var words = chosen || how[2];
+      insert = how[0] + words + how[1];
+      from = start + how[0].length;
+      to = from + words.length;
+    }
+    area.focus();
+    area.setSelectionRange(start, end);
+    // execCommand keeps the browser's undo; the fallback does not.
+    if (!document.execCommand || !document.execCommand('insertText', false, insert)) {
+      area.value = text.slice(0, start) + insert + text.slice(end);
+    }
+    area.setSelectionRange(from, to);
+  }
+
+  document.addEventListener('click', function (event) {
+    var tool = event.target.closest && event.target.closest('#doc-editor [data-md]');
+    if (tool) { applyMarkdown($('#doc-edit-body'), tool.dataset.md); return; }
+    var tab = event.target.closest && event.target.closest('#doc-tab-write, #doc-tab-preview');
+    if (tab) {
+      var write = tab.id === 'doc-tab-write';
+      showWriteTab(write);
+      if (write) { $('#doc-edit-body').focus(); } else { previewDocument(); }
+    }
+  });
+
+  document.addEventListener('keydown', function (event) {
+    var editor = event.target.closest && event.target.closest('#doc-editor');
+    if (!editor || editor.hidden) { return; }
+    var key = event.key.toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && key === 's') {
+      event.preventDefault();
+      editor.requestSubmit();
+    } else if ((event.ctrlKey || event.metaKey) && (key === 'b' || key === 'i') && event.target.id === 'doc-edit-body') {
+      event.preventDefault();
+      applyMarkdown(event.target, key === 'b' ? 'bold' : 'italic');
+    } else if (event.key === 'Escape' && !event.target.closest('[role="menu"]')) {
+      event.preventDefault();
+      editDocument(false);
+    }
+  });
+
+  // The link window's filter; a number matches the issue with that number.
+  document.addEventListener('input', function (event) {
+    if (event.target.id !== 'doc-link-filter') { return; }
+    var words = event.target.value.trim().toLowerCase();
+    $$('#doc-link-panel-issue .pick-list label').forEach(function (line) {
+      line.hidden = words !== '' && line.dataset.filter.indexOf(words) === -1;
+    });
+  });
+
+  function moveDocument(parent) {
+    api('PATCH', documentApi(body.dataset.documentId), { parent: parent === '' ? null : Number(parent) })
+      .then(function () { toast('Moved.'); return refreshDocument(); }, function (err) {
+        toast(err.message, 'error');
+        return refreshDocument();
+      });
+  }
+
+  // After the picker's own handler has shown the choice.
+  document.addEventListener('click', function (event) {
+    var item = event.target.closest && event.target.closest('#doc-parent [role="menuitemradio"]');
+    if (item && item.dataset.value !== $('#doc-parent').dataset.default) { moveDocument(item.dataset.value); }
+  });
+
+  document.addEventListener('change', function (event) {
+    if (event.target.id !== 'doc-pin') { return; }
+    var pin = event.target.checked;
+    documentRowAction(event.target, pin ? 'PUT' : 'DELETE', '/notes',
+      pin ? { document_id: Number(body.dataset.documentId) } : undefined,
+      pin ? 'Pinned for the agents.' : 'Unpinned.');
+  });
+
   function archiveDocument(button, action) {
     button.disabled = true;
+    var dialog = button.closest('dialog');
     api('POST', documentApi(body.dataset.documentId) + '/' + action).then(function () { location.reload(); },
       function (err) {
         button.disabled = false;
-        message($('#page-msg'), err.message, 'error');
+        message((dialog && $('.field-msg', dialog)) || $('#page-msg'), err.message, 'error');
       });
   }
 
@@ -2589,19 +2879,29 @@
   // The tree or the document is swapped; a document being edited is left alone.
   function refreshDocument() {
     var onList = page === 'documents';
-    if (!onList && editing()) { documentWanted = true; return Promise.resolve(); }
+    if (!onList && (editing() || $('#doc dialog[open]'))) { documentWanted = true; return Promise.resolve(); }
     documentWanted = false;
     var url = onList ? documentsPath() + '/list' : documentsPath() + '/' + body.dataset.documentId + '/content';
     return fetchFragment(url).then(function (html) {
       var current = $(onList ? '#doc-tree' : '#doc');
       if (!html || !current) { return; }
-      if (!onList && editing()) { documentWanted = true; return; }
+      if (!onList && (editing() || $('#doc dialog[open]'))) { documentWanted = true; return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       current.replaceWith(fresh);
       localizeTimes(fresh);
       if (onList) { applyListFilter(); }
     });
+  }
+
+  // A refresh held back while a window was open runs once it closes.
+  document.addEventListener('close', function (event) {
+    if (documentWanted && event.target.closest && event.target.closest('#doc')) { refreshDocument(); }
+  }, true);
+
+  function startDocumentPage() {
+    if (page !== 'document') { return; }
+    if (location.hash === '#history' && $('#doc-history')) { $('#doc-history').showModal(); }
   }
 
   function scheduleDocumentRefresh() {
@@ -2646,13 +2946,27 @@
       if (!fresh) { return; }
       // A keyboard user stays on the same run when the list is redrawn.
       var held = current.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+      // An open ··· menu waits: the next look redraws the list.
+      if ($('[aria-expanded="true"]', current)) { return; }
       current.replaceWith(fresh);
+      groupByDay($('#run-rows', fresh), '.run-row');
+      localizeTimes(fresh);
+      applyListFilter();
       if (held) {
         var again = $$('a[href]', fresh).filter(function (a) { return a.getAttribute('href') === held; })[0];
         if (again) { again.focus({ preventScroll: true }); }
       }
       tickElapsed();
     });
+  }
+
+  // A run going on changes its plan, lines and last action without an
+  // event: the list looks again every few seconds while one is shown.
+  function pollRunList() {
+    setInterval(function () {
+      var index = $('#run-index');
+      if (!document.hidden && index && index.hasAttribute('data-live')) { refreshRunList(); }
+    }, 4000);
   }
 
   function scheduleRunListRefresh() {
@@ -2687,6 +3001,7 @@
     setInterval(tickElapsed, 1000);
     if (page === 'runs') {
       document.addEventListener('visibilitychange', function () { if (!document.hidden) { refreshRunList(); } });
+      pollRunList();
     }
     if (page !== 'dashboard') { return; }
     // The stream tells about runs; the hour and day buckets and today's cost
@@ -3766,8 +4081,10 @@
   $$('[data-field]').forEach(remember);
   startProjects();
   startListPage();
+  startDocumentPage();
   initOutput();
   syncIssueOutput();
+  if (page === 'run') { pollRun(); }
   startDashboard();
   startPanel();
   startMentions();

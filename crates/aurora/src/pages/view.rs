@@ -12,7 +12,7 @@ use aurora_store::agents::Agent;
 use aurora_store::auth::{Role, User};
 use aurora_store::comments::{Comment, mention_ranges};
 use aurora_store::dashboard::{Bucket, Dashboard};
-use aurora_store::documents::{DocumentDetail, DocumentLinks, DocumentSummary, LinkedDocument};
+use aurora_store::documents::{Document, DocumentDetail, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
 use aurora_store::idea_tracing::Served;
 use aurora_store::ideas::RequirementKind;
@@ -819,7 +819,12 @@ fn menu_nobody(text: &str) -> Markup {
 }
 
 /// A field whose control is a [`picker`]: its label names the picker's menu.
-fn picker_field(id: &str, name: &str, label: &str, options: &[(String, Markup)]) -> Markup {
+pub(super) fn picker_field(
+    id: &str,
+    name: &str,
+    label: &str,
+    options: &[(String, Markup)],
+) -> Markup {
     html! {
         div.field {
             label id={ (id) "-label" } { (label) }
@@ -830,26 +835,45 @@ fn picker_field(id: &str, name: &str, label: &str, options: &[(String, Markup)])
 
 /// A dropdown of the library that picks one value: radio items, each with its
 /// icon, and a hidden input the form sends. The script keeps them in step.
-fn picker(id: &str, name: &str, options: &[(String, Markup)]) -> Markup {
-    let first = options.first();
+pub(super) fn picker(id: &str, name: &str, options: &[(String, Markup)]) -> Markup {
+    picker_at(
+        id,
+        name,
+        options,
+        options.first().map_or("", |o| o.0.as_str()),
+    )
+}
+
+/// A picker that starts on the option whose value is `chosen` (the first when none is).
+pub(super) fn picker_at(
+    id: &str,
+    name: &str,
+    options: &[(String, Markup)],
+    chosen: &str,
+) -> Markup {
+    let start = options
+        .iter()
+        .find(|o| o.0 == chosen)
+        .or_else(|| options.first());
+    let value = start.map_or("", |o| o.0.as_str());
     html! {
-        div.dropdown-menu.picker #(id) data-default=(first.map_or("", |o| o.0.as_str())) {
+        div.dropdown-menu.picker #(id) data-default=(value) {
             button.btn data-variant="outline" type="button" id={ (id) "-trigger" } aria-haspopup="menu"
                 aria-controls={ (id) "-menu" } aria-expanded="false"
                 aria-labelledby={ (id) "-label " (id) "-trigger" } {
-                span.chosen { @if let Some((_, body)) = first { (body) } }
+                span.chosen { @if let Some((_, body)) = start { (body) } }
                 (shell::icon(ICON_CHEVRON))
             }
             div id={ (id) "-popover" } data-popover aria-hidden="true" data-align="start" {
                 div role="menu" id={ (id) "-menu" } aria-labelledby={ (id) "-label" } {
-                    @for (n, (value, body)) in options.iter().enumerate() {
-                        div role="menuitemradio" aria-checked=((n == 0).to_string()) data-value=(value) {
+                    @for (option, body) in options {
+                        div role="menuitemradio" aria-checked=((option == value).to_string()) data-value=(option) {
                             (body)
                         }
                     }
                 }
             }
-            input type="hidden" name=(name) value=(first.map_or("", |o| o.0.as_str()));
+            input type="hidden" name=(name) value=(value);
         }
     }
 }
@@ -2142,13 +2166,8 @@ fn document_row(data: &DocumentsData, depth: usize, doc: &DocumentSummary) -> Ma
     html! {
         article.item.doc-row data-variant="outline" data-depth=(depth.min(4))
             data-filter=(doc.title.to_lowercase()) {
-            figure {
-                @if depth == 0 {
-                    (listing::tile(listing::hue(doc.id), icon))
-                } @else {
-                    (shell::icon(icon))
-                }
-            }
+            // A page inside another gets a grey tile, so the top level stands out.
+            figure { (listing::tile(if depth == 0 { listing::hue(doc.id) } else { 6 }, icon)) }
             section {
                 h2 {
                     a href={ "/p/" (key) "/documents/" (doc.id) } { (doc.title) }
@@ -2174,7 +2193,7 @@ fn document_row(data: &DocumentsData, depth: usize, doc: &DocumentSummary) -> Ma
 fn document_tree(data: &DocumentsData) -> Markup {
     html! {
         section #doc-tree aria-label="Documents" {
-            div.item-group.doc-tree role="list" {
+            div.item-group.doc-list role="list" {
                 @for (depth, doc) in &data.documents { (document_row(data, *depth, doc)) }
                 (listing::new_row("new-document", "New document", DOCUMENT_ABOUT))
             }
@@ -2187,20 +2206,39 @@ pub fn documents_fragment(data: &DocumentsData) -> Markup {
     document_tree(data)
 }
 
-fn new_document_dialog(data: &DocumentsData) -> Markup {
+/// Where a document can go: the top level, then the tree. `moving` leaves out
+/// that document and the pages inside it, where it cannot be moved.
+fn document_places(
+    documents: &[(usize, DocumentSummary)],
+    moving: Option<i64>,
+) -> Vec<(String, Markup)> {
     let mut places: Vec<(String, Markup)> = vec![(
         String::new(),
         html! { (shell::icon(listing::ICON_FOLDERS)) "Top level" },
     )];
-    places.extend(data.documents.iter().map(|(depth, doc)| {
-        (
+    let mut skip_below: Option<usize> = None;
+    for (depth, doc) in documents {
+        if skip_below.is_some_and(|d| *depth > d) {
+            continue;
+        }
+        skip_below = None;
+        if moving == Some(doc.id) {
+            skip_below = Some(*depth);
+            continue;
+        }
+        places.push((
             doc.id.to_string(),
             html! {
                 (shell::icon(if *depth == 0 { listing::ICON_DOCS } else { listing::ICON_DOC }))
                 span { (" \u{b7} ".repeat(*depth)) (doc.title) }
             },
-        )
-    }));
+        ));
+    }
+    places
+}
+
+fn new_document_dialog(documents: &[(usize, DocumentSummary)]) -> Markup {
+    let places = document_places(documents, None);
     listing::dialog(
         "new-document",
         false,
@@ -2253,68 +2291,372 @@ pub fn documents_page(data: &DocumentsData) -> Markup {
                 }))
                 (document_tree(data))
                 (listing::none_found("document", "Filter by a document's title."))
-                (new_document_dialog(data))
+                (new_document_dialog(&data.documents))
             }
         },
     )
 }
 
-fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup {
-    let none = links.issues.is_empty() && links.initiatives.is_empty();
+/// One line of the side card's lists: a small tile, a name, and an unlink button.
+fn doc_side_line(
+    hue: usize,
+    icon: &str,
+    href: &str,
+    name: Markup,
+    unlink: Option<(i64, &str)>,
+) -> Markup {
     html! {
-        section #doc-links aria-labelledby="doc-links-heading" {
-            h2 #doc-links-heading { "Linked to" }
-            @if none {
-                (forms::empty_box(html! { "Not linked to any issue or initiative." }))
-            } @else {
-                ul.links-list {
-                    @for issue in &links.issues {
-                        li {
-                            a href={ "/p/" (key) "/" (issue.number) } {
-                                span.ident { (issue.identifier) }
-                                " "
-                                (issue.title)
-                            }
-                            " "
-                            button.btn.danger data-variant="outline" type="button" data-action="remove-doc-link" data-link-id=(issue.link_id) {
-                                "Unlink"
-                                span.sr-only { " " (issue.identifier) }
-                            }
+        div.doc-line {
+            (listing::tile(hue, icon))
+            a.name href=(href) { (name) }
+            @if let Some((link_id, label)) = unlink {
+                button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="remove-doc-link"
+                    data-link-id=(link_id) title={ "Unlink " (label) } {
+                    (shell::icon(ICON_CLOSE))
+                    span.sr-only { "Unlink " (label) }
+                }
+            }
+        }
+    }
+}
+
+fn doc_side(data: &DocumentData) -> Markup {
+    let key = data.project.key.as_str();
+    let detail = &data.detail;
+    let doc = &detail.document;
+    let owner = data.user.role == Role::Owner;
+    let pinned = data.pinned == Some(doc.id);
+    let links = &detail.links;
+    let link_count = links.issues.len() + links.initiatives.len();
+    let created_by = data.revisions.last().and_then(|r| r.author.as_deref());
+    let places = document_places(&data.documents, Some(doc.id));
+    let parent = doc.parent.map(|p| p.to_string()).unwrap_or_default();
+    html! {
+        aside.card.doc-side aria-label="About this document" {
+            section {
+                dl.doc-facts {
+                    dt #doc-parent-label { "Inside" }
+                    dd {
+                        @if doc.archived {
+                            @if let Some(up) = detail.ancestors.last() {
+                                a href={ "/p/" (key) "/documents/" (up.id) } { (up.title) }
+                            } @else { "Top level" }
+                        } @else {
+                            (picker_at("doc-parent", "parent", &places, &parent))
                         }
                     }
-                    @for initiative in &links.initiatives {
-                        li {
-                            a href={ "/p/" (key) "/initiatives/" (initiative.id) } {
-                                span.badge data-variant="secondary" { "initiative" }
-                                " "
-                                (initiative.name)
+                    dt { "Created" }
+                    dd {
+                        (when_tag(doc.created))
+                        @if let Some(name) = created_by { " by " (name) }
+                    }
+                    dt { "Revisions" }
+                    dd { (doc.revision) }
+                }
+                @if owner && !doc.archived {
+                    label.label.switch-line.doc-pin {
+                        span {
+                            "Pinned for the agents"
+                            span.hint { "Coordinators start with it" }
+                        }
+                        input.input #doc-pin type="checkbox" role="switch" checked[pinned];
+                    }
+                } @else if pinned {
+                    p.hint { (shell::icon(ICON_PIN)) " Pinned for the agents" }
+                }
+            }
+            section {
+                h2 { "Pages inside" @if !detail.children.is_empty() { span.count { (detail.children.len()) } } }
+                @if detail.children.is_empty() {
+                    p.none { "No pages inside." }
+                } @else {
+                    div.doc-lines {
+                        @for child in &detail.children {
+                            (doc_side_line(6, listing::ICON_DOC, &format!("/p/{key}/documents/{}", child.id),
+                                html! { (child.title) }, None))
+                        }
+                    }
+                }
+                @if !doc.archived {
+                    button.btn.side-add data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
+                        data-dialog="new-document" data-fill-parent=(doc.id) {
+                        (shell::icon(ICON_PLUS)) "New page inside"
+                    }
+                }
+            }
+            section {
+                h2 { "Linked to" @if link_count > 0 { span.count { (link_count) } } }
+                @if link_count == 0 {
+                    p.none { "Not linked. The agent on a linked card gets this document." }
+                } @else {
+                    div.doc-lines {
+                        @for issue in &links.issues {
+                            (doc_side_line(0, ICON_ISSUE, &format!("/p/{key}/{}", issue.number),
+                                html! { span.ident { (issue.identifier) } " " (issue.title) },
+                                (!doc.archived).then_some((issue.link_id, issue.identifier.as_str()))))
+                        }
+                        @for initiative in &links.initiatives {
+                            (doc_side_line(4, ICON_FLAG, &format!("/p/{key}/initiatives/{}", initiative.id),
+                                html! { (initiative.name) },
+                                (!doc.archived).then_some((initiative.link_id, initiative.name.as_str()))))
+                        }
+                    }
+                }
+                @if !doc.archived {
+                    button.btn.side-add data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
+                        data-dialog="doc-link" {
+                        (shell::icon(ICON_LINK)) "Link an issue or initiative"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The link window: the project's issues and initiatives, already linked ones
+/// shown but not choosable.
+fn doc_link_dialog(data: &DocumentData) -> Markup {
+    let links = &data.detail.links;
+    let tabs = [
+        ("issue", "Issue", ICON_ISSUE),
+        ("initiative", "Initiative", ICON_FLAG),
+    ];
+    listing::dialog(
+        "doc-link",
+        false,
+        html! {
+            form data-form="add-doc-link" {
+                (listing::dialog_parts("doc-link", "Link this document",
+                    "The agent working on a linked card gets this document.", html! {
+                    section {
+                        div.tabs #doc-link-tabs {
+                            nav role="tablist" aria-orientation="horizontal" {
+                                @for (n, (id, label, icon)) in tabs.iter().enumerate() {
+                                    button type="button" role="tab" id={ "doc-link-tab-" (id) }
+                                        aria-controls={ "doc-link-panel-" (id) } aria-selected=((n == 0).to_string())
+                                        tabindex=(if n == 0 { "0" } else { "-1" }) {
+                                        (shell::icon(icon)) (label)
+                                    }
+                                }
                             }
-                            " "
-                            button.btn.danger data-variant="outline" type="button" data-action="remove-doc-link" data-link-id=(initiative.link_id) {
-                                "Unlink"
-                                span.sr-only { " " (initiative.name) }
+                            div role="tabpanel" #doc-link-panel-issue aria-labelledby="doc-link-tab-issue" {
+                                label.input-group {
+                                    (shell::icon(ICON_SEARCH))
+                                    input.input #doc-link-filter type="search" autocomplete="off"
+                                        placeholder="Filter by number or title" aria-label="Filter issues";
+                                }
+                                div.pick-list role="radiogroup" aria-label="Issues" {
+                                    @for issue in &data.issues {
+                                        @let linked = links.issues.iter().any(|l| l.number == issue.number);
+                                        label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
+                                            input type="radio" name="target" value={ "issue:" (issue.number) } disabled[linked];
+                                            span.ident { (issue.identifier) }
+                                            span.name { (issue.title) }
+                                            @if linked { span.linked { "linked" } }
+                                        }
+                                    }
+                                }
+                                p.hint { "Not in the list? Type the issue's number and press Link." }
+                            }
+                            div role="tabpanel" #doc-link-panel-initiative aria-labelledby="doc-link-tab-initiative" hidden {
+                                @if data.initiatives.is_empty() {
+                                    p.none { "This project has no initiatives." }
+                                } @else {
+                                    div.pick-list role="radiogroup" aria-label="Initiatives" {
+                                        @for initiative in &data.initiatives {
+                                            @let linked = links.initiatives.iter().any(|l| l.id == initiative.id);
+                                            label {
+                                                input type="radio" name="target" value={ "initiative:" (initiative.id) } disabled[linked];
+                                                (shell::icon(ICON_FLAG))
+                                                span.name { (initiative.name) }
+                                                @if linked { span.linked { "linked" } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p.field-msg role="alert" {}
+                    }
+                    footer {
+                        (listing::cancel())
+                        button.btn data-variant="primary" type="submit" { "Link" }
+                    }
+                }))
+            }
+        },
+    )
+}
+
+fn doc_history_sheet(data: &DocumentData) -> Markup {
+    let key = data.project.key.as_str();
+    let doc = &data.detail.document;
+    listing::sheet(
+        "doc-history",
+        &format!("History of \u{201c}{}\u{201d}", doc.title),
+        "Every save is a revision. Restoring one makes it a new revision; nothing is lost.",
+        false,
+        html! {
+            section.doc-revisions {
+                @for revision in &data.revisions {
+                    @let current = revision.number == doc.revision;
+                    div.doc-revision data-current[current] {
+                        span.num { "#" (revision.number) }
+                        div {
+                            strong { (revision.title) }
+                            p {
+                                (revision.author.as_deref().unwrap_or("unknown")) " \u{b7} "
+                                (when_tag(revision.created)) " \u{b7} "
+                                (listing::count(usize::try_from(revision.chars).unwrap_or(0), "character", "characters"))
+                                @if let Some(note) = &revision.note { " \u{b7} " (note) }
+                            }
+                        }
+                        @if current {
+                            span.badge data-variant="secondary" { "current" }
+                        } @else {
+                            span.doc-revision-tools {
+                                a.btn data-variant="ghost" data-size="sm"
+                                    href={ "/p/" (key) "/documents/" (doc.id) "/history/" (revision.number) } { "View" }
+                                @if !doc.archived {
+                                    button.btn data-variant="outline" data-size="sm" type="button" data-action="restore-revision"
+                                        data-revision=(revision.number) data-base-revision=(doc.revision) {
+                                        (shell::icon(listing::ICON_ROTATE)) "Restore"
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            @if !archived {
-                form.inline-form data-form="add-doc-link" {
-                    h3 { "Link to an issue or initiative" }
-                    div.field {
-                        label.label for="doc-link-kind" { "Kind" }
-                        select.select #doc-link-kind name="kind" {
-                            option value="issue" { "Issue number" }
-                            option value="initiative" { "Initiative id" }
+            footer {
+                button.btn data-variant="outline" type="button" data-action="close-dialog" { "Close" }
+            }
+        },
+    )
+}
+
+/// A document with pages inside cannot be archived; the window says so instead.
+fn doc_archive_dialog(doc: &Document, children: usize) -> Markup {
+    let about = if children == 0 {
+        "It leaves the list and is no longer pinned for the agents. You can restore it later."
+            .to_string()
+    } else {
+        format!(
+            "It has {} inside. Move or archive them first.",
+            listing::count(children, "page", "pages")
+        )
+    };
+    html! {
+        dialog.dialog.confirm-dialog #doc-archive aria-labelledby="doc-archive-title" aria-describedby="doc-archive-about" {
+            div {
+                (listing::dialog_parts("doc-archive", &format!("Archive \u{201c}{}\u{201d}?", doc.title), &about, html! {
+                    p.field-msg role="alert" {}
+                    footer {
+                        (listing::cancel())
+                        button.btn data-variant="destructive" type="button" data-action="archive-document"
+                            disabled[children > 0] { "Archive" }
+                    }
+                }))
+            }
+        }
+    }
+}
+
+fn doc_menu(doc: &Document) -> Markup {
+    html! {
+        div.dropdown-menu {
+            button.btn data-variant="outline" data-size="icon" type="button" #doc-menu-trigger
+                aria-haspopup="menu" aria-controls="doc-menu" aria-expanded="false" {
+                (shell::icon(ICON_MORE))
+                span.sr-only { "More for this document" }
+            }
+            div #doc-menu-popover data-popover aria-hidden="true" data-align="end" {
+                div #doc-menu role="menu" aria-labelledby="doc-menu-trigger" {
+                    @if !doc.archived {
+                        button role="menuitem" type="button" data-action="open-dialog" data-dialog="new-document"
+                            data-fill-parent=(doc.id) {
+                            (shell::icon(ICON_PLUS)) "New page inside"
                         }
                     }
-                    div.field {
-                        label.label for="doc-link-target" { "Number" }
-                        input.input #doc-link-target name="target" type="number" min="1"
-                            inputmode="numeric" required;
+                    button role="menuitem" type="button" data-action="copy-page-link" {
+                        (shell::icon(ICON_LINK)) "Copy link"
                     }
-                    button.btn data-variant="outline" type="submit" { "Add link" }
+                    @if !doc.archived {
+                        hr role="separator";
+                        button.danger-item role="menuitem" type="button" data-action="open-dialog" data-dialog="doc-archive" {
+                            (shell::icon(ICON_ARCHIVE)) "Archive"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The editor in place of the text: title, Write and Preview tabs, a toolbar
+/// that puts Markdown around the selection.
+fn doc_editor(doc: &Document) -> Markup {
+    let tools: [(&str, &str, &str); 8] = [
+        ("heading", "Heading", ICON_HEADING),
+        ("bold", "Bold (Ctrl B)", ICON_BOLD),
+        ("italic", "Italic (Ctrl I)", ICON_ITALIC),
+        ("bullets", "Bulleted list", ICON_LIST),
+        ("numbers", "Numbered list", ICON_NUMBERED),
+        ("quote", "Quote", ICON_QUOTE),
+        ("code", "Code", ICON_CODE),
+        ("link", "Link", ICON_LINK),
+    ];
+    html! {
+        form #doc-editor data-form="save-document" hidden {
+            div.alert #doc-conflict data-variant="destructive" role="alert" hidden {
+                (shell::icon(listing::ICON_WARN))
+                h2 { "Someone saved a newer revision while you were editing" }
+                section {
+                    p { "Your text is still here and nothing was saved. Copy what you need, then load the latest revision." }
+                    button.btn data-variant="outline" data-size="sm" type="button" data-action="reload-page" {
+                        (shell::icon(listing::ICON_ROTATE)) "Load the latest revision"
+                    }
+                }
+            }
+            div.card.doc-editor {
+                input.input.title-input #doc-edit-title name="title" value=(doc.title) required maxlength="200"
+                    aria-label="Title" autocomplete="off";
+                div.editor-bar {
+                    div.tabs #doc-write-tabs {
+                        nav role="tablist" aria-orientation="horizontal" {
+                            button type="button" role="tab" #doc-tab-write aria-controls="doc-write-panel"
+                                aria-selected="true" tabindex="0" { "Write" }
+                            button type="button" role="tab" #doc-tab-preview aria-controls="doc-preview-panel"
+                                aria-selected="false" tabindex="-1" { "Preview" }
+                        }
+                    }
+                    div.format role="toolbar" aria-label="Formatting" aria-controls="doc-edit-body" {
+                        @for (n, (mark, label, icon)) in tools.iter().enumerate() {
+                            @if n == 3 || n == 6 { span.sep aria-hidden="true" {} }
+                            button.btn data-variant="ghost" data-size="icon-sm" type="button" data-md=(mark)
+                                title=(label) aria-label=(label) {
+                                (shell::icon(icon))
+                            }
+                        }
+                    }
+                }
+                div role="tabpanel" #doc-write-panel aria-labelledby="doc-tab-write" {
+                    textarea.textarea #doc-edit-body name="body" maxlength="200000" aria-label="Text, in Markdown" {
+                        "\n" (doc.body)
+                    }
+                }
+                div role="tabpanel" #doc-preview-panel aria-labelledby="doc-tab-preview" hidden {
+                    div.markdown.prose #doc-preview aria-label="Preview" {}
+                }
+                footer {
+                    span.hint {
+                        "Markdown " span aria-hidden="true" { "\u{b7}" } " "
+                        kbd.kbd { "Ctrl S" } " saves " span aria-hidden="true" { "\u{b7}" } " "
+                        kbd.kbd { "Esc" } " cancels"
+                    }
                     p.field-msg role="alert" {}
+                    button.btn data-variant="outline" type="button" data-action="cancel-edit" { "Cancel" }
+                    button.btn data-variant="primary" type="submit" { "Save" }
                 }
             }
         }
@@ -2324,80 +2666,92 @@ fn links_of_document(links: &DocumentLinks, key: &str, archived: bool) -> Markup
 /// The whole document, editor included; also what `GET /p/{key}/documents/{id}/content`
 /// returns for live refreshes. `data-revision` is the revision a save is based on.
 pub fn document_fragment(data: &DocumentData) -> Markup {
-    let key = data.project.key.as_str();
     let doc = &data.detail.document;
+    let empty = doc.body.trim().is_empty();
+    let edited_by = data.revisions.first().and_then(|r| r.author.as_deref());
+    let words = doc.body.split_whitespace().count();
+    let icon = if doc.parent.is_none() {
+        listing::ICON_DOCS
+    } else {
+        listing::ICON_DOC
+    };
     html! {
-        article #doc data-revision=(doc.revision) data-archived=(doc.archived) {
-            div.issue-head {
-                h1 #doc-title { (doc.title) }
-                @if doc.archived { span.badge data-variant="destructive" { "archived" } }
-                @if !doc.archived {
-                    button.btn data-variant="outline" type="button" data-action="edit-document" { "Edit" }
-                }
-                @if doc.archived {
-                    button.btn data-variant="outline" type="button" data-action="unarchive-document" { "Restore" }
-                } @else {
-                    button.btn.danger data-variant="outline" type="button" data-action="archive-document" { "Archive" }
-                }
-                a.btn data-variant="outline" href={ "/p/" (key) "/documents/" (doc.id) "/history" } {
-                    "History (" (doc.revision) ")"
+        div #doc data-revision=(doc.revision) data-archived=(doc.archived) {
+            // Inside the refreshed part: a move changes the crumbs.
+            (document_crumbs(&data.project, &data.detail))
+            @if doc.archived {
+                div.alert.doc-archived role="note" {
+                    (shell::icon(ICON_ARCHIVE))
+                    h2 { "This document is archived" }
+                    section {
+                        p { "It is hidden from the list and from the agents. Restore it to edit it again." }
+                        button.btn data-variant="outline" data-size="sm" type="button" data-action="unarchive-document" {
+                            "Restore"
+                        }
+                    }
                 }
             }
-            p.meta {
-                "Revision " (doc.revision) ", updated "
-                (when_tag(doc.updated))
-                "."
+            div.doc-head {
+                (listing::tile(if doc.parent.is_none() { listing::hue(doc.id) } else { 6 }, icon))
+                div.title {
+                    h1 {
+                        span #doc-title { (doc.title) }
+                        @if data.pinned == Some(doc.id) {
+                            span.badge data-variant="secondary" { (shell::icon(ICON_PIN)) "Pinned for the agents" }
+                        }
+                        @if doc.archived { span.badge data-variant="destructive" { "Archived" } }
+                    }
+                    p.meta {
+                        "Revision " (doc.revision) " \u{b7} edited " (when_tag(doc.updated))
+                        @if let Some(name) = edited_by { " by " (name) }
+                        @if !empty { " \u{b7} " (listing::count(words, "word", "words")) }
+                    }
+                }
+                div.tools {
+                    @if !doc.archived {
+                        button.btn.doc-edit-button data-variant="primary" type="button" data-action="edit-document" {
+                            (shell::icon(ICON_PENCIL)) "Edit"
+                        }
+                    }
+                    button.btn data-variant="outline" type="button" data-action="open-dialog" data-dialog="doc-history" {
+                        (shell::icon(listing::ICON_CLOCK)) "History"
+                    }
+                    (doc_menu(doc))
+                }
             }
             p.field-msg #page-msg role="alert" {}
-            section.markdown #doc-body aria-label="Document" {
-                @if doc.body.trim().is_empty() {
-                    (forms::empty_box(html! { "This document is empty." }))
-                } @else {
-                    (markdown::render(&doc.body))
+            div.doc-layout {
+                div.doc-main {
+                    @if empty {
+                        div.empty.doc-empty #doc-body {
+                            header {
+                                figure { (shell::icon(listing::ICON_DOC)) }
+                                h2 { "Nothing written yet" }
+                                p { "Notes, plans and specs, in Markdown. The agent on a linked card gets it." }
+                            }
+                            @if !doc.archived {
+                                section {
+                                    button.btn data-variant="primary" type="button" data-action="edit-document" {
+                                        (shell::icon(ICON_PENCIL)) "Start writing"
+                                    }
+                                }
+                            }
+                        }
+                    } @else {
+                        article.markdown.prose #doc-body aria-label="Document" {
+                            (markdown::render(&doc.body))
+                        }
+                    }
+                    @if !doc.archived { (doc_editor(doc)) }
                 }
+                (doc_side(data))
             }
+            (doc_history_sheet(data))
             @if !doc.archived {
-                form.doc-editor #doc-editor data-form="save-document" hidden {
-                    div.field {
-                        label.label for="doc-edit-title" { "Title" }
-                        input.input #doc-edit-title name="title" value=(doc.title) required maxlength="200";
-                    }
-                    div.field {
-                        label.label for="doc-edit-body" { "Body (Markdown)" }
-                        textarea.textarea #doc-edit-body name="body" rows="20" maxlength="200000" {
-                            "\n" (doc.body)
-                        }
-                    }
-                    div.row {
-                        button.btn data-variant="primary" type="submit" { "Save" }
-                        button.btn data-variant="outline" type="button" data-action="preview-document" { "Preview" }
-                        button.btn data-variant="outline" type="button" data-action="cancel-edit" { "Cancel" }
-                        button.btn data-variant="outline" type="button" data-action="reload-page" #doc-reload hidden {
-                            "Reload the latest version"
-                        }
-                    }
-                    p.field-msg role="alert" {}
-                    div.markdown #doc-preview aria-label="Preview" hidden {}
-                }
+                (doc_link_dialog(data))
+                (new_document_dialog(&data.documents))
+                (doc_archive_dialog(doc, data.detail.children.len()))
             }
-            section #doc-children aria-labelledby="doc-children-heading" {
-                h2 #doc-children-heading { "Sub-documents" }
-                @if data.detail.children.is_empty() {
-                    (forms::empty_box(html! { "No sub-documents." }))
-                } @else {
-                    ul.links-list {
-                        @for child in &data.detail.children {
-                            li { a href={ "/p/" (key) "/documents/" (child.id) } { (child.title) } }
-                        }
-                    }
-                }
-                @if !doc.archived {
-                    p {
-                        a href={ "/p/" (key) "/documents?parent=" (doc.id) } { "Add a sub-document" }
-                    }
-                }
-            }
-            (links_of_document(&data.detail.links, key, doc.archived))
         }
     }
 }
@@ -2431,8 +2785,7 @@ pub fn document_page(data: &DocumentData) -> Markup {
     layout(
         &frame,
         html! {
-            section.page.doc-page {
-                (document_crumbs(&data.project, &data.detail))
+            section.page.doc-page #doc-page {
                 (document_fragment(data))
             }
         },
@@ -2456,108 +2809,380 @@ fn agent_fields(
     let timeout = agent.map_or(3600, |a| a.timeout_seconds);
     let on_assign = agent.is_none_or(|a| a.on_assign);
     let on_mention = agent.is_none_or(|a| a.on_mention);
+    let optional = html! { " " span.meta { "(optional)" } };
     html! {
-        @if agent.is_none() {
+        fieldset.fieldset.agent-section data-step="0" {
+            legend { "About" }
+            div.two {
+                @if agent.is_none() {
+                    div.field {
+                        label.label for="a-name" { "Name" }
+                        input.input.mono #a-name name="name" required maxlength="100" autocomplete="off"
+                            placeholder="claude-code";
+                    }
+                }
+                div.field {
+                    label.label for="a-role" { "Role" }
+                    select.select #a-role name="role" aria-describedby="a-role-hint" {
+                        option value="worker" selected[agent.is_none_or(|a| a.role != "coordinator")] {
+                            "Worker: does the cards it is given"
+                        }
+                        option value="coordinator" selected[agent.is_some_and(|a| a.role == "coordinator")] {
+                            "Coordinator: starts with the project's notes, handoffs and board state"
+                        }
+                    }
+                }
+            }
+            p.hint #a-role-hint { "The role grants nothing extra; it only decides what the first message contains." }
             div.field {
-                label.label for="a-name" { "Name" }
-                input.input #a-name name="name" required maxlength="100" autocomplete="off"
-                    placeholder="claude-code";
+                label.label for="a-description" { "Description" (optional) }
+                input.input #a-description name="description" maxlength="1000" autocomplete="off"
+                    placeholder="What it is for" value=[agent.map(|a| a.description.as_str())];
             }
-        }
-        div.field {
-            label.label for="a-description" { "Description" }
-            input.input #a-description name="description" maxlength="1000" autocomplete="off"
-                value=[agent.map(|a| a.description.as_str())];
-        }
-        div.field {
-            label.label for="a-command" { "Command" }
-            input.input #a-command name="command" required maxlength="500" autocomplete="off"
-                placeholder="claude" value=[private.map(|p| p.command.as_str())];
-        }
-        div.field data-plain hidden[claude] {
-            label.label for="a-args" { "Arguments, one per line" }
-            textarea.textarea #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
-        }
-        div.field {
-            label.label for="a-model" { "Model (optional)" }
-            input.input #a-model name="model" maxlength="200" autocomplete="off"
-                value=[private.and_then(|p| p.model.as_deref())];
-        }
-        (claude_form::fields(agent, default_context))
-        div.field {
-            label.label for="a-work-dir" { "Working directory (optional, absolute path)" }
-            input.input #a-work-dir name="work_dir" maxlength="1000" autocomplete="off"
-                value=[private.and_then(|p| p.work_dir.as_deref())];
-        }
-        div.field {
-            label.label for="a-instructions" { "Instructions" }
-            textarea.textarea #a-instructions name="instructions" rows="6" maxlength="20000"
-                data-prompt-field {
-                "\n" (private.map_or("", |p| p.instructions.as_str()))
-            }
-        }
-        div.field {
-            label.label for="a-role" { "Role" }
-            select.select #a-role name="role" {
-                option value="worker" selected[agent.is_none_or(|a| a.role != "coordinator")] {
-                    "Worker: does the cards it is given"
-                }
-                option value="coordinator" selected[agent.is_some_and(|a| a.role == "coordinator")] {
-                    "Coordinator: starts with the project's notes, handoffs and board state"
+            div.field {
+                label.label for="a-instructions" { "Instructions" (optional) }
+                textarea.textarea #a-instructions name="instructions" rows="5" maxlength="20000"
+                    data-prompt-field {
+                    "\n" (private.map_or("", |p| p.instructions.as_str()))
                 }
             }
-            p.hint { "The role grants nothing extra; it only decides what the first message contains." }
         }
-        fieldset.fieldset.checks {
-            legend data-variant="label" { "Start a run when" }
-            label.label.check {
-                input.input type="checkbox" name="on_assign" checked[on_assign];
-                " an issue is assigned to this agent"
+        fieldset.fieldset.agent-section data-step="1" {
+            legend { "Program" }
+            div.two {
+                div.field {
+                    label.label for="a-command" { "Command" }
+                    input.input.mono #a-command name="command" required maxlength="500" autocomplete="off"
+                        placeholder="claude" value=(private.map_or("claude", |p| p.command.as_str()));
+                }
+                div.field {
+                    label.label for="a-model" { "Model" (optional) }
+                    input.input.mono #a-model name="model" maxlength="200" autocomplete="off"
+                        value=[private.and_then(|p| p.model.as_deref())];
+                }
             }
-            label.label.check {
-                input.input type="checkbox" name="on_mention" checked[on_mention];
-                " this agent is mentioned in a comment"
+            div.field {
+                label.label for="a-work-dir" { "Working directory" " " span.meta { "(optional, absolute path)" } }
+                input.input.mono #a-work-dir name="work_dir" maxlength="1000" autocomplete="off"
+                    value=[private.and_then(|p| p.work_dir.as_deref())];
+            }
+            div.field data-plain hidden[claude] {
+                label.label for="a-args" { "Arguments, one per line" }
+                textarea.textarea.mono #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
+            }
+            (claude_form::fields(agent, default_context))
+        }
+        fieldset.fieldset.agent-section data-step="2" {
+            legend { "When it starts" }
+            p.hint { "A run can always be started by hand or by a schedule. Also start one:" }
+            label.label.switch-line {
+                input.input type="checkbox" role="switch" name="on_assign" checked[on_assign];
+                "When an issue is assigned to it"
+            }
+            label.label.switch-line {
+                input.input type="checkbox" role="switch" name="on_mention" checked[on_mention];
+                "When it is mentioned in a comment"
             }
         }
-        div.field {
-            label.label for="a-max" { "Max concurrent runs (1-16)" }
-            input.input #a-max name="max_concurrent" type="number" min="1" max="16" value=(max_concurrent);
-        }
-        div.field {
-            label.label for="a-timeout" { "Timeout in seconds (60-86400)" }
-            input.input #a-timeout name="timeout_seconds" type="number" min="60" max="86400"
-                value=(timeout);
-        }
-        div.field {
-            label.label for="a-max-run" { "Budget: stop a run after this many seconds (optional)" }
-            input.input #a-max-run name="max_run_seconds" type="number" min="1" max="86400"
-                value=[agent.and_then(|a| a.max_run_seconds)];
-        }
-        div.field {
-            label.label for="a-max-cost" { "Budget: stop a run above this cost in US dollars (optional)" }
-            input.input #a-max-cost name="max_cost_usd" type="number" min="0.000001" step="any"
-                value=[agent.and_then(|a| a.max_cost_micros).map(|m| format!("{}", m as f64 / 1e6))];
+        fieldset.fieldset.agent-section data-step="3" {
+            legend { "Limits" }
+            div.two {
+                div.field {
+                    label.label for="a-max" { "Runs at once" " " span.meta { "(1-16)" } }
+                    input.input #a-max name="max_concurrent" type="number" min="1" max="16" value=(max_concurrent);
+                }
+                div.field {
+                    label.label for="a-timeout" { "Timeout in seconds" " " span.meta { "(60-86400)" } }
+                    input.input #a-timeout name="timeout_seconds" type="number" min="60" max="86400"
+                        value=(timeout);
+                }
+                div.field {
+                    label.label for="a-max-run" { "Stop a run after, in seconds" (optional) }
+                    input.input #a-max-run name="max_run_seconds" type="number" min="1" max="86400"
+                        value=[agent.and_then(|a| a.max_run_seconds)];
+                }
+                div.field {
+                    label.label for="a-max-cost" { "Stop a run above, in US dollars" (optional) }
+                    input.input #a-max-cost name="max_cost_usd" type="number" min="0.000001" step="any"
+                        value=[agent.and_then(|a| a.max_cost_micros).map(|m| format!("{}", m as f64 / 1e6))];
+                }
+            }
             p.hint {
-                "Needs an agent that reports its running cost; otherwise only the time limit acts."
+                "A cost limit needs an agent that reports its running cost; otherwise only the time limits act."
             }
         }
-        fieldset.fieldset.checks {
-            legend data-variant="label" { "Allowed projects" }
+        fieldset.fieldset.agent-section data-step="4" {
+            legend { "Projects" }
             p.hint {
                 "An agent with no project ticked can access no project at all."
             }
             @if projects.is_empty() {
                 (empty_box(html! { "There are no projects yet." }))
             }
-            @for project in projects {
-                label.label.check {
-                    input.input type="checkbox" name="project" value=(project.key)
-                        checked[agent.is_some_and(|a| a.projects.contains(&project.key))];
-                    " "
-                    span.key { (project.key) }
-                    " "
-                    (project.name)
+            div.chips {
+                @for project in projects {
+                    label {
+                        input type="checkbox" name="project" value=(project.key)
+                            checked[agent.is_some_and(|a| a.projects.contains(&project.key))];
+                        span.key { (project.key) }
+                        (project.name)
+                    }
                 }
+            }
+            @if agent.is_none() {
+                label.label.switch-line.key-switch {
+                    input.input type="checkbox" role="switch" name="create_key" checked;
+                    "Create a key for it, shown once after creating"
+                }
+            }
+        }
+    }
+}
+
+fn agent_role_line(agent: &Agent) -> Markup {
+    let coordinator = agent.role == "coordinator";
+    html! {
+        span.state {
+            span.dot data-hue=(if agent.enabled { "1" } else { "6" }) aria-hidden="true" {}
+            (if agent.enabled { "On" } else { "Off" })
+        }
+        " · "
+        span.state {
+            (shell::icon(if coordinator { listing::ICON_GRAPH } else { listing::ICON_WRENCH }))
+            (if coordinator { "Coordinator" } else { "Worker" })
+        }
+    }
+}
+
+fn starts_when(agent: &Agent) -> &'static str {
+    match (agent.on_assign, agent.on_mention) {
+        (true, true) => "Starts when assigned or mentioned",
+        (true, false) => "Starts when assigned",
+        (false, true) => "Starts when mentioned",
+        (false, false) => "Starts only by hand or a schedule",
+    }
+}
+
+fn limits_line(agent: &Agent) -> String {
+    let mut text = listing::count(
+        usize::try_from(agent.max_concurrent).unwrap_or(1),
+        "run at once",
+        "runs at once",
+    );
+    let t = agent.timeout_seconds;
+    text.push_str(&if t % 3600 == 0 {
+        format!(" · {} h timeout", t / 3600)
+    } else if t % 60 == 0 {
+        format!(" · {} min timeout", t / 60)
+    } else {
+        format!(" · {t} s timeout")
+    });
+    if let Some(micros) = agent.max_cost_micros {
+        text.push_str(&format!(" · ${} budget", micros as f64 / 1e6));
+    }
+    text
+}
+
+/// Runs going and waiting, at the end of a card or row.
+fn activity(running: i64, queued: usize, enabled: bool) -> Markup {
+    html! {
+        @if running > 0 {
+            span.running { span.work-dot aria-hidden="true" {} (running) " running" }
+        } @else if queued > 0 {
+            span.meta { (queued) " waiting" }
+        } @else {
+            span.meta { (if enabled { "Idle" } else { "Off" }) }
+        }
+        @if running > 0 && queued > 0 { span.meta { " · " (queued) " waiting" } }
+    }
+}
+
+fn agent_menu(owner: bool, agent: &Agent, id: &str) -> Markup {
+    listing::menu(
+        id,
+        &agent.name,
+        html! {
+            a role="menuitem" href={ "/agents/" (agent.id) } {
+                (shell::icon(listing::ICON_EDIT)) @if owner { "Open and edit" } @else { "Open" }
+            }
+            @if owner {
+                a role="menuitem" href={ "/agents/" (agent.id) "/contexts" } {
+                    (shell::icon(listing::ICON_BRAIN)) "Contexts"
+                }
+                button role="menuitem" type="button" data-agent-id=(agent.id)
+                    data-action=(if agent.enabled { "disable-agent-row" } else { "enable-agent-row" }) {
+                    (shell::icon(listing::ICON_POWER)) (if agent.enabled { "Turn off" } else { "Turn on" })
+                }
+                hr role="separator";
+                button.danger role="menuitem" type="button" data-action="delete-agent-row"
+                    data-agent-id=(agent.id) data-name=(agent.name) {
+                    (shell::icon(listing::ICON_TRASH)) "Delete"
+                }
+            }
+        },
+    )
+}
+
+fn agent_filter_words(agent: &Agent) -> String {
+    format!(
+        "{} {} {}",
+        agent.name,
+        agent.description,
+        agent.projects.join(" ")
+    )
+    .to_lowercase()
+}
+
+fn agent_card(owner: bool, agent: &Agent, (running, queued): (i64, usize)) -> Markup {
+    let private = agent.private.as_ref();
+    let hue = if agent.enabled {
+        listing::hue(agent.id)
+    } else {
+        6
+    };
+    html! {
+        article.card.project.agent-card data-on=(agent.enabled) data-role=(agent.role)
+            data-filter=(agent_filter_words(agent)) {
+            header {
+                (listing::tile(hue, listing::ICON_BOT))
+                div.project-name {
+                    h2 { a href={ "/agents/" (agent.id) } { (agent.name) } }
+                    p.meta { (agent_role_line(agent)) }
+                }
+                (agent_menu(owner, agent, &format!("agent-menu-{}", agent.id)))
+            }
+            section {
+                @if agent.description.is_empty() {
+                    p.blurb.meta { "No description." }
+                } @else {
+                    p.blurb { (agent.description) }
+                }
+            }
+            section.facts {
+                @if let Some(p) = private {
+                    p {
+                        (shell::icon(listing::ICON_TERMINAL)) code { (p.command) }
+                        @if let Some(model) = &p.model { " · " (model) }
+                        @if agent.context_mode == "single" { " · one lasting session" }
+                    }
+                }
+                p { (shell::icon(listing::ICON_ZAP)) (starts_when(agent)) }
+                p { (shell::icon(listing::ICON_CLOCK)) (limits_line(agent)) }
+            }
+            footer {
+                span.kinds {
+                    @if agent.projects.is_empty() {
+                        span.badge data-variant="destructive" { (shell::icon(listing::ICON_WARN)) "No projects" }
+                    }
+                    @for key in &agent.projects { span.badge data-variant="outline" { (key) } }
+                }
+                (activity(running, queued, agent.enabled))
+            }
+        }
+    }
+}
+
+fn agent_row(owner: bool, agent: &Agent, (running, queued): (i64, usize)) -> Markup {
+    let hue = if agent.enabled {
+        listing::hue(agent.id)
+    } else {
+        6
+    };
+    html! {
+        article.item.project-row data-variant="outline" data-on=(agent.enabled) data-role=(agent.role)
+            data-filter=(agent_filter_words(agent)) {
+            figure { (listing::tile(hue, listing::ICON_BOT)) }
+            section {
+                h2 {
+                    a href={ "/agents/" (agent.id) } { (agent.name) }
+                    span.badge data-variant="outline" {
+                        (if agent.role == "coordinator" { "Coordinator" } else { "Worker" })
+                    }
+                    @if agent.projects.is_empty() {
+                        span.badge data-variant="destructive" { "No projects" }
+                    }
+                }
+                p.meta {
+                    @if let Some(p) = &agent.private { code { (p.command) } " · " }
+                    @if !agent.projects.is_empty() { (agent.projects.join(", ")) " · " }
+                    (limits_line(agent))
+                }
+            }
+            aside {
+                (activity(running, queued, agent.enabled))
+                (agent_menu(owner, agent, &format!("agent-row-menu-{}", agent.id)))
+            }
+        }
+    }
+}
+
+fn agents_filter() -> Markup {
+    listing::rules_menu(
+        "agent-filter",
+        "Filter",
+        &[
+            (
+                "State",
+                vec![
+                    ("on", "true".into(), html! { span.dot data-hue="1" {} "On" }),
+                    (
+                        "on",
+                        "false".into(),
+                        html! { span.dot data-hue="6" {} "Off" },
+                    ),
+                ],
+            ),
+            (
+                "Role",
+                vec![
+                    (
+                        "role",
+                        "worker".into(),
+                        html! { (shell::icon(listing::ICON_WRENCH)) "Worker" },
+                    ),
+                    (
+                        "role",
+                        "coordinator".into(),
+                        html! { (shell::icon(listing::ICON_GRAPH)) "Coordinator" },
+                    ),
+                ],
+            ),
+        ],
+    )
+}
+
+/// The steps of the New agent window, one per section of [`agent_fields`].
+const AGENT_STEPS: [&str; 5] = ["About", "Program", "Starts", "Limits", "Projects"];
+
+/// A small window that shows one section of the form at a time; the script
+/// moves between them. Without the script every section shows at once.
+fn new_agent_window(projects: &[Project]) -> Markup {
+    html! {
+        dialog.dialog.wizard #new-agent aria-labelledby="new-agent-title"
+            aria-describedby="new-agent-about" {
+            form.agent-form data-form="new-agent" {
+                (listing::dialog_parts("new-agent", "New agent",
+                    "A program Aurora starts for a card. Everything here can be changed later on the agent's page.",
+                    html! {
+                    nav.steps role="tablist" aria-label="Steps" {
+                        @for (n, name) in AGENT_STEPS.iter().enumerate() {
+                            button type="button" role="tab" data-step-tab=(n)
+                                aria-selected=((n == 0).to_string()) {
+                                span.num aria-hidden="true" { (n + 1) }
+                                (name)
+                            }
+                        }
+                    }
+                    section { (agent_fields(None, projects, None)) }
+                    footer {
+                        span.meta.step-count aria-live="polite" {}
+                        p.field-msg role="alert" {}
+                        button.btn data-variant="outline" type="button" data-step-back hidden { "Back" }
+                        (listing::cancel())
+                        button.btn type="button" data-step-next { "Next" }
+                        button.btn type="submit" data-step-last { "Create agent" }
+                    }
+                }))
             }
         }
     }
@@ -2566,54 +3191,79 @@ fn agent_fields(
 pub fn agents_page(data: &AgentsData) -> Markup {
     let mut frame = Frame::new("Agents", "agents");
     frame.user = Some(&data.user);
+    let off = data.agents.iter().filter(|a| !a.enabled).count();
+    let running: i64 = data.activity.iter().map(|a| a.0).sum();
+    let summary = Some(if data.agents.is_empty() {
+        html! { "No agents yet." }
+    } else {
+        html! {
+            (listing::count(data.agents.len(), "agent", "agents"))
+            @if off > 0 { " · " (off) " turned off" }
+            @if running > 0 { " · " (listing::count(usize::try_from(running).unwrap_or(0), "run going", "runs going")) }
+        }
+    });
+    let found = data.housekeeping.as_ref().map(|r| {
+        r.unknown_working_copies.len() + r.kept_working_copies.len() + r.leftover_processes.len()
+    });
+    let tools = html! {
+        @if !data.agents.is_empty() {
+            (listing::filter("Filter agents", "Filter agents by name, description or project"))
+            (agents_filter())
+            div.button-group role="group" aria-label="View" {
+                (view_button("cards", "Cards", ICON_GRID, true))
+                (view_button("list", "List", ICON_LIST, false))
+            }
+        }
+        @if let Some(found) = found {
+            button.btn data-variant="outline" type="button" data-action="open-dialog" data-dialog="housekeeping"
+                aria-controls="housekeeping" {
+                (shell::icon(listing::ICON_BROOM)) "Housekeeping"
+                @if found > 0 { span.badge data-variant="secondary" { (found) } }
+            }
+        }
+    };
+    let activity_of = |n: usize| data.activity.get(n).copied().unwrap_or((0, 0));
     layout(
         &frame,
         html! {
-            section.page {
-                h1 { "Agents" }
-                div #key-box.key-box hidden role="status" {
-                    p { strong { "Copy this key now. It is shown once and cannot be shown again." } }
-                    p { code #key-value {} }
-                    p.hint { "Add it to Claude Code with:" }
-                    p { code #key-command {} }
-                    button.btn data-variant="outline" type="button" data-action="copy-key" { "Copy key" }
+            section.page.projects-page.list-page #list-page data-view="cards" {
+                (listing::head("Agents", summary, tools))
+                @if data.agents.is_empty() && !data.owner {
+                    (empty_box(html! { "Only the owner can create agents." }))
                 }
-                @if data.agents.is_empty() {
-                    (empty_box(html! {
-                        "No agents yet. "
-                        @if data.owner { a href="#new-agent" { "Create the first agent" } "." }
-                    }))
-                } @else {
-                    ul.agent-list {
-                        @for agent in &data.agents {
-                            li {
-                                a href={ "/agents/" (agent.id) } { (agent.name) }
-                                @if !agent.enabled { " " span.badge data-variant="outline" { "disabled" } }
-                                " "
-                                span.hint {
-                                    @if agent.projects.is_empty() {
-                                        "no projects"
-                                    } @else {
-                                        (agent.projects.join(", "))
-                                    }
-                                }
+                @if !data.agents.is_empty() || data.owner {
+                    section #agent-list {
+                        div.project-grid {
+                            @for (n, agent) in data.agents.iter().enumerate() {
+                                (agent_card(data.owner, agent, activity_of(n)))
+                            }
+                            @if data.owner {
+                                (listing::new_card("new-agent", "New agent",
+                                    "A program Aurora starts for a card, with its own key and projects."))
+                            }
+                        }
+                        div.item-group.project-rows {
+                            @for (n, agent) in data.agents.iter().enumerate() {
+                                (agent_row(data.owner, agent, activity_of(n)))
+                            }
+                            @if data.owner {
+                                (listing::new_row("new-agent", "New agent",
+                                    "A program Aurora starts for a card, with its own key and projects."))
                             }
                         }
                     }
+                    (listing::none_found("agent", "Try other words, or clear the filter."))
+                }
+                @if !data.owner && !data.agents.is_empty() {
+                    p.hint { "Only the owner can create or edit agents." }
                 }
                 @if data.owner {
-                    h2 #new-agent { "New agent" }
-                    form.agent-form data-form="new-agent" {
-                        (agent_fields(None, &data.projects, None))
-                        label.label.check {
-                            input.input type="checkbox" name="create_key" checked;
-                            " Create a key for this agent"
-                        }
-                        div.row { button.btn data-variant="primary" type="submit" { "Create agent" } }
-                        p.field-msg role="alert" {}
-                    }
-                } @else {
-                    p.hint { "Only the owner can create or edit agents." }
+                    (new_agent_window(&data.projects))
+                    (super::keys_view::key_dialog(&super::keys::Fresh {
+                        name: String::new(),
+                        secret: super::keys_view::KEY_PLACEHOLDER.to_string(),
+                        address: super::keys_view::ADDRESS_PLACEHOLDER.to_string(),
+                    }, false))
                 }
                 @if let Some(report) = &data.housekeeping {
                     (housekeeping_panel(report))
@@ -2627,13 +3277,19 @@ pub fn agents_page(data: &AgentsData) -> Markup {
 /// only: Aurora never removes a working copy, and the commands are for a
 /// person to run.
 fn housekeeping_panel(report: &crate::housekeeping::Report) -> Markup {
+    listing::sheet(
+        "housekeeping",
+        "Housekeeping",
+        "Aurora never deletes a working copy and never restarts a run by itself. \
+         This is what it found when it last looked (at page load); a person decides.",
+        false,
+        html! { section.housekeeping { (housekeeping_body(report)) } },
+    )
+}
+
+fn housekeeping_body(report: &crate::housekeeping::Report) -> Markup {
     html! {
-        section.housekeeping #housekeeping {
-            h2 { "Housekeeping" }
-            p.hint {
-                "Aurora never deletes a working copy and never restarts a run by itself. "
-                "This is what it found when it last looked (at page load); a person decides."
-            }
+        div {
             h3 { "Working copies the database does not know" }
             @if report.unknown_working_copies.is_empty() {
                 (empty_box(html! { "None." }))
@@ -3139,7 +3795,7 @@ pub fn revision_page(data: &RevisionData) -> Markup {
                 (document_crumbs(&data.project, &data.detail))
                 nav.breadcrumb.crumbs aria-label="History" {
                     ol {
-                        li { a href={ "/p/" (key) "/documents/" (doc.id) "/history" } { "History" } }
+                        li { a href={ "/p/" (key) "/documents/" (doc.id) "#history" } { "History" } }
                         li aria-hidden="true" { "\u{a0}/\u{a0}" }
                         li { span aria-current="page" { "Revision " (revision.number) } }
                     }
@@ -4599,178 +5255,285 @@ fn dash_throughput(d: &Dashboard) -> Markup {
 
 /// What changes while a run goes on: facts, the stop button, the first
 /// message and the output. Everything is element text, never markup.
-pub fn run_fragment(data: &RunPageData) -> Markup {
+/// How a run stands, as the colour and icon of its tile.
+fn run_tile(run: &Run) -> Markup {
+    let (hue, icon) = match run.status {
+        RunStatus::Queued => (6, listing::ICON_CLOCK),
+        RunStatus::Starting | RunStatus::Running => (0, listing::ICON_PLAY),
+        RunStatus::Succeeded => (1, super::runs_view::ICON_CHECK),
+        RunStatus::Failed => (3, super::runs_view::ICON_X),
+        RunStatus::Interrupted => (2, listing::ICON_PAUSE),
+        RunStatus::Canceled => (6, listing::ICON_BAN),
+    };
+    listing::tile(hue, icon)
+}
+
+/// The head of a run's page: how it stands, what it is about, what to do.
+fn run_head(data: &RunPageData) -> Markup {
     let run = &data.detail.run;
     let key = data.project.key.as_str();
     html! {
-        div #run-live.run-live data-status=(run.status.as_str()) {
-            div.row {
-                (run_chip(run))
+        div.page-head.run-head {
+            (run_tile(run))
+            div.page-title {
+                h1 {
+                    "Run " (run.id) " "
+                    span.ident { (run.issue) }
+                    @if !data.issue_title.is_empty() { " " span.run-issue { (data.issue_title) } }
+                }
+                p.meta {
+                    @if run.outcome.is_some() { (outcome_chip(run)) } @else { (run_chip(run)) }
+                    @if let Some(finished) = run.finished {
+                        " finished " (when_tag(finished))
+                        @if let Some(ms) = run.duration_ms { " after " (duration_text(ms)) }
+                    } @else if let Some(started) = run.started {
+                        " started " (when_tag(started))
+                    } @else if let Some(queued) = run.queued_at {
+                        " queued " (when_tag(queued))
+                    }
+                    " · " (run.agent)
+                }
+            }
+            div.page-tools {
+                a.btn data-variant="outline" href={ "/p/" (key) "/" (run.issue_number) } {
+                    (shell::icon(listing::ICON_DOC)) "Open " (run.issue)
+                }
                 @if run.status.is_active() {
-                    button.btn data-variant="outline" type="button" data-action="cancel-run" data-run-id=(run.id) {
-                        "Cancel run"
+                    button.btn data-variant="destructive" type="button" data-action="cancel-run" data-run-id=(run.id) {
+                        (shell::icon(listing::ICON_BAN)) "Cancel run"
                     }
                 }
             }
+        }
+    }
+}
+
+/// What needs saying above the conversation: why it waits, that it was
+/// interrupted, and how it ended with the evidence.
+fn run_alerts(data: &RunPageData) -> Markup {
+    let run = &data.detail.run;
+    html! {
+        div.run-alerts {
             @if run.status == RunStatus::Queued {
-                p.hint.queue-note {
-                    "Waiting for a free slot: the agent's limit of concurrent runs or the "
-                    "overall limit of runs is reached. It starts by itself, oldest first."
+                div.alert.queue-note role="status" {
+                    (shell::icon(listing::ICON_CLOCK))
+                    h2 { "Waiting for a free slot" }
+                    section {
+                        p {
+                            "The agent's limit of concurrent runs or the overall limit of runs is "
+                            "reached. It starts by itself, oldest first."
+                        }
+                    }
                 }
             }
             @if let Some(hold) = &data.hold {
-                p.blocked-note #run-hold role="status" {
-                    "Held: " (hold) ". It starts when that run is done."
-                }
-                @if data.user.kind == "human" {
-                    div.row {
-                        button.btn data-variant="outline" type="button" data-action="override-hold" data-run-id=(run.id) {
-                            "Run anyway"
+                div.alert #run-hold role="status" {
+                    (shell::icon(listing::ICON_HAND))
+                    h2 { "Held: " (hold) }
+                    section {
+                        p { "It starts when that run is done." }
+                        @if data.user.kind == "human" {
+                            button.btn data-variant="outline" data-size="sm" type="button" data-action="override-hold" data-run-id=(run.id) {
+                                "Run anyway"
+                            }
                         }
                     }
                 }
             }
             @if run.status == RunStatus::Interrupted {
-                p.hint {
-                    "Interrupted: the server stopped or crashed while this run was active, "
-                    "so it did not finish. The process may have changed things before that."
+                div.alert data-variant="destructive" {
+                    (shell::icon(listing::ICON_WARN))
+                    h2 { "Interrupted" }
+                    section {
+                        p {
+                            "The server stopped or crashed while this run was active, so it did "
+                            "not finish. The process may have changed things before that."
+                        }
+                    }
                 }
             }
             (outcome_evidence(run))
-            dl.facts {
-                dt { "Agent" }
-                dd { a href={ "/agents/" (run.agent_id) } { (run.agent) } }
-                dt { "Issue" }
-                dd { a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) } }
-                dt { "Started because" }
-                dd {
-                    (run.reason.as_str())
-                    @if run.edited { " (message edited by a person)" }
+        }
+    }
+}
+
+/// One fact of the side card.
+fn side_fact(label: &str, value: Markup) -> Markup {
+    html! { dt { (label) } dd { (value) } }
+}
+
+/// The plan the agent kept, step by step.
+fn plan_part(run: &Run) -> Markup {
+    let progress = &run.progress;
+    html! {
+        @if let (Some(plan), Some((at, of))) = (progress.plan.as_ref(), progress.plan_place()) {
+            section #run-plan aria-labelledby="run-plan-h" {
+                h2 #run-plan-h {
+                    "Plan "
+                    span.side-count {
+                        @if plan.iter().all(|s| s.done()) { (of) " of " (of) " done" }
+                        @else { "step " (at) " of " (of) }
+                    }
                 }
-                @if let Some(source) = &run.template_source {
-                    dt { "Message written from" }
-                    dd { (source.replace('_', " ")) }
-                }
-                dt { "Created" }
-                dd { (run_time("", Some(run.created))) }
-                @if let Some(at) = run.queued_at {
-                    dt { "Queued" }
-                    dd { (run_time("", Some(at))) }
-                }
-                @if run.started.is_some() {
-                    dt { "Started" }
-                    dd { (run_time("", run.started)) }
-                }
-                @if run.finished.is_some() {
-                    dt { "Finished" }
-                    dd { (run_time("", run.finished)) }
-                }
-                @if let Some(code) = run.exit_code {
-                    dt { "Exit code" }
-                    dd { (code) }
-                }
-                @if let Some(error) = &run.error {
-                    dt { "Error" }
-                    dd { (error) }
-                }
-                @if let Some(limit) = run.budget_stop {
-                    dt { "Stopped by" }
-                    dd { "the agent's " (limit.as_str()) " budget limit" }
-                }
-                @if run.limit_hit {
-                    dt { "Usage limit" }
-                    dd {
-                        "the model provider's usage limit was reached"
-                        @if let Some(reset) = run.limit_reset_at {
-                            "; it resets " (run_time("", Some(reset)))
+                (super::runs_view::plan_bar(progress))
+                ol.run-plan-list {
+                    @for step in plan {
+                        @let state = match step.status.as_str() {
+                            "completed" => "done",
+                            "in_progress" => "now",
+                            _ => "todo",
+                        };
+                        li data-s=(state) {
+                            @match state {
+                                "done" => (shell::icon(super::runs_view::ICON_CHECK)),
+                                "now" => span.work-dot aria-hidden="true" {},
+                                _ => i aria-hidden="true" {},
+                            }
+                            span { (step.text) }
+                            @if state == "done" { span.sr-only { " (done)" } }
+                            @if state == "now" { span.sr-only { " (in progress)" } }
                         }
                     }
                 }
-                @if run.context_id.is_some() || run.context_name.is_some() {
-                    dt { "Context" }
-                    dd {
-                        @if let Some(name) = &run.context_name { strong { (name) } ", " }
-                        @if let Some(reason) = &run.context_reason { "chosen: " (reason) "; " }
-                        @if run.context_resumed { "continued a saved session" }
-                        @else { "started a fresh session" }
-                        @if let Some(note) = &run.context_note { ": " (note) }
+            }
+        }
+    }
+}
+
+/// The side of a run's page: the facts, grouped.
+fn run_side(data: &RunPageData) -> Markup {
+    let run = &data.detail.run;
+    let key = data.project.key.as_str();
+    let progress = &run.progress;
+    let edited = progress.lines_added > 0 || progress.lines_removed > 0;
+    html! {
+        aside.card.run-side aria-label="About this run" {
+            section {
+                dl.facts {
+                    (side_fact("Agent", html! { a href={ "/agents/" (run.agent_id) } { (run.agent) } }))
+                    (side_fact("Issue", html! { a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) } }))
+                    (side_fact("Started because", html! {
+                        (run.reason.as_str())
+                        @if run.edited { " (message edited by a person)" }
+                    }))
+                    @if let Some(source) = &run.template_source {
+                        (side_fact("Message from", html! { (source.replace('_', " ")) }))
+                    }
+                    @if run.context_id.is_some() || run.context_name.is_some() {
+                        (side_fact("Context", html! {
+                            @if let Some(name) = &run.context_name { strong { (name) } ", " }
+                            @if let Some(reason) = &run.context_reason { "chosen: " (reason) "; " }
+                            @if run.context_resumed { "continued a saved session" }
+                            @else { "started a fresh session" }
+                            @if let Some(note) = &run.context_note { ": " (note) }
+                        }))
                     }
                 }
-                @if let Some(ms) = run.duration_ms {
-                    dt { "Duration" }
-                    dd { (duration_text(ms)) }
-                }
-                @if run.finished.is_some() {
-                    dt { "Tokens" }
-                    dd {
-                        @if let Some(tokens) = tokens_text(run.input_tokens, run.output_tokens) {
-                            (tokens)
-                        } @else { "not reported" }
+            }
+            (plan_part(run))
+            @if edited {
+                section #run-edits aria-labelledby="run-edits-h" {
+                    h2 #run-edits-h {
+                        "Edits "
+                        (super::runs_view::diffstat(progress.lines_added, progress.lines_removed))
                     }
-                    dt { "Cost" }
-                    dd {
-                        @if let Some(cost) = run.cost_micros { (cost_text(cost)) } @else { "not reported" }
+                    p.meta {
+                        (listing::count(usize::try_from(progress.files_edited).unwrap_or(0), "file", "files"))
+                        " written or edited; each change is in the conversation."
                     }
                 }
-                dt { "Working copy" }
-                dd {
-                    (worktree_chip(run))
-                    @if run.worktree_state == WorktreeState::None {
-                        (worktree_text(run))
+            }
+            section {
+                h2 { "Time" }
+                dl.facts {
+                    (side_fact("Created", run_time("", Some(run.created))))
+                    @if let Some(at) = run.queued_at { (side_fact("Queued", run_time("", Some(at)))) }
+                    @if run.started.is_some() { (side_fact("Started", run_time("", run.started))) }
+                    @if run.finished.is_some() { (side_fact("Finished", run_time("", run.finished))) }
+                    @if let Some(ms) = run.duration_ms { (side_fact("Duration", html! { (duration_text(ms)) })) }
+                }
+            }
+            section {
+                h2 { "Usage" }
+                dl.facts {
+                    (side_fact("Tokens", html! {
+                        @if let Some(tokens) = tokens_text(run.input_tokens, run.output_tokens) { (tokens) }
+                        @else if run.finished.is_some() { "not reported" }
+                        @else { "reported at the end" }
+                    }))
+                    @if run.finished.is_some() {
+                        (side_fact("Cost", html! {
+                            @if let Some(cost) = run.cost_micros { (cost_text(cost)) } @else { "not reported" }
+                        }))
+                    }
+                    @if let Some(code) = run.exit_code { (side_fact("Exit code", html! { (code) })) }
+                    @if let Some(error) = &run.error { (side_fact("Error", html! { (error) })) }
+                    @if let Some(limit) = run.budget_stop {
+                        (side_fact("Stopped by", html! { "the agent's " (limit.as_str()) " budget limit" }))
+                    }
+                    @if run.limit_hit {
+                        (side_fact("Usage limit", html! {
+                            "the model provider's usage limit was reached"
+                            @if let Some(reset) = run.limit_reset_at { "; it resets " (run_time("", Some(reset))) }
+                        }))
                     }
                 }
-                @if let Some(branch) = &run.branch {
-                    dt { "Branch" }
-                    dd { code.branch { (branch) } }
+            }
+            section {
+                h2 { "Working copy" }
+                dl.facts {
+                    (side_fact("State", html! {
+                        (worktree_chip(run))
+                        @if run.worktree_state == WorktreeState::None { (worktree_text(run)) }
+                    }))
+                    @if let Some(branch) = &run.branch { (side_fact("Branch", html! { code.branch { (branch) } })) }
+                    @if let Some(path) = &run.worktree_path { (side_fact("Folder", html! { code.path { (path) } })) }
+                    @if let Some(base) = &run.base_ref {
+                        (side_fact("Started from", html! {
+                            code { (base) }
+                            @if let Some(commit) = &run.base_commit { " at " code { (short_sha(commit)) } }
+                        }))
+                    }
+                    @if run.has_changes {
+                        (side_fact("Changes", html! {
+                            (run.changed_files) " changed files, " (run.ahead) " commits ahead"
+                        }))
+                    }
+                    @if let Some(note) = &run.worktree_note { (side_fact("Note", html! { (note) })) }
                 }
-                @if let Some(path) = &run.worktree_path {
-                    dt { "Folder" }
-                    dd { code.path { (path) } }
-                }
-                @if let Some(base) = &run.base_ref {
-                    dt { "Started from" }
-                    dd {
-                        code { (base) }
-                        @if let Some(commit) = &run.base_commit {
-                            " at " code { (short_sha(commit)) }
+                @if let Some(files) = &run.changed_paths {
+                    details #changed-files {
+                        summary { "Changed files (" (files.len()) ")" }
+                        ul.areas-outside {
+                            @for file in files.iter().take(100) { li { code { (file) } } }
+                        }
+                        @if files.len() > 100 {
+                            p.hint { "and " (files.len() - 100) " more." }
+                        }
+                        @if run.changed_paths_cut {
+                            p.hint { "The list was cut at " (aurora_store::areas::MAX_CHANGED_PATHS) " files." }
                         }
                     }
                 }
-                @if run.has_changes {
-                    dt { "Changes" }
-                    dd {
-                        (run.changed_files) " changed files, "
-                        (run.ahead) " commits ahead"
-                    }
-                }
-                @if let Some(note) = &run.worktree_note {
-                    dt { "Working copy note" }
-                    dd { (note) }
+                @if let (true, Some(branch)) = (run.has_changes, &run.branch) {
+                    (merge_hint(run.id, branch, run.base_ref.as_deref()))
                 }
             }
-            @if let Some(files) = &run.changed_paths {
-                section #changed-files aria-labelledby="changed-files-heading" {
-                    h2 #changed-files-heading { "Changed files" }
-                    ul.areas-outside {
-                        @for file in files.iter().take(100) { li { code { (file) } } }
-                    }
-                    @if files.len() > 100 {
-                        p.hint { "and " (files.len() - 100) " more." }
-                    }
-                    @if run.changed_paths_cut {
-                        p.hint { "The list was cut at " (aurora_store::areas::MAX_CHANGED_PATHS) " files." }
-                    }
-                }
-            }
-            @if let (true, Some(branch)) = (run.has_changes, &run.branch) {
-                (merge_hint(run.id, branch, run.base_ref.as_deref()))
-            }
-            h2 { "First message" }
-            @if run.status == RunStatus::Queued && data.detail.message.is_empty() {
-                p.empty { "It is written when the run starts, from the issue as it is then." }
-            } @else {
-                pre.run-text { (data.detail.message) }
-            }
+        }
+    }
+}
+
+/// What changes as the run goes: its head, the notes above the conversation
+/// and the side card. The element lays its parts out on the page's grid, so
+/// the conversation, which is outside it, sits among them; the script
+/// replaces it whole.
+pub fn run_fragment(data: &RunPageData) -> Markup {
+    let run = &data.detail.run;
+    html! {
+        div #run-live.run-live data-status=(run.status.as_str()) data-active[run.status.is_active()] {
+            (run_head(data))
+            (run_alerts(data))
+            (run_side(data))
         }
     }
 }
@@ -4787,20 +5550,26 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
     let active = run.is_some_and(|r| r.status.is_active());
     let run_id = run.map(|r| r.id);
     html! {
-        section.run-output id=(id) aria-labelledby={ (id) "-heading" }
-            data-run-id=[run_id] data-active=(active) hidden[run.is_none()] {
+        section.card.run-output id=(id) aria-labelledby={ (id) "-heading" }
+            data-run-id=[run_id] data-active=(active) data-agent=[run.map(|r| r.agent.as_str())]
+            hidden[run.is_none()] {
             div.output-head {
-                h2 id={ (id) "-heading" } { "Output" }
+                h2 id={ (id) "-heading" } { "Conversation" }
                 span.meta data-role="state" role="status" {}
+                span.spacer {}
                 label.output-follow data-role="follow-label" hidden {
-                    input.input type="checkbox" data-role="follow" checked;
+                    input.input type="checkbox" role="switch" data-role="follow" checked;
                     " Follow"
                 }
+                label.output-follow data-role="system-label" hidden {
+                    input.input type="checkbox" role="switch" data-role="system";
+                    " System events"
+                }
                 label.output-follow data-role="raw-label" hidden {
-                    input.input type="checkbox" data-role="raw";
+                    input.input type="checkbox" role="switch" data-role="raw";
                     " Raw output"
                 }
-                a.output-download data-role="download" href=[run_id.map(|n| format!("/api/v1/runs/{n}/transcript.txt?download=1"))] {
+                a.btn.output-download data-variant="ghost" data-size="sm" data-role="download" href=[run_id.map(|n| format!("/api/v1/runs/{n}/transcript.txt?download=1"))] {
                     "Download"
                 }
             }
@@ -4808,7 +5577,9 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                 p.hint { "Only the last part of the output is shown until the full transcript loads." }
             }
             p.empty data-role="empty" hidden[!tail.is_empty()] {
-                @if active {
+                @if run.is_some_and(|r| r.status == RunStatus::Queued) {
+                    "Nothing yet. The first message is written when the run starts, from the issue as it is then."
+                } @else if active {
                     "Nothing yet."
                 } @else {
                     "The process printed nothing."
@@ -4846,16 +5617,13 @@ pub fn run_page(data: &RunPageData) -> Markup {
     layout(
         &frame,
         html! {
-            article.page {
+            article.page.run-page {
                 nav.crumbs aria-label="Breadcrumb" {
                     a href={ "/p/" (key) } { (data.project.name) }
                     " / "
                     a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) }
                     " / "
                     span { "Run " (run.id) }
-                }
-                div.issue-head {
-                    h1 { "Run " (run.id) }
                 }
                 p.field-msg #page-msg role="alert" {}
                 @if let Some(step) = &run.workflow_step {
@@ -5118,6 +5886,14 @@ const ICON_REFINED: &str =
 const ICON_EXTERNAL: &str =
     "M15 3h6v6 M10 14L21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
 const ICON_CLOSE: &str = "M18 6L6 18 M6 6l12 12";
+const ICON_HEADING: &str = "M6 4v16 M18 4v16 M6 12h12";
+const ICON_BOLD: &str = "M7 5h6a3.5 3.5 0 0 1 0 7H7z M7 12h7a3.5 3.5 0 0 1 0 7H7z";
+const ICON_ITALIC: &str = "M19 4h-9 M14 20H5 M15 4L9 20";
+const ICON_NUMBERED: &str = "M10 6h10 M10 12h10 M10 18h10 M4 5h1v4 M4 9h2 M4 15h2l-2 3h2";
+const ICON_QUOTE: &str = "M4 6h16 M8 12h12 M8 18h12 M4 11v8";
+const ICON_CODE: &str = "M8 7l-5 5 5 5 M16 7l5 5-5 5";
+const ICON_LINK: &str = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1";
+const ICON_ISSUE: &str = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16z M12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4z";
 
 /// The card's rarely used actions, in the library's dropdown menu. Only
 /// Archive today; its item carries the same `data-action` the page script

@@ -1230,6 +1230,28 @@ fn build_specs() -> Vec<Spec> {
             object(vec![("id", integer("Run id"))], &["id"]),
         ),
         read_spec(
+            "update_plan",
+            "Keep a short plan of the task you are working on: call it once you know the steps, and again each time a step starts or ends, with the whole list each time. People see the plan and the step you are on while the run goes. At most 50 steps; keep exactly one step in_progress while working.",
+            object(
+                vec![(
+                    "plan",
+                    json!({
+                        "type": "array",
+                        "description": "Every step, in order",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "step": { "type": "string", "description": "What the step does, in a few words" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                            },
+                            "required": ["step", "status"]
+                        }
+                    }),
+                )],
+                &["plan"],
+            ),
+        ),
+        read_spec(
             "list_automations",
             "List the automation rules of a project (when an event happens, if a condition holds, then do actions): name, on or off, trigger, condition, actions and the last firing. See docs/automations.md for the condition grammar.",
             object(vec![project()], &["project"]),
@@ -2180,6 +2202,7 @@ async fn run(
         "get_usage" => get_usage(store, access, args).await,
         "list_runs" => list_runs(store, p, access, args).await,
         "get_run" => get_run(store, p, access, args).await,
+        "update_plan" => update_plan(args),
         "list_automations" => list_automations(store, args).await,
         "get_automation" => get_automation(store, args).await,
         "create_automation" => create_automation(store, p, args, key).await,
@@ -2390,6 +2413,38 @@ async fn get_run(store: &Store, p: Principal, access: &Access, mut args: Args) -
         .check_project(&run.project)
         .map_err(|err| err.message().to_string())?;
     done(run_line(&run), run_view(p, &run))
+}
+
+/// Checks the plan and answers; it stores nothing. The runner reads the call
+/// from the agent's output and keeps the plan on the run that made it.
+fn update_plan(mut args: Args) -> Outcome {
+    let plan = args.take("plan").ok_or("argument `plan` is required")?;
+    args.finish()?;
+    let steps = plan.as_array().ok_or_else(|| expected("plan", "a list"))?;
+    if steps.len() > runs::MAX_PLAN_STEPS {
+        return Err(format!("a plan has at most {} steps", runs::MAX_PLAN_STEPS));
+    }
+    let mut done_steps = 0;
+    for (i, step) in steps.iter().enumerate() {
+        let text = step.get("step").and_then(Value::as_str).unwrap_or("");
+        if text.trim().is_empty() {
+            return Err(format!("step {} needs `step`, a few words", i + 1));
+        }
+        match step.get("status").and_then(Value::as_str) {
+            Some("completed") => done_steps += 1,
+            Some("pending" | "in_progress") => {}
+            _ => {
+                return Err(format!(
+                    "step {} needs `status`: pending, in_progress or completed",
+                    i + 1
+                ));
+            }
+        }
+    }
+    done(
+        format!("Plan saved: {done_steps} of {} steps done", steps.len()),
+        json!({ "steps": steps.len(), "completed": done_steps }),
+    )
 }
 
 async fn list_projects(store: &Store, access: &Access, args: Args) -> Outcome {

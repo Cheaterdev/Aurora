@@ -123,6 +123,8 @@ pub struct RunPageData {
     /// Why the run is held back for touching the same code as another run
     /// (with the warning for an unknown named area); `None` when it is not held.
     pub hold: Option<String>,
+    /// The title of the run's issue; empty when it can no longer be read.
+    pub issue_title: String,
 }
 
 /// A run is shown under its own project only.
@@ -138,12 +140,16 @@ pub fn load_run(
         return Err(StoreError::Rejected(Rejection::NotFound("run".into())));
     }
     let hold = aurora_store::areas::queued_hold(conn, id)?;
+    let issue_title = issues::get_issue(conn, key, detail.run.issue_number)
+        .map(|found| found.issue.title)
+        .unwrap_or_default();
     Ok(RunPageData {
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         detail,
         last_event,
         hold,
+        issue_title,
     })
 }
 
@@ -227,6 +233,14 @@ pub struct DocumentData {
     pub user: User,
     pub project: Project,
     pub detail: DocumentDetail,
+    /// The project's documents in tree order, for the "Inside" and new-page pickers.
+    pub documents: Vec<(usize, DocumentSummary)>,
+    pub pinned: Option<i64>,
+    /// Newest first.
+    pub revisions: Vec<RevisionSummary>,
+    /// What the link window offers.
+    pub issues: Vec<Issue>,
+    pub initiatives: Vec<Initiative>,
     pub last_event: i64,
 }
 
@@ -366,6 +380,8 @@ pub struct AgentsData {
     pub projects: Vec<Project>,
     /// The "Housekeeping" panel's content; owner only (`None` for anyone else).
     pub housekeeping: Option<crate::housekeeping::Report>,
+    /// Per agent, in the order of `agents`: runs going, and runs waiting.
+    pub activity: Vec<(i64, usize)>,
 }
 
 pub struct AgentData {
@@ -395,12 +411,21 @@ pub struct PromptData {
 }
 
 pub fn load_agents(conn: &Connection, reader: &Principal) -> Result<AgentsData, StoreError> {
+    let agents = agents::list_agents(conn, reader)?;
+    let activity = agents
+        .iter()
+        .map(|agent| {
+            let queue = runs::queue_view(conn, None, Some(agent.id))?;
+            Ok((queue.running, queue.queued.len()))
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
     Ok(AgentsData {
         user: auth::get_user(conn, reader.user_id)?,
         owner: reader.is_owner(),
-        agents: agents::list_agents(conn, reader)?,
+        agents,
         projects: projects::list_projects(conn)?,
         housekeeping: None,
+        activity,
     })
 }
 
@@ -596,10 +621,21 @@ pub fn load_document(
     id: i64,
 ) -> Result<DocumentData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
+    let issue_filter = IssueFilter {
+        limit: Some(issues::MAX_LIMIT),
+        ..IssueFilter::default()
+    };
     Ok(DocumentData {
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         detail: documents::get_document(conn, key, id)?,
+        documents: documents::in_tree_order(documents::list_documents(conn, key, false)?),
+        pinned: aurora_store::notes::info(conn, key)?
+            .pinned
+            .map(|notes| notes.document_id),
+        revisions: documents::list_revisions(conn, key, id)?,
+        issues: issues::list_issues(conn, key, &issue_filter)?.issues,
+        initiatives: project_initiatives(conn, key)?,
         last_event,
     })
 }

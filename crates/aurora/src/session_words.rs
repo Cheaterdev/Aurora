@@ -286,12 +286,21 @@ fn aurora_summary(tool: &str, input: &Value) -> Option<String> {
     let issue = issue_of(input);
     let on = |verb: &str| issue.as_ref().map(|i| format!("{verb} {i}"));
     match tool {
-        "get_issue" => on("Read issue"),
+        "get_issue" => on("Read the task"),
         "add_comment" => on("Commented on"),
         "list_comments" => on("Read the comments of"),
+        "list_runs" => on("Checked the runs of").or_else(|| Some("Listed runs".to_string())),
+        "get_run" => input
+            .get("id")
+            .and_then(Value::as_i64)
+            .map(|id| format!("Read run {id}")),
+        "update_plan" => Some("Updated the plan".to_string()),
+        "list_documents" => Some("Listed the documents".to_string()),
+        "get_document" => Some("Read a document".to_string()),
         "move_issue" => {
-            let target = text(input, &["column", "state_type"])
+            let target = text(input, &["column"])
                 .map(str::to_string)
+                .or_else(|| text(input, &["state_type"]).map(state_words))
                 .or_else(|| {
                     input
                         .get("column_id")
@@ -315,6 +324,19 @@ fn aurora_summary(tool: &str, input: &Value) -> Option<String> {
         "search" => text(input, &["query"]).map(|q| format!("Searched for “{}”", cut(q, 120))),
         _ => None,
     }
+}
+
+/// A column's state type as a person says it.
+fn state_words(state: &str) -> String {
+    match state {
+        "backlog" => "the backlog",
+        "unstarted" => "To do",
+        "started" => "In progress",
+        "completed" => "Done",
+        "canceled" => "Canceled",
+        other => other,
+    }
+    .to_string()
 }
 
 /// What a tool call does, in plain words, for any tool.
@@ -357,10 +379,15 @@ pub fn call_summary(name: &str, input: Option<&Value>) -> String {
             || "Started a sub-agent".to_string(),
             |d| format!("Sub-agent: {d}"),
         ),
-        "ToolSearch" => found(&["query"]).map_or_else(
-            || "Looked for tools".to_string(),
-            |q| format!("Looked for tools: {q}"),
-        ),
+        "ToolSearch" => match text(input, &["query"]) {
+            Some(query) if query.starts_with("select:") => {
+                let count = query.split(',').count();
+                format!("Loaded {count} tool{}", if count == 1 { "" } else { "s" })
+            }
+            Some(query) => format!("Looked for tools: {}", cut(query, 160)),
+            None => "Looked for tools".to_string(),
+        },
+        "TodoWrite" => "Updated the plan".to_string(),
         _ => humanize(name),
     }
 }
@@ -410,11 +437,11 @@ mod tests {
             |tool: &str, input: Value| call_summary(&format!("mcp__aurora__{tool}"), Some(&input));
         assert_eq!(
             summary("get_issue", json!({"issue": "AUR-1"})),
-            "Read issue AUR-1"
+            "Read the task AUR-1"
         );
         assert_eq!(
             summary("get_issue", json!({"project": "AUR", "number": 1})),
-            "Read issue AUR-1"
+            "Read the task AUR-1"
         );
         assert_eq!(
             summary("add_comment", json!({"issue": "AUR-1", "body": "x"})),
@@ -425,7 +452,7 @@ mod tests {
                 "move_issue",
                 json!({"issue": "AUR-1", "state_type": "completed"})
             ),
-            "Moved AUR-1 to completed"
+            "Moved AUR-1 to Done"
         );
         assert_eq!(
             summary("list_webhook_deliveries", json!({})),

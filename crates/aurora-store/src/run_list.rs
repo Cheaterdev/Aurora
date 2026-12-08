@@ -7,7 +7,7 @@
 use rusqlite::{Connection, params_from_iter, types::Value};
 
 use crate::StoreError;
-use crate::runs::{BudgetLimit, RunStatus};
+use crate::runs::{BudgetLimit, Progress, RunStatus};
 
 pub const PAGE_SIZE: i64 = 50;
 
@@ -36,12 +36,15 @@ pub struct Row {
     pub budget_stop: Option<BudgetLimit>,
     pub limit_hit: bool,
     pub queued_at: Option<i64>,
+    pub created: i64,
     /// `None` while queued, and for a run that never started.
     pub started: Option<i64>,
     pub duration_ms: Option<i64>,
     /// `None` is "not reported", never 0.
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    pub cost_micros: Option<i64>,
+    pub progress: Progress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +104,9 @@ pub fn list(
     );
     let mut stmt = conn.prepare(&format!(
         "SELECT r.id, u.name, p.key, i.number, i.title, r.status, r.budget_stop, r.limit_hit,
-                r.queued_at, r.started, r.duration_ms, r.input_tokens, r.output_tokens
+                r.queued_at, r.started, r.duration_ms, r.input_tokens, r.output_tokens,
+                r.cost_micros, r.plan_json, r.lines_added, r.lines_removed, r.files_edited,
+                r.activity, r.created
          FROM run r
          JOIN agent a ON a.id = r.agent_id
          JOIN user u ON u.id = a.user_id
@@ -122,10 +127,21 @@ pub fn list(
                 budget_stop: row.get(6)?,
                 limit_hit: row.get(7)?,
                 queued_at: row.get(8)?,
+                created: row.get(19)?,
                 started: row.get(9)?,
                 duration_ms: row.get(10)?,
                 input_tokens: row.get(11)?,
                 output_tokens: row.get(12)?,
+                cost_micros: row.get(13)?,
+                progress: Progress {
+                    plan: row
+                        .get::<_, Option<String>>(14)?
+                        .and_then(|raw| serde_json::from_str(&raw).ok()),
+                    lines_added: row.get(15)?,
+                    lines_removed: row.get(16)?,
+                    files_edited: row.get(17)?,
+                    activity: row.get(18)?,
+                },
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

@@ -407,7 +407,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
             .contains(r#"<dialog class="dialog" id="new-project""#)
     );
     let agents = server.page("/agents").await;
-    assert!(agents.body.contains(r##"href="#new-agent""##));
+    assert!(agents.body.contains(r#"data-dialog="new-agent""#));
     assert!(agents.body.contains(r#"id="new-agent""#));
 
     let (status, _) = server
