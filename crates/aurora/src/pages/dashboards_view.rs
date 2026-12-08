@@ -2,53 +2,248 @@
 //! value is escaped by maud, and nothing here builds script or style from a
 //! definition: the charts are SVG shapes with numbers in attributes.
 
+use aurora_store::dashboards::Shape;
 use aurora_store::dashboards::eval::{ChartData, CountData, Data, Point, TableData, WidgetResult};
 use maud::{Markup, html};
 use serde_json::Value;
 
+use super::dashboard_view::{ICON_DASHBOARDS, ICON_DOLLAR, ICON_GAUGE, mark, meter, quiet};
 use super::dashboards::{ListData, ViewData};
-use super::forms::empty_box;
+use super::listing;
+use super::shell;
 use super::time::{utc_iso, utc_text};
 use super::view::{Frame, cost_text, count_text, duration_text, layout};
+
+const ICON_CHART: &str = "M4 20h16 M7 16v-5 M12 16V6 M17 16v-8";
+const ICON_TABLE: &str = "M3 4h18v16H3z M3 10h18 M3 15h18 M9 10v10";
+const ICON_HASH: &str = "M5 9h14 M5 15h14 M10 4 8 20 M16 4l-2 16";
+const ICON_REFRESH: &str =
+    "M20 11a8 8 0 0 0-14.6-4.5L4 8 M4 4v4h4 M4 13a8 8 0 0 0 14.6 4.5L20 16 M20 20v-4h-4";
+const ICON_CODE: &str = "M8 7l-5 5 5 5 M16 7l5 5-5 5";
+const ICON_EXTENSION: &str = "M9 3h6v3a2 2 0 1 0 4 0V3h2v6h-3a2 2 0 1 0 0 4h3v8H3V9h6";
+const ICON_BACK: &str = "M15 18l-6-6 6-6";
+
+/// The example in "How to add one".
+const EXAMPLE: &str = r#"POST /api/v1/dashboards
+{
+  "name": "agent-load",
+  "title": "Agent load",
+  "widgets": [
+    { "title": "Runs this week", "type": "count", "source": "runs",
+      "window": { "field": "finished", "last": "7d" } },
+    { "title": "Cost per agent", "type": "chart", "source": "runs",
+      "metric": "cost", "group_by": "agent",
+      "window": { "field": "finished", "last": "7d" } }
+  ]
+}"#;
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A picture of a dashboard's layout: its widgets in rows of six units, each
+/// drawn as what it shows. Only the first rows fit in the card.
+fn thumbnail(shapes: &[Shape]) -> Markup {
+    const UNIT: i64 = 50;
+    const GAP: i64 = 6;
+    const ROOM: i64 = 112;
+    let span = |width: &str| match width {
+        "third" => 2,
+        "half" => 3,
+        _ => 6,
+    };
+    let tall = |kind: &str| match kind {
+        "chart" => 42,
+        "table" => 32,
+        _ => 26,
+    };
+    // (column, row top, units, height, kind)
+    let mut placed = Vec::new();
+    let (mut column, mut top, mut row_height) = (0, 0, 0);
+    for shape in shapes {
+        let units = span(shape.width);
+        if column + units > 6 {
+            top += row_height + GAP;
+            column = 0;
+            row_height = 0;
+        }
+        let height = tall(shape.kind);
+        if top + height > ROOM {
+            break;
+        }
+        placed.push((column, top, units, height, shape.kind));
+        column += units;
+        row_height = row_height.max(height);
+    }
+    html! {
+        svg.dash-thumb-art viewBox={ "0 0 " (6 * UNIT - GAP) " " (ROOM) }
+            preserveAspectRatio="xMidYMin meet" aria-hidden="true" focusable="false" {
+            @for (column, y, units, height, kind) in placed {
+                @let x = column * UNIT;
+                @let width = units * UNIT - GAP;
+                rect.dash-thumb-box x=(x) y=(y) width=(width) height=(height) rx="4" {}
+                @if kind == "chart" {
+                    @for (i, part) in [5, 8, 6, 10, 7, 9].iter().enumerate() {
+                        @let step = (width - 16) / 6;
+                        @let bar = part * (height - 12) / 10;
+                        rect.dash-thumb-bar x=(x + 8 + i64::try_from(i).unwrap_or(0) * step)
+                            y=(y + height - 6 - bar) width=(step - 3) height=(bar) rx="1" {}
+                    }
+                } @else if kind == "table" {
+                    @for line in 1..=2 {
+                        line.dash-thumb-line x1=(x + 8) y1=(y + line * 10 + 2)
+                            x2=(x + width - 8) y2=(y + line * 10 + 2) {}
+                    }
+                } @else {
+                    rect.dash-thumb-num x=(x + 8) y=(y + 9) width=(width * 2 / 5) height="8" rx="2" {}
+                }
+            }
+        }
+    }
+}
+
+fn shapes_words(shapes: &[Shape]) -> Markup {
+    let count = |kind: &str| shapes.iter().filter(|s| s.kind == kind).count();
+    let (numbers, charts, tables) = (count("count"), count("chart"), count("table"));
+    html! {
+        @if numbers > 0 { span { (shell::icon(ICON_HASH)) (plural(numbers, "number", "numbers")) } }
+        @if charts > 0 { span { (shell::icon(ICON_CHART)) (plural(charts, "chart", "charts")) } }
+        @if tables > 0 { span { (shell::icon(ICON_TABLE)) (plural(tables, "table", "tables")) } }
+    }
+}
+
+/// The live dashboard's own card, first in the list.
+fn live_card() -> Markup {
+    let shapes = [
+        Shape {
+            kind: "count",
+            width: "third",
+        },
+        Shape {
+            kind: "count",
+            width: "third",
+        },
+        Shape {
+            kind: "count",
+            width: "third",
+        },
+        Shape {
+            kind: "table",
+            width: "half",
+        },
+        Shape {
+            kind: "chart",
+            width: "half",
+        },
+    ];
+    html! {
+        li.card.dash-board-card.dash-live-card {
+            div.dash-thumb { (thumbnail(&shapes)) }
+            div.dash-board-body {
+                h2 {
+                    a href="/dashboard" { "Dashboard" }
+                    span.badge data-variant="secondary" { span.dash-pulse aria-hidden="true" {} "live" }
+                }
+                p { "What the agents are doing right now: running, waiting, ended and what it cost. Built in." }
+            }
+        }
+    }
+}
+
+fn how_dialog() -> Markup {
+    let inner = html! {
+        section {
+            pre.dash-example #dash-example { (EXAMPLE) }
+            p.dash-sub { "Every widget, field and option is described in docs/dashboards.md." }
+        }
+        footer {
+            button.btn data-variant="outline" type="button" data-action="copy-text" data-copy="dash-example" {
+                (shell::icon(listing::ICON_COPY)) "Copy the example"
+            }
+            button.btn type="button" data-action="close-dialog" { "Done" }
+        }
+    };
+    html! {
+        dialog.dialog.dash-how #dash-how aria-labelledby="dash-how-title" aria-describedby="dash-how-about" {
+            div {
+                (listing::dialog_parts("dash-how", "Add a dashboard",
+                    "Send a definition to the API. It is checked first, and a mistake is refused with where it is.",
+                    inner))
+            }
+        }
+    }
+}
+
+fn how_button(variant: &str) -> Markup {
+    html! {
+        button.btn data-variant=(variant) type="button" data-action="open-dialog" data-dialog="dash-how"
+            aria-controls="dash-how" {
+            (shell::icon(ICON_CODE)) "How to add one"
+        }
+    }
+}
 
 pub fn list_page(data: &ListData) -> Markup {
     let mut frame = Frame::new("Dashboards", "dashboards");
     frame.user = Some(&data.user);
+    let summary = if data.dashboards.is_empty() {
+        "Numbers, charts and tables over issues and runs".to_string()
+    } else {
+        format!(
+            "{} \u{b7} numbers, charts and tables over issues and runs",
+            plural(data.dashboards.len(), "dashboard", "dashboards")
+        )
+    };
     layout(
         &frame,
         html! {
-            section.page {
-                h1 { "Dashboards" }
-                p.hint {
-                    "A dashboard is a definition: a list of widgets, each a query over issues or "
-                    "runs shown as a number, a chart or a table. "
-                    "The built-in " a href="/dashboard" { "live view of the agents" } " is separate."
-                }
+            section.page.projects-page.list-page.dashboards-page {
+                (listing::head("Dashboards", Some(html! { (summary) }), html! {
+                    @if !data.dashboards.is_empty() { (how_button("outline")) }
+                }))
                 @if data.dashboards.is_empty() {
-                    (empty_box(html! {
-                        "No dashboards are defined yet. Save a definition through the API "
-                        "(POST /api/v1/dashboards); docs/dashboards.md describes the format."
-                    }))
+                    div.empty {
+                        header {
+                            figure { (shell::icon(ICON_DASHBOARDS)) }
+                            h2 { "No dashboards yet." }
+                            p {
+                                "A dashboard is a short definition: a list of numbers, charts and "
+                                "tables. People and extensions add them through the API."
+                            }
+                        }
+                        section {
+                            (how_button("primary"))
+                            a.btn data-variant="outline" href="/dashboard" {
+                                (shell::icon(ICON_GAUGE)) "Open the live dashboard"
+                            }
+                        }
+                    }
                 } @else {
-                    ul.dash-index {
+                    ul.dash-boards {
+                        (live_card())
                         @for d in &data.dashboards {
-                            li {
-                                a href={ "/dashboards/" (d.name) } { (d.title) }
-                                " "
-                                span.meta {
-                                    (d.widgets) @if d.widgets == 1 { " widget" } @else { " widgets" }
-                                }
-                                @if let Some(extension) = &d.extension {
-                                    " "
-                                    span.badge data-variant="secondary" { "from extension " (extension) }
-                                }
-                                @if !d.description.is_empty() {
-                                    p.hint { (d.description) }
+                            li.card.dash-board-card {
+                                div.dash-thumb { (thumbnail(&d.shapes)) }
+                                div.dash-board-body {
+                                    h2 {
+                                        a href={ "/dashboards/" (d.name) } { (d.title) }
+                                        @if let Some(extension) = &d.extension {
+                                            span.badge data-variant="outline" title={ "From the extension " (extension) } {
+                                                (shell::icon(ICON_EXTENSION)) (extension)
+                                            }
+                                        }
+                                    }
+                                    @if !d.description.is_empty() { p { (d.description) } }
+                                    footer {
+                                        span.sr-only { (plural(d.widgets, "widget", "widgets")) ": " }
+                                        (shapes_words(&d.shapes))
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                (how_dialog())
             }
         },
     )
@@ -61,30 +256,43 @@ pub fn view_page(page: &ViewData) -> Markup {
     layout(
         &frame,
         html! {
-            section.page {
-                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
-                    ol {
-                        li { a href="/dashboards" { "Dashboards" } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { span aria-current="page" { (data.title) } }
-                    }
-                }
-                h1 { (data.title) }
-                @if !data.description.is_empty() {
-                    p.hint { (data.description) }
-                }
-                p.meta {
-                    "As of "
-                    time datetime=(utc_iso(data.now)) { (utc_text(data.now)) }
-                    ". Reload the page for newer numbers."
+            section.page.projects-page.dashboard-view {
+                a.dash-back href="/dashboards" { (shell::icon(ICON_BACK)) "Dashboards" }
+                (listing::head(&data.title, Some(html! {
+                    @if !data.description.is_empty() { (data.description) " \u{b7} " }
+                    "as of " time datetime=(utc_iso(data.now)) { (utc_text(data.now)) }
                     @if let Some(extension) = &data.extension {
-                        " Shipped by the extension " (extension) "."
+                        " \u{b7} from the extension " (extension)
                     }
-                }
+                }), html! {
+                    a.btn data-variant="outline" href={ "/dashboards/" (data.name) } {
+                        (shell::icon(ICON_REFRESH)) "Refresh"
+                    }
+                    div.dropdown-menu {
+                        button.btn data-variant="outline" data-size="icon" type="button" id="dash-more-trigger"
+                            aria-haspopup="menu" aria-controls="dash-more" aria-expanded="false" {
+                            (shell::icon(listing::ICON_MORE)) span.sr-only { "More" }
+                        }
+                        div #dash-more-popover data-popover aria-hidden="true" data-align="end" {
+                            div role="menu" #dash-more aria-labelledby="dash-more-trigger" {
+                                a role="menuitem" href={ "/api/v1/dashboards/" (data.name) } {
+                                    (shell::icon(ICON_CODE)) "Open the definition"
+                                }
+                                a role="menuitem" href={ "/api/v1/dashboards/" (data.name) "/data" } {
+                                    (shell::icon(ICON_TABLE)) "Open the numbers as JSON"
+                                }
+                            }
+                        }
+                    }
+                }))
                 @if let Some(error) = &data.error {
-                    div.alert data-variant="destructive" role="alert" { section { (error) } }
+                    div.alert data-variant="destructive" role="alert" {
+                        (shell::icon(listing::ICON_WARN))
+                        h2 { "This dashboard cannot be shown" }
+                        section { (error) }
+                    }
                 } @else {
-                    div.widgets {
+                    div.dash-widgets {
                         @for widget in &data.widgets {
                             (widget_box(widget))
                         }
@@ -95,20 +303,46 @@ pub fn view_page(page: &ViewData) -> Markup {
     )
 }
 
+/// The coloured mark of a widget: what it counts or shows.
+fn widget_mark(widget: &WidgetResult) -> Markup {
+    let metric = match &widget.data {
+        Some(Data::Count(count)) => count.metric,
+        Some(Data::Chart(chart)) => chart.metric,
+        _ => "count",
+    };
+    let (hue, icon) = match (widget.kind, metric) {
+        (_, "cost") => (4, ICON_DOLLAR),
+        (_, "duration" | "avg_duration") => (2, listing::ICON_CLOCK),
+        (_, "input_tokens" | "output_tokens") => (5, listing::ICON_BRAIN),
+        ("table", _) => (3, ICON_TABLE),
+        ("chart", _) => (0, ICON_CHART),
+        _ if widget.source == "runs" => (0, listing::ICON_PLAY),
+        _ => (1, ICON_HASH),
+    };
+    mark(hue, icon)
+}
+
 fn widget_box(widget: &WidgetResult) -> Markup {
     html! {
-        section.widget.(format!("widget-{}", widget.width)) data-type=(widget.kind) {
-            h2 { (widget.title) }
-            @if let Some(error) = &widget.error {
-                div.alert data-variant="destructive" role="alert" {
-                    section { "This widget cannot be shown: " (error) }
-                }
-            } @else {
-                @match &widget.data {
-                    Some(Data::Count(count)) => (count_view(count, widget.source)),
-                    Some(Data::Chart(chart)) => (chart_view(chart, &widget.title)),
-                    Some(Data::Table(table)) => (table_view(table)),
-                    None => (empty_box(html! { "Nothing to show." })),
+        section.card.dash-widget data-width=(widget.width) data-type=(widget.kind) {
+            header {
+                h2 { (widget.title) }
+                (widget_mark(widget))
+            }
+            section {
+                @if let Some(error) = &widget.error {
+                    div.alert data-variant="destructive" role="alert" {
+                        (shell::icon(listing::ICON_WARN))
+                        h2 { "This widget cannot be shown" }
+                        section { (error) }
+                    }
+                } @else {
+                    @match &widget.data {
+                        Some(Data::Count(count)) => (count_view(count, widget.source)),
+                        Some(Data::Chart(chart)) => (chart_view(chart, &widget.title)),
+                        Some(Data::Table(table)) => (table_view(table)),
+                        None => (quiet(ICON_HASH, html! { "Nothing to show." })),
+                    }
                 }
             }
         }
@@ -133,7 +367,7 @@ fn count_view(count: &CountData, source: &str) -> Markup {
         } @else {
             p.widget-value.not-reported { "not reported" }
         }
-        p.meta {
+        p.dash-sub {
             @if count.metric == "count" {
                 (source)
             } @else {
@@ -148,11 +382,6 @@ fn count_view(count: &CountData, source: &str) -> Markup {
     }
 }
 
-const WIDTH: i64 = 560;
-const ROW: i64 = 24;
-const LABEL_WIDTH: i64 = 170;
-const VALUE_WIDTH: i64 = 90;
-
 fn shorten(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_string();
@@ -164,7 +393,7 @@ fn shorten(text: &str, most: usize) -> String {
 
 fn chart_view(chart: &ChartData, title: &str) -> Markup {
     if chart.points.is_empty() {
-        return html! { p.empty { "Nothing matches." } };
+        return quiet(ICON_CHART, html! { "Nothing matches." });
     }
     let most = chart
         .points
@@ -173,48 +402,34 @@ fn chart_view(chart: &ChartData, title: &str) -> Markup {
         .max()
         .unwrap_or(0)
         .max(1);
-    let seen = chart.points.iter().filter_map(|p| p.value).sum::<i64>();
     let summary = format!(
         "{title}: {} points, largest {}.",
         chart.points.len(),
         value_text(chart.unit, most)
     );
     html! {
-        @if chart.group_by == "field" {
+        @if chart.points.iter().all(|p| p.value.is_none()) {
+            (quiet(ICON_CHART, html! { "Nothing was reported in this time." }))
+        } @else if chart.group_by == "field" {
             (rows_chart(chart, most, &summary))
         } @else {
             (time_chart(chart, most, &summary))
         }
-        @if seen == 0 && chart.points.iter().all(|p| p.value.is_none()) {
-            p.empty { "Nothing was reported in this time." }
-        }
         @if chart.truncated {
-            p.meta { "Only the largest groups are shown." }
+            p.dash-sub { "Only the largest groups are shown." }
         }
     }
 }
 
-/// One bar per group, sideways, with the name before it and the value after.
+/// One bar per group: the name, the bar, the value.
 fn rows_chart(chart: &ChartData, most: i64, summary: &str) -> Markup {
-    let height = i64::try_from(chart.points.len()).unwrap_or(1) * ROW + 4;
-    let room = WIDTH - LABEL_WIDTH - VALUE_WIDTH;
     html! {
-        svg.chart role="img" aria-label=(summary)
-            viewBox={ "0 0 " (WIDTH) " " (height) } preserveAspectRatio="xMidYMid meet" {
-            @for (index, point) in chart.points.iter().enumerate() {
-                @let y = i64::try_from(index).unwrap_or(0) * ROW + 2;
-                @let length = point.value.map_or(0, |v| (v * room / most).max(i64::from(v > 0)));
-                g {
-                    title { (point.label) ": " (point_text(chart.unit, point)) }
-                    text.chart-label x="0" y=(y + 15) { (shorten(&point.label, 28)) }
-                    @if point.value.is_some() {
-                        rect.bar-ok x=(LABEL_WIDTH) y=(y + 3) width=(length) height=(ROW - 8) {}
-                    } @else {
-                        rect.bar-none x=(LABEL_WIDTH) y=(y + ROW / 2) width="2" height="1" {}
-                    }
-                    text.chart-label x=(LABEL_WIDTH + length + 6) y=(y + 15) {
-                        (point_text(chart.unit, point))
-                    }
+        ul.dash-hbars role="img" aria-label=(summary) {
+            @for point in &chart.points {
+                li title={ (point.label) ": " (point_text(chart.unit, point)) } {
+                    span.dash-hbar-label { (shorten(&point.label, 28)) }
+                    (meter(&[(point.value.unwrap_or(0), "dash-bar")], most, &point.label))
+                    span.dash-hbar-value { (point_text(chart.unit, point)) }
                 }
             }
         }
@@ -238,34 +453,37 @@ fn short_label(group_by: &str, label: &str) -> String {
 
 /// One column per hour or day, oldest first.
 fn time_chart(chart: &ChartData, most: i64, summary: &str) -> Markup {
-    const HEIGHT: i64 = 150;
-    const FOOT: i64 = 16;
+    const WIDTH: i64 = 560;
+    const HEIGHT: i64 = 170;
+    const FOOT: i64 = 20;
+    const TOP: i64 = 12;
     let count = i64::try_from(chart.points.len()).unwrap_or(1).max(1);
     let slot = (WIDTH / count).max(1);
-    let bar = (slot - 3).max(1);
+    let bar = (slot * 3 / 4).max(1);
     let base = HEIGHT - FOOT;
-    let plot = base - 14;
+    let plot = base - TOP;
     let first = chart.points.first().map_or("", |p| p.label.as_str());
     let last = chart.points.last().map_or("", |p| p.label.as_str());
     html! {
-        svg.chart role="img" aria-label=(summary)
-            viewBox={ "0 0 " (WIDTH) " " (HEIGHT) } preserveAspectRatio="xMidYMid meet" {
-            text.chart-label x="0" y="10" { (value_text(chart.unit, most)) }
-            line.chart-axis x1="0" y1=(base) x2=(WIDTH) y2=(base) {}
+        svg.dash-chart role="img" aria-label=(summary) viewBox={ "0 0 " (WIDTH) " " (HEIGHT) } {
+            @for step in 0..=2 {
+                @let y = base - plot * step / 2;
+                line.dash-grid x1="0" y1=(y) x2=(WIDTH) y2=(y) {}
+            }
+            text.dash-axis x="0" y="9" { (value_text(chart.unit, most)) }
             @for (index, point) in chart.points.iter().enumerate() {
-                @let x = i64::try_from(index).unwrap_or(0) * slot + 1;
+                @let x = i64::try_from(index).unwrap_or(0) * slot + (slot - bar) / 2;
                 @let height = point.value.map_or(0, |v| (v * plot / most).max(i64::from(v > 0)));
                 g {
                     title { (short_label(chart.group_by, &point.label)) ": " (point_text(chart.unit, point)) }
+                    rect.dash-hit x=(x - (slot - bar) / 2) y="0" width=(slot) height=(base) {}
                     @if height > 0 {
-                        rect.bar-ok x=(x) y=(base - height) width=(bar) height=(height) {}
-                    } @else {
-                        rect.bar-none x=(x) y=(base - 1) width=(bar) height="1" {}
+                        rect.dash-bar x=(x) y=(base - height) width=(bar) height=(height) rx="2" {}
                     }
                 }
             }
-            text.chart-label x="0" y=(HEIGHT - 2) { (short_label(chart.group_by, first)) }
-            text.chart-label.chart-end x=(WIDTH) y=(HEIGHT - 2) text-anchor="end" {
+            text.dash-axis x="0" y=(HEIGHT - 4) { (short_label(chart.group_by, first)) }
+            text.dash-axis x=(WIDTH) y=(HEIGHT - 4) text-anchor="end" {
                 (short_label(chart.group_by, last))
             }
         }
@@ -274,15 +492,15 @@ fn time_chart(chart: &ChartData, most: i64, summary: &str) -> Markup {
 
 fn table_view(table: &TableData) -> Markup {
     if table.rows.is_empty() {
-        return html! { p.empty { "Nothing matches." } };
+        return quiet(ICON_TABLE, html! { "Nothing matches." });
     }
     html! {
-        div.table-wrap {
-            table.widget-table {
+        div.dash-table {
+            table.table {
                 thead {
                     tr {
                         @for column in &table.columns {
-                            th scope="col" { (column.name.replace('_', " ")) }
+                            th scope="col" data-kind=(column.kind) { (capital(&column.name.replace('_', " "))) }
                         }
                     }
                 }
@@ -290,7 +508,7 @@ fn table_view(table: &TableData) -> Markup {
                     @for row in &table.rows {
                         tr {
                             @for (cell, column) in row.iter().zip(&table.columns) {
-                                td { (cell_view(cell, column.kind)) }
+                                td data-kind=(column.kind) { (cell_view(cell, column.kind)) }
                             }
                         }
                     }
@@ -300,16 +518,23 @@ fn table_view(table: &TableData) -> Markup {
     }
 }
 
+fn capital(words: &str) -> String {
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 fn cell_view(cell: &Value, kind: &str) -> Markup {
     if cell.is_null() {
         return html! {
-            @if kind == "cost" { span.meta { "not reported" } } @else { span.meta { "\u{2013}" } }
+            @if kind == "cost" { span.not-reported { "not reported" } } @else { span.not-reported { "\u{2013}" } }
         };
     }
     match (kind, cell) {
         ("issue", Value::String(issue)) => match issue.rsplit_once('-') {
             Some((project, number)) if number.parse::<i64>().is_ok() => html! {
-                a href={ "/p/" (project) "/" (number) } { (issue) }
+                a.dash-key href={ "/p/" (project) "/" (number) } { (issue) }
             },
             _ => html! { (issue) },
         },
@@ -318,7 +543,7 @@ fn cell_view(cell: &Value, kind: &str) -> Markup {
             let project = run.get("project").and_then(Value::as_str);
             match (project, id) {
                 (Some(project), Some(id)) => html! {
-                    a href={ "/p/" (project) "/runs/" (id) } { "#" (id) }
+                    a.dash-key href={ "/p/" (project) "/runs/" (id) } { "#" (id) }
                 },
                 _ => html! {},
             }

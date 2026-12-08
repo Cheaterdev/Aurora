@@ -76,6 +76,25 @@ fn add_link(def: &mut Value, sent: &HashMap<String, String>) -> bool {
     true
 }
 
+/// A link from the event `on` to the step `new.to`, or to the first step.
+fn add_trigger(def: &mut Value, on: &str, sent: &HashMap<String, String>) -> bool {
+    let wanted = sent.get("new.to").map_or("", String::as_str);
+    let nodes = items(def, "nodes");
+    let to = if nodes.iter().any(|n| text(n, "key") == wanted) {
+        wanted.to_string()
+    } else {
+        match nodes.first() {
+            Some(node) => text(node, "key").to_string(),
+            None => return false,
+        }
+    };
+    let mut asked = sent.clone();
+    asked.insert("new.from".into(), String::new());
+    asked.insert("new.to".into(), to);
+    asked.insert("new.on".into(), on.to_string());
+    add_link(def, &asked)
+}
+
 /// Drops the failed-item link of a node when it was one of the `removed` links.
 fn forget_failed(def: &mut Value, removed: &[Value]) {
     let left = items(def, "links").to_vec();
@@ -153,6 +172,9 @@ fn swap_nodes(def: &mut Value, a: usize, b: usize) -> bool {
 
 /// Does what the button `op` asks; `false` when that changes nothing.
 pub fn run(def: &mut Value, op: &str, sent: &HashMap<String, String>, agents: &[String]) -> bool {
+    if let Some(on) = op.strip_prefix("add-trigger:") {
+        return add_trigger(def, on, sent);
+    }
     let (name, at) = op.split_once(':').unwrap_or((op, ""));
     match (name, at.parse::<usize>().ok()) {
         ("add-node", _) => add_node(def, sent, agents),

@@ -389,7 +389,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
     for (path, text) in [
         ("/?list=1", "No projects yet"),
         ("/agents", "No agents yet."),
-        ("/dashboards", "No dashboards are defined yet."),
+        ("/dashboards", "No dashboards yet."),
         ("/dashboard", "No agent is running right now."),
         ("/dashboard", "No run has ended yet."),
         ("/dashboard", "Nothing is waiting for a slot."),
@@ -913,18 +913,20 @@ async fn the_runs_entry_is_in_the_main_navigation_and_opens_the_list_of_runs() {
     assert!(current, "marked on the list");
     let dashboard = server.page("/dashboard").await;
     assert!(dashboard.body.contains(r#"id="dash-recent-h""#));
-    assert!(
-        dashboard
-            .body
-            .contains(r#"<a class="btn" data-variant="outline" href="/runs">All runs</a>"#)
-    );
+    let all_runs = tags(&dashboard.body)
+        .into_iter()
+        .filter(|t| {
+            t.name == "a" && t.attr("href") == Some("/runs") && t.attr("class") == Some("btn")
+        })
+        .count();
+    assert_eq!(all_runs, 2, "in the head and over the runs that ended");
     server.shutdown().await;
 }
 
 // ---- the framed pages ----
 
 #[tokio::test]
-async fn the_dashboard_starts_with_stat_tiles_that_never_show_unknown_cost_as_zero() {
+async fn the_dashboard_starts_with_figures_that_never_show_unknown_cost_as_zero() {
     let (server, _) = full().await;
     for path in ["/dashboard", "/dashboard/live"] {
         let page = server.page(path).await;
@@ -932,19 +934,19 @@ async fn the_dashboard_starts_with_stat_tiles_that_never_show_unknown_cost_as_ze
         let all = tags(&page.body);
         assert!(
             all.iter()
-                .any(|t| t.name == "ul" && t.attr("class") == Some("stats")),
-            "{path}: the tiles"
+                .any(|t| t.name == "ul" && t.attr("class") == Some("dash-figures")),
+            "{path}: the figures"
         );
-        let tiles = all
+        let figures = all
             .iter()
             .filter(|t| {
                 t.name == "li"
                     && t.attr("class")
-                        .is_some_and(|c| c.split(' ').any(|c| c == "tile"))
+                        .is_some_and(|c| c.split(' ').any(|c| c == "dash-figure"))
             })
             .count();
-        assert_eq!(tiles, 4, "{path}");
-        for label in ["running now", "queued", "ended today", "cost today"] {
+        assert_eq!(figures, 4, "{path}");
+        for label in ["Running now", "Waiting", "Ended today", "Cost today"] {
             assert!(page.body.contains(label), "{path}: {label}");
         }
         assert!(!page.body.contains("$0"), "{path}");
@@ -980,12 +982,10 @@ async fn a_missing_page_keeps_the_sidebar_of_a_signed_in_person() {
 #[test]
 fn the_framed_pages_share_one_frame_and_charts_take_the_accent() {
     let css = stylesheet();
-    let at = css.find("\n.tile,\n").expect("the shared rule");
+    let at = css.find("\n.rule-card,\n").expect("the shared rule");
     let frame = &css[at..];
     let frame = &frame[..frame.find('{').expect("the shared rule")];
     for selector in [
-        ".dash-section,",
-        ".widget,",
         ".rule-card,",
         ".card-form,",
         ".page .run-list,",
@@ -996,8 +996,9 @@ fn the_framed_pages_share_one_frame_and_charts_take_the_accent() {
     ] {
         assert!(frame.contains(selector), "{selector}");
     }
-    assert!(css.contains(".bar-ok {\n  fill: var(--primary);\n}"));
-    assert!(css.contains(".tile-accent strong {\n  color: var(--primary);\n}"));
+    assert!(css.contains("  --dash-ok: var(--primary);\n"));
+    assert!(css.contains(".dash-ok {\n  fill: var(--dash-ok);"));
+    assert!(css.contains(".dash-bar {\n  fill: var(--primary);\n}"));
 }
 
 // ---- the stylesheet ----

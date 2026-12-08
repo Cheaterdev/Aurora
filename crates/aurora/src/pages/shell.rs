@@ -177,17 +177,6 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
                     (icon(LOGO))
                     span.rail-name { "Aurora" }
                 }
-                @if frame.user.is_some() {
-                    nav.main-nav aria-label="Main" {
-                        @for entry in &GLOBAL {
-                            @if entry.path == "/notifications" {
-                                (notifications_link(frame, entry))
-                            } @else {
-                                (link(frame, entry, entry.path))
-                            }
-                        }
-                    }
-                }
                 @if let Some(project) = frame.project {
                     nav.project-nav aria-label="Project" {
                         @for entry in &PROJECT {
@@ -196,6 +185,17 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
                         a.rail-link href="/?list=1" {
                             (icon(ALL_PROJECTS))
                             span.rail-name { "All projects" }
+                        }
+                    }
+                }
+                @if frame.user.is_some() {
+                    nav.main-nav aria-label="Main" {
+                        @for entry in &GLOBAL {
+                            @if entry.path == "/notifications" {
+                                (notifications_link(frame, entry))
+                            } @else {
+                                (link(frame, entry, entry.path))
+                            }
                         }
                     }
                 }

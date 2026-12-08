@@ -20,6 +20,7 @@ mod automations_view;
 mod claude_form;
 mod contexts;
 mod contexts_view;
+mod dashboard_view;
 mod dashboards;
 mod dashboards_view;
 mod data;
@@ -937,7 +938,7 @@ async fn dashboard_page(
     Extension(principal): Extension<Principal>,
 ) -> PageResult {
     let data = load_dashboard(&store, principal).await?;
-    Ok(no_store(ok(view::dashboard_page(&data))))
+    Ok(no_store(ok(dashboard_view::dashboard_page(&data))))
 }
 
 async fn dashboard_fragment(
@@ -945,7 +946,9 @@ async fn dashboard_fragment(
     Extension(principal): Extension<Principal>,
 ) -> PageResult {
     let data = load_dashboard(&store, principal).await?;
-    Ok(no_store(ok(view::dashboard_fragment(&data.dashboard))))
+    Ok(no_store(ok(dashboard_view::dashboard_fragment(
+        &data.dashboard,
+    ))))
 }
 
 /// The filters live in the address. An empty or unreadable value filters

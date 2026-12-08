@@ -522,7 +522,11 @@ async fn the_pages_show_each_widget_and_say_what_is_wrong_instead_of_going_blank
 
     let empty = server.page("/dashboards").await;
     assert_eq!(empty.status, 200);
-    assert!(empty.body.contains("No dashboards are defined yet"));
+    assert!(empty.body.contains("No dashboards yet."));
+    assert!(
+        empty.body.contains("POST /api/v1/dashboards"),
+        "how to add one"
+    );
     assert!(
         empty.body.contains("href=\"/dashboards\""),
         "the navigation links to it"
@@ -541,20 +545,29 @@ async fn the_pages_show_each_widget_and_say_what_is_wrong_instead_of_going_blank
         "titles are escaped"
     );
     assert!(list.body.contains("6 widgets"));
+    assert!(
+        list.body.contains("href=\"/dashboard\""),
+        "the live dashboard is in the list too"
+    );
+    assert!(
+        list.body.contains("class=\"dash-thumb-art\""),
+        "a picture of the layout"
+    );
 
     let page = server.page("/dashboards/ops").await;
     assert_eq!(page.status, 200);
     let body = &page.body;
     assert!(body.contains("Open issues") && body.contains("By project"));
     assert!(body.contains("<p class=\"widget-value\">3</p>"), "{body}");
-    assert!(body.contains("<svg class=\"chart\""));
+    assert!(body.contains("<ul class=\"dash-hbars\""), "{body}");
     assert!(
         body.contains("href=\"/p/WEB/1\""),
         "the table links to the issue"
     );
     assert!(body.contains("Fix &lt;login&gt;"), "cells are escaped");
     assert!(!body.contains("Fix <login>"));
-    assert!(body.contains("This widget cannot be shown: there is no project `GONE`"));
+    assert!(body.contains("This widget cannot be shown"));
+    assert!(body.contains("there is no project `GONE`"));
     assert!(body.contains("Cost by day"), "the other widgets still show");
     assert!(body.contains("Nothing was reported in this time."));
     assert!(!body.contains("<script>alert"));

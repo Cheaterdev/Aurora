@@ -1215,7 +1215,12 @@ async fn a_failure_that_names_the_usage_limit_is_a_limit_hit_and_not_a_failure()
     assert_eq!(dash["agents"][0]["week"]["limit_hits"], 1, "{dash}");
     assert_eq!(dash["agents"][0]["expected_reset"], 1_900_000_000_000_i64);
     let page = server.page("/dashboard").await;
-    assert!(page.body.contains("Usage-limit hits"), "{}", page.body);
+    assert!(
+        page.body.contains("usage limit hit 1\u{d7} this week"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("expected to reset"), "{}", page.body);
 
     server.shutdown().await;
     let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();

@@ -70,6 +70,41 @@ pub struct Summary {
     pub widgets: usize,
     pub extension: Option<String>,
     pub updated: i64,
+    /// Each widget's type and width, in order, for a picture of the layout.
+    /// Not part of the API: the definition says it.
+    #[serde(skip)]
+    pub shapes: Vec<Shape>,
+}
+
+/// A widget's type (`count`, `chart`, `table`) and width (`third`, `half`,
+/// `full`), the width defaulted as the page lays it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shape {
+    pub kind: &'static str,
+    pub width: &'static str,
+}
+
+fn shapes(definition: &Value) -> Vec<Shape> {
+    let widgets = definition.get("widgets").and_then(Value::as_array);
+    widgets
+        .map(|all| {
+            all.iter()
+                .map(|w| {
+                    let kind = match w.get("type").and_then(Value::as_str) {
+                        Some("chart") => "chart",
+                        Some("table") => "table",
+                        _ => "count",
+                    };
+                    let width = match (w.get("width").and_then(Value::as_str), kind) {
+                        (Some("third"), _) | (None, "count") => "third",
+                        (Some("half"), _) | (None, "chart") => "half",
+                        _ => "full",
+                    };
+                    Shape { kind, width }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Dashboard {
@@ -82,6 +117,7 @@ impl Dashboard {
             widgets: self.widgets,
             extension: self.extension.clone(),
             updated: self.updated,
+            shapes: shapes(&self.definition),
         }
     }
 }
@@ -405,4 +441,32 @@ pub fn data(
         }
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shape_takes_the_width_the_page_gives_its_type() {
+        let definition = serde_json::json!({ "widgets": [
+            { "type": "count" },
+            { "type": "chart" },
+            { "type": "table" },
+            { "type": "table", "width": "half" },
+        ]});
+        let found: Vec<_> = shapes(&definition)
+            .iter()
+            .map(|s| (s.kind, s.width))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("count", "third"),
+                ("chart", "half"),
+                ("table", "full"),
+                ("table", "half")
+            ]
+        );
+    }
 }

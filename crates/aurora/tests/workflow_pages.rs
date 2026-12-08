@@ -194,7 +194,7 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
 
     // A new workflow asks for an agent instead of reporting an error.
     let fresh = server.page("/p/WEB/workflow-new").await;
-    assert!(fresh.body.contains("Choose an agent for each node"));
+    assert!(fresh.body.contains("Choose an agent for each step"));
     assert!(!fresh.body.contains("unknown agent"), "{}", fresh.body);
 
     // A broken definition: every problem at once, and nothing is saved.
@@ -226,7 +226,7 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
         .post("/p/WEB/workflow-new", &[("text", &text), ("op", "check")])
         .await;
     assert_eq!(checked.status, 200);
-    assert!(checked.body.contains("The definition is valid."));
+    assert!(checked.body.contains("All good"));
     let (_, none) = server
         .api("GET", "/projects/WEB/workflows", Value::Null)
         .await;
@@ -428,7 +428,7 @@ async fn nodes_and_links_are_changed_by_buttons_and_the_text_follows() {
     let editor = server.page("/p/WEB/workflows/build").await;
     for part in [
         "value=\"add-node\"",
-        "value=\"add-link\"",
+        "value=\"add-trigger:issue.created\"",
         "value=\"delete-node:1\"",
         "value=\"delete-link:1\"",
         "data-node=\"make\"",

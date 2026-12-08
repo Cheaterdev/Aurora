@@ -266,10 +266,10 @@ async fn an_empty_database_answers_with_empty_sections_and_zero_buckets() {
     let page = server.page("/dashboard").await;
     assert_eq!(page.status, 200, "{}", page.body);
     for text in [
-        "Active runs",
+        "Working now",
         "No agent is running right now.",
         "Nothing is waiting for a slot.",
-        "Recent finishes and failures",
+        "Recently ended",
         "No run has ended yet.",
         "No run has ended today",
         "No run ended in the last 24 hours.",
@@ -322,8 +322,8 @@ async fn active_queued_and_finished_runs_show_up_and_move_between_sections() {
     for text in [
         "Fix the thing",
         "Then this thing",
-        "running for",
-        "waiting ",
+        "title=\"Running for\"",
+        "title=\"Waiting for\"",
         "href=\"/p/AA/1\"",
     ] {
         assert!(page.body.contains(text), "missing {text:?}: {}", page.body);
@@ -388,7 +388,7 @@ async fn cost_today_sums_reported_costs_and_says_not_reported_for_the_rest() {
         page.body
     );
     assert!(
-        page.body.contains(r#"<svg class="chart""#),
+        page.body.contains(r#"<svg class="dash-chart""#),
         "the throughput bars are inline SVG"
     );
     assert!(!page.body.contains("<script>"), "no inline script");

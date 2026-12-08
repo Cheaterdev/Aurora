@@ -1,8 +1,9 @@
 //! The canvas of a definition, drawn as SVG on the server: a card for each
-//! node where it was placed (or in rows by its distance from the links that
-//! start the workflow), an element for "any event of the project", and an arrow
-//! for each link. The script moves them and routes the arrows again. It reads
-//! the draft as loose JSON, so a definition with problems is still drawn.
+//! step (node) where it was placed (or in rows by its distance from the links
+//! that start the workflow), a pill above a step for the events that start it,
+//! and an arrow with a short label for each link between steps. The script
+//! moves them and routes the arrows again. It reads the draft as loose JSON, so
+//! a definition with problems is still drawn.
 
 use std::collections::BTreeMap;
 
@@ -11,13 +12,18 @@ use aurora_store::workflows::Problem;
 use maud::{Markup, html};
 use serde_json::Value;
 
-const NODE_W: i32 = 200;
-const NODE_H: i32 = 72;
+use super::listing;
+
+const NODE_W: i32 = 216;
+const NODE_H: i32 = 64;
 const COLUMN: i32 = 280;
-// Leaves room between two rows for the labels of three links, one above another.
+// Leaves room between two rows for a trigger pill and the label of a link.
 const ROW: i32 = 200;
 const MARGIN: i32 = 40;
 const PER_ROW: usize = 3;
+/// The pill of the events that start a step sits this far above it.
+const PILL_H: i32 = 52;
+const PILL_UP: i32 = 96;
 
 pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
@@ -31,7 +37,7 @@ pub fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 }
 
 /// A label cut to `most` characters.
-fn short(text: &str, most: usize) -> String {
+pub fn short(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_string();
     }
@@ -39,7 +45,7 @@ fn short(text: &str, most: usize) -> String {
     format!("{cut}\u{2026}")
 }
 
-fn trigger_words(on: &str) -> &str {
+pub fn trigger_words(on: &str) -> &str {
     match on {
         "issue.created" => "card created",
         "issue.updated" => "card changed",
@@ -56,7 +62,7 @@ fn trigger_words(on: &str) -> &str {
     }
 }
 
-fn action_words(kind: &str) -> &str {
+pub fn action_words(kind: &str) -> &str {
     match kind {
         "start_node" => "start",
         "delegate" => "hand over",
@@ -98,36 +104,126 @@ fn condition_words(condition: &Value, depth: usize) -> String {
     if field.is_empty() {
         return String::new();
     }
-    let op = match text(condition, "op") {
+    let op = text(condition, "op");
+    let value = condition.get("value").map_or_else(String::new, plain);
+    // The usual ones, as a person would say them.
+    match (field, op, value.as_str()) {
+        ("run_outcome", "eq", "success" | "succeeded") => return "it succeeded".into(),
+        ("run_outcome", "eq", other) => return format!("it ended {}", other.replace('_', " ")),
+        ("payload.intake", "eq", "entered") => return "it enters the intake".into(),
+        ("payload.intake", "eq", "edited") => return "it is edited in the intake".into(),
+        ("to_state_type", "eq", state) => return format!("it goes to a {state} column"),
+        _ => {}
+    }
+    let op = match op {
         "eq" => "is",
         "ne" => "is not",
         "in" => "is one of",
         other => other,
     };
-    let value = condition.get("value").map_or_else(String::new, plain);
     format!("{field} {op} {value}")
 }
 
-/// What a link does, and under which condition, in plain words.
-fn link_words(link: &Value) -> (String, String) {
+/// A link's condition in words; empty when it always holds.
+pub fn condition_of(link: &Value) -> String {
+    link.get("condition")
+        .map(|c| condition_words(c, 0))
+        .unwrap_or_default()
+}
+
+/// A wait in seconds, short.
+pub fn wait_words(seconds: i64) -> String {
+    match seconds {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
+fn settle(link: &Value) -> i64 {
+    link.get("settle_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// The label of an arrow between two steps: what it waits for, and what it
+/// does when that is not to start the next step.
+fn edge_words(link: &Value) -> String {
     let kind = link.get("action").map_or("", |a| text(a, "kind"));
-    let first = format!(
+    let condition = condition_of(link);
+    let mut words = match (text(link, "on"), condition.as_str()) {
+        ("run.finished", "it succeeded") => "\u{2713} succeeded".to_string(),
+        ("run.finished", "") => "when done".to_string(),
+        ("run.finished", other) => other.trim_start_matches("it ").to_string(),
+        (on, "") => trigger_words(on).to_string(),
+        (on, other) => format!("{}, {other}", trigger_words(on)),
+    };
+    if !matches!(kind, "" | "start_node") {
+        words = format!("{} \u{b7} {words}", action_words(kind));
+    }
+    if link.get("requires_confirmation") == Some(&Value::Bool(true)) {
+        words.push_str(" \u{b7} ask first");
+    }
+    if settle(link) > 0 {
+        words = format!("{words} \u{b7} wait {}", wait_words(settle(link)));
+    }
+    words
+}
+
+/// The whole of a link, for its tooltip.
+fn link_words(link: &Value) -> String {
+    let kind = link.get("action").map_or("", |a| text(a, "kind"));
+    let mut words = format!(
         "{}: {}",
         trigger_words(text(link, "on")),
         action_words(kind)
     );
-    let mut second = link
-        .get("condition")
-        .map(|c| condition_words(c, 0))
-        .filter(|words| !words.is_empty())
-        .map_or_else(String::new, |words| format!("if {words}"));
-    if link.get("requires_confirmation") == Some(&Value::Bool(true)) {
-        if !second.is_empty() {
-            second.push_str(", ");
-        }
-        second.push_str("a person confirms");
+    let condition = condition_of(link);
+    if !condition.is_empty() {
+        words = format!("{words}, if {condition}");
     }
-    (first, second)
+    if link.get("requires_confirmation") == Some(&Value::Bool(true)) {
+        words.push_str(", a person confirms");
+    }
+    words
+}
+
+/// The colour of a role, 0 to 5: the same role keeps its colour.
+pub fn role_hue(role: &str) -> usize {
+    let sum: i64 = role.bytes().map(i64::from).sum();
+    listing::hue(sum)
+}
+
+/// The icon of a step, from the words of its role and key.
+pub fn role_icon(node: &Value) -> &'static str {
+    let words = format!("{} {}", text(node, "role"), text(node, "key")).to_lowercase();
+    let pick = [
+        ("triage", listing::ICON_INBOX),
+        ("coordinat", listing::ICON_INBOX),
+        ("remov", listing::ICON_TRASH),
+        ("plan", listing::ICON_BRAIN),
+        ("split", listing::ICON_FLOW),
+        ("dispatch", listing::ICON_SEND),
+        ("build", listing::ICON_WRENCH),
+        ("valid", listing::ICON_CHECK_ALL),
+        ("review", listing::ICON_CHECK_ALL),
+        ("test", listing::ICON_EYE),
+        ("doc", listing::ICON_DOC),
+        ("writ", listing::ICON_DOC),
+    ];
+    pick.iter()
+        .find(|(word, _)| words.contains(word))
+        .map_or(listing::ICON_BOT, |(_, icon)| icon)
+}
+
+/// An icon inside the drawing.
+fn glyph(class: &str, x: i32, y: i32, size: i32, path: &str) -> Markup {
+    html! {
+        svg class={ "icon " (class) } x=(x) y=(y) width=(size) height=(size) viewBox="0 0 24 24"
+            aria-hidden="true" focusable="false" {
+            path d=(path) {}
+        }
+    }
 }
 
 /// Each node's row: the fewest links from a start, unreached nodes last.
@@ -168,7 +264,7 @@ fn rows(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<
     row
 }
 
-/// The automatic position of each node; the start element sits above them.
+/// The automatic position of each node.
 fn automatic(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<[i32; 2]> {
     let mut taken: BTreeMap<usize, i32> = BTreeMap::new();
     rows(nodes, links, index)
@@ -194,7 +290,19 @@ fn wrong(problems: &[Problem], list: &str, i: usize) -> String {
         .join("; ")
 }
 
-pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
+/// Where everything is drawn.
+struct Plan<'a> {
+    nodes: &'a [Value],
+    links: &'a [Value],
+    index: BTreeMap<&'a str, usize>,
+    auto: Vec<[i32; 2]>,
+    place: Vec<[i32; 2]>,
+    /// The links that start a step, by the step; those that start none.
+    starts: BTreeMap<usize, Vec<usize>>,
+    loose: Vec<usize>,
+}
+
+fn plan<'a>(def: &'a Value, layout: &Layout) -> Plan<'a> {
     let nodes = items(def, "nodes");
     let links = items(def, "links");
     let index: BTreeMap<&str, usize> = nodes
@@ -203,107 +311,268 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
         .map(|(i, n)| (text(n, "key"), i))
         .collect();
     let auto = automatic(nodes, links, &index);
-    let place: Vec<[i32; 2]> = nodes
+    let place = nodes
         .iter()
         .zip(&auto)
         .map(|(node, auto)| *layout.get(text(node, "key")).unwrap_or(auto))
         .collect();
+    let mut starts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut loose = Vec::new();
+    for (i, link) in links.iter().enumerate() {
+        if !text(link, "from").is_empty() {
+            continue;
+        }
+        match index.get(text(link, "to")) {
+            Some(&to) => starts.entry(to).or_default().push(i),
+            None => loose.push(i),
+        }
+    }
+    Plan {
+        nodes,
+        links,
+        index,
+        auto,
+        place,
+        starts,
+        loose,
+    }
+}
+
+/// The pill of the events in `own`, at the top left of its group.
+fn pill(links: &[Value], own: &[usize], problems: &[Problem], to: Option<&str>) -> Markup {
+    let first = own.first().and_then(|&i| links.get(i).map(|l| (i, l)));
+    let wait = own.iter().map(|&i| settle(&links[i])).max().unwrap_or(0);
+    let starts = to.map_or_else(String::new, |to| format!(", starts {to}"));
+    html! {
+        rect.wf-pill width=(NODE_W) height=(PILL_H) rx=(PILL_H / 2) {}
+        circle.wf-zap cx="26" cy="26" r="16" {}
+        (glyph("wf-zap-i", 17, 17, 18, listing::ICON_ZAP))
+        @if let (Some((i, link)), 1) = (first, own.len()) {
+            @let bad = wrong(problems, "links", i);
+            @let condition = condition_of(link);
+            a href={ "#wf-link-" (i) } data-trigger=(text(link, "key"))
+                class=[(!bad.is_empty()).then_some("wf-bad")] {
+                title {
+                    "Trigger " (text(link, "key")) ", " (link_words(link)) (starts)
+                    @if !bad.is_empty() { ". Problem: " (bad) }
+                }
+                rect.wf-pill-hit width=(NODE_W) height=(PILL_H) rx=(PILL_H / 2) {}
+                text.wf-pill-title x="50" y=(if condition.is_empty() && wait == 0 { 31 } else { 23 }) {
+                    @if !bad.is_empty() { "\u{26a0} " }
+                    (short(&capital(trigger_words(text(link, "on"))), 22))
+                }
+                @let under = match (condition.is_empty(), wait) {
+                    (true, 0) => String::new(),
+                    (true, w) => format!("wait {}", wait_words(w)),
+                    (false, 0) => condition,
+                    (false, w) => format!("{condition} \u{b7} wait {}", wait_words(w)),
+                };
+                @if !under.is_empty() {
+                    text.wf-pill-sub x="50" y="39" { (short(&under, 26)) }
+                }
+            }
+        } @else if let Some((i, link)) = first {
+            // The pill opens the first of its links; each chip opens its own.
+            a href={ "#wf-link-" (i) } data-trigger=(text(link, "key")) {
+                title { "Triggers of " (to.unwrap_or("no step")) }
+                rect.wf-pill-hit width=(NODE_W) height=(PILL_H) rx=(PILL_H / 2) {}
+                text.wf-pill-title x="50" y="22" {
+                    "Starts on"
+                    @if wait > 0 { tspan.wf-pill-sub dx="6" { "\u{b7} wait " (wait_words(wait)) } }
+                }
+            }
+            @for (i, x, words, width) in chips(links, own) {
+                @let link = &links[i];
+                @let bad = wrong(problems, "links", i);
+                a href={ "#wf-link-" (i) } data-trigger=(text(link, "key"))
+                    class=[(!bad.is_empty()).then_some("wf-bad")]
+                    transform={ "translate(" (x) " 29)" } {
+                    title {
+                        "Trigger " (text(link, "key")) ", " (link_words(link)) (starts)
+                        @if !bad.is_empty() { ". Problem: " (bad) }
+                    }
+                    rect.wf-chip width=(width) height="17" rx="8.5" {}
+                    text.wf-chip-text x=(width / 2) y="12.5" text-anchor="middle" { (words) }
+                }
+            }
+        }
+    }
+}
+
+/// The chips that fit in a pill: the link, where it starts, its words and width.
+fn chips<'a>(links: &'a [Value], own: &[usize]) -> Vec<(usize, i32, &'a str, i32)> {
+    let mut x = 50;
+    let mut out = Vec::new();
+    for &i in own {
+        let words = trigger_words(text(&links[i], "on")).trim_start_matches("card ");
+        let width = chip_width(words);
+        if x + width > NODE_W - 8 {
+            break;
+        }
+        out.push((i, x, words, width));
+        x += width + 4;
+    }
+    out
+}
+
+fn chip_width(words: &str) -> i32 {
+    i32::try_from(words.chars().count()).unwrap_or(20) * 11 / 2 + 12
+}
+
+fn capital(words: &str) -> String {
+    let mut chars = words.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
+    let p = plan(def, layout);
     let start_auto = [MARGIN, MARGIN];
     let start = *layout.get(START).unwrap_or(&start_auto);
-    let started = links.iter().any(|l| text(l, "from").is_empty());
-    let all = place.iter().chain(started.then_some(&start));
-    let left = all.clone().map(|p| p[0]).min().unwrap_or(0) - MARGIN;
-    let top = all.clone().map(|p| p[1]).min().unwrap_or(0) - MARGIN;
-    let right = all.clone().map(|p| p[0]).max().unwrap_or(0) + NODE_W + 3 * MARGIN;
-    let bottom = all.map(|p| p[1]).max().unwrap_or(0) + NODE_H + 2 * MARGIN;
+    let loose = !p.loose.is_empty();
+    // A step with a pill reaches up to it.
+    let top_of = |i: usize| {
+        p.place[i][1]
+            - if p.starts.contains_key(&i) {
+                PILL_UP
+            } else {
+                0
+            }
+    };
+    let tops = (0..p.nodes.len())
+        .map(top_of)
+        .chain(loose.then_some(start[1]));
+    let lefts = p
+        .place
+        .iter()
+        .map(|q| q[0])
+        .chain(loose.then_some(start[0]));
+    let rights = p
+        .place
+        .iter()
+        .map(|q| q[0])
+        .chain(loose.then_some(start[0]));
+    let bottoms = p
+        .place
+        .iter()
+        .map(|q| q[1])
+        .chain(loose.then_some(start[1]));
+    let left = lefts.min().unwrap_or(0) - MARGIN;
+    let top = tops.min().unwrap_or(0) - MARGIN;
+    let right = rights.max().unwrap_or(0) + NODE_W + 3 * MARGIN;
+    let bottom = bottoms.max().unwrap_or(0) + NODE_H + 2 * MARGIN;
     let (width, height) = (right - left, bottom - top);
-    let end = |link: &Value, key| index.get(text(link, key)).copied();
+    let end = |link: &Value, key| p.index.get(text(link, key)).copied();
     html! {
         div.wf-canvas data-wf-canvas {
-            @if nodes.is_empty() {
-                p.empty { "No nodes yet." }
+            @if p.nodes.is_empty() {
+                div.wf-none {
+                    p { strong { "No steps yet." } }
+                    p { "Add a step with the button above, then a trigger that starts it." }
+                }
             } @else {
                 svg viewBox={ (left) " " (top) " " (width) " " (height) } width=(width)
                     height=(height) tabindex="0" role="group"
-                    aria-label="Nodes and links of the workflow" {
+                    aria-label="Steps and links of the workflow" {
                     defs {
-                        marker #wf-arrow viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7"
+                        marker #wf-arrow viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7"
                             markerHeight="7" orient="auto-start-reverse" {
-                            path.wf-head d="M0 0 L10 5 L0 10 z" {}
+                            path.wf-head d="M0 1 L9 5 L0 9 z" {}
+                        }
+                        pattern #wf-dots width="24" height="24" patternUnits="userSpaceOnUse" {
+                            circle.wf-dot cx="12" cy="12" r="1.2" {}
                         }
                     }
-                    @for (i, link) in links.iter().enumerate() {
+                    // Far past any drawing so panning never reaches its edge.
+                    rect.wf-dots x="-50000" y="-50000" width="100000" height="100000"
+                        fill="url(#wf-dots)" {}
+                    @for (i, link) in p.links.iter().enumerate() {
                         @let from = end(link, "from");
                         @let to = end(link, "to");
-                        @if from.is_some() || to.is_some() {
-                            @let a = from.map_or(start, |n| place[n]);
-                            @let a = [a[0] + NODE_W / 2, a[1] + NODE_H];
+                        @if let Some(from) = from {
+                            @let a = [p.place[from][0] + NODE_W / 2, p.place[from][1] + NODE_H];
                             @let b = to.map_or([a[0], a[1] + MARGIN], |n| {
-                                [place[n][0] + NODE_W / 2, place[n][1]]
+                                [p.place[n][0] + NODE_W / 2, p.place[n][1]]
                             });
-                            @let (first, second) = link_words(link);
+                            @let words = short(&edge_words(link), 34);
                             @let bad = wrong(problems, "links", i);
+                            @let (x, y) = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+                            @let chip = chip_width(&words);
                             a href={ "#wf-link-" (i) } data-link
                                 class=[(!bad.is_empty()).then_some("wf-bad")]
-                                data-from=(from.map_or(START, |_| text(link, "from")))
+                                data-from=(text(link, "from"))
                                 data-to=[to.map(|_| text(link, "to"))] {
                                 title {
-                                    "Link " (text(link, "key")) ", " (first) " " (second)
+                                    "Link " (text(link, "key")) ", " (link_words(link))
                                     @if !bad.is_empty() { ". Problem: " (bad) }
                                 }
+                                path.wf-edge-hit d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) } {}
                                 path.wf-edge d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) }
                                     marker-end="url(#wf-arrow)" {}
-                                text.wf-edge-text text-anchor="middle" x=((a[0] + b[0]) / 2)
-                                    y=((a[1] + b[1]) / 2) {
-                                    tspan {
-                                        @if !bad.is_empty() { "\u{26a0} " }
-                                        (short(&first, 40))
-                                    }
-                                    @if !second.is_empty() {
-                                        tspan x=((a[0] + b[0]) / 2) dy="14" { (short(&second, 40)) }
-                                    }
+                                rect.wf-edge-chip x=(x - chip / 2) y=(y - 11) width=(chip) height="22"
+                                    rx="11" {}
+                                text.wf-edge-text text-anchor="middle" x=(x) y=(y + 4) {
+                                    @if !bad.is_empty() { "\u{26a0} " }
+                                    (words)
                                 }
                             }
                         }
                     }
-                    @if started {
-                        g.wf-item data-item=(START) data-x=(start[0]) data-y=(start[1])
-                            data-auto={ (start_auto[0]) " " (start_auto[1]) }
+                    @if loose {
+                        g.wf-item.wf-start data-item=(START) data-x=(start[0]) data-y=(start[1])
+                            data-auto={ (start_auto[0]) " " (start_auto[1]) } data-top="0"
                             transform={ "translate(" (start[0]) " " (start[1]) ")" }
-                            tabindex="0" role="group" aria-label="Any event of the project" {
-                            rect.wf-start width=(NODE_W) height=(NODE_H) rx="36" {}
-                            text.wf-node-key x=(NODE_W / 2) y=(NODE_H / 2 + 5)
-                                text-anchor="middle" { "Any project event" }
+                            tabindex="0" role="group" aria-label="Events that start no step" {
+                            (pill(p.links, &p.loose, problems, None))
                         }
                     }
-                    @for (i, node) in nodes.iter().enumerate() {
+                    @for (i, node) in p.nodes.iter().enumerate() {
                         @let key = text(node, "key");
-                        @let rights = node.get("rights").map_or_else(|| "read".into(), plain);
-                        g.wf-item data-item=(key) data-x=(place[i][0]) data-y=(place[i][1])
-                            data-auto={ (auto[i][0]) " " (auto[i][1]) }
-                            transform={ "translate(" (place[i][0]) " " (place[i][1]) ")" } {
-                            @let bad = wrong(problems, "nodes", i);
+                        @let agent = text(node, "agent");
+                        @let bad = wrong(problems, "nodes", i);
+                        @let own = p.starts.get(&i);
+                        g.wf-item data-item=(key) data-x=(p.place[i][0]) data-y=(p.place[i][1])
+                            data-auto={ (p.auto[i][0]) " " (p.auto[i][1]) }
+                            data-top=(if own.is_some() { PILL_UP } else { 0 })
+                            transform={ "translate(" (p.place[i][0]) " " (p.place[i][1]) ")" } {
+                            @if let Some(own) = own {
+                                g.wf-trig transform={ "translate(0 " (-PILL_UP) ")" } {
+                                    (pill(p.links, own, problems, Some(key)))
+                                    path.wf-edge.wf-trig-edge d={ "M" (NODE_W / 2) " " (PILL_H) " L" (NODE_W / 2) " " (PILL_UP - 2) }
+                                        marker-end="url(#wf-arrow)" {}
+                                }
+                            }
                             a href={ "#wf-node-" (i) } data-node=(key)
                                 class=[(!bad.is_empty()).then_some("wf-bad")] {
                                 title {
-                                    "Node " (key) ", " (text(node, "role")) ", agent "
-                                    (text(node, "agent")) ", rights " (rights)
+                                    "Step " (key) ", " (text(node, "role")) ", agent "
+                                    (if agent.is_empty() { "none yet" } else { agent })
                                     @if !bad.is_empty() { ". Problem: " (bad) }
                                 }
                                 rect.wf-node width=(NODE_W) height=(NODE_H) rx="12" {}
+                                g.wf-hue data-hue=(role_hue(text(node, "role"))) {
+                                    rect.wf-tile x="12" y="12" width="40" height="40" rx="10" {}
+                                    (glyph("wf-tile-i", 22, 22, 20, role_icon(node)))
+                                }
+                                text.wf-node-key x="64" y="28" { (short(key, 18)) }
+                                @if agent.is_empty() {
+                                    circle.wf-av.wf-av-none cx="71" cy="43" r="7" {}
+                                    text.wf-node-agent.wf-none-yet x="83" y="47" { "No agent yet" }
+                                } @else {
+                                    circle.wf-av cx="71" cy="43" r="7" {}
+                                    (glyph("wf-av-i", 66, 38, 10, listing::ICON_BOT))
+                                    text.wf-node-agent x="83" y="47" { (short(agent, 20)) }
+                                }
                                 @if !bad.is_empty() {
-                                    text.wf-bad-mark x=(NODE_W - 22) y="22" { "\u{26a0}" }
+                                    g.wf-badge transform={ "translate(" (NODE_W - 8) " -6)" } {
+                                        circle r="10" {}
+                                        text y="4" text-anchor="middle" { "!" }
+                                    }
                                 }
-                                text.wf-node-key x="12" y="22" {
-                                    (short(text(node, "role"), 24))
-                                }
-                                text.wf-node-agent x="12" y="42" {
-                                    (short(&format!("{key} \u{b7} {}", text(node, "agent")), 30))
-                                }
-                                text.wf-node-agent x="12" y="60" { (short(&rights, 30)) }
                             }
-                            circle.wf-handle data-handle=(key) cx=(NODE_W / 2) cy=(NODE_H) r="7" {
-                                title { "Drag to another node to link" }
+                            circle.wf-handle data-handle=(key) cx=(NODE_W / 2) cy=(NODE_H) r="6" {
+                                title { "Drag to another step to link" }
                             }
                         }
                     }
@@ -311,6 +580,72 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
             }
         }
     }
+}
+
+/// A small picture of a workflow for the list: its steps, their triggers and
+/// the links between them.
+pub fn thumbnail(def: &Value, layout: &Layout) -> Markup {
+    let p = plan(def, layout);
+    let (box_w, box_h) = (220.0_f64, 100.0_f64);
+    let xs = || p.place.iter().map(|q| f64::from(q[0]));
+    let tops = (0..p.nodes.len()).map(|i| {
+        f64::from(
+            p.place[i][1]
+                - if p.starts.contains_key(&i) {
+                    PILL_UP
+                } else {
+                    0
+                },
+        )
+    });
+    let left = xs().fold(f64::MAX, f64::min);
+    let right = xs().fold(f64::MIN, f64::max) + f64::from(NODE_W);
+    let top = tops.fold(f64::MAX, f64::min);
+    let bottom = p
+        .place
+        .iter()
+        .map(|q| f64::from(q[1]))
+        .fold(f64::MIN, f64::max)
+        + f64::from(NODE_H);
+    let scale = ((box_w - 16.0) / (right - left))
+        .min((box_h - 16.0) / (bottom - top))
+        .min(0.3);
+    let dx = (box_w - (right - left) * scale) / 2.0 - left * scale;
+    let dy = (box_h - (bottom - top) * scale) / 2.0 - top * scale;
+    let at = |q: [i32; 2]| (f64::from(q[0]) * scale + dx, f64::from(q[1]) * scale + dy);
+    let (w, h) = (f64::from(NODE_W) * scale, f64::from(NODE_H) * scale);
+    let end = |link: &Value, key| p.index.get(text(link, key)).copied();
+    html! {
+        svg.wf-thumb-art viewBox="0 0 220 100" aria-hidden="true" focusable="false" {
+            @if !p.nodes.is_empty() {
+                @for link in p.links {
+                    @if let (Some(a), Some(b)) = (end(link, "from"), end(link, "to")) {
+                        @let (ax, ay) = at(p.place[a]);
+                        @let (bx, by) = at(p.place[b]);
+                        path d={
+                            "M" (fmt(ax + w / 2.0)) " " (fmt(ay + h)) " L" (fmt(bx + w / 2.0)) " " (fmt(by))
+                        } {}
+                    }
+                }
+                @for (i, node) in p.nodes.iter().enumerate() {
+                    @let (x, y) = at(p.place[i]);
+                    @if p.starts.contains_key(&i) {
+                        @let up = f64::from(PILL_UP) * scale;
+                        @let pill = f64::from(PILL_H) * scale;
+                        path d={ "M" (fmt(x + w / 2.0)) " " (fmt(y - up + pill)) " L" (fmt(x + w / 2.0)) " " (fmt(y)) } {}
+                        rect.wf-thumb-pill x=(fmt(x + w * 0.2)) y=(fmt(y - up)) width=(fmt(w * 0.6))
+                            height=(fmt(pill)) rx=(fmt(pill / 2.0)) {}
+                    }
+                    rect.wf-thumb-node.wf-hue data-hue=(role_hue(text(node, "role"))) x=(fmt(x)) y=(fmt(y))
+                        width=(fmt(w)) height=(fmt(h)) rx=(fmt(h / 4.0)) {}
+                }
+            }
+        }
+    }
+}
+
+fn fmt(n: f64) -> String {
+    format!("{n:.1}")
 }
 
 #[cfg(test)]
@@ -329,12 +664,16 @@ mod tests {
             ] },
             "requires_confirmation": true
         });
-        let (first, second) = link_words(&link);
-        assert_eq!(first, "card moved: start");
         assert_eq!(
-            second,
-            "if priority is high and not (labels contains 3), a person confirms"
+            link_words(&link),
+            "card moved: start, if priority is high and not (labels contains 3), a person confirms"
         );
+        let done = json!({
+            "on": "run.finished", "action": { "kind": "start_node" },
+            "condition": { "field": "run_outcome", "op": "eq", "value": "success" },
+            "settle_seconds": 120
+        });
+        assert_eq!(edge_words(&done), "\u{2713} succeeded \u{b7} wait 2 min");
     }
 
     #[test]
@@ -346,7 +685,8 @@ mod tests {
         let layout = Layout::from([("a".to_string(), [-500, 70])]);
         let drawn = canvas(&def, &layout, &[]).into_string();
         assert!(drawn.contains("translate(-500 70)"), "{drawn}");
-        assert!(drawn.contains("Any project event"), "{drawn}");
+        assert!(drawn.contains("Card created"), "{drawn}");
+        assert!(!drawn.contains("Events that start no step"), "{drawn}");
         assert!(!drawn.contains("wf-bad"), "{drawn}");
     }
 
@@ -358,7 +698,7 @@ mod tests {
         });
         for (path, kind) in [
             ("nodes[0].agent", "data-node"),
-            ("links[0].on", "data-link"),
+            ("links[0].on", "data-trigger"),
         ] {
             let problems = [Problem {
                 path: path.into(),
@@ -373,5 +713,19 @@ mod tests {
                 .unwrap_or("");
             assert!(tag.contains(kind), "{tag}");
         }
+    }
+
+    #[test]
+    fn a_thumbnail_draws_every_step() {
+        let def = json!({
+            "nodes": [{ "key": "a", "role": "Planner" }, { "key": "b" }],
+            "links": [
+                { "key": "s", "on": "issue.created", "to": "a" },
+                { "key": "t", "from": "a", "on": "run.finished", "to": "b" }
+            ]
+        });
+        let drawn = thumbnail(&def, &Layout::new()).into_string();
+        assert_eq!(drawn.matches("wf-thumb-node").count(), 2, "{drawn}");
+        assert_eq!(drawn.matches("wf-thumb-pill").count(), 1, "{drawn}");
     }
 }

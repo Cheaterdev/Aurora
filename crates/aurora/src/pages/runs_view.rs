@@ -130,7 +130,7 @@ pub fn page(data: &RunListData) -> Markup {
 }
 
 /// "31.2k", "980".
-fn short_count(n: i64) -> String {
+pub(super) fn short_count(n: i64) -> String {
     if n < 1_000 {
         n.max(0).to_string()
     } else if n < 1_000_000 {

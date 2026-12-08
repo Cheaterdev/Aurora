@@ -8,7 +8,7 @@ use aurora_store::automations::TRIGGERS;
 use aurora_store::workflows::RIGHTS;
 use serde_json::{Map, Value, json};
 
-use super::workflow_canvas::{items, text};
+use super::workflow_canvas::{action_words, items, text, trigger_words};
 use super::workflow_ops::carry_renames;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +23,8 @@ pub enum Kind {
     Words,
     Ints,
     Json,
+    /// Millionths of a dollar, shown and typed in dollars.
+    Dollars,
 }
 
 pub struct Field {
@@ -63,8 +65,13 @@ fn chosen(mut field: Field, values: impl IntoIterator<Item = String>) -> Field {
     field
 }
 
+fn labelled(mut field: Field, choices: Vec<(String, String)>) -> Field {
+    field.choices = choices;
+    field
+}
+
 pub fn workflow_group() -> Group {
-    use Kind::{Int, Long, Required};
+    use Kind::{Dollars, Int, Long, Required};
     let f = |key, label, kind| field("", key, label, kind);
     Group {
         id: "wf-limits".into(),
@@ -73,22 +80,14 @@ pub fn workflow_group() -> Group {
         fields: vec![
             f("name", "Name", Required),
             f("description", "Description", Long),
-            f("round_limit", "Round limit of every loop", Int),
-            f("budget.max_runs_per_day", "Most runs per day", Int),
-            f(
-                "budget.max_cost_micros_per_day",
-                "Most cost per day (millionths of a dollar)",
-                Int,
-            ),
-            f(
-                "budget.max_runs_per_workflow_run",
-                "Most runs per workflow run",
-                Int,
-            ),
+            f("budget.max_runs_per_day", "Runs a day", Int),
+            f("budget.max_runs_per_workflow_run", "Runs for one card", Int),
+            f("round_limit", "Rounds of a loop", Int),
+            f("budget.max_cost_micros_per_day", "Spend a day", Dollars),
             f(
                 "budget.max_cost_micros_per_workflow_run",
-                "Most cost per workflow run (millionths of a dollar)",
-                Int,
+                "Spend for one card",
+                Dollars,
             ),
             f("caps.cards_per_run", "Most cards created per run", Int),
             f("caps.cards_per_day", "Most cards created per day", Int),
@@ -111,7 +110,14 @@ pub fn node_group(i: usize, node: &Value, choices: &Choices) -> Group {
     use Kind::{Flag, Int, Ints, Long, Required, Text, Words};
     let prefix = format!("nodes.{i}.");
     let f = |key, label, kind| field(&prefix, key, label, kind);
-    let modes = ["none", "count", "window"].map(String::from);
+    let mut modes = field(&prefix, "batch.mode", "Batching", Text);
+    modes.choices = [
+        ("none", "One run per card"),
+        ("count", "After a number of cards"),
+        ("window", "After a wait"),
+    ]
+    .map(|(v, l)| (v.to_string(), l.to_string()))
+    .to_vec();
     Group {
         id: format!("wf-node-{i}"),
         title: format!("Node {}", text(node, "key")),
@@ -121,17 +127,17 @@ pub fn node_group(i: usize, node: &Value, choices: &Choices) -> Group {
             (format!("delete-node:{i}"), "Delete node and its links"),
         ],
         fields: vec![
-            f("key", "Key", Required),
-            f("role", "Role", Required),
+            f("key", "Name", Required),
             chosen(f("agent", "Agent", Required), choices.agents.clone()),
+            f("role", "Role", Required),
+            f("message", "What to tell the agent", Long),
+            f("rights", "Allowed to", Words),
             f("context", "Context", Text),
             f("create_context", "Make the context on first use", Flag),
-            f("message", "First message", Long),
-            f("rights", "Rights", Words),
             f("scope.projects", "Scope: project keys", Words),
             f("scope.labels", "Scope: label ids", Ints),
             f("scope.cards", "Scope: card numbers", Ints),
-            chosen(f("batch.mode", "Batching", Text), modes),
+            modes,
             f("batch.count", "Batch: items that start it", Int),
             f("batch.window_seconds", "Batch: seconds to wait", Int),
             f("batch.cap", "Batch: most items", Int),
@@ -149,7 +155,15 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         .iter()
         .map(|n| text(n, "key").to_string())
         .collect();
-    let actions = ["start_node", "delegate", "create_card", "comment", "move"].map(String::from);
+    let words = |list: &[&str], say: fn(&str) -> &str| -> Vec<(String, String)> {
+        list.iter()
+            .map(|v| ((*v).to_string(), say(v).to_string()))
+            .collect()
+    };
+    let actions = words(
+        &["start_node", "delegate", "create_card", "comment", "move"],
+        action_words,
+    );
     let mut column = f("action.column_id", "Column (create card, move)", Int);
     column.choices = choices
         .columns
@@ -161,22 +175,23 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         title: format!("Link {}", text(link, "key")),
         ops: vec![(format!("delete-link:{i}"), "Delete link")],
         fields: vec![
-            f("key", "Key", Required),
-            chosen(f("from", "From node", Text), nodes.clone()),
-            chosen(
-                f("on", "Event", Required),
-                TRIGGERS.iter().map(|t| (*t).to_string()),
-            ),
-            f("condition", "Condition (JSON)", Json),
-            chosen(f("action.kind", "Action", Required), actions),
-            chosen(f("to", "To node", Text), nodes),
+            chosen(f("from", "When", Text), nodes.clone()),
+            labelled(f("on", "Event", Required), words(TRIGGERS, trigger_words)),
+            f("condition", "Only if", Json),
+            labelled(f("action.kind", "Then", Required), actions),
+            chosen(f("to", "Step", Text), nodes),
             f("action.title", "Title of the new card", Text),
             column,
             f("action.description", "Description of the new card", Long),
             f("action.text", "Comment text", Long),
-            f("requires_confirmation", "Wait for a person", Flag),
-            f("round_limit", "Round limit", Int),
-            f("settle_seconds", "Settle time (seconds)", Int),
+            f("settle_seconds", "Wait first", Int),
+            f("round_limit", "Go round at most", Int),
+            f(
+                "requires_confirmation",
+                "Ask a person before it starts",
+                Flag,
+            ),
+            f("key", "Key", Required),
         ],
     }
 }
@@ -196,7 +211,6 @@ pub fn groups(def: &Value, choices: &Choices) -> Vec<Group> {
 pub fn hint(name: &str) -> Option<String> {
     let key = name.rsplit('.').next().unwrap_or(name);
     match key {
-        "rights" => Some(format!("Separated by commas: {}.", RIGHTS.join(", "))),
         "projects" | "labels" | "cards" => Some("Separated by commas; empty: no narrowing.".into()),
         "condition" => Some("{} always holds.".into()),
         _ => None,
@@ -227,11 +241,72 @@ pub fn shown(def: &Value, field: &Field) -> String {
         }
         .into(),
         (_, None | Some(Value::Null)) => String::new(),
+        (Kind::Dollars, Some(v)) => v.as_i64().map_or_else(|| plain(v), dollars),
         (Kind::Words | Kind::Ints, Some(Value::Array(list))) => {
             list.iter().map(plain).collect::<Vec<_>>().join(", ")
         }
         (Kind::Json, Some(v)) => plain(v),
         (_, Some(v)) => plain(v),
+    }
+}
+
+/// Millionths of a dollar as dollars: `1.5`, `20`, `0.000001`.
+fn dollars(micros: i64) -> String {
+    let whole = micros / 1_000_000;
+    let part = (micros % 1_000_000).abs();
+    if part == 0 {
+        return whole.to_string();
+    }
+    let sign = if micros < 0 && whole == 0 { "-" } else { "" };
+    let part = format!("{part:06}");
+    format!("{sign}{whole}.{}", part.trim_end_matches('0'))
+}
+
+/// Dollars as millionths, or the text itself so that the check can say it is
+/// not a number.
+fn micros(text: &str) -> Value {
+    let text = text.trim().trim_start_matches('$').trim();
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if !digits(whole) || !(part.is_empty() || digits(part)) || part.len() > 6 {
+        return Value::from(text);
+    }
+    let part = format!("{part:0<6}");
+    match (whole.parse::<i64>(), part.parse::<i64>()) {
+        (Ok(w), Ok(p)) => w
+            .checked_mul(1_000_000)
+            .and_then(|w| w.checked_add(p))
+            .map_or_else(|| Value::from(text), Value::from),
+        _ => Value::from(text),
+    }
+}
+
+/// The rights a step may have, sent as one check box each: `pick:F` says the
+/// boxes of the field `F` were shown, and `F:right` is a ticked one. The field
+/// gets them as one list, in the order it had, so that nothing changes when
+/// nothing was ticked or cleared.
+pub fn gather_picks(base: &Value, sent: &mut HashMap<String, String>) {
+    let shown_fields: Vec<String> = sent
+        .keys()
+        .filter_map(|k| k.strip_prefix("pick:").map(str::to_string))
+        .collect();
+    for name in shown_fields {
+        let had: Vec<String> = lookup(base, &name)
+            .and_then(Value::as_array)
+            .map(|list| list.iter().map(plain).collect())
+            .unwrap_or_default();
+        let ticked = |word: &str| sent.contains_key(&format!("{name}:{word}"));
+        let mut words: Vec<String> = had
+            .iter()
+            .filter(|w| !RIGHTS.contains(&w.as_str()) || ticked(w))
+            .cloned()
+            .collect();
+        for right in RIGHTS {
+            if ticked(right) && !words.iter().any(|w| w == right) {
+                words.push((*right).to_string());
+            }
+        }
+        sent.insert(name, words.join(", "));
     }
 }
 
@@ -252,6 +327,7 @@ fn parsed(kind: Kind, sent: &str) -> Option<Value> {
     let list = || sent.split(',').map(str::trim).filter(|w| !w.is_empty());
     Some(match kind {
         Kind::Int => number(sent),
+        Kind::Dollars => micros(sent),
         Kind::Words => list().map(Value::from).collect(),
         Kind::Ints => list().map(number).collect(),
         Kind::Json => serde_json::from_str(sent).unwrap_or_else(|_| Value::from(sent)),
@@ -395,5 +471,32 @@ mod tests {
         assert_eq!(out["nodes"][0]["scope"]["cards"], json!([1, "x"]));
         assert_eq!(out["links"][0]["action"], json!({ "kind": "start_node" }));
         assert_eq!(out["links"][0]["requires_confirmation"], true);
+    }
+
+    #[test]
+    fn costs_are_typed_in_dollars() {
+        for (micros, shown) in [(5_000_000, "5"), (1_500_000, "1.5"), (1, "0.000001")] {
+            assert_eq!(dollars(micros), shown);
+            assert_eq!(super::micros(shown), json!(micros));
+        }
+        assert_eq!(super::micros("$2.25"), json!(2_250_000));
+        assert_eq!(super::micros("lots"), json!("lots"));
+        assert_eq!(super::micros("1.1234567"), json!("1.1234567"));
+    }
+
+    #[test]
+    fn ticked_rights_keep_their_order() {
+        let def = json!({ "nodes": [{ "key": "a", "rights": ["comment", "read", "custom"] }] });
+        let mut form = sent(&[
+            ("pick:nodes.0.rights", "1"),
+            ("nodes.0.rights:read", "yes"),
+            ("nodes.0.rights:comment", "yes"),
+        ]);
+        gather_picks(&def, &mut form);
+        assert_eq!(form["nodes.0.rights"], "comment, read, custom");
+        form.insert("nodes.0.rights:move".into(), "yes".into());
+        form.remove("nodes.0.rights:read");
+        gather_picks(&def, &mut form);
+        assert_eq!(form["nodes.0.rights"], "comment, custom, move");
     }
 }

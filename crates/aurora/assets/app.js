@@ -2912,6 +2912,16 @@
   // ---- dashboard ----
 
   var dashboardTimer = null;
+  // The chart's time range; a refresh draws the server's default again.
+  var dashboardRange = 'hours';
+
+  function showDashboardRange(holder) {
+    var ranges = $('.dash-ranges', holder);
+    if (ranges) { ranges.dataset.range = dashboardRange; }
+    $$('[data-dash-range]', holder).forEach(function (button) {
+      button.setAttribute('aria-pressed', String(button.dataset.dashRange === dashboardRange));
+    });
+  }
 
   function refreshDashboard() {
     return fetchFragment('/dashboard/live').then(function (html) {
@@ -2919,9 +2929,11 @@
       if (!current || html === null) { return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
-      // Tiles and charts ease in when the page opens, not at every update.
+      // Figures and charts ease in when the page opens, not at every update.
       fresh.classList.add('refreshed');
+      showDashboardRange(fresh);
       current.replaceWith(fresh);
+      localizeTimes(fresh);
       tickElapsed();
     });
   }
@@ -3004,6 +3016,12 @@
       pollRunList();
     }
     if (page !== 'dashboard') { return; }
+    document.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-dash-range]');
+      if (!button) { return; }
+      dashboardRange = button.dataset.dashRange;
+      showDashboardRange($('#dashboard'));
+    });
     // The stream tells about runs; the hour and day buckets and today's cost
     // also move with the clock, so the page re-reads now and then regardless.
     setInterval(function () { if (!document.hidden) { refreshDashboard(); } }, 30000);
@@ -3503,8 +3521,8 @@
   // The server draws the cards and arrows; here they are placed, routed, panned
   // and zoomed. The view box and moved positions outlive the redraw that
   // follows every change of the draft.
-  var CARD_W = 200;
-  var CARD_H = 72;
+  var CARD_W = 216;
+  var CARD_H = 64;
 
   function overlaps(a, b) {
     return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -3588,12 +3606,25 @@
 
   function workflowCanvas(form) {
     var view = null;
+    // Panned or zoomed by hand: a resize then keeps the view instead of fitting.
+    var own = false;
     var moves = 0;
     var drag = null;
     var dropped = false;
+    var resized = window.ResizeObserver ? new ResizeObserver(function () {
+      if (own) { show(); } else { fit(); }
+    }) : null;
     function svg() { return $('.wf-canvas svg', form); }
     function cards() { return $$('.wf-canvas .wf-item', form); }
     function at(card) { return [Number(card.dataset.x), Number(card.dataset.y)]; }
+    // What a card covers: the card, and the pill of its triggers above it.
+    function box(card, x, y) {
+      var p = at(card);
+      var top = Number(card.dataset.top) || 0;
+      x = x === undefined ? p[0] : x;
+      y = y === undefined ? p[1] : y;
+      return { x: x, y: y - top, w: CARD_W, h: CARD_H + top };
+    }
     function put(card, x, y) {
       var limit = 100000;
       x = Math.max(-limit, Math.min(limit, Math.round(x)));
@@ -3636,11 +3667,8 @@
       var total = new Map();
       links.forEach(function (link) { total.set(pair(link), (total.get(pair(link)) || 0) + 1); });
       var seen = new Map();
-      // Labels keep off the cards and off each other.
-      var taken = cards().map(function (card) {
-        var p = at(card);
-        return { x: p[0], y: p[1], w: CARD_W, h: CARD_H };
-      });
+      // Labels keep off the cards, the pills above them and each other.
+      var taken = cards().map(box);
       links.forEach(function (link) {
         var key = pair(link);
         var k = seen.get(key) || 0;
@@ -3691,10 +3719,22 @@
           w: (measured.width || 220) + 8,
           h: (measured.height || ($('tspan[dy]', text) ? 30 : 16)) + 2
         };
+        size.w += 20;
         label = placeLabel(size, curve ? curveSpots(curve, size) : [label], taken);
         text.setAttribute('x', label[0]);
         text.setAttribute('y', label[1]);
         $$('tspan[dy]', text).forEach(function (line) { line.setAttribute('x', label[0]); });
+        var chip = $('.wf-edge-chip', link);
+        var hit = $('.wf-edge-hit', link);
+        if (hit) { hit.setAttribute('d', path); }
+        var drawn = text.getBBox();
+        if (chip && drawn.width) {
+          chip.setAttribute('x', drawn.x - 9);
+          chip.setAttribute('y', drawn.y - 3);
+          chip.setAttribute('width', drawn.width + 18);
+          chip.setAttribute('height', drawn.height + 6);
+          chip.setAttribute('rx', (drawn.height + 6) / 2);
+        }
         lead(link, label, size, trail);
       });
     }
@@ -3706,7 +3746,11 @@
     function fit() {
       var drawing = svg();
       if (!drawing || !drawing.clientWidth) { return; }
+      // The dot grid is endless; only the steps and links count.
+      var dots = $('.wf-dots', drawing);
+      if (dots) { dots.style.display = 'none'; }
       var box = drawing.getBBox();
+      if (dots) { dots.style.display = ''; }
       var wide = box.width + 48;
       var tall = box.height + 48;
       var narrow = drawing.clientWidth < 600;
@@ -3724,6 +3768,7 @@
       var w = drawing.clientWidth * scale;
       var h = drawing.clientHeight * scale;
       view = { x: box.x + box.width / 2 - w / 2, y: box.y + box.height / 2 - h / 2, w: w, h: h };
+      own = false;
       show();
     }
     function point(event) {
@@ -3738,6 +3783,7 @@
       var by = w / view.w;
       var p = anchor || { x: view.x + view.w / 2, y: view.y + view.h / 2 };
       view = { x: p.x - (p.x - view.x) * by, y: p.y - (p.y - view.y) * by, w: w, h: view.h * by };
+      own = true;
       show();
     }
 
@@ -3760,8 +3806,7 @@
       var y = centre.y - CARD_H / 2;
       function covered() {
         return cards().some(function (card) {
-          var p = at(card);
-          return card !== mine && overlaps({ x: x, y: y, w: CARD_W, h: CARD_H }, { x: p[0], y: p[1], w: CARD_W, h: CARD_H });
+          return card !== mine && overlaps(box(mine, x, y), box(card));
         });
       }
       while (covered()) { y += CARD_H + 24; }
@@ -3790,6 +3835,10 @@
       drawing.removeAttribute('height');
       route();
       if (view) { show(); } else { fit(); }
+      if (resized) {
+        resized.disconnect();
+        resized.observe(drawing.parentNode);
+      }
     }
 
     form.addEventListener('pointerdown', function (event) {
@@ -3817,6 +3866,7 @@
       } else {
         view.x = drag.from[0] - dx * drag.scale;
         view.y = drag.from[1] - dy * drag.scale;
+        own = true;
         show();
       }
     });
@@ -3859,6 +3909,7 @@
       } else if (step && view) {
         view.x += step[0] * view.w / 10;
         view.y += step[1] * view.h / 10;
+        own = true;
         show();
       } else if (event.key === '+' || event.key === '=') {
         zoom(1.25);
@@ -3910,15 +3961,15 @@
     var pressed = false;
     var waiting = null;
     var canvas = workflowCanvas(form);
-    function title(item) { return $('summary', item).textContent; }
+    function title(item) { return item.dataset.title; }
 
     // ---- selection: the fields of the selected node or link are the side panel
 
-    // The title and id of the selected group; null shows the workflow's own.
+    // The title and id of the selected panel; null shows none.
     var selected = null;
     // While linking: the node the link starts at ('' is any project event).
     var linking = null;
-    function parts() { return $$('#wf-draft details.wf-group'); }
+    function parts() { return $$('#wf-draft .wf-panel'); }
     function chosen() {
       return selected && parts().filter(function (g) { return title(g) === selected.title; })[0];
     }
@@ -3926,19 +3977,14 @@
     function paint() {
       var group = chosen();
       if (!group) { selected = null; }
-      parts().forEach(function (g) {
-        g.hidden = g !== (group || parts()[0]);
-        if (g === group) { g.open = true; }
-      });
+      parts().forEach(function (g) { g.classList.toggle('wf-chosen', g === group); });
+      var work = $('.wf-work', form);
+      if (work) { work.classList.toggle('wf-has-panel', !!group); }
       $$('.wf-canvas a', form).forEach(function (a) {
         var on = !!group && a.getAttribute('href') === '#' + group.id;
         a.classList.toggle('wf-selected', on);
         if (on) { a.setAttribute('aria-current', 'true'); } else { a.removeAttribute('aria-current'); }
       });
-      var node = !!group && group.id.indexOf('wf-node-') === 0;
-      var link = !!group && group.id.indexOf('wf-link-') === 0;
-      $('[data-wf-do="link"]', form).disabled = !node;
-      $('[data-wf-do="delete"]', form).disabled = !(node || link);
       $('[data-wf-do="undo"]', form).disabled = pos <= 0;
       $('[data-wf-do="redo"]', form).disabled = pos >= past.length - 1;
       $('.wf-linking', form).textContent = linking === null ? '' :
@@ -3986,10 +4032,28 @@
       send('check', null, null, true);
     }
     function noteUnsaved() {
-      var hint = $('#wf-messages p.hint');
-      if (hint && hint.textContent.indexOf('not saved') < 0 && hint.textContent.indexOf('is valid') >= 0) {
-        hint.textContent += ' It is not saved yet.';
+      var state = $('#wf-head-meta .wf-state');
+      if (state) {
+        state.textContent = 'unsaved changes';
+        state.dataset.unsaved = 'true';
       }
+    }
+
+    // The panel or dialog a part of the draft is in, to find it again in a
+    // redrawn one: by title, as moving and deleting renumber; by id after a
+    // renaming.
+    function holder(element) {
+      var panel = element.closest('.wf-panel');
+      if (panel) { return { title: title(panel), id: panel.id }; }
+      var dialog = element.closest('dialog');
+      return { title: '', id: dialog ? dialog.id : '' };
+    }
+    function holderIn(root, held, op) {
+      if (held.title) {
+        return $$('.wf-panel', root).filter(function (p) { return title(p) === held.title; })[0] ||
+          (op === 'check' && $$('.wf-panel', root).filter(function (p) { return p.id === held.id; })[0]) || null;
+      }
+      return held.id ? $('#' + held.id, root) : null;
     }
 
     function show(html, op, movesSent, restoring) {
@@ -4000,24 +4064,34 @@
       var refusal = $('.flash.error', doc);
       if (refusal) {
         // Nothing was taken over; keep what is typed and say why.
-        $('#wf-messages').textContent = refusal.textContent;
+        toast(refusal.textContent.trim(), 'error');
         return;
       }
-      var open = $$('details[open]', now);
+      var open = $$('details[open]', now).map(function (was) {
+        var held = holder(was);
+        var at = holderIn(now, held, '');
+        return { held: held, n: at ? $$('details', at).indexOf(was) : -1 };
+      });
+      var dialogs = $$('dialog[open]', now).map(function (d) { return d.id; });
       var focused = document.activeElement && now.contains(document.activeElement) ? document.activeElement.id : '';
       var onCanvas = !!document.activeElement.closest('.wf-canvas, .wf-view');
       var fresh = document.importNode(next, true);
-      var groups = $$('details', fresh);
-      // By title, as moving and deleting renumber; by id after a renaming.
       open.forEach(function (was) {
-        var item = groups.filter(function (g) { return title(g) === title(was); })[0] ||
-          (op === 'check' && groups.filter(function (g) { return g.id === was.id; })[0]);
+        var at = holderIn(fresh, was.held, op);
+        var item = at && $$('details', at)[was.n];
         if (item) { item.open = true; }
       });
       var kept = canvas.moves() === movesSent ? null : $('input[name="layout"]', now).value;
       // A renaming keeps the id and changes the title.
       var was = selected && op === 'check' && !restoring ? selected.id : '';
       now.replaceWith(fresh);
+      var meta = doc.getElementById('wf-head-meta');
+      var shown = document.getElementById('wf-head-meta');
+      if (meta && shown) { shown.replaceWith(document.importNode(meta, true)); }
+      dialogs.forEach(function (id) {
+        var dialog = document.getElementById(id);
+        if (dialog && !dialog.open) { dialog.showModal(); }
+      });
       canvas.redrawn(kept);
       if (was && !chosen()) {
         var same = document.getElementById(was);
@@ -4058,8 +4132,7 @@
     form.addEventListener('change', function (event) {
       // An opened list can swallow the release of the pointer.
       if (event.target.tagName === 'SELECT') { pressed = false; }
-      // What a new node or link will be is not part of the draft yet.
-      if (!event.target.closest('[data-wf-tools]')) { send('check'); }
+      send('check');
     });
     form.addEventListener('input', function () { latest++; });
     form.addEventListener('submit', function (event) {
@@ -4067,19 +4140,13 @@
       if (!op || op === 'save') { return; }
       event.preventDefault();
       if (op.indexOf('delete-') === 0) {
-        var what = title(event.submitter.closest('details'));
+        var what = title(event.submitter.closest('.wf-panel'));
         var also = op.indexOf('delete-node') === 0 ? ' and its links' : '';
         if (!window.confirm('Delete ' + what + also + '? Undo brings it back until you leave the page.')) { return; }
         selected = null;
       }
       send(op);
     });
-    form.addEventListener('keydown', function (event) {
-      if (event.key !== 'Enter' || !event.target.matches('[data-wf-tools] input')) { return; }
-      event.preventDefault();
-      $('button', event.target.closest('fieldset')).click();
-    });
-
     // Dragging from a node's handle to another node draws a link.
     var dragged = '';
     function nodeAt(event) {
@@ -4115,6 +4182,14 @@
     function addLink(from, to) {
       linking = null;
       send('add-link', { 'new.from': from, 'new.to': to, 'new.on': '' }, function () {
+        var links = parts().filter(function (g) { return g.id.indexOf('wf-link-') === 0; });
+        select(links[links.length - 1]);
+        focusItem(chosen());
+      });
+    }
+    // A trigger starts the picked step, else the first one.
+    function addTrigger(on) {
+      send('add-trigger:' + on, { 'new.to': selectedNode() || '' }, function () {
         var links = parts().filter(function (g) { return g.id.indexOf('wf-link-') === 0; });
         select(links[links.length - 1]);
         focusItem(chosen());
@@ -4156,8 +4231,25 @@
 
     // A click, or Enter on a focused one, selects; while linking it ends the link.
     form.addEventListener('click', function (event) {
+      // The menu items post the form without the script.
       var add = event.target.closest('[data-wf-add]');
-      if (add) { addNode(add.getAttribute('data-wf-add'), canvas.centre()); return; }
+      if (add) { event.preventDefault(); addNode(add.getAttribute('data-wf-add'), canvas.centre()); return; }
+      var trigger = event.target.closest('[data-wf-trigger]');
+      if (trigger) { event.preventDefault(); addTrigger(trigger.getAttribute('data-wf-trigger')); return; }
+      var showing = event.target.closest('[data-wf-show]');
+      if (showing) {
+        var open = $('.wf-problems-pop [aria-expanded="true"]', form);
+        if (open) { open.click(); }
+        select(document.getElementById(showing.getAttribute('data-wf-show')));
+        focusItem(chosen());
+        return;
+      }
+      if (event.target.closest('[data-wf-close]')) {
+        var closing = chosen();
+        select(null);
+        focusItem(closing);
+        return;
+      }
       var button = event.target.closest('[data-wf-do]');
       if (button) {
         var how = button.dataset.wfDo;
@@ -4176,7 +4268,7 @@
       selectItem(link);
       var narrow = form.clientWidth < 700;
       // From the keyboard the fields take the focus; Escape gives it back.
-      if (event.detail === 0 && chosen()) { $('summary', chosen()).focus(); }
+      if (event.detail === 0 && chosen()) { $('h2', chosen()).focus(); }
       if (narrow && chosen()) { chosen().scrollIntoView({ block: 'nearest' }); }
     });
     form.addEventListener('dblclick', function (event) {
@@ -4207,11 +4299,11 @@
         event.preventDefault();
       }
     });
-    // The same keys on the title of the selected fields, where Enter on a card
+    // The same keys on the title of the selected panel, where Enter on a card
     // leaves the focus.
     form.addEventListener('keydown', function (event) {
       var group = chosen();
-      if (!group || !event.target.matches('summary') || event.target.parentNode !== group) { return; }
+      if (!group || !event.target.matches('.wf-panel h2') || !group.contains(event.target)) { return; }
       if (event.ctrlKey || event.metaKey || event.altKey) { return; }
       var node = selectedNode();
       if (event.key.toLowerCase() === 'l' && node !== null) {

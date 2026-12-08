@@ -752,8 +752,8 @@ fn every_transition_is_off_under_reduced_motion() {
         ".accent-choice:active",
         ".accent-choice::after",
         ".switch input::before",
-        ".tile",
-        ".chart",
+        ".dash-figure",
+        ".dash-chart rect",
     ] {
         assert!(
             moving.iter().any(|r| r.selector.contains(selector)),

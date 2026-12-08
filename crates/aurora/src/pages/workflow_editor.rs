@@ -50,6 +50,8 @@ pub struct Shell {
 pub struct ListData {
     pub shell: Shell,
     pub workflows: Vec<Workflow>,
+    /// How many problems each workflow has now, in the same order.
+    pub problems: Vec<usize>,
 }
 
 pub struct EditorData {
@@ -181,8 +183,18 @@ pub(super) async fn list(
 ) -> PageResult {
     let data = store
         .read(move |c| {
+            let workflows = workflows::list_workflows(c, &principal, &key)?;
+            // Agents and columns may have changed since one was saved.
+            let problems = workflows
+                .iter()
+                .map(|w| {
+                    let definition = serde_json::to_value(&w.definition)?;
+                    Ok(check(c, &principal, &key, &definition)?.len())
+                })
+                .collect::<Result<Vec<usize>, StoreError>>()?;
             Ok(ListData {
-                workflows: workflows::list_workflows(c, &principal, &key)?,
+                workflows,
+                problems,
                 shell: shell(c, &principal, &key, query.done.as_deref())?,
             })
         })
@@ -269,6 +281,10 @@ async fn submit(
     name: Option<String>,
     form: HashMap<String, String>,
 ) -> Result<Response, ApiError> {
+    let mut form = form;
+    if let Ok(base) = serde_json::from_str::<Value>(form.get("base").map_or("", String::as_str)) {
+        fields::gather_picks(&base, &mut form);
+    }
     let sent = |field: &str| form.get(field).map_or("", String::as_str);
     let text = sent("text").replace("\r\n", "\n");
     let base_text = sent("base").replace("\r\n", "\n");
@@ -441,18 +457,30 @@ pub struct ImportForm {
     pub request_id: String,
 }
 
+#[derive(Deserialize)]
+pub(super) struct ImportQuery {
+    /// Set: a file is to be pasted, so the box starts empty.
+    file: Option<String>,
+}
+
 pub(super) async fn import_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path(key): Path<String>,
+    Query(query): Query<ImportQuery>,
 ) -> PageResult {
+    let template = if query.file.is_some() {
+        String::new()
+    } else {
+        STARTER_NAME.into()
+    };
     let data = store
         .read(move |c| {
             workflows::list_workflows(c, &principal, &key)?;
             Ok(ImportData {
                 shell: shell(c, &principal, &key, None)?,
                 form: ImportForm {
-                    template: STARTER_NAME.into(),
+                    template,
                     ..ImportForm::default()
                 },
                 offer: None,
