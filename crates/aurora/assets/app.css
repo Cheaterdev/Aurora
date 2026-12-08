@@ -5231,4 +5231,437 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   justify-self: end;
 }
 
+/* ---- list pages: the projects page's pattern for the other lists ---- */
+
+.list-page .page-about {
+  width: auto;
+  margin: 0 0 var(--space-4);
+}
+
+.list-page .page-about h2 {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.list-page .page-about p {
+  margin: 0;
+}
+
+.list-page .page-tools .btn .icon,
+.list-page .item .icon,
+.list-page .card .meta .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.list-page .list-none {
+  margin-top: var(--space-4);
+}
+
+/* A row: its words fill the middle, its tools sit at the right edge. */
+.list-page .item > section {
+  min-width: 0;
+}
+
+.list-page .item h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.list-page .item h2 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* A row of the initiatives list opens the initiative anywhere it is clicked. */
+.list-page .project-row h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.list-page .item p {
+  margin: 0;
+}
+
+.list-page .item p.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: 0.78125rem;
+}
+
+.list-page .item > aside {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  position: relative;
+  z-index: 1;
+}
+
+.list-page .item > aside .meta {
+  font-size: 0.78125rem;
+  white-space: nowrap;
+}
+
+.list-page .item .progress {
+  width: 120px;
+}
+
+.list-page .item-group:not(.project-rows) > .new-row {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: 1px dashed var(--border);
+}
+
+.list-page .item-group:not(.project-rows) > .new-row:hover {
+  color: var(--foreground);
+  border-color: color-mix(in oklab, var(--foreground) 25%, transparent);
+}
+
+.list-page .new-row h2 {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.list-page .new-row p {
+  font-size: 0.78125rem;
+}
+
+.list-page .project-tile:not([data-hue]) {
+  --tile: var(--muted-foreground);
+}
+
+/* The first lines of a description. */
+.card .blurb {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.state,
+.health {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.state .state-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.state-icon[data-state="paused"] {
+  color: var(--warning, oklch(0.78 0.14 75));
+}
+
+.state-icon .bars {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.health .dot {
+  --label-color: var(--muted-foreground);
+}
+
+.health[data-health="on_track"] .dot { --label-color: oklch(0.72 0.17 150); }
+.health[data-health="at_risk"] .dot { --label-color: oklch(0.80 0.15 80); }
+.health[data-health="off_track"] .dot { --label-color: oklch(0.65 0.2 25); }
+
+/* The dialogs of the list pages. */
+.list-page dialog.dialog > form {
+  width: min(560px, calc(100vw - 32px));
+  max-width: none;
+}
+
+.list-page dialog section {
+  display: grid;
+  gap: 14px;
+}
+
+.list-page dialog textarea:not(.json-box, .mono) {
+  font-family: inherit;
+}
+
+.list-page .json-box {
+  min-height: 18rem;
+  field-sizing: fixed;
+}
+
+.list-page :is(input, textarea).mono {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.list-page dialog .field-msg:empty {
+  display: none;
+}
+
+.list-page dialog.sheet > div {
+  width: min(560px, 100%);
+}
+
+.list-page dialog.sheet section {
+  overflow: auto;
+  padding: 0 16px 16px;
+}
+
+.issue-props.one {
+  grid-template-columns: 1fr;
+}
+
+/* A dot in one of the tile colours; 6 and up is grey. */
+.dot[data-hue] { --label-color: var(--muted-foreground); }
+.dot[data-hue="0"] { --label-color: oklch(0.72 0.15 250); }
+.dot[data-hue="1"] { --label-color: oklch(0.72 0.17 150); }
+.dot[data-hue="2"] { --label-color: oklch(0.80 0.15 80); }
+.dot[data-hue="3"] { --label-color: oklch(0.65 0.2 25); }
+.dot[data-hue="4"] { --label-color: oklch(0.72 0.14 300); }
+.dot[data-hue="5"] { --label-color: oklch(0.76 0.12 200); }
+
+/* Documents: a tree, pages inside indented under their parent. */
+.doc-tree > .doc-row {
+  width: auto;
+}
+
+.doc-tree > .doc-row[data-depth="1"] { margin-left: 28px; }
+.doc-tree > .doc-row[data-depth="2"] { margin-left: 56px; }
+.doc-tree > .doc-row[data-depth="3"] { margin-left: 84px; }
+.doc-tree > .doc-row[data-depth="4"] { margin-left: 112px; }
+
+.doc-tree > .doc-row:not([data-depth="0"]) > figure {
+  color: var(--muted-foreground);
+}
+
+.doc-row h2 .badge .icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* Ideas */
+.idea-row .ident {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+/* Named areas */
+.area-map-page .table-container {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  overflow: hidden;
+}
+
+.area-map-page .table :is(th, td) {
+  vertical-align: middle;
+}
+
+.area-map-page .area-name {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.area-map-page .paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.area-map-page .paths code {
+  font-size: 0.75rem;
+}
+
+.area-map-page .row-tools {
+  width: 48px;
+}
+
+.area-map-page #area-map > .item-group {
+  margin-top: var(--space-2);
+}
+
+.json-box {
+  min-height: 220px;
+  font: 0.78125rem/1.5 var(--font-mono);
+}
+
+/* Automations and webhooks */
+.list-page .item[data-on="false"] > :is(figure, section) {
+  opacity: 0.55;
+}
+
+.rule-line code {
+  font-size: 0.75rem;
+  color: var(--foreground);
+}
+
+.list-page .switch-form {
+  display: flex;
+  align-items: center;
+}
+
+.list-page .tabs [role="tabpanel"] {
+  padding-top: var(--space-4);
+}
+
+.list-page .tabs [role="tab"] .badge {
+  margin-left: 4px;
+}
+
+.list-page .older {
+  margin: var(--space-3) 0 0;
+}
+
+.hook-row .url {
+  overflow: hidden;
+  max-width: 460px;
+  font: 0.75rem var(--font-mono);
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hook-row .kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.hook-row .kinds .badge,
+.hook-form .chips label {
+  font: 0.75rem var(--font-mono);
+}
+
+.hook-row h2 .badge .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.hook-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.hook-form legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.hook-form .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hook-form .chips label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.hook-form .chips label:has(input:checked) {
+  background: color-mix(in oklab, var(--primary) 18%, transparent);
+  border-color: color-mix(in oklab, var(--primary) 50%, transparent);
+}
+
+.hook-form .chips label:has(input:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.hook-form .chips input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hook-form footer {
+  align-items: center;
+}
+
+.footer-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  font-size: 0.8125rem;
+}
+
+.menu-form {
+  display: contents;
+}
+
+.menu-form > button {
+  width: 100%;
+}
+
+.delivery-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.delivery {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+}
+
+.delivery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.delivery h3 {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.delivery p {
+  margin: 0;
+  font-size: 0.78125rem;
+}
+
+.delivery .tries summary {
+  cursor: pointer;
+  font-size: 0.78125rem;
+  color: var(--muted-foreground);
+}
+
+.delivery .switch-form {
+  justify-self: start;
+}
+
 } /* @layer app-overrides */

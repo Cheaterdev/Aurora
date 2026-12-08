@@ -30,6 +30,7 @@ mod ideas_graph;
 mod ideas_view;
 mod keys;
 mod keys_view;
+mod listing;
 mod notifications;
 mod runs_view;
 mod shell;

@@ -10,6 +10,8 @@ use maud::{Markup, html};
 use super::contexts::fresh_request_id;
 use super::forms::{flash, label_text};
 use super::ideas::{Draft, IdeaData, ListData, is_planned, next_actor, open_questions, progress};
+use super::listing;
+use super::shell;
 use super::view::{Frame, layout};
 use crate::markdown;
 
@@ -147,61 +149,188 @@ fn idea_fields(title: &str, body: &str) -> Markup {
     }
 }
 
-pub fn list_page(data: &ListData) -> Markup {
+const STAGES: [Stage; 9] = [
+    Stage::Draft,
+    Stage::Proposed,
+    Stage::Approved,
+    Stage::Planning,
+    Stage::NeedsAnswers,
+    Stage::BreakdownProposed,
+    Stage::InDelivery,
+    Stage::Done,
+    Stage::Dropped,
+];
+
+/// The colour of a stage: grey before and after, blue while it is shaped,
+/// amber while it waits for answers, violet in delivery, green when done.
+fn stage_hue(stage: Stage) -> usize {
+    match stage {
+        Stage::Draft | Stage::Dropped => 6,
+        Stage::NeedsAnswers => 2,
+        Stage::InDelivery => 4,
+        Stage::Done => 1,
+        _ => 0,
+    }
+}
+
+fn stage_badge(stage: Stage) -> Markup {
+    html! {
+        span.badge data-variant="outline" {
+            span.dot data-hue=(stage_hue(stage)) aria-hidden="true" {}
+            (stage_label(stage))
+        }
+    }
+}
+
+const IDEA_ABOUT: &str =
+    "Write it down as it is; the assistant helps turn it into requirements and tasks.";
+
+fn idea_row(key: &str, row: &super::ideas::Row) -> Markup {
+    let idea = &row.idea;
+    let (who, what) = next_actor(idea, row.offered_done);
+    html! {
+        article.item.idea-row data-variant="outline" role="listitem" data-idea=(idea.number)
+            data-filter=(format!("#{} {}", idea.number, idea.title).to_lowercase())
+            data-stage=(idea.stage.as_str()) data-next=(who.to_lowercase()) {
+            figure { (listing::tile(stage_hue(idea.stage), listing::ICON_IDEA)) }
+            section {
+                h2 {
+                    a href={ "/p/" (key) "/ideas/" (idea.number) } {
+                        span.ident { "#" (idea.number) } " " (idea.title)
+                    }
+                    (stage_badge(idea.stage))
+                }
+                p.meta {
+                    span { "Next: " strong { (who) } " \u{2013} " (what) }
+                    span { (author(&row.author, idea.author_kind)) }
+                }
+            }
+            aside {
+                @if row.open_questions > 0 {
+                    span.badge data-variant=(if idea.stage == Stage::NeedsAnswers { "destructive" } else { "secondary" }) {
+                        (listing::count(row.open_questions, "open question", "open questions"))
+                    }
+                }
+                @match row.progress {
+                    Some(p) if p.must > 0 => {
+                        span.meta title=(progress_text(row.progress)) {
+                            (p.must_finished) " of " (listing::count(p.must, "must", "musts"))
+                        }
+                        div.progress role="progressbar" aria-label="Must requirements finished"
+                            aria-valuemin="0" aria-valuemax="100"
+                            aria-valuenow=(p.must_finished * 100 / p.must)
+                            data-value=(p.must_finished * 100 / p.must) { span {} }
+                    }
+                    Some(_) => { span.meta { "No must requirements" } }
+                    None => { span.meta { "Not planned yet" } }
+                }
+            }
+        }
+    }
+}
+
+fn ideas_filter(data: &ListData) -> Markup {
+    let mut waiting: Vec<&str> = Vec::new();
+    for row in &data.rows {
+        let who = next_actor(&row.idea, row.offered_done).0;
+        if !waiting.contains(&who) {
+            waiting.push(who);
+        }
+    }
+    let waiting = waiting
+        .into_iter()
+        .map(|who| ("next", who.to_lowercase(), html! { (who) }))
+        .collect();
+    let stages = STAGES
+        .iter()
+        .filter(|stage| data.rows.iter().any(|row| row.idea.stage == **stage))
+        .map(|stage| {
+            (
+                "stage",
+                stage.as_str().to_string(),
+                html! { span.dot data-hue=(stage_hue(*stage)) aria-hidden="true" {} (stage_label(*stage)) },
+            )
+        })
+        .collect();
+    listing::rules_menu(
+        "idea-filter",
+        "Stage",
+        &[("Waiting for", waiting), ("Stage", stages)],
+    )
+}
+
+fn new_idea_dialog(data: &ListData) -> Markup {
     let key = &data.project.key;
-    let mut frame = Frame::new("Ideas", "ideas");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.actions = Some(html! {
-        a.button href={ "/p/" (key) "/ideas/graph" } { "Idea graph" }
-    });
     let draft = match &data.draft {
         Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
         _ => None,
     };
     let (title, body) = draft.unwrap_or_default();
+    listing::dialog(
+        "new-idea",
+        draft.is_some() || data.error.is_some(),
+        html! {
+            form method="post" action={ "/p/" (key) "/ideas" } data-busy="Saving\u{2026}" {
+                (listing::dialog_parts("new-idea", "New idea",
+                    "Write it down as it is; requirements and questions come later.", html! {
+                    section {
+                        (flash(None, data.error.as_deref()))
+                        (request_field())
+                        div.field {
+                            label for="idea-title" { (label_text("Title", true)) }
+                            input.input #idea-title type="text" name="title" value=(title) required
+                                maxlength="200" placeholder="Offline mode" autocomplete="off";
+                        }
+                        div.field {
+                            label for="idea-body" { (label_text("Text", false)) }
+                            textarea.textarea #idea-body name="body" rows="6" maxlength="100000"
+                                placeholder="What and why. Markdown works." { "\n" (body) }
+                        }
+                    }
+                    footer {
+                        (listing::cancel())
+                        button.btn data-variant="primary" type="submit" { "Create idea" }
+                    }
+                }))
+            }
+        },
+    )
+}
+
+pub fn list_page(data: &ListData) -> Markup {
+    let key = &data.project.key;
+    let mut frame = Frame::new("Ideas", "ideas");
+    frame.user = Some(&data.user);
+    frame.project = Some(&data.project);
+    let count = data.rows.len();
+    let questions: usize = data.rows.iter().map(|row| row.open_questions).sum();
+    let summary = Some(html! {
+        @if count == 0 {
+            "No ideas yet."
+        } @else {
+            (listing::count(count, "idea", "ideas"))
+            @if questions > 0 { " · " (listing::count(questions, "open question", "open questions")) }
+        }
+    });
     layout(
         &frame,
         html! {
-            section.page.ideas-page {
-                h1 { "Ideas" }
-                (flash(None, data.error.as_deref()))
-                @if data.rows.is_empty() {
-                    p.empty { "No ideas yet. Write down the first one below." }
-                } @else {
-                    ul.rule-list.idea-list {
-                        @for row in &data.rows {
-                            @let (who, what) = next_actor(&row.idea, row.offered_done);
-                            li.rule-card data-idea=(row.idea.number) {
-                                div.rule-head {
-                                    h2.rule-name {
-                                        a href={ "/p/" (key) "/ideas/" (row.idea.number) } {
-                                            "#" (row.idea.number) " " (row.idea.title)
-                                        }
-                                    }
-                                    span.chip.idea-stage { (stage_label(row.idea.stage)) }
-                                }
-                                p.rule-meta { "Next: " strong { (who) } " \u{2013} " (what) }
-                                p.rule-meta {
-                                    "Progress: " (progress_text(row.progress))
-                                    @if row.open_questions > 0 {
-                                        " \u{00b7} Open questions: " (row.open_questions)
-                                    }
-                                }
-                                p.rule-meta { (author(&row.author, row.idea.author_kind)) }
-                            }
-                        }
+            section.page.projects-page.list-page.ideas-page #list-page {
+                (listing::head("Ideas", summary, html! {
+                    @if count > 0 {
+                        (listing::filter("Filter ideas", "Filter ideas by title or number"))
+                        (ideas_filter(data))
                     }
-                }
-                section aria-labelledby="new-idea-h" {
-                    h2 #new-idea-h { "New idea" }
-                    form.agent-form method="post" action={ "/p/" (key) "/ideas" }
-                        data-busy="Saving\u{2026}" {
-                        (request_field())
-                        (idea_fields(title, body))
-                        div.row { button.primary type="submit" { "Create idea" } }
+                    a.btn data-variant="outline" href={ "/p/" (key) "/ideas/graph" } {
+                        (shell::icon(listing::ICON_GRAPH)) "Idea graph"
                     }
+                }))
+                div.item-group.idea-list role="list" {
+                    @for row in &data.rows { (idea_row(key, row)) }
+                    (listing::new_row("new-idea", "New idea", IDEA_ABOUT))
                 }
+                (listing::none_found("idea", "Filter by title or number, or clear the ticks."))
+                (new_idea_dialog(data))
             }
         },
     )

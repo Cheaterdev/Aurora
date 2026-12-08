@@ -1,0 +1,223 @@
+//! The parts the list pages of a project share, after the projects page: a
+//! head with the title, a summary and the tools, a filter, tiles, a dashed
+//! "New" row that opens a dialog, a menu per row, and the library's dialog.
+//! `assets/app.js` does the filtering and opens the dialogs.
+
+use maud::{Markup, html};
+
+use super::shell;
+
+pub(super) const ICON_SEARCH: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 20l-3.5-3.5";
+pub(super) const ICON_PLUS: &str = "M12 5v14 M5 12h14";
+pub(super) const ICON_MORE: &str = "M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M17.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z";
+pub(super) const ICON_FILTER: &str = "M4 5h16l-6 7.5V19l-4-2v-4.5z";
+pub(super) const ICON_CLOSE: &str = "M18 6L6 18 M6 6l12 12";
+pub(super) const ICON_EDIT: &str = "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
+pub(super) const ICON_TRASH: &str = "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13";
+pub(super) const ICON_LOG: &str = "M4 6h16 M4 12h10 M4 18h13";
+pub(super) const ICON_SEND: &str = "M22 2 11 13 M22 2l-7 20-4-9-9-4z";
+pub(super) const ICON_INFO: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 11v5 M12 8h.01";
+pub(super) const ICON_WARN: &str = "M12 3 2 20h20z M12 10v4 M12 17h.01";
+pub(super) const ICON_ZAP: &str = "M13 2 4 14h7l-1 8 9-12h-7z";
+pub(super) const ICON_HOOK: &str = "M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2 M6 17l3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06 M12 6l3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8";
+pub(super) const ICON_IDEA: &str = "M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8z M10 21h4";
+pub(super) const ICON_GRAPH: &str = "M6 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M18 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M9 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M8.3 7.2l7.3.4 M7 8.4l1.4 7.2 M16.5 10l-5.6 6.4";
+pub(super) const ICON_AT: &str =
+    "M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8";
+pub(super) const ICON_DOC: &str = "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6";
+pub(super) const ICON_DOCS: &str = "M8 3h7l4 4v12H8z M15 3v4h4 M5 7v14h11";
+pub(super) const ICON_FOLDERS: &str = "M4 7h5l2 2h9v10H4z M7 4h4l2 2h8v2";
+pub(super) const ICON_FLAG: &str = "M6 21V4 M6 4h12l-3 4 3 4H6";
+
+/// The title, a one-line summary under it, and the tools on the right.
+pub(super) fn head(title: &str, summary: Option<Markup>, tools: Markup) -> Markup {
+    html! {
+        div.page-head {
+            div.page-title {
+                h1 { (title) }
+                @if let Some(summary) = summary { p.meta { (summary) } }
+            }
+            div.page-tools { (tools) }
+        }
+    }
+}
+
+/// "3 rules", "1 rule".
+pub(super) fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The text filter of a list page. Rows carry `data-filter` with their words.
+pub(super) fn filter(placeholder: &str, label: &str) -> Markup {
+    html! {
+        div.input-group {
+            span data-align="inline-start" { (shell::icon(ICON_SEARCH)) }
+            input.list-filter type="search" placeholder=(placeholder) aria-label=(label)
+                autocomplete="off";
+        }
+    }
+}
+
+/// One tickable line of a rules menu: the row attribute it matches, the value, and what it shows.
+pub(super) type RuleItem<'a> = (&'a str, String, Markup);
+
+/// A tickable menu of rules next to the filter. `groups` are headed lists of
+/// lines; ticks in one group widen the match, ticks in different groups
+/// narrow it.
+pub(super) fn rules_menu(id: &str, title: &str, groups: &[(&str, Vec<RuleItem<'_>>)]) -> Markup {
+    html! {
+        div.dropdown-menu {
+            button.btn data-variant="outline" type="button" id={ (id) "-trigger" } aria-haspopup="menu"
+                aria-controls={ (id) "-menu" } aria-expanded="false" {
+                (shell::icon(ICON_FILTER))
+                (title)
+                span.badge.filter-count data-variant="secondary" hidden { "0" }
+            }
+            div id={ (id) "-popover" } data-popover aria-hidden="true" data-align="end" {
+                div.rules-menu role="menu" id={ (id) "-menu" } aria-labelledby={ (id) "-trigger" } {
+                    @for (n, (heading, items)) in groups.iter().enumerate() {
+                        @if n > 0 { hr role="separator"; }
+                        div role="group" aria-labelledby={ (id) "-g" (n) } {
+                            div role="heading" id={ (id) "-g" (n) } { (heading) }
+                            @for (rule, value, body) in items {
+                                div role="menuitemcheckbox" aria-checked="false" data-rule=(rule) data-value=(value) {
+                                    (body)
+                                }
+                            }
+                        }
+                    }
+                    hr role="separator";
+                    button role="menuitem" type="button" data-action="clear-list-filter" {
+                        (shell::icon(ICON_CLOSE)) "Clear filters"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The coloured square at the start of a card or row; `hue` is 0 to 5, any
+/// other value is grey.
+pub(super) fn tile(hue: usize, icon: &str) -> Markup {
+    html! {
+        span.project-tile data-hue=(hue) aria-hidden="true" { (shell::icon(icon)) }
+    }
+}
+
+/// One of six colours from a number, so a thing keeps its colour.
+pub(super) fn hue(n: i64) -> usize {
+    usize::try_from(n.rem_euclid(6)).unwrap_or(0)
+}
+
+/// The dashed row at the end of a list that opens the dialog `dialog`.
+pub(super) fn new_row(dialog: &str, title: &str, about: &str) -> Markup {
+    html! {
+        button.item.new-row type="button" data-action="open-dialog" data-dialog=(dialog) aria-controls=(dialog) {
+            figure { span.project-tile aria-hidden="true" { (shell::icon(ICON_PLUS)) } }
+            section {
+                h2 { (title) }
+                p { (about) }
+            }
+        }
+    }
+}
+
+/// The same as a dashed card at the end of a grid.
+pub(super) fn new_card(dialog: &str, title: &str, about: &str) -> Markup {
+    html! {
+        button.new-card type="button" data-action="open-dialog" data-dialog=(dialog) aria-controls=(dialog) {
+            span.project-tile { (shell::icon(ICON_PLUS)) }
+            span.new-card-name { (title) }
+            span.meta { (about) }
+        }
+    }
+}
+
+/// The "more" button of a row and its menu.
+pub(super) fn menu(id: &str, label: &str, items: Markup) -> Markup {
+    html! {
+        div.card-action.dropdown-menu {
+            button.btn data-variant="ghost" data-size="icon-sm" type="button" id={ (id) "-trigger" }
+                aria-haspopup="menu" aria-controls=(id) aria-expanded="false" {
+                (shell::icon(ICON_MORE))
+                span.sr-only { (label) ": more" }
+            }
+            div id={ (id) "-popover" } data-popover aria-hidden="true" data-align="end" {
+                div role="menu" id=(id) aria-labelledby={ (id) "-trigger" } { (items) }
+            }
+        }
+    }
+}
+
+/// The explanation of a page, as the library's alert.
+pub(super) fn about(heading: &str, text: Markup) -> Markup {
+    html! {
+        div.alert.page-about role="note" {
+            (shell::icon(ICON_INFO))
+            h2 { (heading) }
+            section { p { (text) } }
+        }
+    }
+}
+
+/// Shown by the script when the filter leaves nothing.
+pub(super) fn none_found(what: &str, hint: &str) -> Markup {
+    html! {
+        div.empty.list-none hidden {
+            header {
+                figure { (shell::icon(ICON_SEARCH)) }
+                h2 { "No " (what) " matches the filter" }
+                p { (hint) }
+            }
+            section {
+                button.btn data-variant="outline" type="button" data-action="clear-list-filter" {
+                    "Clear the filter"
+                }
+            }
+        }
+    }
+}
+
+/// The library's dialog around a form whose inside is [`dialog_parts`]. The
+/// form is the caller's: a `data-form` for the script, or a `method` and
+/// `action` for the server. `open` opens it as the page loads, to show a
+/// refused form again.
+pub(super) fn dialog(id: &str, open: bool, form: Markup) -> Markup {
+    html! {
+        dialog.dialog id=(id) aria-labelledby={ (id) "-title" } aria-describedby={ (id) "-about" }
+            data-open-on-load[open] {
+            (form)
+        }
+    }
+}
+
+/// The header and the close button every dialog and sheet has, around `inner`.
+pub(super) fn dialog_parts(id: &str, title: &str, about: &str, inner: Markup) -> Markup {
+    html! {
+        header {
+            h2 id={ (id) "-title" } { (title) }
+            p id={ (id) "-about" } { (about) }
+        }
+        (inner)
+        button type="button" data-action="close-dialog" aria-label="Close" {
+            (shell::icon(ICON_CLOSE))
+        }
+    }
+}
+
+/// The Cancel button of a dialog's footer.
+pub(super) fn cancel() -> Markup {
+    html! {
+        button.btn data-variant="outline" type="button" data-action="close-dialog" { "Cancel" }
+    }
+}
+
+/// The library's sheet from the right.
+pub(super) fn sheet(id: &str, title: &str, about: &str, open: bool, inner: Markup) -> Markup {
+    html! {
+        dialog.sheet id=(id) data-side="right" aria-labelledby={ (id) "-title" }
+            aria-describedby={ (id) "-about" } data-open-on-load[open] {
+            div { (dialog_parts(id, title, about, inner)) }
+        }
+    }
+}

@@ -430,10 +430,21 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         assert_eq!(resp.status, 200, "{path}");
         assert!(resp.body.contains(text), "{path}: {text}");
     }
-    for path in ["/p/WEB/automations", "/p/WEB/webhooks"] {
+    // The dashed "New" row opens the dialog or sheet that creates the first one.
+    for (path, dialog) in [
+        ("/p/WEB/initiatives", "new-initiative"),
+        ("/p/WEB/documents", "new-document"),
+        ("/p/WEB/ideas", "new-idea"),
+        ("/p/WEB/areas", "area-name"),
+        ("/p/WEB/automations", "rule-sheet-new"),
+        ("/p/WEB/webhooks", "hook-new"),
+    ] {
         let page = server.page(path).await;
-        assert!(page.body.contains(r##"href="#new-heading""##), "{path}");
-        assert!(page.body.contains(r#"id="new-heading""#), "{path}");
+        assert!(
+            page.body.contains(&format!(r#"data-dialog="{dialog}""#)),
+            "{path}"
+        );
+        assert!(page.body.contains(&format!(r#"id="{dialog}""#)), "{path}");
     }
 
     // Every board column says it is empty; the add button stays where it was.

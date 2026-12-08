@@ -6,6 +6,8 @@ use aurora_store::webhooks::{Attempt, DeliveryDetail, Webhook};
 use maud::{Markup, html};
 
 use super::forms::{FieldError, error_summary, field_error, field_of, flash, label_text};
+use super::listing;
+use super::shell;
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::webhooks::{Draft, Log, PageData};
@@ -14,12 +16,23 @@ use super::webhooks::{Draft, Log, PageData};
 const HOOK_FIELDS: [(&str, &str); 3] = [("name", "name"), ("url", "url"), ("kinds", "kind")];
 
 fn state_chip(state: &str) -> Markup {
-    let class = match state {
-        "delivered" | "ok" => "chip",
-        _ => "chip chip-warn",
+    let variant = match state {
+        "delivered" | "ok" => "secondary",
+        "pending" => "outline",
+        _ => "destructive",
     };
-    html! { span class=(class) { (state) } }
+    html! { span.badge data-variant=(variant) { (state) } }
 }
+
+/// The families the dialog offers as toggles; anything else is typed as an exact kind.
+const FAMILIES: [&str; 6] = [
+    "issue.*",
+    "comment.*",
+    "run.*",
+    "document.*",
+    "initiative.*",
+    "idea.*",
+];
 
 fn when(now: i64, time: i64) -> Markup {
     html! {
@@ -38,28 +51,41 @@ fn action_form(data: &PageData, action: &str, label: &str, class: &str) -> Marku
     }
 }
 
+/// The library's switch in a form of its own; the script sends the form when
+/// it is flipped.
 fn switch(data: &PageData, hook: &Webhook) -> Markup {
     let key = &data.project.key;
-    let state = if hook.enabled { "on" } else { "off" };
-    let label = format!("Webhook {} is {state}", hook.name);
+    let id = format!("hook-switch-{}", hook.id);
     html! {
         form.switch-form method="post" action={ "/p/" (key) "/webhooks/" (hook.id) "/toggle" } data-busy {
             input type="hidden" name="request_id" value=(data.request_id);
             input type="hidden" name="enabled" value=(if hook.enabled { "no" } else { "yes" });
-            button.switch type="submit" role="switch"
-                aria-checked=(if hook.enabled { "true" } else { "false" })
-                aria-label=(label) {
-                span.knob aria-hidden="true" {}
-                span.switch-text { (if hook.enabled { "On" } else { "Off" }) }
-            }
+            label.sr-only for=(id) { "Webhook " (hook.name) " is on" }
+            input.input #(id) type="checkbox" role="switch" checked[hook.enabled] data-submit-on-change;
         }
     }
 }
 
-fn kinds_text(kinds: &[String]) -> String {
-    kinds.join("\n")
+/// The kinds a hook has, split into the offered families and the rest.
+fn split_kinds(kinds: &str) -> (Vec<String>, String) {
+    let mut families = Vec::new();
+    let mut rest = Vec::new();
+    for kind in kinds
+        .split(['\n', ',', ' '])
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+    {
+        if FAMILIES.contains(&kind) {
+            families.push(kind.to_string());
+        } else {
+            rest.push(kind);
+        }
+    }
+    (families, rest.join(", "))
 }
 
+/// The form inside a dialog: name, URL, the event families as toggles and a
+/// line for exact kinds. The script joins them into the `kinds` the server reads.
 fn hook_form(
     data: &PageData,
     action: &str,
@@ -83,109 +109,143 @@ fn hook_form(
         .unwrap_or_default();
     let kinds = draft
         .map(|d| d.kinds.clone())
-        .or_else(|| hook.map(|h| kinds_text(&h.kinds)))
-        .unwrap_or_default();
+        .or_else(|| hook.map(|h| h.kinds.join("\n")))
+        .unwrap_or_else(|| "issue.*".to_string());
+    let (families, exact) = split_kinds(&kinds);
     let enabled = draft.is_none_or(|d| d.enabled);
+    let (title, about) = match hook {
+        Some(hook) => (
+            format!("Edit {}", hook.name),
+            "Changes apply to what happens from now on.",
+        ),
+        None => (
+            "New webhook".to_string(),
+            "Deliveries are signed with a secret shown once, after creating.",
+        ),
+    };
     html! {
-        form.agent-form method="post" action=(action) data-busy="Saving\u{2026}" {
-            input type="hidden" name="request_id" value=(data.request_id);
-            div.field {
-                label for={ (id) "-name" } { (label_text("Name", true)) }
-                input #{ (id) "-name" } type="text" name="name" value=(name) required maxlength="80"
-                    aria-invalid=[invalid("name")] aria-describedby=[described("name")];
-                (field_error(&format!("{id}-name"), message_for("name")))
-            }
-            div.field {
-                label for={ (id) "-url" } { (label_text("URL", true)) }
-                input #{ (id) "-url" } type="url" name="url" value=(url) required maxlength="2048"
-                    placeholder="https://hooks.example.com/aurora" spellcheck="false"
-                    aria-invalid=[invalid("url")] aria-describedby=[described("url")];
-                (field_error(&format!("{id}-url"), message_for("url")))
-            }
-            div.field {
-                label for={ (id) "-kinds" } { (label_text("Event kinds", true)) }
-                textarea #{ (id) "-kinds" } name="kinds" rows="4" required spellcheck="false" maxlength="4000"
-                    aria-invalid=[invalid("kinds")] aria-describedby=[described("kinds")] {
-                    "\n" (kinds)
+        form.hook-form method="post" action=(action) data-busy="Saving\u{2026}" {
+            (listing::dialog_parts(id, &title, about, html! {
+                section {
+                    input type="hidden" name="request_id" value=(data.request_id);
+                    div.field {
+                        label for={ (id) "-name" } { (label_text("Name", true)) }
+                        input.input #{ (id) "-name" } type="text" name="name" value=(name) required maxlength="80"
+                            placeholder="CI notifier" autocomplete="off"
+                            aria-invalid=[invalid("name")] aria-describedby=[described("name")];
+                        (field_error(&format!("{id}-name"), message_for("name")))
+                    }
+                    div.field {
+                        label for={ (id) "-url" } { (label_text("URL", true)) }
+                        input.input.mono #{ (id) "-url" } type="url" name="url" value=(url) required maxlength="2048"
+                            placeholder="https://hooks.example.com/aurora" spellcheck="false"
+                            aria-invalid=[invalid("url")] aria-describedby=[described("url")];
+                        (field_error(&format!("{id}-url"), message_for("url")))
+                    }
+                    fieldset.field {
+                        legend { (label_text("Events", true)) }
+                        div.chips {
+                            @for family in FAMILIES {
+                                label {
+                                    input type="checkbox" data-family=(family)
+                                        checked[families.iter().any(|f| f == family)];
+                                    (family)
+                                }
+                            }
+                        }
+                        input.input.mono #{ (id) "-kinds" } type="text" data-exact-kinds value=(exact)
+                            maxlength="4000" spellcheck="false" autocomplete="off"
+                            aria-label="Exact event kinds"
+                            placeholder="Exact kinds too, such as run.finished, separated by commas"
+                            aria-invalid=[invalid("kinds")] aria-describedby=[described("kinds")];
+                        input type="hidden" name="kinds" value=(kinds);
+                        (field_error(&format!("{id}-kinds"), message_for("kinds")))
+                    }
                 }
-                (field_error(&format!("{id}-kinds"), message_for("kinds")))
-                p.hint {
-                    "One per line: an exact kind such as issue.moved, or a family such as issue.* "
-                    "or comment.*. Nothing is sent for a kind that is not listed."
+                footer {
+                    @if hook.is_none() {
+                        label.footer-switch {
+                            input.input type="checkbox" role="switch" name="enabled" value="yes" checked[enabled];
+                            "Start turned on"
+                        }
+                    }
+                    (listing::cancel())
+                    button.btn data-variant="primary" type="submit" { (button) }
                 }
-            }
-            @if hook.is_none() {
-                div.field data-orientation="horizontal" {
-                    input.input #w-enabled type="checkbox" name="enabled" value="yes" checked[enabled];
-                    label.label for="w-enabled" { "Start turned on" }
-                }
-            }
-            div.row { button.primary type="submit" { (button) } }
+            }))
         }
     }
 }
 
-fn hook_card(data: &PageData, hook: &Webhook) -> Markup {
+fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
     let key = &data.project.key;
     let drafted: Option<&Draft> = data
         .draft
         .as_ref()
         .filter(|draft| draft.hook == Some(hook.id));
-    let viewing = data.log.as_ref().is_some_and(|log| log.hook.id == hook.id);
+    let dialog = format!("hook-{}", hook.id);
+    let switched_off = hook.disabled_reason.is_some();
     html! {
-        li.rule-card data-webhook-id=(hook.id) data-enabled=(hook.enabled) {
-            div.rule-head {
-                h3.rule-name { (hook.name) }
+        article.item.hook-row data-variant="outline" role="listitem" data-webhook-id=(hook.id)
+            data-enabled=(hook.enabled) data-on=(hook.enabled)
+            data-filter=(format!("{} {}", hook.name, hook.url).to_lowercase()) {
+            figure {
+                (listing::tile(if switched_off { 3 } else if hook.enabled { 0 } else { 6 }, listing::ICON_HOOK))
+            }
+            section {
+                h2 {
+                    (hook.name)
+                    @if switched_off {
+                        span.badge data-variant="destructive" { (shell::icon(listing::ICON_WARN)) "Switched off by the server" }
+                    } @else if let Some(last) = hook.last_attempt {
+                        span.badge data-variant="secondary" { "last try " (when(data.now, last)) }
+                    }
+                }
+                p.url { (hook.url) }
+                p.kinds {
+                    @for kind in &hook.kinds { span.badge data-variant="outline" { (kind) } }
+                }
+                @if let Some(reason) = &hook.disabled_reason {
+                    p.meta role="status" { (reason) " Fix it, then turn it on." }
+                }
+            }
+            aside {
+                span.meta { (hook.pending) " waiting" }
                 @if data.manage {
                     (switch(data, hook))
                 } @else {
-                    (state_chip(if hook.enabled { "delivered" } else { "off" }))
+                    (state_chip(if hook.enabled { "on" } else { "off" }))
                 }
-            }
-            p.rule-meta.url-line { (hook.url) }
-            p.rule-meta {
-                @for kind in &hook.kinds {
-                    span.chip { (kind) }
-                    " "
-                }
-            }
-            p.rule-meta {
-                (hook.pending) " waiting · last try: "
-                @if let Some(last) = hook.last_attempt {
-                    (when(data.now, last))
-                } @else {
-                    span.hint { "never" }
-                }
-            }
-            @if let Some(reason) = &hook.disabled_reason {
-                p.form-error role="status" { "Switched off by the server: " (reason) }
-            }
-            div.row {
-                a.button href={ "/p/" (key) "/webhooks?hook=" (hook.id) } aria-current=[viewing.then_some("true")] {
-                    "Delivery log"
-                }
-                @if data.manage {
-                    (action_form(
-                        data,
-                        &format!("/p/{key}/webhooks/{}/ping", hook.id),
-                        "Ping",
-                        "",
-                    ))
-                }
+                (listing::menu(&format!("hook-menu-{}", hook.id), &hook.name, html! {
+                    a role="menuitem" href={ "/p/" (key) "/webhooks?hook=" (hook.id) } {
+                        (shell::icon(listing::ICON_LOG)) "Delivery log"
+                    }
+                    @if data.manage {
+                        form.menu-form method="post" action={ "/p/" (key) "/webhooks/" (hook.id) "/ping" } data-busy="Working\u{2026}" {
+                            input type="hidden" name="request_id" value=(data.request_id);
+                            button role="menuitem" type="submit" { (shell::icon(listing::ICON_SEND)) "Ping" }
+                        }
+                        button role="menuitem" type="button" data-action="open-dialog" data-dialog=(dialog) {
+                            (shell::icon(listing::ICON_EDIT)) "Edit"
+                        }
+                        hr role="separator";
+                        button.danger-item role="menuitem" type="button" data-action="delete-webhook"
+                            data-webhook-id=(hook.id) data-name=(hook.name) {
+                            (shell::icon(listing::ICON_TRASH)) "Delete"
+                        }
+                    }
+                }))
             }
             @if data.manage {
-                details.rule-edit open[drafted.is_some()] {
-                    summary { "Edit" }
-                    (hook_form(
-                        data,
-                        &format!("/p/{key}/webhooks/{}/save", hook.id),
-                        &format!("hook-{}", hook.id),
-                        drafted,
-                        Some(hook),
-                        "Save webhook",
-                        drafted.and(data.error.as_deref()),
-                    ))
-                }
+                (listing::dialog(&dialog, drafted.is_some(), hook_form(
+                    data,
+                    &format!("/p/{key}/webhooks/{}/save", hook.id),
+                    &dialog,
+                    drafted,
+                    Some(hook),
+                    "Save webhook",
+                    drafted.and(data.error.as_deref()),
+                )))
             }
         }
     }
@@ -216,25 +276,25 @@ fn delivery_row(data: &PageData, log: &Log, detail: &DeliveryDetail) -> Markup {
     let key = &data.project.key;
     let delivery = &detail.delivery;
     html! {
-        li.rule-card data-delivery-id=(delivery.id) data-state=(delivery.state) {
-            div.rule-head {
-                h3.rule-name { (delivery.kind) " " span.hint { "#" (delivery.id) " · event " (delivery.event_id) } }
+        li.delivery data-delivery-id=(delivery.id) data-state=(delivery.state) {
+            div.delivery-head {
+                h3 { code { (delivery.kind) } " " span.meta { "#" (delivery.id) " · event " (delivery.event_id) } }
                 (state_chip(&delivery.state))
             }
-            p.rule-meta {
+            p.meta {
                 (delivery.attempts) @if delivery.attempts == 1 { " try" } @else { " tries" }
                 " · made " (when(data.now, delivery.created))
                 @if let Some(next) = delivery.next_attempt {
                     @if delivery.state == "pending" { " · next try " (when(data.now, next)) }
                 }
             }
-            details.rule-edit {
+            details.tries {
                 summary { "Tries" }
                 @if detail.attempt_log.is_empty() {
-                    p.empty { "Not tried yet." }
+                    p.meta { "Not tried yet." }
                 } @else {
-                    div.table-wrap {
-                        table.ctx-table {
+                    div.table-container {
+                        table.table {
                             caption.sr-only { "Every try of this delivery" }
                             thead {
                                 tr {
@@ -263,36 +323,44 @@ fn delivery_row(data: &PageData, log: &Log, detail: &DeliveryDetail) -> Markup {
                         log.hook.id, delivery.id
                     ),
                     "Redeliver",
-                    "",
+                    "btn",
                 ))
             }
         }
     }
 }
 
-fn log_section(data: &PageData, log: &Log) -> Markup {
+/// The delivery log of one webhook, in a sheet that is open when the page
+/// was asked for it.
+fn log_sheet(data: &PageData, log: &Log) -> Markup {
     let key = &data.project.key;
-    html! {
-        section aria-labelledby="log-heading" {
-            h2 #log-heading { "Delivery log of " (log.hook.name) }
-            @if log.deliveries.is_empty() {
-                p.empty { "Nothing has been sent yet." }
-            } @else {
-                ul.rule-list {
-                    @for detail in &log.deliveries {
-                        (delivery_row(data, log, detail))
+    listing::sheet(
+        "hook-log",
+        &format!("Delivery log: {}", log.hook.name),
+        "Newest first. A delivery that is not waiting can be sent again.",
+        true,
+        html! {
+            section {
+                @if log.deliveries.is_empty() {
+                    p.meta { "Nothing has been sent yet." }
+                } @else {
+                    ul.delivery-list {
+                        @for detail in &log.deliveries {
+                            (delivery_row(data, log, detail))
+                        }
                     }
-                }
-                @if let Some(before) = log.older {
-                    p {
-                        a href={ "/p/" (key) "/webhooks?hook=" (log.hook.id) "&before=" (before) } {
-                            "Older deliveries"
+                    @if let Some(before) = log.older {
+                        p {
+                            a.btn data-variant="outline" data-size="sm"
+                                href={ "/p/" (key) "/webhooks?hook=" (log.hook.id) "&before=" (before) } {
+                                "Older deliveries"
+                            }
                         }
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 pub fn page(data: &PageData) -> Markup {
@@ -302,16 +370,32 @@ pub fn page(data: &PageData) -> Markup {
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
     let new_draft = data.draft.as_ref().filter(|draft| draft.hook.is_none());
+    let on = data.hooks.iter().filter(|hook| hook.enabled).count();
+    let waiting: i64 = data.hooks.iter().map(|hook| hook.pending).sum();
+    let summary = Some(html! {
+        @if data.hooks.is_empty() {
+            "No webhooks yet."
+        } @else {
+            (listing::count(data.hooks.len(), "webhook", "webhooks")) " · " (on) " on"
+            @if waiting > 0 { " · " (waiting) " waiting to be sent" }
+        }
+    });
     layout(
         &frame,
         html! {
-            article.page {
-                div.issue-head { h1 { "Webhooks" } }
-                p.hint {
-                    "A webhook sends the events of this project to a URL you run. Each delivery is "
-                    "signed, a failed one is tried again with growing waits, and the log shows every "
-                    "try. A webhook that is turned on sends what happens from then on."
-                }
+            section.page.projects-page.list-page.webhooks-page #list-page {
+                (listing::head("Webhooks", summary, html! {
+                    @if !data.hooks.is_empty() {
+                        (listing::filter("Filter webhooks", "Filter webhooks by name or URL"))
+                    }
+                }))
+                (listing::about(
+                    "A webhook sends this project's events to a URL you run",
+                    html! {
+                        "Each delivery is signed; a failed one is tried again with growing waits, and the "
+                        "log shows every try. A webhook that is turned on sends what happens from then on."
+                    },
+                ))
                 @if let Some(fresh) = &data.fresh {
                     div.secret-box role="alert" {
                         p {
@@ -330,44 +414,28 @@ pub fn page(data: &PageData) -> Markup {
                 } @else {
                     (flash(data.notice, data.error.as_deref()))
                 }
-                section aria-labelledby="hooks-heading" {
-                    h2 #hooks-heading { "Webhooks" }
-                    @if data.hooks.is_empty() {
-                        p.empty {
-                            "No webhooks yet."
-                            @if data.manage { " " a href="#new-heading" { "Create the first webhook" } "." }
-                        }
-                    } @else {
-                        ul.rule-list {
-                            @for hook in &data.hooks {
-                                (hook_card(data, hook))
-                            }
-                        }
+                div.item-group.hook-list role="list" {
+                    @for hook in &data.hooks { (hook_row(data, hook)) }
+                    @if data.manage {
+                        (listing::new_row("hook-new", "New webhook", "A name, a URL and the events to send."))
                     }
                 }
+                (listing::none_found("webhook", "Filter by a webhook's name or URL."))
                 @if data.manage {
-                    section aria-labelledby="new-heading" {
-                        h2 #new-heading { "New webhook" }
-                        details.rule-edit open[new_draft.is_some()] {
-                            summary { "Create a webhook" }
-                            (hook_form(
-                                data,
-                                &format!("/p/{key}/webhooks/new"),
-                                "hook-new",
-                                new_draft,
-                                None,
-                                "Create webhook",
-                                new_draft.and(data.error.as_deref()),
-                            ))
-                        }
-                    }
+                    (listing::dialog("hook-new", new_draft.is_some(), hook_form(
+                        data,
+                        &format!("/p/{key}/webhooks/new"),
+                        "hook-new",
+                        new_draft,
+                        None,
+                        "Create webhook",
+                        new_draft.and(data.error.as_deref()),
+                    )))
                 } @else {
                     p.hint { "Only the owner can create or change webhooks." }
                 }
                 @if let Some(log) = &data.log {
-                    (log_section(data, log))
-                } @else if !data.hooks.is_empty() {
-                    p.hint { "Choose Delivery log on a webhook to see what was sent to it." }
+                    (log_sheet(data, log))
                 }
             }
         },

@@ -366,7 +366,7 @@ async fn ideas_are_created_and_listed_with_stage_next_actor_and_progress() {
     let progress = "0 of 1 must requirements covered by finished tasks \u{00b7} \
                     0 of 2 requirements have a task";
     assert!(list.contains(progress), "{list}");
-    assert!(list.contains("Open questions: 1"));
+    assert!(list.contains("1 open question<"));
     assert!(list.contains("finish the tasks"));
     let idea = server.page("/p/WEB/ideas/1").await.body;
     assert_eq!(idea.matches("Covering tasks: none linked.").count(), 2);

@@ -263,7 +263,8 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     let server = world().await;
     let empty = server.page("/p/WEB/webhooks").await;
     assert_eq!(empty.status, 200);
-    assert!(empty.body.contains("No webhooks yet"));
+    assert!(empty.body.contains("New webhook"));
+    assert!(!empty.body.contains("data-webhook-id"));
     assert!(empty.body.contains("name=\"url\""));
     assert!(empty.body.contains("name=\"viewport\""));
     assert!(empty.body.contains("href=\"/p/WEB/webhooks\""));
@@ -345,7 +346,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     let after = server.page(location(&again)).await;
     assert!(after.body.contains("shown only once"));
     assert!(!after.body.contains(&secret), "the list never shows it");
-    assert!(after.body.contains("aria-checked=\"true\""));
+    assert!(after.body.contains("role=\"switch\" checked"));
     assert!(after.body.contains("data-enabled=\"true\""));
     assert!(after.body.contains("issue.moved"));
     assert!(after.body.contains("comment.*"));
@@ -382,7 +383,12 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
         1
     );
     let page = server.page("/p/WEB/webhooks?done=off").await;
-    assert!(page.body.contains("aria-checked=\"false\""));
+    assert!(page.body.contains("hook-switch-"));
+    assert!(
+        !page
+            .body
+            .contains("type=\"checkbox\" role=\"switch\" checked data-submit")
+    );
     assert!(page.body.contains("data-enabled=\"false\""));
     let on = server
         .post(
@@ -437,7 +443,7 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
     assert_eq!(made.status, 200);
     let id = server.count("SELECT id FROM webhook LIMIT 1").await;
     let empty = server.page(&format!("/p/WEB/webhooks?hook={id}")).await;
-    assert!(empty.body.contains("Delivery log of log"));
+    assert!(empty.body.contains("Delivery log: log"));
     assert!(empty.body.contains("Nothing has been sent yet."));
 
     // Ping queues a delivery, which waits until it is tried.
@@ -547,10 +553,8 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
         .await
         .unwrap();
     let off = server.page("/p/WEB/webhooks").await;
-    assert!(
-        off.body
-            .contains("Switched off by the server: too many failed deliveries")
-    );
+    assert!(off.body.contains("Switched off by the server"));
+    assert!(off.body.contains("too many failed deliveries"));
     assert!(
         server
             .page(&format!("/p/WEB/webhooks?hook={}", id + 99))

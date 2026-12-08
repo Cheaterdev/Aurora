@@ -254,7 +254,8 @@ async fn the_page_creates_edits_and_switches_rules_and_shows_the_log() {
     let server = world().await;
     let empty = server.page("/p/WEB/automations").await;
     assert_eq!(empty.status, 200);
-    assert!(empty.body.contains("No rules yet"));
+    assert!(empty.body.contains("New rule"));
+    assert!(!empty.body.contains("data-rule-id"));
     assert!(empty.body.contains("name=\"json\""));
     assert!(empty.body.contains("name=\"viewport\""));
     assert!(empty.body.contains("href=\"/p/WEB/automations\""));
@@ -319,9 +320,9 @@ async fn the_page_creates_edits_and_switches_rules_and_shows_the_log() {
     assert!(listed.body.contains("The rule was created."));
     assert!(listed.body.contains("greet &lt;b&gt;new&lt;/b&gt; issues"));
     assert!(!listed.body.contains("<b>new</b>"), "names are escaped");
-    assert!(listed.body.contains("aria-checked=\"true\""));
+    assert!(listed.body.contains("role=\"switch\" checked"));
     assert!(listed.body.contains("data-enabled=\"true\""));
-    assert!(listed.body.contains("never"));
+    assert!(listed.body.contains("never fired"));
     assert!(listed.body.contains("Nothing has fired yet."));
     let id = server
         .count("SELECT id FROM automation ORDER BY id LIMIT 1")
@@ -349,7 +350,8 @@ async fn the_page_creates_edits_and_switches_rules_and_shows_the_log() {
         1
     );
     let page = server.page("/p/WEB/automations?done=off").await;
-    assert!(page.body.contains("aria-checked=\"false\""));
+    assert!(page.body.contains("role=\"switch\""));
+    assert!(!page.body.contains("role=\"switch\" checked"));
     assert!(page.body.contains("data-enabled=\"false\""));
     let on = server
         .post(

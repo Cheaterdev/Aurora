@@ -218,6 +218,8 @@ pub struct DocumentsData {
     pub documents: Vec<(usize, DocumentSummary)>,
     /// Preselected parent of the new-document form.
     pub parent: Option<i64>,
+    /// The document pinned as the coordinator's notes.
+    pub pinned: Option<i64>,
     pub last_event: i64,
 }
 
@@ -580,6 +582,9 @@ pub fn load_documents(
         project: projects::get_project(conn, key)?,
         documents: documents::in_tree_order(documents::list_documents(conn, key, false)?),
         parent,
+        pinned: aurora_store::notes::info(conn, key)?
+            .pinned
+            .map(|notes| notes.document_id),
         last_event,
     })
 }

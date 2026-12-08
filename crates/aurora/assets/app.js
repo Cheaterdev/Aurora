@@ -560,11 +560,17 @@
   // A tickable menu line flips and the menu stays open, so several can be
   // picked. Taken while capturing, before the library closes the menu.
   document.addEventListener('click', function (event) {
-    var item = event.target.closest && event.target.closest('#board-filter-menu [role="menuitemcheckbox"], #ni-labels-menu [role="menuitemcheckbox"]');
+    var item = event.target.closest && event.target.closest('#board-filter-menu [role="menuitemcheckbox"], #ni-labels-menu [role="menuitemcheckbox"], .rules-menu [role="menuitemcheckbox"]');
     if (!item) { return; }
     event.stopPropagation();
     item.setAttribute('aria-checked', String(item.getAttribute('aria-checked') !== 'true'));
-    if (item.closest('#ni-labels-menu')) { showChosenLabels(); } else { applyBoardFilter(); }
+    if (item.closest('#ni-labels-menu')) {
+      showChosenLabels();
+    } else if (item.closest('.rules-menu')) {
+      applyListFilter();
+    } else {
+      applyBoardFilter();
+    }
   }, true);
 
   document.addEventListener('input', function (event) {
@@ -596,6 +602,28 @@
       openNewProject();
     } else if (action === 'close-dialog') {
       button.closest('dialog').close();
+    } else if (action === 'open-dialog') {
+      openDialog(button);
+    } else if (action === 'clear-list-filter') {
+      clearListFilter();
+    } else if (action === 'set-initiative-status') {
+      setInitiativeStatus(button);
+    } else if (action === 'delete-initiative-row') {
+      deleteInitiativeRow(button);
+    } else if (action === 'remove-area') {
+      removeArea(button);
+    } else if (action === 'delete-rule') {
+      deleteThing(button, '/automations/' + button.dataset.ruleId, 'Its firing log stays.');
+    } else if (action === 'delete-webhook') {
+      deleteThing(button, '/webhooks/' + button.dataset.webhookId, 'Nothing more is sent to its URL.');
+    } else if (action === 'pin-notes-row') {
+      documentRowAction(button, 'PUT', '/notes', { document_id: Number(button.dataset.documentId) },
+        'Pinned for the agents.');
+    } else if (action === 'unpin-notes-row') {
+      documentRowAction(button, 'DELETE', '/notes', undefined, 'Unpinned.');
+    } else if (action === 'archive-document-row') {
+      documentRowAction(button, 'POST', '/documents/' + button.dataset.documentId + '/archive', undefined,
+        'Archived ' + button.dataset.title + '. Restore it from its page.');
     } else if (action === 'project-view') {
       setProjectView(button.dataset.view, true);
     } else if (action === 'clear-project-filter') {
@@ -1832,11 +1860,24 @@
         { body: form.elements.body.value }).then(function () { return refreshComments(true); });
     },
     'new-initiative': function (form) {
-      var payload = { name: form.elements.name.value.trim() };
+      var payload = { name: form.elements.name.value.trim(), status: form.elements.status.value };
+      if (form.elements.description.value.trim()) { payload.description = form.elements.description.value; }
       if (form.elements.target_date.value) { payload.target_date = form.elements.target_date.value; }
       return api('POST', '/projects/' + encodeURIComponent(project) + '/initiatives', payload).then(function (made) {
         location.href = '/p/' + encodeURIComponent(project) + '/initiatives/' + made.id;
       });
+    },
+    'area-name': function (form) {
+      var name = '@' + form.elements.name.value.trim().replace(/^@/, '');
+      var original = form.elements.original.value;
+      var prefixes = form.elements.paths.value.split('\n').map(function (p) { return p.trim(); })
+        .filter(function (p) { return p !== ''; });
+      var areas = areasShown();
+      var at = -1;
+      areas.forEach(function (area, i) { if (area.name === (original || name)) { at = i; } });
+      if (!original && at !== -1) { return Promise.reject(new Error(name + ' is already listed; edit it from its menu.')); }
+      if (at === -1) { areas.push({ name: name, prefixes: prefixes }); } else { areas[at] = { name: name, prefixes: prefixes }; }
+      return putAreas(areas);
     },
     'new-document': function (form) {
       var payload = { title: form.elements.title.value.trim() };
@@ -2049,6 +2090,27 @@
   }
 
   // One name per line, "@name = path, path"; the server checks and normalises.
+  // The names as the table shows them; a change to one name sends them all.
+  function areasShown() {
+    return $$('#area-map tr[data-area-name]').map(function (row) {
+      return {
+        name: row.dataset.areaName,
+        prefixes: row.dataset.areaPaths.split('\n').filter(function (p) { return p !== ''; })
+      };
+    });
+  }
+
+  function putAreas(areas) {
+    return api('PUT', '/projects/' + encodeURIComponent(project) + '/areas', { areas: areas })
+      .then(function () { location.reload(); });
+  }
+
+  function removeArea(button) {
+    if (!window.confirm('Remove ' + button.dataset.name + '? Tasks that name it then count as touching everything.')) { return; }
+    putAreas(areasShown().filter(function (area) { return area.name !== button.dataset.name; }))
+      .catch(function (err) { toast(err.message, 'error'); });
+  }
+
   function saveAreaMap(button) {
     var box = $('#f-area-map');
     if (!box) { return; }
@@ -2117,7 +2179,7 @@
   // Cards or rows. The choice lives in the address, so a reload or a shared
   // link keeps it; this script stores nothing in the browser.
   function setProjectView(view, keep) {
-    var page = $('#projects');
+    var page = $('#projects') || $('#list-page');
     if (!page || (view !== 'cards' && view !== 'list')) { return; }
     page.dataset.view = view;
     $$('[data-action="project-view"]', page).forEach(function (button) {
@@ -2160,13 +2222,159 @@
     keyInput.value = key.replace(/^[0-9]+/, '').slice(0, 10);
   }
 
+  // The pages allow no inline style, so the bars get their width here.
+  function sizeBars(root) {
+    $$('.progress[data-value] > span', root).forEach(function (bar) {
+      bar.style.width = Math.max(0, Math.min(100, Number(bar.parentNode.dataset.value) || 0)) + '%';
+    });
+  }
+
+  // ---- list pages: initiatives, documents, ideas, areas, automations, webhooks ----
+
+  // The words of the filter and the ticks of its menu: ticks in one group
+  // widen the match, ticks in different groups narrow it.
+  function applyListFilter() {
+    var list = $('#list-page');
+    if (!list) { return; }
+    var input = $('.list-filter', list);
+    var words = input ? input.value.trim().toLowerCase() : '';
+    var ticked = $$('.rules-menu [aria-checked="true"]', list);
+    var rules = {};
+    ticked.forEach(function (item) {
+      (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
+    });
+    var any = false;
+    var rows = $$('[data-filter]', list);
+    rows.forEach(function (row) {
+      var shown = (!words || row.dataset.filter.indexOf(words) !== -1) && Object.keys(rules).every(function (rule) {
+        return rules[rule].indexOf(row.dataset[rule] || '') !== -1;
+      });
+      row.hidden = !shown;
+      any = any || shown;
+    });
+    var filtering = !!words || ticked.length > 0;
+    // The dashed "New" card and row step aside while a filter is on.
+    $$('.new-card, .new-row', list).forEach(function (tile) { tile.hidden = filtering; });
+    var none = $('.list-none', list);
+    if (none) { none.hidden = any || !filtering || !rows.length; }
+    var count = $('.filter-count', list);
+    if (count) { count.textContent = String(ticked.length); count.hidden = !ticked.length; }
+  }
+
+  function clearListFilter() {
+    var list = $('#list-page');
+    if (!list) { return; }
+    $$('.rules-menu [aria-checked="true"]', list).forEach(function (item) { item.setAttribute('aria-checked', 'false'); });
+    var input = $('.list-filter', list);
+    if (input) { input.value = ''; }
+    applyListFilter();
+    if (input) { input.focus(); }
+  }
+
+  // Opens the dialog a button names, emptied, with the values the button
+  // carries as data-fill-<field>.
+  function openDialog(button) {
+    var dialog = document.getElementById(button.dataset.dialog);
+    if (!dialog) { return; }
+    var form = $('form', dialog);
+    if (form) {
+      form.reset();
+      $$('.picker', form).forEach(function (picker) { setPicker(picker, picker.dataset.default); });
+      $$('.field-msg', form).forEach(function (out) { message(out, ''); });
+      Object.keys(button.dataset).forEach(function (key) {
+        if (key.indexOf('fill') !== 0 || key.length < 5) { return; }
+        var field = form.elements[key.charAt(4).toLowerCase() + key.slice(5)];
+        if (!field) { return; }
+        var picker = field.closest && field.closest('.picker');
+        if (picker) { setPicker(picker, button.dataset[key]); } else { field.value = button.dataset[key]; }
+      });
+    }
+    dialog.showModal();
+    var first = $('input:not([type="hidden"]), textarea', dialog);
+    if (first) { first.focus(); }
+  }
+
+  function setInitiativeStatus(button) {
+    api('PATCH', '/projects/' + encodeURIComponent(project) + '/initiatives/' + button.dataset.initiativeId,
+      { status: button.dataset.status }).then(function () { return refreshInitiative(); },
+      function (err) { toast(err.message, 'error'); });
+  }
+
+  function deleteInitiativeRow(button) {
+    if (!window.confirm('Delete ' + button.dataset.name + '? Its issues stay, but leave the initiative.')) { return; }
+    api('DELETE', '/projects/' + encodeURIComponent(project) + '/initiatives/' + button.dataset.initiativeId)
+      .then(function () { return refreshInitiative(); }, function (err) { toast(err.message, 'error'); });
+  }
+
+  function startListPage() {
+    var list = $('#list-page');
+    if (!list) { return; }
+    sizeBars(list);
+    var kept = new URLSearchParams(location.search).get('view');
+    if (kept) { setProjectView(kept, false); }
+    // A form the server refused comes back open, with its message.
+    $$('dialog[data-open-on-load]').forEach(function (dialog) { dialog.showModal(); });
+    // "Older firings" comes back to the log's tab.
+    var tab = location.hash && document.getElementById('tab-' + location.hash.slice(1));
+    if (tab && tab.getAttribute('role') === 'tab') { tab.click(); }
+    // "Add a sub-document" on a document's page comes here with its parent.
+    if (list.dataset.parent && $('#new-document')) {
+      openDialog({ dataset: { dialog: 'new-document', fillParent: list.dataset.parent } });
+    }
+  }
+
+  function documentRowAction(button, method, path, payload, done) {
+    button.disabled = true;
+    api(method, '/projects/' + encodeURIComponent(project) + path, payload).then(function () {
+      if (done) { toast(done); }
+      return refreshDocument();
+    }, function (err) {
+      button.disabled = false;
+      toast(err.message, 'error');
+    });
+  }
+
+  document.addEventListener('input', function (event) {
+    if (event.target.classList && event.target.classList.contains('list-filter')) { applyListFilter(); }
+  });
+
+  // A switch of a rule or a webhook sends its own small form.
+  document.addEventListener('change', function (event) {
+    var input = event.target;
+    if (!input.matches || !input.matches('[data-submit-on-change]')) { return; }
+    var row = input.closest('[data-on]');
+    if (row) { row.dataset.on = String(input.checked); }
+    var form = input.closest('form');
+    input.disabled = true;
+    if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
+  });
+
+  // The event toggles and the line of exact kinds become the one field the server reads.
+  document.addEventListener('submit', function (event) {
+    var form = event.target;
+    if (!form.classList || !form.classList.contains('hook-form')) { return; }
+    var kinds = $$('[data-family]:checked', form).map(function (box) { return box.dataset.family; });
+    var exact = $('[data-exact-kinds]', form);
+    if (exact) {
+      exact.value.split(/[\s,]+/).forEach(function (kind) { if (kind) { kinds.push(kind); } });
+    }
+    form.elements.kinds.value = kinds.join('\n');
+  }, true);
+
+  function deleteThing(button, path, what) {
+    if (!window.confirm('Delete ' + button.dataset.name + '? ' + what)) { return; }
+    button.disabled = true;
+    api('DELETE', '/projects/' + encodeURIComponent(project) + path).then(function () { location.reload(); },
+      function (err) {
+        button.disabled = false;
+        toast(err.message, 'error');
+      });
+  }
+
   function startProjects() {
     var page = $('#projects');
     if (!page) { return; }
-    // The pages allow no inline style, so the bars get their width here.
-    $$('.progress[data-value] > span', page).forEach(function (bar) {
-      bar.style.width = Math.max(0, Math.min(100, Number(bar.parentNode.dataset.value) || 0)) + '%';
-    });
+    sizeBars(page);
     var kept = new URLSearchParams(location.search).get('view');
     if (kept) { setProjectView(kept, false); }
     var filter = $('#project-filter');
@@ -2282,7 +2490,11 @@
       var current = $(onList ? '#initiative-list' : '#initiative-progress');
       if (!html || !current) { return; }
       var fresh = parseFragment(html);
-      if (fresh) { current.replaceWith(fresh); }
+      if (!fresh) { return; }
+      current.replaceWith(fresh);
+      sizeBars(fresh);
+      localizeTimes(fresh);
+      if (onList) { applyListFilter(); }
     });
   }
 
@@ -2388,6 +2600,7 @@
       if (!fresh) { return; }
       current.replaceWith(fresh);
       localizeTimes(fresh);
+      if (onList) { applyListFilter(); }
     });
   }
 
@@ -3552,6 +3765,7 @@
   localizeTimes(document);
   $$('[data-field]').forEach(remember);
   startProjects();
+  startListPage();
   initOutput();
   syncIssueOutput();
   startDashboard();

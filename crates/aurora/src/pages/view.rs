@@ -37,6 +37,7 @@ use super::data::{
     RevisionData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, empty_box, error_summary, field_error, label_text};
+use super::listing;
 use super::shell;
 use super::theme;
 use super::time::{utc_iso, utc_text, when_tag};
@@ -1657,26 +1658,150 @@ fn progress_bar(name: &str, progress: &Progress, health: Health) -> Markup {
     }
 }
 
-fn initiative_item(view: &InitiativeView, key: &str) -> Markup {
-    let initiative = &view.initiative;
+const INITIATIVE_ABOUT: &str = "A goal that groups issues, with a target date.";
+
+/// The status as the board draws a column's state, with a shape of its own for paused.
+fn status_icon(status: InitiativeStatus) -> Markup {
+    let state = match status {
+        InitiativeStatus::Planned => "backlog",
+        InitiativeStatus::Active => "started",
+        InitiativeStatus::Paused => "paused",
+        InitiativeStatus::Completed => "completed",
+        InitiativeStatus::Canceled => "canceled",
+    };
     html! {
-        li.initiative-item {
-            div.initiative-head {
-                a.initiative-name href={ "/p/" (key) "/initiatives/" (initiative.id) } {
-                    (initiative.name)
-                }
-                span.badge data-variant="secondary" data-status=(initiative.status.as_str()) {
-                    (initiative.status.as_str())
-                }
-                span.meta {
-                    @if let Some(date) = &initiative.target_date {
-                        "Target " (date)
-                    } @else {
-                        "No target date"
+        svg.state-icon data-state=(state) viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
+            circle.ring cx="8" cy="8" r="6" {}
+            @match status {
+                InitiativeStatus::Planned => {}
+                InitiativeStatus::Active => { path.fill d="M8 4.5a3.5 3.5 0 0 1 0 7z" {} }
+                InitiativeStatus::Paused => { path.bars d="M6.5 5.5v5M9.5 5.5v5" {} }
+                InitiativeStatus::Completed => { path.cut d="M5 8.2l2.1 2.1L11 6.2" {} }
+                InitiativeStatus::Canceled => { path.cut d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" {} }
+            }
+        }
+    }
+}
+
+fn status_word(status: InitiativeStatus) -> Markup {
+    html! { span.state { (status_icon(status)) (capitalized(status.as_str())) } }
+}
+
+/// Health in words beside a dot, so it never relies on colour alone.
+fn health_line(health: Health) -> Markup {
+    html! {
+        span.health data-health=(health_key(health)) {
+            span.dot aria-hidden="true" {}
+            (health_text(health))
+        }
+    }
+}
+
+/// A bar the script sizes: the pages allow no inline style.
+fn percent_bar(label: &str, percent: i64) -> Markup {
+    let percent = percent.clamp(0, 100);
+    html! {
+        div.progress role="progressbar" aria-label=(label) aria-valuemin="0" aria-valuemax="100"
+            aria-valuenow=(percent) data-value=(percent) { span {} }
+    }
+}
+
+fn initiative_when(initiative: &Initiative) -> Markup {
+    html! {
+        @if let Some(date) = &initiative.target_date {
+            "Target " (date)
+        } @else {
+            "No target date"
+        }
+    }
+}
+
+fn initiative_menu(initiative: &Initiative, key: &str) -> Markup {
+    let id = format!("initiative-menu-{}", initiative.id);
+    html! {
+        (listing::menu(&id, &initiative.name, html! {
+            a role="menuitem" href={ "/p/" (key) "/initiatives/" (initiative.id) } {
+                (shell::icon(listing::ICON_EDIT)) "Open and edit"
+            }
+            hr role="separator";
+            @for status in STATUSES {
+                @if status != initiative.status {
+                    button role="menuitem" type="button" data-action="set-initiative-status"
+                        data-initiative-id=(initiative.id) data-status=(status.as_str()) {
+                        (status_icon(status)) "Mark " (status.as_str())
                     }
                 }
             }
-            (progress_bar(&initiative.name, &view.progress, view.health))
+            hr role="separator";
+            button.danger-item role="menuitem" type="button" data-action="delete-initiative-row"
+                data-initiative-id=(initiative.id) data-name=(initiative.name) {
+                (shell::icon(listing::ICON_TRASH)) "Delete"
+            }
+        }))
+    }
+}
+
+fn initiative_filter_text(initiative: &Initiative) -> String {
+    format!("{} {}", initiative.name, initiative.description).to_lowercase()
+}
+
+/// A card that opens the initiative; the name's link covers the whole card.
+fn initiative_card(view: &InitiativeView, key: &str) -> Markup {
+    let initiative = &view.initiative;
+    let progress = &view.progress;
+    html! {
+        article.card.project.initiative data-filter=(initiative_filter_text(initiative))
+            data-status=(initiative.status.as_str()) data-health=(health_key(view.health)) {
+            header {
+                (listing::tile(listing::hue(initiative.id), listing::ICON_FLAG))
+                div.project-name {
+                    h2 { a href={ "/p/" (key) "/initiatives/" (initiative.id) } { (initiative.name) } }
+                    p.meta { (status_word(initiative.status)) span { (initiative_when(initiative)) } }
+                }
+                (initiative_menu(initiative, key))
+            }
+            section {
+                @if initiative.description.trim().is_empty() {
+                    p.blurb.meta { "No description." }
+                } @else {
+                    p.blurb { (initiative.description) }
+                }
+            }
+            section {
+                p.bar-label {
+                    span { "Done" }
+                    span { (progress.done) " of " (listing::count(usize::try_from(progress.total).unwrap_or(0), "issue", "issues")) }
+                }
+                (percent_bar(&format!("Progress of {}", initiative.name), progress.percent))
+            }
+            footer {
+                (health_line(view.health))
+                span.meta { "Updated " (when_tag(initiative.updated)) }
+            }
+        }
+    }
+}
+
+fn initiative_row(view: &InitiativeView, key: &str) -> Markup {
+    let initiative = &view.initiative;
+    let progress = &view.progress;
+    html! {
+        article.item.project-row data-variant="outline" role="listitem"
+            data-filter=(initiative_filter_text(initiative))
+            data-status=(initiative.status.as_str()) data-health=(health_key(view.health)) {
+            figure { (listing::tile(listing::hue(initiative.id), listing::ICON_FLAG)) }
+            section {
+                h2 { a href={ "/p/" (key) "/initiatives/" (initiative.id) } { (initiative.name) } }
+                p.meta {
+                    (status_word(initiative.status))
+                    span { (initiative_when(initiative)) }
+                    (health_line(view.health))
+                }
+            }
+            aside {
+                span.meta { (progress.done) " of " (progress.total) }
+                (percent_bar(&format!("Progress of {}", initiative.name), progress.percent))
+            }
         }
     }
 }
@@ -1685,12 +1810,13 @@ fn initiative_list(data: &InitiativesData) -> Markup {
     let key = data.project.key.as_str();
     html! {
         section #initiative-list aria-label="Initiatives" {
-            @if data.initiatives.is_empty() {
-                (forms::empty_box(html! { "No initiatives yet. Create the first one below." }))
-            } @else {
-                ul.initiative-list {
-                    @for view in &data.initiatives { (initiative_item(view, key)) }
-                }
+            div.project-grid {
+                @for view in &data.initiatives { (initiative_card(view, key)) }
+                (listing::new_card("new-initiative", "New initiative", INITIATIVE_ABOUT))
+            }
+            div.item-group.project-rows role="list" {
+                @for view in &data.initiatives { (initiative_row(view, key)) }
+                (listing::new_row("new-initiative", "New initiative", INITIATIVE_ABOUT))
             }
         }
     }
@@ -1701,6 +1827,90 @@ pub fn initiatives_fragment(data: &InitiativesData) -> Markup {
     initiative_list(data)
 }
 
+fn initiatives_summary(data: &InitiativesData) -> Option<Markup> {
+    let all = &data.initiatives;
+    if all.is_empty() {
+        return Some(html! { "No initiatives yet." });
+    }
+    let active = all
+        .iter()
+        .filter(|v| v.initiative.status == InitiativeStatus::Active)
+        .count();
+    let risk = all
+        .iter()
+        .filter(|v| matches!(v.health, Health::AtRisk | Health::OffTrack))
+        .count();
+    Some(html! {
+        (listing::count(all.len(), "initiative", "initiatives"))
+        @if active > 0 { " · " (active) " active" }
+        @if risk > 0 { " · " (risk) " at risk or off track" }
+    })
+}
+
+fn initiatives_filter_menu() -> Markup {
+    let statuses = STATUSES
+        .iter()
+        .map(|s| ("status", s.as_str().to_string(), status_word(*s)))
+        .collect();
+    let health = [
+        Health::OnTrack,
+        Health::AtRisk,
+        Health::OffTrack,
+        Health::None,
+    ]
+    .iter()
+    .map(|h| ("health", health_key(*h).to_string(), health_line(*h)))
+    .collect();
+    listing::rules_menu(
+        "initiative-filter",
+        "Status",
+        &[("Status", statuses), ("Health", health)],
+    )
+}
+
+fn new_initiative_dialog() -> Markup {
+    let statuses: Vec<(String, Markup)> = STATUSES[..3]
+        .iter()
+        .map(|s| (s.as_str().to_string(), status_word(*s)))
+        .collect();
+    listing::dialog(
+        "new-initiative",
+        false,
+        html! {
+            form data-form="new-initiative" {
+                (listing::dialog_parts("new-initiative", "New initiative",
+                    "A goal that groups issues. Issues join it from their own page or the New issue dialog.",
+                    html! {
+                    section {
+                        div.field {
+                            label for="initiative-name" { "Name" }
+                            input.input #initiative-name name="name" required maxlength="200"
+                                placeholder="Launch" autocomplete="off";
+                        }
+                        div.field {
+                            label for="initiative-description" { "Description " span.meta { "(optional)" } }
+                            textarea.textarea #initiative-description name="description" rows="3"
+                                placeholder="What it is for and when it is done." {}
+                        }
+                        div.issue-props {
+                            (picker_field("initiative-status", "status", "Status", &statuses))
+                            div.field {
+                                label for="initiative-target" { "Target date " span.meta { "(optional)" } }
+                                input.input #initiative-target name="target_date" type="date";
+                            }
+                        }
+                        p.field-msg role="alert" {}
+                    }
+                    footer {
+                        (listing::cancel())
+                        button.btn data-variant="primary" type="submit" { "Create initiative" }
+                    }
+                }))
+            }
+        },
+    )
+}
+
 pub fn initiatives_page(data: &InitiativesData) -> Markup {
     let mut frame = Frame::new("Initiatives", "initiatives");
     frame.user = Some(&data.user);
@@ -1709,23 +1919,18 @@ pub fn initiatives_page(data: &InitiativesData) -> Markup {
     layout(
         &frame,
         html! {
-            section.page {
-                h1 { "Initiatives" }
+            section.page.projects-page.list-page #list-page data-view="cards" {
+                (listing::head("Initiatives", initiatives_summary(data), html! {
+                    (listing::filter("Filter initiatives", "Filter initiatives by name"))
+                    (initiatives_filter_menu())
+                    div.button-group role="group" aria-label="View" {
+                        (view_button("cards", "Cards", ICON_GRID, true))
+                        (view_button("list", "List", ICON_LIST, false))
+                    }
+                }))
                 (initiative_list(data))
-                h2 { "New initiative" }
-                form.inline-form data-form="new-initiative" {
-                    div.field {
-                        label.label for="initiative-name" { "Name" }
-                        input.input #initiative-name name="name" required maxlength="200"
-                            placeholder="Launch" autocomplete="off";
-                    }
-                    div.field {
-                        label.label for="initiative-target" { "Target date (optional)" }
-                        input.input #initiative-target name="target_date" type="date";
-                    }
-                    button.btn data-variant="primary" type="submit" { "Create initiative" }
-                    p.field-msg role="alert" {}
-                }
+                (listing::none_found("initiative", "Filter by name or description, or clear the status and health ticks."))
+                (new_initiative_dialog())
             }
         },
     )
@@ -1890,36 +2095,88 @@ fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
     }
 }
 
-fn document_options(documents: &[(usize, DocumentSummary)], selected: Option<i64>) -> Markup {
+const DOCUMENT_ABOUT: &str =
+    "Notes, plans and specs, kept with the project and given to agents when linked.";
+
+fn document_menu(data: &DocumentsData, doc: &DocumentSummary) -> Markup {
+    let owner = data.user.role == Role::Owner;
+    let id = format!("document-menu-{}", doc.id);
     html! {
-        option value="" selected[selected.is_none()] { "None (top level)" }
-        @for (depth, doc) in documents {
-            option value=(doc.id) selected[selected == Some(doc.id)] {
-                (" \u{b7} ".repeat(*depth)) (doc.title)
+        (listing::menu(&id, &doc.title, html! {
+            button role="menuitem" type="button" data-action="open-dialog" data-dialog="new-document"
+                data-fill-parent=(doc.id) {
+                (shell::icon(ICON_PLUS)) "New page inside"
             }
+            @if owner {
+                @if data.pinned == Some(doc.id) {
+                    button role="menuitem" type="button" data-action="unpin-notes-row" {
+                        (shell::icon(ICON_PIN)) "Unpin from the agents"
+                    }
+                } @else {
+                    button role="menuitem" type="button" data-action="pin-notes-row" data-document-id=(doc.id) {
+                        (shell::icon(ICON_PIN)) "Pin for the agents"
+                    }
+                }
+            }
+            hr role="separator";
+            button role="menuitem" type="button" data-action="archive-document-row" data-document-id=(doc.id)
+                data-title=(doc.title) {
+                (shell::icon(ICON_ARCHIVE)) "Archive"
+            }
+        }))
+    }
+}
+
+fn document_row(data: &DocumentsData, depth: usize, doc: &DocumentSummary) -> Markup {
+    let key = data.project.key.as_str();
+    let inside = data
+        .documents
+        .iter()
+        .filter(|(_, d)| d.parent == Some(doc.id))
+        .count();
+    let icon = if inside > 0 {
+        listing::ICON_DOCS
+    } else {
+        listing::ICON_DOC
+    };
+    html! {
+        article.item.doc-row data-variant="outline" data-depth=(depth.min(4))
+            data-filter=(doc.title.to_lowercase()) {
+            figure {
+                @if depth == 0 {
+                    (listing::tile(listing::hue(doc.id), icon))
+                } @else {
+                    (shell::icon(icon))
+                }
+            }
+            section {
+                h2 {
+                    a href={ "/p/" (key) "/documents/" (doc.id) } { (doc.title) }
+                    @if data.pinned == Some(doc.id) {
+                        span.badge data-variant="secondary" title="The coordinator reads it before each turn" {
+                            (shell::icon(ICON_PIN)) "Pinned for agents"
+                        }
+                    }
+                }
+                p.meta {
+                    @if inside > 0 {
+                        span { (listing::count(inside, "page inside", "pages inside")) }
+                    }
+                    span { "Revision " (doc.revision) }
+                    span { "changed " (when_tag(doc.updated)) }
+                }
+            }
+            aside { (document_menu(data, doc)) }
         }
     }
 }
 
 fn document_tree(data: &DocumentsData) -> Markup {
-    let key = data.project.key.as_str();
     html! {
         section #doc-tree aria-label="Documents" {
-            @if data.documents.is_empty() {
-                (forms::empty_box(html! { "No documents yet. Create the first one below." }))
-            } @else {
-                ul.doc-tree {
-                    @for (depth, doc) in &data.documents {
-                        li data-depth=(depth) {
-                            a href={ "/p/" (key) "/documents/" (doc.id) } { (doc.title) }
-                            " "
-                            span.meta {
-                                "updated "
-                                (when_tag(doc.updated))
-                            }
-                        }
-                    }
-                }
+            div.item-group.doc-tree role="list" {
+                @for (depth, doc) in &data.documents { (document_row(data, *depth, doc)) }
+                (listing::new_row("new-document", "New document", DOCUMENT_ABOUT))
             }
         }
     }
@@ -1930,33 +2187,73 @@ pub fn documents_fragment(data: &DocumentsData) -> Markup {
     document_tree(data)
 }
 
+fn new_document_dialog(data: &DocumentsData) -> Markup {
+    let mut places: Vec<(String, Markup)> = vec![(
+        String::new(),
+        html! { (shell::icon(listing::ICON_FOLDERS)) "Top level" },
+    )];
+    places.extend(data.documents.iter().map(|(depth, doc)| {
+        (
+            doc.id.to_string(),
+            html! {
+                (shell::icon(if *depth == 0 { listing::ICON_DOCS } else { listing::ICON_DOC }))
+                span { (" \u{b7} ".repeat(*depth)) (doc.title) }
+            },
+        )
+    }));
+    listing::dialog(
+        "new-document",
+        false,
+        html! {
+            form data-form="new-document" {
+                (listing::dialog_parts("new-document", "New document", "It opens once it is created.", html! {
+                    section {
+                        div.field {
+                            label for="document-title" { "Title" }
+                            input.input #document-title name="title" required maxlength="200"
+                                placeholder="Design notes" autocomplete="off";
+                        }
+                        div.issue-props.one {
+                            (picker_field("document-parent", "parent", "Inside", &places))
+                        }
+                        p.field-msg role="alert" {}
+                    }
+                    footer {
+                        (listing::cancel())
+                        button.btn data-variant="primary" type="submit" { "Create document" }
+                    }
+                }))
+            }
+        },
+    )
+}
+
 pub fn documents_page(data: &DocumentsData) -> Markup {
     let mut frame = Frame::new("Documents", "documents");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
     frame.last_event = Some(data.last_event);
+    let count = data.documents.len();
+    let summary = Some(html! {
+        @if count == 0 {
+            "No documents yet."
+        } @else {
+            (listing::count(count, "document", "documents"))
+            @if data.pinned.is_some() { " · 1 pinned for the agents" }
+        }
+    });
     layout(
         &frame,
         html! {
-            section.page {
-                h1 { "Documents" }
+            section.page.projects-page.list-page #list-page data-parent=[data.parent] {
+                (listing::head("Documents", summary, html! {
+                    @if count > 0 {
+                        (listing::filter("Filter documents", "Filter documents by title"))
+                    }
+                }))
                 (document_tree(data))
-                h2 { "New document" }
-                form.inline-form data-form="new-document" {
-                    div.field {
-                        label.label for="document-title" { "Title" }
-                        input.input #document-title name="title" required maxlength="200"
-                            placeholder="Design notes" autocomplete="off";
-                    }
-                    div.field {
-                        label.label for="document-parent" { "Parent" }
-                        select.select #document-parent name="parent" {
-                            (document_options(&data.documents, data.parent))
-                        }
-                    }
-                    button.btn data-variant="primary" type="submit" { "Create document" }
-                    p.field-msg role="alert" {}
-                }
+                (listing::none_found("document", "Filter by a document's title."))
+                (new_document_dialog(data))
             }
         },
     )

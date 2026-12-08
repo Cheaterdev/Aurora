@@ -1678,14 +1678,15 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     let body = &resp.body;
     assert_eq!(resp.header("cache-control"), Some("no-store"));
     assert!(body.contains(&format!(r#"href="/p/WEB/initiatives/{launch}""#)));
-    assert!(body.contains("1 of 2 done (50%)"), "{body}");
-    assert!(body.contains(r#"<progress class="progress-bar" max="2" value="1""#));
-    assert!(body.contains("0 of 0 done (0%)"));
+    assert!(body.contains("1 of 2 issues"), "{body}");
+    assert!(body.contains(r#"aria-valuenow="50" data-value="50""#));
+    assert!(body.contains("0 of 0 issues"));
     assert!(body.contains("Target 2999-01-01"));
     assert!(body.contains("No target date"));
     // Health is in words, not only a colour.
-    assert!(body.contains("Health: On track"), "{body}");
-    assert!(body.contains("Health: No health signal"));
+    assert!(body.contains(r#"data-health="on_track""#), "{body}");
+    assert!(body.contains("On track"));
+    assert!(body.contains("No health signal"));
     assert!(body.contains(r#"data-status="active""#));
     assert!(
         index_of(body, "Launch") < index_of(body, "Evil"),
@@ -1705,7 +1706,7 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     assert_eq!(frag.status, 200);
     assert!(frag.body.starts_with("<section"), "{}", frag.body);
     assert!(frag.body.contains(r#"id="initiative-list""#));
-    assert!(frag.body.contains("1 of 2 done (50%)"));
+    assert!(frag.body.contains("1 of 2 issues"));
     assert!(!frag.body.contains("<html"));
     assert_eq!(
         get(server.addr, "/p/WEB/initiatives/list", None)
@@ -2053,7 +2054,7 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     assert!(resp.body.contains(r#"data-depth="1""#));
     assert!(resp.body.contains("&lt;img src=x onerror=alert(3)&gt;"));
     assert!(!resp.body.contains("<img src=x"));
-    // The new-document form preselects a parent from the query.
+    // The page opens the new-document dialog with the parent from the query.
     let resp = get(
         server.addr,
         &format!("/p/WEB/documents?parent={child}"),
@@ -2061,11 +2062,11 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     )
     .await;
     assert!(
-        resp.body
-            .contains(&format!(r#"<option value="{child}" selected>"#)),
+        resp.body.contains(&format!(r#"data-parent="{child}""#)),
         "{}",
         resp.body
     );
+    assert!(resp.body.contains(&format!(r#"data-value="{child}""#)));
 
     // The document page: rendered, escaped, with the editor and its revision.
     let page = get(
