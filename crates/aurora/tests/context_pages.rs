@@ -362,7 +362,7 @@ fn request_id(page: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_table_shows_every_column_for_active_archived_agent_written_and_rule_made_contexts() {
+async fn the_list_shows_usage_for_active_archived_agent_written_and_rule_made_contexts() {
     let w = world().await;
     let (agent, _) = w.builder;
     let ui = w.make("UI work", "Mind the design tokens.").await.id;
@@ -421,19 +421,17 @@ async fn the_table_shows_every_column_for_active_archived_agent_written_and_rule
     let resp = w.server.page(&format!("/agents/{agent}/contexts")).await;
     assert_eq!(resp.status, 200, "{}", resp.body);
     let body = resp.body;
-    for column in [
-        "Name",
-        "Status",
-        "Mode",
-        "Author",
-        "Instructions",
-        "Last used",
-        "Runs",
-        "Tasks",
-        "Restarts",
-        "Cost",
+    for label in [
+        r#"class="item-group""#,
+        "Usage and history",
+        "<dt>Author</dt>",
+        "<dt>Tasks</dt>",
+        "<dt>Restarts</dt>",
+        "<dt>Cost</dt>",
+        "last used",
+        "3 runs",
     ] {
-        assert!(body.contains(&format!(">{column}</th>")), "no {column}");
+        assert!(body.contains(label), "no {label}");
     }
     assert!(body.contains(&format!("/agents/{agent}/contexts/{ui}")));
     assert!(body.contains("UI work"));
@@ -1207,6 +1205,7 @@ async fn the_table_scrolls_inside_a_wrapper_and_a_refused_form_keeps_what_was_ty
     assert!(resp.status >= 400, "{}", resp.body);
     assert!(resp.body.contains("Keep this text &lt;b&gt;"));
     assert!(resp.body.contains("role=\"alert\""));
+    assert!(resp.body.contains("data-open-on-load"));
     assert!(resp.body.contains("(required)") && resp.body.contains("(optional)"));
     w.server.shutdown().await;
 }

@@ -9,23 +9,26 @@ use super::contexts::{Action, ConfirmData, EditData, ListData, Row};
 use super::forms::{FieldError, error_summary, field_error, field_of, flash, label_text};
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, cost_text, layout};
+use super::{listing, shell};
 
 /// Rows for new rules at the end of the rules form.
 const SPARE_RULE_ROWS: usize = 2;
 
-fn crumbs(agent_id: i64, agent_name: &str, last: Option<(&str, &str)>) -> Markup {
+fn crumbs(agent_id: i64, agent_name: &str, context: Option<&str>) -> Markup {
     html! {
-        nav.crumbs aria-label="Breadcrumb" {
-            a href="/agents" { "Agents" }
-            " / "
-            a href={ "/agents/" (agent_id) } { (agent_name) }
-            " / "
-            @if let Some((text, _)) = last {
-                a href={ "/agents/" (agent_id) "/contexts" } { "Contexts" }
-                " / "
-                span { (text) }
-            } @else {
-                span { "Contexts" }
+        nav.breadcrumb.crumbs aria-label="Breadcrumb" {
+            ol {
+                li { a href="/agents" { "Agents" } }
+                li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                li { a href={ "/agents/" (agent_id) } { (agent_name) } }
+                li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                @if let Some(text) = context {
+                    li { a href={ "/agents/" (agent_id) "/contexts" } { "Contexts" } }
+                    li aria-hidden="true" { "\u{a0}/\u{a0}" }
+                    li { span aria-current="page" { (text) } }
+                } @else {
+                    li { span aria-current="page" { "Contexts" } }
+                }
             }
         }
     }
@@ -85,30 +88,43 @@ fn counter(text: &str) -> usize {
     text.chars().count()
 }
 
-/// The instructions box with its counter and live preview. `form_id` ties the
-/// script's preview request to the box.
+/// The instructions box with its counter and live preview.
 fn instructions_box(agent_id: i64, text: &str, preview: &str, error: Option<&str>) -> Markup {
     html! {
-        div.field {
-            label for="ctx-instructions" { (label_text("Instructions", false)) }
-            // The newline first: a browser drops one at the start of a textarea.
-            textarea #ctx-instructions name="instructions" rows="12"
-                maxlength=(MAX_INSTRUCTIONS_CHARS)
-                data-preview-url={ "/agents/" (agent_id) "/contexts/preview" }
-                aria-invalid=[error.map(|_| "true")]
-                aria-describedby=(if error.is_some() { "ctx-instructions-error ctx-counter" } else { "ctx-counter" }) { "\n" (text) }
-            (field_error("ctx-instructions", error))
-            p.hint #ctx-counter data-max=(MAX_INSTRUCTIONS_CHARS) {
-                span data-count { (counter(text)) }
-                " of " (MAX_INSTRUCTIONS_CHARS) " characters. Told to the agent in the first "
-                "message of a run that starts this context fresh, and again after an edit."
+        div.context-editor-columns {
+            div.field {
+                label for="ctx-instructions" { (label_text("Instructions", false)) }
+                // The newline first: a browser drops one at the start of a textarea.
+                textarea.textarea #ctx-instructions name="instructions" rows="10"
+                    maxlength=(MAX_INSTRUCTIONS_CHARS)
+                    data-preview-url={ "/agents/" (agent_id) "/contexts/preview" }
+                    aria-invalid=[error.map(|_| "true")]
+                    aria-describedby=(if error.is_some() { "ctx-instructions-error ctx-counter" } else { "ctx-counter" }) { "\n" (text) }
+                (field_error("ctx-instructions", error))
+                p.hint #ctx-counter data-max=(MAX_INSTRUCTIONS_CHARS) {
+                    span data-count { (counter(text)) }
+                    " of " (MAX_INSTRUCTIONS_CHARS) " characters. Told to the agent in the first "
+                    "message of a run that starts this context fresh, and again after an edit."
+                }
+            }
+            div.field {
+                span.label-like id="ctx-preview-label" { "Preview: how it appears in the first message" }
+                pre.ctx-preview #ctx-preview aria-labelledby="ctx-preview-label" aria-live="polite" {
+                    (preview)
+                }
             }
         }
+    }
+}
+
+fn context_name(name: &str, error: Option<&str>) -> Markup {
+    html! {
         div.field {
-            span.label-like id="ctx-preview-label" { "Preview: how it appears in the first message" }
-            pre.ctx-preview #ctx-preview aria-labelledby="ctx-preview-label" aria-live="polite" {
-                (preview)
-            }
+            label.label for="ctx-name" { (label_text("Name", true)) }
+            input.input #ctx-name name="name" required maxlength=(MAX_NAME_CHARS) value=(name)
+                aria-invalid=[error.map(|_| "true")]
+                aria-describedby=[error.map(|_| "ctx-name-error")];
+            (field_error("ctx-name", error))
         }
     }
 }
@@ -152,14 +168,14 @@ fn rules_section(data: &ListData) -> Markup {
     };
     let total = shown.rules.len() + SPARE_RULE_ROWS;
     html! {
-        section aria-labelledby="rules-heading" {
-            h2 #rules-heading { "Rules" }
+        details.context-settings open[data.rules_draft.is_some()] {
+            summary { "Routing rules" }
             p.hint {
                 "Which context a run uses when nobody picks one. The first rule that matches "
                 "the issue wins; otherwise the default. A name that does not exist is created "
                 "empty the first time a run needs it."
             }
-            form.agent-form method="post" action={ "/agents/" (agent_id) "/context-rules" } data-busy="Saving\u{2026}" {
+            form.context-form method="post" action={ "/agents/" (agent_id) "/context-rules" } data-busy="Saving\u{2026}" {
                 input type="hidden" name="request_id" value=(data.request_id);
                 div.table-wrap {
                     table.ctx-table {
@@ -180,11 +196,11 @@ fn rules_section(data: &ListData) -> Markup {
                                 @let spare = index >= shown.rules.len();
                                 tr {
                                     td {
-                                        input type="number" min="1" name={ "rule_order_" (index) }
+                                        input.input type="number" min="1" name={ "rule_order_" (index) }
                                             value=(index + 1) aria-label="Order";
                                     }
                                     td {
-                                        select name={ "rule_kind_" (index) } aria-label="Kind" {
+                                        select.select name={ "rule_kind_" (index) } aria-label="Kind" {
                                             option value="label"
                                                 selected[rule.kind == RuleKind::Label] { "the label" }
                                             option value="issue_type"
@@ -192,11 +208,11 @@ fn rules_section(data: &ListData) -> Markup {
                                         }
                                     }
                                     td {
-                                        input name={ "rule_value_" (index) } value=(rule.value)
+                                        input.input name={ "rule_value_" (index) } value=(rule.value)
                                             maxlength=(MAX_NAME_CHARS) aria-label="Label or type name";
                                     }
                                     td {
-                                        input name={ "rule_context_" (index) } value=(rule.context)
+                                        input.input name={ "rule_context_" (index) } value=(rule.context)
                                             maxlength=(MAX_NAME_CHARS) aria-label="Context name";
                                     }
                                     td {
@@ -222,14 +238,14 @@ fn rules_section(data: &ListData) -> Markup {
                 }
                 div.field {
                     label for="rules-default" { "Default context (when no rule matches)" }
-                    input #rules-default name="default_context"
+                    input.input #rules-default name="default_context"
                         value=(shown.default_context.as_deref().unwrap_or(""))
                         maxlength=(MAX_NAME_CHARS);
                     @if let Some(name) = &shown.default_context {
                         p.hint { (rule_target(name, &data.rows, single)) }
                     }
                 }
-                div.row { button.primary type="submit" { "Save rules" } }
+                div.row { button.btn type="submit" { "Save rules" } }
             }
         }
     }
@@ -277,6 +293,52 @@ fn instructions_state(context: &Context) -> Markup {
     }
 }
 
+fn context_row(row: &Row, now: i64) -> Markup {
+    let context = &row.context;
+    let archived = context.status == "archived";
+    let href = format!("/agents/{}/contexts/{}", context.agent_id, context.id);
+    html! {
+        article.item data-variant="outline" data-context-id=(context.id) data-status=(context.status) {
+            figure { (listing::tile(if archived { 6 } else { 4 }, listing::ICON_BRAIN)) }
+            section {
+                h2 {
+                    a href=(href) { (context.name) }
+                    span.badge data-variant="outline" { (context.status) }
+                }
+                p.meta { (instructions_state(context)) }
+                p.meta {
+                    (row.usage.runs) " runs"
+                    " · last used "
+                    @if let Some(used) = context.last_used {
+                        time datetime=(utc_iso(used)) title=(utc_text(used)) { (ago(now, used)) }
+                    } @else { "never" }
+                }
+                details.context-usage {
+                    summary { "Usage and history" }
+                    dl.facts {
+                        dt { "Author" }
+                        dd {
+                            (author_text(&context.created_by.name, &context.created_by.kind))
+                            @if context.created_by_rule { " (created by rule)" }
+                        }
+                        dt { "Tasks" } dd { (tasks_cell(&row.usage)) }
+                        dt { "Restarts" }
+                        dd {
+                            (context.restarts)
+                            @if let Some(time) = context.restarted_at { " (last " (ago(now, time)) ")" }
+                        }
+                        dt { "Cost" } dd { (cost_cell(&row.usage)) }
+                    }
+                }
+            }
+            aside {
+                a.btn data-variant="outline" data-size="sm" href=(href)
+                    aria-label={ "Open " (context.name) } { "Open" }
+            }
+        }
+    }
+}
+
 pub fn list(data: &ListData) -> Markup {
     let agent = &data.agent;
     let title = format!("Contexts of {}", agent.name);
@@ -284,100 +346,58 @@ pub fn list(data: &ListData) -> Markup {
     frame.user = Some(&data.user);
     let typed = data.rules_draft.is_none()
         && !(data.draft.name.is_empty() && data.draft.instructions.is_empty());
+    let create_failed = data.error.is_some() && data.rules_draft.is_none();
     let (top, bad) = messages(data.notice, data.error.as_deref(), typed);
     layout(
         &frame,
         html! {
-            article.page data-agent-id=(agent.id) {
+            article.page.projects-page.list-page.narrow-page.contexts-page data-agent-id=(agent.id) {
                 (crumbs(agent.id, &agent.name, None))
-                div.issue-head {
-                    h1 { "Contexts" }
-                    span.chip { (agent.context_mode) "-context agent" }
-                }
-                (top)
+                (listing::head("Contexts", Some(html! {
+                    (listing::count(data.rows.len(), "context", "contexts")) " · "
+                    (agent.context_mode) "-context agent"
+                }), html! {
+                    button.btn type="button" data-action="open-dialog" data-dialog="context-new"
+                        aria-controls="context-new" {
+                        (shell::icon(listing::ICON_PLUS)) "New context"
+                    }
+                }))
+                @if !create_failed { (top.clone()) }
                 @if data.rows.is_empty() {
-                    p.empty { "This agent has no context yet. Make one below, or let a rule make it on first use." }
+                    div.empty {
+                        header {
+                            figure { (shell::icon(listing::ICON_BRAIN)) }
+                            h2 { "No contexts yet" }
+                            p { "Create a context or let a routing rule create one on first use." }
+                        }
+                    }
                 } @else {
-                    div.table-wrap {
-                        table.ctx-table {
-                            caption.sr-only { "Contexts of " (agent.name) }
-                            thead {
-                                tr {
-                                    th scope="col" { "Name" }
-                                    th scope="col" { "Status" }
-                                    th scope="col" { "Mode" }
-                                    th scope="col" { "Author" }
-                                    th scope="col" { "Instructions" }
-                                    th scope="col" { "Last used" }
-                                    th scope="col" { "Runs" }
-                                    th scope="col" { "Tasks" }
-                                    th scope="col" { "Restarts" }
-                                    th scope="col" { "Cost" }
-                                }
-                            }
-                            tbody {
-                                @for row in &data.rows {
-                                    @let context = &row.context;
-                                    tr data-context-id=(context.id) data-status=(context.status) {
-                                        th scope="row" {
-                                            a href={ "/agents/" (agent.id) "/contexts/" (context.id) } {
-                                                (context.name)
-                                            }
-                                        }
-                                        td { span.chip { (context.status) } }
-                                        td { (agent.context_mode) }
-                                        td {
-                                            (author_text(&context.created_by.name, &context.created_by.kind))
-                                            @if context.created_by_rule {
-                                                " " span.hint { "created by rule" }
-                                            }
-                                        }
-                                        td { (instructions_state(context)) }
-                                        td {
-                                            @if let Some(time) = context.last_used {
-                                                time datetime=(utc_iso(time)) title=(utc_text(time)) {
-                                                    (ago(data.now, time))
-                                                }
-                                            } @else {
-                                                span.hint { "never" }
-                                            }
-                                        }
-                                        td { (row.usage.runs) }
-                                        td { (tasks_cell(&row.usage)) }
-                                        td {
-                                            (context.restarts)
-                                            @if let Some(time) = context.restarted_at {
-                                                " " span.hint { "last " (ago(data.now, time)) }
-                                            }
-                                        }
-                                        td { (cost_cell(&row.usage)) }
-                                    }
-                                }
-                            }
-                        }
+                    div.item-group {
+                        @for row in &data.rows { (context_row(row, data.now)) }
                     }
                 }
-                section aria-labelledby="new-context-heading" {
-                    h2 #new-context-heading { "New context" }
-                    form.agent-form method="post" action={ "/agents/" (agent.id) "/contexts" } data-busy="Creating\u{2026}" {
-                        input type="hidden" name="request_id" value=(data.request_id);
-                        div.field {
-                            label for="ctx-name" { (label_text("Name", true)) }
-                            input #ctx-name name="name" required maxlength=(MAX_NAME_CHARS)
-                                value=(data.draft.name)
-                                aria-invalid=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "true")]
-                                aria-describedby=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "ctx-name-error")];
-                            (field_error("ctx-name", under(bad, "ctx-name", data.error.as_deref())))
-                        }
-                        (instructions_box(
-                            agent.id,
-                            &data.draft.instructions,
-                            &data.preview,
-                            under(bad, "ctx-instructions", data.error.as_deref()),
-                        ))
-                        div.row { button.primary type="submit" { "Create context" } }
+                (listing::dialog("context-new", create_failed, html! {
+                    form.context-form method="post" action={ "/agents/" (agent.id) "/contexts" }
+                        data-busy="Creating\u{2026}" {
+                        (listing::dialog_parts("context-new", "New context",
+                            "Give this context a name and the instructions the agent uses when starting fresh.",
+                            html! {
+                                input type="hidden" name="request_id" value=(data.request_id);
+                                section {
+                                    @if create_failed { (top) }
+                                    (context_name(&data.draft.name, under(bad, "ctx-name", data.error.as_deref())))
+                                    (instructions_box(
+                                        agent.id, &data.draft.instructions, &data.preview,
+                                        under(bad, "ctx-instructions", data.error.as_deref()),
+                                    ))
+                                }
+                                footer {
+                                    (listing::cancel())
+                                    button.btn type="submit" { "Create context" }
+                                }
+                            }))
                     }
-                }
+                }))
                 (rules_section(data))
             }
         },
@@ -401,36 +421,39 @@ pub fn edit(data: &EditData) -> Markup {
     layout(
         &frame,
         html! {
-            article.page data-agent-id=(agent.id) {
-                (crumbs(agent.id, &agent.name, Some((&context.name, ""))))
-                div.issue-head {
-                    h1 { (context.name) }
-                    span.chip { (context.status) }
-                    @if context.has_session { span.chip { "has a saved session" } }
-                }
+            article.page.projects-page.list-page.narrow-page.contexts-page data-agent-id=(agent.id) {
+                (crumbs(agent.id, &agent.name, Some(&context.name)))
+                (listing::head(&context.name, Some(html! {
+                    span.badge data-variant="outline" { (context.status) }
+                    " " (instructions_state(context))
+                    @if context.has_session { " · saved session" }
+                }), html! {}))
                 (top)
-                dl.facts {
-                    dt { "Author" }
-                    dd {
-                        (author_text(&context.created_by.name, &context.created_by.kind))
-                        @if context.created_by_rule { " (created by a rule)" }
-                        ", " (utc_text(context.created))
+                details.context-settings {
+                    summary { "Activity" }
+                    dl.facts {
+                        dt { "Author" }
+                        dd {
+                            (author_text(&context.created_by.name, &context.created_by.kind))
+                            @if context.created_by_rule { " (created by a rule)" }
+                            ", " (utc_text(context.created))
+                        }
+                        dt { "Instructions" } dd { (instructions_state(context)) }
+                        dt { "Last used" }
+                        dd {
+                            @if let Some(time) = context.last_used {
+                                (ago(data.now, time)) " (" (utc_text(time)) ")"
+                            } @else { "never" }
+                        }
+                        dt { "Runs" } dd { (data.row.usage.runs) }
+                        dt { "Tasks" } dd { (tasks_cell(&data.row.usage)) }
+                        dt { "Restarts" }
+                        dd {
+                            (context.restarts)
+                            @if let Some(time) = context.restarted_at { " (last " (ago(data.now, time)) ")" }
+                        }
+                        dt { "Cost" } dd { (cost_cell(&data.row.usage)) }
                     }
-                    dt { "Instructions" } dd { (instructions_state(context)) }
-                    dt { "Last used" }
-                    dd {
-                        @if let Some(time) = context.last_used {
-                            (ago(data.now, time)) " (" (utc_text(time)) ")"
-                        } @else { "never" }
-                    }
-                    dt { "Runs" } dd { (data.row.usage.runs) }
-                    dt { "Tasks" } dd { (tasks_cell(&data.row.usage)) }
-                    dt { "Restarts" }
-                    dd {
-                        (context.restarts)
-                        @if let Some(time) = context.restarted_at { " (last " (ago(data.now, time)) ")" }
-                    }
-                    dt { "Cost" } dd { (cost_cell(&data.row.usage)) }
                 }
                 @if !context.instructions_approved && !archived {
                     section.approval aria-labelledby="approval-heading" {
@@ -444,37 +467,31 @@ pub fn edit(data: &EditData) -> Markup {
                         form method="post" action={ (base) "/approve" } data-busy="Approving\u{2026}" {
                             input type="hidden" name="request_id" value=(data.request_id);
                             input type="hidden" name="version" value=(context.instructions_version);
-                            button.primary type="submit" { "Approve these instructions" }
+                            button.btn type="submit" { "Approve these instructions" }
                         }
                     }
                 }
                 @if archived {
                     p.hint { "An archived context cannot be edited and no rule can pick it." }
                 } @else {
-                    form.agent-form method="post" action={ (base) "/save" } data-busy="Saving\u{2026}" {
+                    form.context-form method="post" action={ (base) "/save" } data-busy="Saving\u{2026}" {
                         input type="hidden" name="request_id" value=(data.request_id);
                         input type="hidden" name="base_version" value=(context.instructions_version);
-                        div.field {
-                            label for="ctx-name" { (label_text("Name", true)) }
-                            input #ctx-name name="name" required maxlength=(MAX_NAME_CHARS) value=(name)
-                                aria-invalid=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "true")]
-                                aria-describedby=[under(bad, "ctx-name", data.error.as_deref()).map(|_| "ctx-name-error")];
-                            (field_error("ctx-name", under(bad, "ctx-name", data.error.as_deref())))
-                        }
+                        (context_name(name, under(bad, "ctx-name", data.error.as_deref())))
                         (instructions_box(
                             agent.id,
                             text,
                             &data.preview,
                             under(bad, "ctx-instructions", data.error.as_deref()),
                         ))
-                        div.row { button.primary type="submit" { "Save" } }
-                        p.hint {
-                            "Saving new instructions makes version " (context.instructions_version + 1) "."
+                        div.row {
+                            p.hint { "Saving new instructions makes version " (context.instructions_version + 1) "." }
+                            button.btn type="submit" { "Save changes" }
                         }
                     }
                 }
-                section aria-labelledby="history-heading" {
-                    h2 #history-heading { "Versions of the instructions" }
+                details.context-settings {
+                    summary { "Versions of the instructions" }
                     @if data.history.is_empty() {
                         p.empty { "No record of changes is kept any more." }
                     } @else {
@@ -489,15 +506,15 @@ pub fn edit(data: &EditData) -> Markup {
                         p.hint { "Earlier texts are not kept; only who changed them and when." }
                     }
                 }
-                section aria-labelledby="actions-heading" {
-                    h2 #actions-heading { "Actions" }
+                section.context-settings aria-labelledby="actions-heading" {
+                    header.holder-head { h2 #actions-heading { "Actions" } }
                     div.row {
                         @if !archived {
-                            a.button href={ (base) "/confirm/reset" } { "Reset\u{2026}" }
-                            a.button href={ (base) "/confirm/archive" } { "Archive\u{2026}" }
+                            a.btn data-variant="outline" href={ (base) "/confirm/reset" } { "Reset\u{2026}" }
+                            a.btn data-variant="outline" href={ (base) "/confirm/archive" } { "Archive\u{2026}" }
                         }
                         @if deletable {
-                            a.button.danger href={ (base) "/confirm/delete" } { "Delete\u{2026}" }
+                            a.btn.danger data-variant="outline" href={ (base) "/confirm/delete" } { "Delete\u{2026}" }
                         }
                     }
                     @if !deletable {
@@ -542,8 +559,8 @@ pub fn confirm(data: &ConfirmData) -> Markup {
                 form method="post" action={ (back) "/" (data.action.word()) } data-busy="Working\u{2026}" {
                     input type="hidden" name="request_id" value=(data.request_id);
                     div.row {
-                        button.danger type="submit" name="confirm" value="yes" { (button) }
-                        a.button href=(back) { "Cancel" }
+                        button.btn data-variant="destructive" type="submit" name="confirm" value="yes" { (button) }
+                        a.btn data-variant="outline" href=(back) { "Cancel" }
                     }
                 }
             }

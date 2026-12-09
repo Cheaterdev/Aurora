@@ -2785,6 +2785,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/notifications",
         "/appearance",
         "/keys",
+        "/mcp-setup",
         "/search?q=a",
         "/p/WEB",
         "/p/WEB/initiatives",
@@ -2801,7 +2802,8 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         assert_eq!(resp.status, 200, "{path}");
         for part in [
             "content=\"width=device-width, initial-scale=1\"",
-            "<div class=\"app\"><div class=\"rail\">",
+            "<div class=\"app\">",
+            "<div class=\"rail\">",
         ] {
             assert!(resp.body.contains(part), "{path}: {part}");
         }
@@ -2846,11 +2848,13 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
 
     let global = [
         "/",
+        "/?list=1",
         "/dashboard",
         "/runs",
         "/dashboards",
         "/agents",
         "/keys",
+        "/mcp-setup",
         "/notifications",
         "/appearance",
         "/search",
@@ -2865,7 +2869,6 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/webhooks",
-        "/?list=1",
     ];
     for (path, in_project) in [("/dashboard", false), ("/p/WEB/webhooks", true)] {
         let resp = get(server.addr, path, Some(&cookie)).await;
@@ -2881,6 +2884,17 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         assert!(index_of(shell, "href=\"#main\"") < index_of(shell, "class=\"rail\""));
         assert!(index_of(shell, "class=\"rail\"") < index_of(shell, "<header"));
         assert!(shell.contains(r#"id="search-button""#), "{path}: search");
+        let main_nav = shell
+            .split_once(r#"<nav class="main-nav""#)
+            .unwrap()
+            .1
+            .split_once("</nav>")
+            .unwrap()
+            .0;
+        assert!(
+            main_nav.contains(r#"href="/?list=1""#),
+            "{path}: All projects"
+        );
         assert!(
             shell.contains(r#"data-action="sign-out""#),
             "{path}: sign out"
@@ -2907,6 +2921,44 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         let resp = get(server.addr, address, Some(&cookie)).await;
         assert!([200, 303].contains(&resp.status), "{link}: {}", resp.status);
     }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    let anonymous = get(server.addr, "/mcp-setup", None).await;
+    assert_eq!(anonymous.status, 303);
+    assert!(
+        anonymous
+            .header("location")
+            .unwrap()
+            .starts_with("/sign-in")
+    );
+
+    let guide = get(server.addr, "/mcp-setup", Some(&cookie)).await;
+    assert_eq!(guide.status, 200);
+    for part in [
+        r#"href="/mcp-setup" aria-current="page""#,
+        r#"data-mcp-setup="http://127.0.0.1:8787/mcp" data-mcp-browser-origin"#,
+        r#"class="page projects-page list-page narrow-page mcp-setup""#,
+        r#"class="item-group""#,
+        r#"data-dialog="mcp-codex" aria-controls="mcp-codex""#,
+        r#"href="/keys""#,
+        "claude mcp add --transport http aurora",
+        "Authorization: Bearer ${AURORA_API_KEY}",
+        "codex mcp add aurora --url",
+        "--bearer-token-env-var AURORA_API_KEY",
+        "Authorization",
+        "Bearer ${env:AURORA_API_KEY}",
+        "Open in VS Code",
+        "httpUrl",
+        "YOUR_AURORA_API_KEY",
+    ] {
+        assert!(guide.body.contains(part), "missing {part}");
+    }
+    assert!(!guide.body.contains("id=\"fresh-key\""));
     server.shutdown().await;
 }
 

@@ -233,9 +233,14 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         r#"id="theme-auto-hint""#,
         "moves slowly",
         "reduce motion",
-        r#"<button class="btn" data-variant="primary" type="submit">Save</button>"#,
+        r#"<button class="btn" data-variant="primary" type="submit">Save changes</button>"#,
         r#"<button class="btn" data-variant="outline" type="reset">Cancel</button>"#,
         r#"href="/appearance" aria-current="page""#,
+        r#"class="appearance-layout""#,
+        r#"id="appearance-preview-heading">Live preview"#,
+        r#"class="aurora-sparkles" aria-hidden="true" data-sparkle-field"#,
+        r#"data-northern-lights aria-hidden="true""#,
+        "Animate northern lights and sparkles even with reduced motion",
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);
     }
@@ -249,8 +254,8 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         4
     );
     for name in ["Iris", "Ember", "Lime", "Sky", "Rose", "Neutral"] {
-        let hidden = format!(r#"<span class="sr-only">{name}</span>"#);
-        assert!(form.body.contains(&hidden), "{name}");
+        let visible = format!("<span>{name}</span>");
+        assert!(form.body.contains(&visible), "{name}");
     }
     assert!(!form.body.contains(" style="));
     // What the script's preview reads.
@@ -526,9 +531,7 @@ fn aurora_block() -> &'static str {
 
 #[test]
 fn only_cheap_properties_are_animated_and_only_the_known_marks() {
-    // Three animations in the whole stylesheet, so this covers all that moves:
-    // the aurora line, and the pulse and spinner of a running card.
-    assert_eq!(CSS.matches("@keyframes").count(), 3);
+    assert_eq!(CSS.matches("@keyframes").count(), 4);
     let block = rules(aurora_block());
     let every = rules(CSS);
     let frames: Vec<_> = every
@@ -556,12 +559,13 @@ fn only_cheap_properties_are_animated_and_only_the_known_marks() {
     assert_eq!(
         moving
             .iter()
-            .map(|r| r.selector.as_str())
+            .flat_map(|r| r.selector.split(',').map(str::trim))
             .collect::<Vec<_>>(),
         [
             ".work-dot::after",
             ".work-spin",
-            ":root[data-theme=\"aurora\"] .aurora-line::before"
+            ":root[data-theme=\"aurora\"] .aurora-line::before",
+            ".aurora-spark"
         ]
     );
     // The marks of a running card move only where motion is wanted.
@@ -582,8 +586,7 @@ fn only_cheap_properties_are_animated_and_only_the_known_marks() {
             );
         }
     }
-    // No script drives the line: the preview only puts it there or takes it
-    // away, so a page at rest runs no code for any theme.
+    // No script drives the line: the preview only puts it there or takes it away.
     assert_eq!(
         SCRIPT.matches("aurora-").count(),
         SCRIPT.matches("aurora-line").count()
@@ -593,7 +596,7 @@ fn only_cheap_properties_are_animated_and_only_the_known_marks() {
         assert!(!preview.contains(repeating), "{repeating}");
     }
     // Only the preview sets the theme.
-    assert_eq!(SCRIPT.matches("data-theme").count(), 1);
+    assert_eq!(SCRIPT.matches("setAttribute('data-theme'").count(), 1);
     assert!(preview.contains("setAttribute('data-theme', input.value)"));
 }
 
@@ -765,20 +768,28 @@ fn every_transition_is_off_under_reduced_motion() {
 #[test]
 fn reduced_motion_removes_the_animation() {
     let block = rules(aurora_block());
-    let started = block
-        .iter()
-        .position(|r| r.declarations.iter().any(|(k, _)| k == "animation"))
-        .unwrap();
-    let stopped = block
-        .iter()
-        .position(|r| {
-            r.within == ["@media (prefers-reduced-motion: reduce)"]
-                && r.declarations
-                    .contains(&("animation".to_string(), "none".to_string()))
-        })
-        .expect("a reduced-motion override");
-    assert_eq!(block[started].selector, block[stopped].selector);
-    assert!(stopped > started, "the override must come later to win");
+    for (index, rule) in block.iter().enumerate().filter(|(_, r)| {
+        r.declarations
+            .iter()
+            .any(|(k, v)| k == "animation" && v != "none")
+    }) {
+        let selector = if rule.selector == ".aurora-spark" {
+            r#":root:not([data-sparkle-motion="on"]) .aurora-spark"#
+        } else {
+            &rule.selector
+        };
+        assert!(
+            block[index + 1..].iter().any(|r| {
+                r.within == ["@media (prefers-reduced-motion: reduce)"]
+                    && r.selector == selector
+                    && r.declarations
+                        .iter()
+                        .any(|(k, v)| k == "animation" && v == "none")
+            }),
+            "{} needs a later reduced-motion override",
+            rule.selector
+        );
+    }
 }
 
 #[test]

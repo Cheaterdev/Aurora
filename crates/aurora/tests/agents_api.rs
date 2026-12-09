@@ -1052,6 +1052,20 @@ async fn the_agent_pages_list_create_edit_and_escape() {
     let edit = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
     assert_eq!(edit.status, 200);
     assert!(edit.body.contains("data-form=\"edit-agent\""));
+    assert!(
+        edit.body
+            .contains(r#"id="edit-agent" aria-labelledby="edit-agent-title""#)
+    );
+    assert_eq!(edit.body.matches("data-step-tab=").count(), 5);
+    assert!(
+        edit.body
+            .contains(r#"class="tabs" data-tabs-initialized="true""#)
+    );
+    assert!(edit.body.contains(r#"aria-controls="edit-agent-step-0""#));
+    assert!(
+        edit.body
+            .contains(r#"role="tabpanel" id="edit-agent-step-0""#)
+    );
     assert!(edit.body.contains("data-action=\"disable-agent\""));
     assert!(edit.body.contains("data-action=\"delete-agent\""));
     assert!(
@@ -1226,7 +1240,15 @@ async fn the_page_script_and_styles_carry_the_agent_screens() {
     ] {
         assert!(js.body.contains(needle), "app.js lacks {needle}");
     }
-    assert!(!js.body.contains("localStorage"), "the key is never stored");
+    let key_ui = js
+        .body
+        .split_once("function showKey(secret)")
+        .unwrap()
+        .1
+        .split_once("function copyText(")
+        .unwrap()
+        .0;
+    assert!(!key_ui.contains("Storage"), "the key is never stored");
     assert!(
         !js.body.contains("location.href = '/agents?"),
         "the key is never put in a URL"

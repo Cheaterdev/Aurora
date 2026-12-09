@@ -19,12 +19,18 @@ struct Entry {
     pages: &'static [&'static str],
 }
 
-const GLOBAL: [Entry; 7] = [
+const GLOBAL: [Entry; 9] = [
     Entry {
         name: "Dashboard",
         path: "/dashboard",
         icon: "M4 4h6v9H4z M14 4h6v5h-6z M14 13h6v7h-6z M4 17h6v3H4z",
         pages: &["dashboard"],
+    },
+    Entry {
+        name: "All projects",
+        path: "/?list=1",
+        icon: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+        pages: &["home"],
     },
     Entry {
         name: "Runs",
@@ -49,6 +55,12 @@ const GLOBAL: [Entry; 7] = [
         path: "/keys",
         icon: listing::ICON_KEY,
         pages: &["keys"],
+    },
+    Entry {
+        name: "MCP",
+        path: "/mcp-setup",
+        icon: ICON_MCP,
+        pages: &["mcp-setup"],
     },
     Entry {
         name: "Notifications",
@@ -122,7 +134,7 @@ const PROJECT: [Entry; 9] = [
 ];
 
 const LOGO: &str = "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z";
-const ALL_PROJECTS: &str = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z";
+pub(super) const ICON_MCP: &str = "M8 3v4 M16 3v4 M6 7h12v4a6 6 0 0 1-12 0z M12 17v4";
 
 /// Decoration only: the name beside it is what is read out.
 pub(super) fn icon(data: &str) -> Markup {
@@ -178,18 +190,24 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
                     span.rail-name { "Aurora" }
                 }
                 @if let Some(project) = frame.project {
-                    nav.project-nav aria-label="Project" {
+                    nav.project-nav aria-label="Project" data-project-key=(project.key) {
                         @for entry in &PROJECT {
                             (link(frame, entry, &format!("/p/{}{}", project.key, entry.path)))
                         }
-                        a.rail-link href="/?list=1" {
-                            (icon(ALL_PROJECTS))
-                            span.rail-name { "All projects" }
+                    }
+                } @else if frame.user.is_some() {
+                    nav.project-nav aria-label="Project" data-remember-project="rail" hidden {}
+                    template #remembered-project-links {
+                        @for entry in &PROJECT {
+                            a data-project-path=(entry.path) {
+                                (icon(entry.icon))
+                                span.rail-name { (entry.name) }
+                            }
                         }
                     }
                 }
-                @if frame.user.is_some() {
-                    nav.main-nav aria-label="Main" {
+                @if let Some(user) = frame.user {
+                    nav.main-nav aria-label="Main" data-nav-user=(user.id) {
                         @for entry in &GLOBAL {
                             @if entry.path == "/notifications" {
                                 (notifications_link(frame, entry))
@@ -236,9 +254,8 @@ fn nav_menu(frame: &Frame<'_>) -> Markup {
                         @for entry in &PROJECT {
                             (menu_link(frame, entry, &format!("/p/{}{}", project.key, entry.path)))
                         }
-                        a.btn.menu-link data-variant="ghost" href="/?list=1" {
-                            (icon(ALL_PROJECTS)) "All projects"
-                        }
+                    } @else if frame.user.is_some() {
+                        div.project-menu-links data-remember-project="menu" hidden {}
                     }
                 }
             }
@@ -315,6 +332,16 @@ pub(super) fn command_search() -> Markup {
     }
 }
 
+pub(super) fn sparkles(count: usize) -> Markup {
+    html! {
+        span.aurora-sparkles aria-hidden="true" data-sparkle-field {
+            @for _ in 0..count {
+                span.aurora-spark {}
+            }
+        }
+    }
+}
+
 pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
     html! {
         header.topbar {
@@ -347,6 +374,9 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
             }
             @if theme == Theme::Aurora {
                 div.aurora-line aria-hidden="true" {}
+            }
+            @if theme == Theme::Aurora || frame.page == "appearance" {
+                (sparkles(64))
             }
         }
     }

@@ -467,7 +467,7 @@ async fn an_issue_without_runs_comments_or_links_says_so_and_a_new_agent_has_no_
     let id = agents.as_array().unwrap()[0]["id"].as_i64().unwrap();
     let contexts = server.page(&format!("/agents/{id}/contexts")).await;
     assert_eq!(contexts.status, 200);
-    assert!(contexts.body.contains("This agent has no context yet."));
+    assert!(contexts.body.contains("No contexts yet"));
     server.shutdown().await;
 }
 

@@ -123,6 +123,9 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 data-run-id=[frame.run_id] {
                 a.skip href="#main" { "Skip to content" }
                 div.app {
+                    @if chosen.theme == aurora_store::preferences::Theme::Aurora || frame.page == "appearance" {
+                        canvas.aurora-sky.aurora-sky-page data-northern-lights aria-hidden="true" {}
+                    }
                     (shell::sidebar(frame))
                     div.app-main {
                         (shell::top_bar(frame, chosen.theme))
@@ -1613,6 +1616,10 @@ pub fn board_page(data: &BoardData) -> Markup {
                         p.meta { (board_summary(data)) }
                     }
                     div.board-tools {
+                        label.board-status-picker hidden {
+                            span { "Status" }
+                            select.select #board-status aria-controls="board" {}
+                        }
                         div.input-group {
                             span data-align="inline-start" { (shell::icon(ICON_SEARCH)) }
                             input #board-filter type="search" placeholder="Filter cards"
@@ -2795,6 +2802,7 @@ pub fn document_page(data: &DocumentData) -> Markup {
 
 /// The fields of the create and edit forms. `agent` is `None` on the create form.
 fn agent_fields(
+    id: &str,
     agent: Option<&Agent>,
     projects: &[Project],
     default_context: Option<&str>,
@@ -2810,9 +2818,8 @@ fn agent_fields(
     let on_mention = agent.is_none_or(|a| a.on_mention);
     let optional = html! { " " span.meta { "(optional)" } };
     html! {
-        fieldset.fieldset.agent-section data-step="0" {
-            legend { "About" }
-            div.two {
+        (agent_step(id, 0, "About", html! {
+            div class=[agent.is_none().then_some("two")] {
                 @if agent.is_none() {
                     div.field {
                         label.label for="a-name" { "Name" }
@@ -2845,9 +2852,8 @@ fn agent_fields(
                     "\n" (private.map_or("", |p| p.instructions.as_str()))
                 }
             }
-        }
-        fieldset.fieldset.agent-section data-step="1" {
-            legend { "Program" }
+        }))
+        (agent_step(id, 1, "Program", html! {
             div.two {
                 div.field {
                     label.label for="a-command" { "Command" }
@@ -2870,9 +2876,8 @@ fn agent_fields(
                 textarea.textarea.mono #a-args name="args" rows="3" spellcheck="false" { "\n" (args) }
             }
             (claude_form::fields(agent, default_context))
-        }
-        fieldset.fieldset.agent-section data-step="2" {
-            legend { "When it starts" }
+        }))
+        (agent_step(id, 2, "When it starts", html! {
             p.hint { "A run can always be started by hand or by a schedule. Also start one:" }
             label.label.switch-line {
                 input.input type="checkbox" role="switch" name="on_assign" checked[on_assign];
@@ -2882,9 +2887,8 @@ fn agent_fields(
                 input.input type="checkbox" role="switch" name="on_mention" checked[on_mention];
                 "When it is mentioned in a comment"
             }
-        }
-        fieldset.fieldset.agent-section data-step="3" {
-            legend { "Limits" }
+        }))
+        (agent_step(id, 3, "Limits", html! {
             div.two {
                 div.field {
                     label.label for="a-max" { "Runs at once" " " span.meta { "(1-16)" } }
@@ -2909,9 +2913,8 @@ fn agent_fields(
             p.hint {
                 "A cost limit needs an agent that reports its running cost; otherwise only the time limits act."
             }
-        }
-        fieldset.fieldset.agent-section data-step="4" {
-            legend { "Projects" }
+        }))
+        (agent_step(id, 4, "Projects", html! {
             p.hint {
                 "An agent with no project ticked can access no project at all."
             }
@@ -2933,6 +2936,18 @@ fn agent_fields(
                     input.input type="checkbox" role="switch" name="create_key" checked;
                     "Create a key for it, shown once after creating"
                 }
+            }
+        }))
+    }
+}
+
+fn agent_step(id: &str, index: usize, title: &str, body: Markup) -> Markup {
+    html! {
+        div role="tabpanel" id={ (id) "-step-" (index) } data-step=(index)
+            aria-labelledby={ (id) "-tab-" (index) } {
+            fieldset.fieldset.agent-section {
+                legend { (title) }
+                (body)
             }
         }
     }
@@ -3150,36 +3165,56 @@ fn agents_filter() -> Markup {
     )
 }
 
-/// The steps of the New agent window, one per section of [`agent_fields`].
+/// One step per section of [`agent_fields`].
 const AGENT_STEPS: [&str; 5] = ["About", "Program", "Starts", "Limits", "Projects"];
 
 /// A small window that shows one section of the form at a time; the script
 /// moves between them. Without the script every section shows at once.
-fn new_agent_window(projects: &[Project]) -> Markup {
+fn agent_window(
+    agent: Option<&Agent>,
+    projects: &[Project],
+    default_context: Option<&str>,
+) -> Markup {
+    let (id, title, about, save) = if agent.is_some() {
+        (
+            "edit-agent",
+            "Edit agent",
+            "Update the settings Aurora uses when it starts this agent.",
+            "Save changes",
+        )
+    } else {
+        (
+            "new-agent",
+            "New agent",
+            "A program Aurora starts for a card. Everything here can be changed later on the agent's page.",
+            "Create agent",
+        )
+    };
     html! {
-        dialog.dialog.wizard #new-agent aria-labelledby="new-agent-title"
-            aria-describedby="new-agent-about" {
-            form.agent-form data-form="new-agent" {
-                (listing::dialog_parts("new-agent", "New agent",
-                    "A program Aurora starts for a card. Everything here can be changed later on the agent's page.",
-                    html! {
-                    nav.steps role="tablist" aria-label="Steps" {
-                        @for (n, name) in AGENT_STEPS.iter().enumerate() {
-                            button type="button" role="tab" data-step-tab=(n)
-                                aria-selected=((n == 0).to_string()) {
-                                span.num aria-hidden="true" { (n + 1) }
-                                (name)
+        dialog.dialog.wizard #(id) aria-labelledby={ (id) "-title" }
+            aria-describedby={ (id) "-about" } {
+            form.agent-form data-form=(id) {
+                (listing::dialog_parts(id, title, about, html! {
+                    // The wizard validates a step before changing the Basecoat tab.
+                    div.tabs data-tabs-initialized="true" {
+                        nav role="tablist" aria-orientation="horizontal" aria-label="Steps" {
+                            @for (n, name) in AGENT_STEPS.iter().enumerate() {
+                                button type="button" role="tab" id={ (id) "-tab-" (n) }
+                                    aria-controls={ (id) "-step-" (n) } data-step-tab=(n)
+                                    aria-selected=((n == 0).to_string()) {
+                                    (name)
+                                }
                             }
                         }
+                        (agent_fields(id, agent, projects, default_context))
                     }
-                    section { (agent_fields(None, projects, None)) }
                     footer {
                         span.meta.step-count aria-live="polite" {}
                         p.field-msg role="alert" {}
                         button.btn data-variant="outline" type="button" data-step-back hidden { "Back" }
                         (listing::cancel())
                         button.btn type="button" data-step-next { "Next" }
-                        button.btn type="submit" data-step-last { "Create agent" }
+                        button.btn type="submit" data-step-last { (save) }
                     }
                 }))
             }
@@ -3257,7 +3292,7 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     p.hint { "Only the owner can create or edit agents." }
                 }
                 @if data.owner {
-                    (new_agent_window(&data.projects))
+                    (agent_window(None, &data.projects, None))
                     (super::keys_view::key_dialog(&super::keys::Fresh {
                         name: String::new(),
                         secret: super::keys_view::KEY_PLACEHOLDER.to_string(),
@@ -3522,14 +3557,14 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
     }
 }
 
-pub fn agent_page(data: &AgentData) -> Markup {
+pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
     let agent = &data.agent;
     let mut frame = Frame::new(&agent.name, "agent");
     frame.user = Some(&data.user);
     layout(
         &frame,
         html! {
-            article.page data-agent-id=(agent.id) {
+            article.page.list-page data-agent-id=(agent.id) {
                 nav.breadcrumb.crumbs aria-label="Breadcrumb" {
                     ol {
                         li { a href="/agents" { "Agents" } }
@@ -3540,8 +3575,15 @@ pub fn agent_page(data: &AgentData) -> Markup {
                 div.issue-head {
                     h1 { (agent.name) }
                     @if !agent.enabled { span.badge data-variant="outline" { "disabled" } }
-                    @if data.owner {
-                        div.row.head-actions {
+                    div.row.head-actions {
+                        a.btn data-variant="outline" href={ "/agents/" (agent.id) "/contexts" } {
+                            (shell::icon(listing::ICON_BRAIN)) "Contexts"
+                        }
+                        @if data.owner {
+                            button.btn type="button" data-action="open-dialog" data-dialog="edit-agent"
+                                aria-controls="edit-agent" {
+                                (shell::icon(listing::ICON_EDIT)) "Edit agent"
+                            }
                             @if agent.enabled {
                                 button.btn data-variant="outline" type="button" data-action="disable-agent" { "Disable" }
                             } @else {
@@ -3552,16 +3594,9 @@ pub fn agent_page(data: &AgentData) -> Markup {
                     }
                 }
                 p.field-msg #page-msg role="alert" {}
-                p {
-                    a href={ "/agents/" (agent.id) "/contexts" } { "Contexts" }
-                    " " span.hint { "what this agent remembers between runs" }
-                }
+                (super::forms::flash(saved.then_some("Agent settings saved."), None))
                 @if data.owner {
-                    form.agent-form data-form="edit-agent" {
-                        (agent_fields(Some(agent), &data.projects, data.default_context.as_deref()))
-                        div.row { button.btn data-variant="primary" type="submit" { "Save" } }
-                        p.field-msg role="alert" {}
-                    }
+                    (agent_window(Some(agent), &data.projects, data.default_context.as_deref()))
                     @if let Some(prompt) = &data.prompt {
                         (prompt_section(&data.projects, prompt))
                     }

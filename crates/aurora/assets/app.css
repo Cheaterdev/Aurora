@@ -51,7 +51,6 @@
   --gap: var(--space-3);
   --shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --target: 36px;
-  --column-width: 300px;
   --topbar-height: 52px;
   /* Lets `light-dark()` follow the chosen theme; the library sets it itself
      for `.dark`. */
@@ -282,6 +281,11 @@ button:where(:not(.btn)) {
 
 button:where(:not(.btn)):hover {
   background: var(--surface-alt);
+}
+
+.tabs button[role="tab"] {
+  min-height: 0;
+  background: transparent;
 }
 
 button.primary:where(:not(.btn)) {
@@ -663,6 +667,14 @@ main pre {
   gap: 2px;
 }
 
+.rail .project-nav[hidden] {
+  display: none;
+}
+
+.project-menu-links:not([hidden]) {
+  display: contents;
+}
+
 .rail .project-nav,
 .rail .main-nav {
   border-top: 1px solid var(--sidebar-border);
@@ -1027,6 +1039,186 @@ main pre {
   padding: 0 var(--space-4);
 }
 
+.appearance-page {
+  max-width: 66rem;
+}
+
+.appearance-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-5);
+  margin-top: var(--space-5);
+}
+
+.appearance-layout .theme-choices {
+  min-width: 0;
+  max-width: none;
+}
+
+.appearance-layout .theme-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.appearance-layout .theme-card {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: start;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+
+.appearance-layout .theme-picture {
+  margin-top: 3px;
+}
+
+.theme-choice-copy .hint {
+  display: block;
+}
+
+.appearance-layout .accent-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+}
+
+.appearance-layout .accent-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: auto;
+  height: auto;
+  min-height: var(--target);
+  padding: var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.appearance-layout .accent-choice::after {
+  border-radius: var(--radius);
+}
+
+.appearance-layout .accent-dot {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  font-size: 12px;
+}
+
+.appearance-preview {
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.appearance-preview h2,
+.appearance-preview h3,
+.appearance-preview p {
+  margin: 0;
+}
+
+.appearance-preview-board {
+  margin-top: var(--space-3);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--surface-alt);
+}
+
+.appearance-preview-bar {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.appearance-preview-action {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: var(--radius-small);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+
+.appearance-preview-content {
+  padding: var(--space-3);
+}
+
+.appearance-preview-content ul {
+  padding: 0;
+  margin: var(--space-2) 0 0;
+  list-style: none;
+}
+
+.appearance-preview-content li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.appearance-preview-content li:first-child {
+  border-radius: var(--radius-small) var(--radius-small) 0 0;
+}
+
+.appearance-preview-content li + li {
+  border-top: 0;
+  border-radius: 0 0 var(--radius-small) var(--radius-small);
+}
+
+.appearance-preview-content small {
+  display: block;
+  color: var(--muted-foreground);
+}
+
+.appearance-preview-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 6px;
+  border: 1px solid var(--muted-foreground);
+  border-radius: 50%;
+}
+
+.appearance-preview-dot.active {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.appearance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 850px) {
+  .appearance-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+}
+
+@media (max-width: 400px) {
+  .appearance-layout .theme-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .theme-choices {
   border: 0;
   padding: 0;
@@ -1223,6 +1415,11 @@ main {
   margin: 0 auto;
 }
 
+.board-page {
+  max-width: var(--board-content-width, 1100px);
+  margin: 0 auto;
+}
+
 .card-form {
   max-width: 380px;
   margin: 8vh auto 0;
@@ -1271,32 +1468,21 @@ main {
 
 /* ---- board ---- */
 
-.board-page {
-  margin: 0 -16px;
-}
-
-.board-page > .notice {
-  margin-left: 16px;
-  margin-right: 16px;
-}
-
 .board {
+  --board-column-width: 300px;
   /* Holds the absolutely placed screen-reader text of off-screen columns, which
      would otherwise widen the whole page. */
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, min(100%, var(--board-column-width)));
   gap: var(--gap);
-  align-items: flex-start;
-  overflow-x: auto;
-  padding: 4px 16px 16px;
-  scroll-snap-type: x mandatory;
-  scroll-padding: 0 16px;
-  -webkit-overflow-scrolling: touch;
+  align-items: stretch;
+  justify-content: center;
+  padding: 4px 4px 16px;
 }
 
 .column {
-  flex: 0 0 min(84vw, var(--column-width));
-  scroll-snap-align: start;
+  min-width: 0;
   background: var(--surface-alt);
   border-radius: var(--radius);
   padding: var(--space-2);
@@ -1304,6 +1490,10 @@ main {
   flex-direction: column;
   gap: var(--space-2);
   max-height: calc(100vh - 160px);
+}
+
+.board-single-status > .column[hidden] {
+  display: none;
 }
 
 .column.drop-target {
@@ -3026,12 +3216,10 @@ mark {
   }
 }
 
-/* A lifted first card must not be cut off by its scrolling list. */
 .cards {
   padding-top: 1px;
 }
 
-/* While the script slides a card to its new place. */
 .cards.unclipped {
   overflow: visible;
 }
@@ -3092,6 +3280,51 @@ mark {
   overflow: auto;
   font-family: var(--font-mono);
   font-size: var(--text-small);
+}
+
+.context-usage {
+  margin-top: var(--space-2);
+  font-size: var(--text-small);
+}
+
+.context-usage summary,
+.context-settings summary {
+  cursor: pointer;
+}
+
+.context-settings summary {
+  font-weight: 600;
+}
+
+.context-settings > .context-form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.contexts-page > .item-group,
+.contexts-page > .empty {
+  margin-bottom: var(--space-4);
+}
+
+.context-editor-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.context-form .field :is(.input, .textarea) {
+  width: 100%;
+}
+
+.context-editor-columns .ctx-preview {
+  min-height: 12rem;
+}
+
+@media (max-width: 700px) {
+  .context-editor-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .label-like {
@@ -3620,6 +3853,8 @@ ul.wf-problems {
 .queue-panel,
 .run-now,
 .page > .agent-form,
+.page > .context-form,
+.contexts-page > .context-settings,
 .idea-page > section {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -3767,6 +4002,42 @@ ul.wf-problems {
   --focus: #22d3ee;
 }
 
+.aurora-sky {
+  display: none;
+  pointer-events: none;
+}
+
+:root.js[data-theme="aurora"] .aurora-sky {
+  display: block;
+}
+
+:root[data-theme="aurora"] .app,
+.appearance-preview-board {
+  isolation: isolate;
+}
+
+.aurora-sky-page {
+  position: fixed;
+  inset: var(--topbar-height) 0 auto;
+  z-index: -1;
+  width: 100%;
+  height: min(58svh, 500px);
+  opacity: .64;
+}
+
+.appearance-preview-board {
+  position: relative;
+}
+
+.aurora-sky-preview {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  opacity: .75;
+}
+
 :root[data-theme="aurora"] .aurora-line {
   position: absolute;
   left: 0;
@@ -3798,6 +4069,62 @@ ul.wf-problems {
   to {
     transform: translateX(-50%);
   }
+}
+
+.aurora-sparkles {
+  display: none;
+}
+
+:root.js[data-theme="aurora"] .aurora-sparkles {
+  position: absolute;
+  inset: auto 0 2px;
+  z-index: -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(24px, 1fr));
+  grid-auto-rows: 34px;
+  height: 34px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Columns adapt to the container; the particles and their paths stay in pixels. */
+.aurora-spark {
+  position: relative;
+  justify-self: start;
+  left: var(--spark-x);
+  top: var(--spark-y);
+  width: var(--spark-size);
+  height: var(--spark-size);
+  border-radius: 50%;
+  background: var(--spark-colour);
+  box-shadow: 0 0 4px var(--spark-colour);
+  opacity: .55;
+  animation: aurora-twinkle var(--spark-period) ease-in-out var(--spark-phase) infinite alternate;
+}
+
+@keyframes aurora-twinkle {
+  0%, 12% {
+    opacity: .16;
+    transform: translate(-3px, 5px);
+  }
+
+  57% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: .35;
+    transform: translate(var(--spark-drift), var(--spark-rise));
+  }
+}
+
+
+:root[data-theme="aurora"] .appearance-preview-bar {
+  border-image: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3)) 1;
+}
+
+.appearance-motion-note {
+  display: none;
 }
 
 :root[data-theme="aurora"] button.primary:hover {
@@ -3832,6 +4159,22 @@ ul.wf-problems {
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme="aurora"] .aurora-line::before {
     animation: none;
+  }
+
+  :root:not([data-sparkle-motion="on"]) .aurora-spark {
+    animation: none;
+  }
+
+  :root[data-sparkle-motion="on"] .aurora-spark {
+    animation-duration: var(--spark-period) !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  :root.js[data-theme="aurora"] .appearance-motion-note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
   }
 }
 
@@ -4590,7 +4933,7 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--space-3);
-  margin: 0 16px var(--space-3);
+  margin: 0 0 var(--space-3);
 }
 
 .board-title {
@@ -4625,6 +4968,17 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.board-status-picker:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.board-status-picker > select {
+  min-width: 0;
 }
 
 .board-tools .input-group {
@@ -4664,20 +5018,11 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 
 .board-notes {
   width: auto;
-  margin: 0 16px var(--space-3);
+  margin: 0 0 var(--space-3);
 }
 
 .board-notes .notes-title {
   font-weight: 500;
-}
-
-/* Every column is as tall as the longest one, so the stacks line up and a
-   card can be dropped anywhere in a short column. */
-.board {
-  align-items: stretch;
-  /* Centred while the columns fit; "safe" keeps the first one reachable by
-     scrolling once they do not. */
-  justify-content: safe center;
 }
 
 .column > .cards {
@@ -5017,6 +5362,13 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .list-page .item > aside .meta {
   font-size: 0.78125rem;
   white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .mcp-setup .item > aside:has([data-mcp-vscode]) {
+    flex: 1 0 100%;
+    justify-content: flex-end;
+  }
 }
 
 .list-page .item .progress {
@@ -5424,8 +5776,9 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   background: var(--primary);
 }
 
-/* API keys: one group per holder. */
-.key-holder {
+/* The key and setup lists use the same spacing between groups. */
+.key-holder,
+.mcp-setup > .list-section {
   margin-bottom: var(--space-5);
 }
 
@@ -5686,55 +6039,15 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   width: min(620px, calc(100vw - 32px));
 }
 
-.wizard .steps {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--border);
+.contexts-page dialog.dialog > form.context-form {
+  width: min(820px, calc(100vw - 32px));
 }
 
-.wizard .steps button {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin-bottom: -1px;
-  padding: 8px 4px 10px;
-  border-bottom: 2px solid transparent;
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
+.context-editor-columns .textarea {
+  min-height: 12rem;
 }
 
-.wizard .steps button[aria-selected="true"] {
-  border-bottom-color: var(--primary);
-  font-weight: 500;
-  color: var(--foreground);
-}
-
-.wizard .steps .num {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  font-size: 0.6875rem;
-}
-
-.wizard .steps [aria-selected="true"] .num {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.wizard .steps [data-done="true"] .num {
-  background: color-mix(in oklab, var(--primary) 20%, transparent);
-  border-color: color-mix(in oklab, var(--primary) 50%, transparent);
-  color: var(--foreground);
-}
-
-.wizard form > section {
+.wizard .tabs > [role="tabpanel"] {
   min-height: 320px;
   max-height: min(60vh, 520px);
   overflow: auto;
@@ -5766,6 +6079,18 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 
 .wizard footer .field-msg {
   margin: 0;
+}
+
+@media (max-width: 480px) {
+  .wizard .tabs > [role="tablist"] {
+    flex-wrap: wrap;
+    max-width: 100%;
+    height: auto;
+  }
+
+  .wizard footer {
+    flex-wrap: wrap;
+  }
 }
 
 .claude-more summary {

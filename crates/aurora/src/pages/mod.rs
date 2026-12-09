@@ -32,6 +32,7 @@ mod ideas_view;
 mod keys;
 mod keys_view;
 mod listing;
+mod mcp_setup;
 mod notifications;
 mod runs_view;
 mod shell;
@@ -79,6 +80,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/search", get(search_page))
         .route("/appearance", get(appearance::page))
         .route("/keys", get(keys::page))
+        .route("/mcp-setup", get(mcp_setup::page))
         .route("/notifications", get(notifications::page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
@@ -675,17 +677,26 @@ async fn agents_page(
     Ok(no_store(ok(view::agents_page(&data))))
 }
 
+#[derive(Deserialize)]
+struct AgentPageQuery {
+    done: Option<String>,
+}
+
 async fn agent_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Extension(runner): Extension<Option<crate::Runner>>,
     Path(id): Path<i64>,
+    Query(query): Query<AgentPageQuery>,
 ) -> PageResult {
     let mut data = store
         .read(move |c| data::load_agent(c, &principal, id))
         .await?;
     data.max_runs = runner.map(|runner| runner.max_runs());
-    Ok(no_store(ok(view::agent_page(&data))))
+    Ok(no_store(ok(view::agent_page(
+        &data,
+        query.done.as_deref() == Some("saved"),
+    ))))
 }
 
 #[derive(Deserialize)]

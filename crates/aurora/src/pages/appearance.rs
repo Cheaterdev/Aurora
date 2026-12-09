@@ -29,8 +29,8 @@ fn theme_words(choice: Theme) -> (&'static str, &'static str) {
         Theme::Dark => ("Dark", "Always dark."),
         Theme::Aurora => (
             "Aurora",
-            "Dark, with a green, cyan and violet accent line that moves slowly. \
-             It stops moving when your system asks to reduce motion.",
+            "Dark, with northern lights, drifting sparkles and an accent line that moves slowly. \
+             If your system asks to reduce motion, you can still enable the effect here.",
         ),
         // No longer different from Dark; it is not offered, and a stored
         // choice of it is drawn as Dark.
@@ -133,6 +133,46 @@ enum Outcome<'a> {
     Refused(&'a str),
 }
 
+fn preview() -> Markup {
+    html! {
+        section.appearance-preview aria-labelledby="appearance-preview-heading" {
+            h2 #appearance-preview-heading { "Live preview" }
+            p.hint { "An example board in your selected theme and accent colour." }
+            div.appearance-preview-board {
+                canvas.aurora-sky.aurora-sky-preview data-northern-lights aria-hidden="true" {}
+                div.appearance-preview-bar {
+                    (super::shell::sparkles(28))
+                    strong { "Projects / Aurora" }
+                    span.appearance-preview-action { "+ New issue" }
+                }
+                div.appearance-preview-content {
+                    h3 { "Board" }
+                    ul {
+                        li {
+                            span.appearance-preview-dot.active aria-hidden="true" {}
+                            div {
+                                "Refresh onboarding copy"
+                                small { "In progress" }
+                            }
+                        }
+                        li {
+                            span.appearance-preview-dot aria-hidden="true" {}
+                            div {
+                                "Review project labels"
+                                small { "To do" }
+                            }
+                        }
+                    }
+                }
+            }
+            label.appearance-motion-note {
+                input type="checkbox" data-sparkle-motion-toggle;
+                span { "Animate northern lights and sparkles even with reduced motion" }
+            }
+        }
+    }
+}
+
 fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
     let mut frame = Frame::new("Appearance", "appearance");
     frame.user = Some(user);
@@ -150,7 +190,7 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
     layout(
         &frame,
         html! {
-            section.page {
+            section.page.appearance-page {
                 h1 { "Appearance" }
                 p { "These settings are yours alone." }
                 (flash(saved.then_some("Your appearance was saved."), error))
@@ -159,48 +199,55 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                 }
                 form method="post" action="/appearance" data-busy="Saving\u{2026}" data-appearance {
                     input type="hidden" name="request_id" value=(fresh_request_id());
-                    fieldset.theme-choices aria-describedby=[described(THEME_FIELD)] {
-                        legend { (label_text(THEME_FIELD.2, true)) }
-                        div.theme-cards {
-                            @for choice in offered() {
-                                @let value = choice.as_str();
-                                @let (name, description) = theme_words(choice);
-                                label.theme-card for={ "theme-" (value) } {
-                                    input.choice-input type="radio" id={ "theme-" (value) }
-                                        name="theme" value=(value) required
-                                        checked[choice == shown_as(chosen.theme)]
-                                        data-scheme=(theme::color_scheme(choice))
-                                        aria-labelledby={ "theme-" (value) "-name" }
-                                        aria-describedby={ "theme-" (value) "-hint" };
-                                    (picture(choice))
-                                    span.theme-name id={ "theme-" (value) "-name" } { (name) }
-                                    span.hint id={ "theme-" (value) "-hint" } { (description) }
+                    div.appearance-layout {
+                        div.appearance-options {
+                            fieldset.theme-choices aria-describedby=[described(THEME_FIELD)] {
+                                legend { (label_text(THEME_FIELD.2, true)) }
+                                div.theme-cards {
+                                    @for choice in offered() {
+                                        @let value = choice.as_str();
+                                        @let (name, description) = theme_words(choice);
+                                        label.theme-card for={ "theme-" (value) } {
+                                            input.choice-input type="radio" id={ "theme-" (value) }
+                                                name="theme" value=(value) required
+                                                checked[choice == shown_as(chosen.theme)]
+                                                data-scheme=(theme::color_scheme(choice))
+                                                aria-labelledby={ "theme-" (value) "-name" }
+                                                aria-describedby={ "theme-" (value) "-hint" };
+                                            (picture(choice))
+                                            span.theme-choice-copy {
+                                                span.theme-name id={ "theme-" (value) "-name" } { (name) }
+                                                span.hint id={ "theme-" (value) "-hint" } { (description) }
+                                            }
+                                        }
+                                    }
                                 }
+                                (field_error(THEME_FIELD.0, message_for(THEME_FIELD)))
+                            }
+                            fieldset.theme-choices aria-describedby=[described(ACCENT_FIELD)] {
+                                legend { (label_text(ACCENT_FIELD.2, true)) }
+                                div.accent-choices {
+                                    @for choice in Accent::ALL {
+                                        @let value = choice.as_str();
+                                        label.accent-choice for={ "accent-" (value) }
+                                            title=(accent_name(choice)) {
+                                            input.choice-input type="radio" id={ "accent-" (value) }
+                                                name="accent" value=(value) required
+                                                checked[choice == chosen.accent];
+                                            span.accent-dot data-swatch=(value) aria-hidden="true" {}
+                                            span { (accent_name(choice)) }
+                                        }
+                                    }
+                                }
+                                (field_error(ACCENT_FIELD.0, message_for(ACCENT_FIELD)))
                             }
                         }
-                        (field_error(THEME_FIELD.0, message_for(THEME_FIELD)))
+                        (preview())
                     }
-                    fieldset.theme-choices aria-describedby=[described(ACCENT_FIELD)] {
-                        legend { (label_text(ACCENT_FIELD.2, true)) }
-                        div.accent-choices {
-                            @for choice in Accent::ALL {
-                                @let value = choice.as_str();
-                                label.accent-choice for={ "accent-" (value) }
-                                    title=(accent_name(choice)) {
-                                    input.choice-input type="radio" id={ "accent-" (value) }
-                                        name="accent" value=(value) required
-                                        checked[choice == chosen.accent];
-                                    span.accent-dot data-swatch=(value) aria-hidden="true" {}
-                                    span.sr-only { (accent_name(choice)) }
-                                }
-                            }
-                        }
-                        (field_error(ACCENT_FIELD.0, message_for(ACCENT_FIELD)))
-                    }
-                    div.row {
-                        button.btn data-variant="primary" type="submit" { "Save" }
+                    div.appearance-actions {
                         // Back to what is stored.
                         button.btn data-variant="outline" type="reset" { "Cancel" }
+                        button.btn data-variant="primary" type="submit" { "Save changes" }
                     }
                 }
             }

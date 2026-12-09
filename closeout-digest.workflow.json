@@ -1,0 +1,43 @@
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "Closeout Digest",
+  "version": 1,
+  "description": "Issue moved to Done",
+  "roles": [
+    "Closeout writer"
+  ],
+  "workflow": {
+    "budget": {
+      "max_runs_per_day": 5,
+      "max_runs_per_workflow_run": 1
+    },
+    "nodes": [
+      {
+        "key": "review",
+        "role": "Closeout writer",
+        "message": "Post a short handoff summarizing the recorded outcome, verification evidence, and any follow-up already identified on the card. Flag missing verification evidence explicitly.",
+        "rights": [
+          "read",
+          "comment"
+        ]
+      }
+    ],
+    "links": [
+      {
+        "key": "start",
+        "on": "issue.moved",
+        "condition": {
+          "field": "to_state_type",
+          "op": "eq",
+          "value": "completed"
+        },
+        "action": {
+          "kind": "start_node"
+        },
+        "to": "review",
+        "requires_confirmation": true
+      }
+    ]
+  }
+}

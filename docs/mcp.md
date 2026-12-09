@@ -8,6 +8,11 @@ event.
 
 ## Connecting
 
+Open the **MCP** tab (`/mcp-setup`) in Aurora for setup instructions for
+Claude Code, Codex, VS Code, Gemini CLI and other Streamable HTTP clients.
+The VS Code button opens the editor’s installation review with an environment
+variable reference for the key.
+
 URL `http://127.0.0.1:8787/mcp` (the address Aurora listens on, or
 `--public-url` plus `/mcp`). Create a key for the user the client should act as
 on the **API keys** page (`/keys`) or with `POST /api/v1/keys`: an agent user

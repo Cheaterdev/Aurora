@@ -1,0 +1,45 @@
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "Bug Intake",
+  "version": 1,
+  "description": "Issue created with type Bug",
+  "roles": [
+    "Bug triage"
+  ],
+  "workflow": {
+    "budget": {
+      "max_runs_per_day": 5,
+      "max_runs_per_workflow_run": 1
+    },
+    "nodes": [
+      {
+        "key": "review",
+        "role": "Bug triage",
+        "message": "Post a short triage note covering observed versus expected behavior, reported impact, and missing evidence. Suggest what the reporter should capture next. Use only the issue and its linked tracker context.",
+        "rights": [
+          "read",
+          "comment"
+        ]
+      }
+    ],
+    "links": [
+      {
+        "key": "start",
+        "on": "issue.created",
+        "condition": {
+          "field": "type_id",
+          "op": "eq",
+          "value": {
+            "$type": "Bug"
+          }
+        },
+        "action": {
+          "kind": "start_node"
+        },
+        "to": "review",
+        "requires_confirmation": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "Ready Check",
+  "version": 1,
+  "description": "Issue moved to Todo",
+  "roles": [
+    "Readiness reviewer"
+  ],
+  "workflow": {
+    "budget": {
+      "max_runs_per_day": 5,
+      "max_runs_per_workflow_run": 1
+    },
+    "nodes": [
+      {
+        "key": "review",
+        "role": "Readiness reviewer",
+        "message": "Post a short readiness check. Identify unclear acceptance criteria, unresolved blockers and missing dependencies. If the card is ready, say so in one sentence.",
+        "rights": [
+          "read",
+          "comment"
+        ]
+      }
+    ],
+    "links": [
+      {
+        "key": "start",
+        "on": "issue.moved",
+        "condition": {
+          "field": "to_state_type",
+          "op": "eq",
+          "value": "unstarted"
+        },
+        "action": {
+          "kind": "start_node"
+        },
+        "to": "review",
+        "requires_confirmation": true
+      }
+    ]
+  }
+}
