@@ -687,14 +687,25 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
 - The pages have no pause or resume button, and the on/off switch drops unsaved
   changes.
 
-- Idea planning: no page shows a proposal, the difference after an edit or the
-  question about a dropped idea's cards (API and MCP only). A planner run that
-  fails, is interrupted or ends without asking or proposing is not started again,
-  and nothing says so on the idea; a person can propose or ask instead. Turning a
-  workflow on does not plan ideas already waiting. A planning card is never moved
-  or closed, automation rules can act on it, and when it cannot be made nothing
-  is recorded. Changed tasks skip the readiness checks, and new tasks cannot
-  depend on existing cards.
+**Idea planning**
+
+- The idea pages show the stage, who acts next, the requirements, open
+  questions and the progress of the cards, but no proposal, no difference after
+  an edit and no question about a dropped idea's open cards, and they have no
+  form to propose, ask, accept, refuse or answer that question. These are in the
+  API and MCP only.
+- A planner run that fails, is interrupted or ends without asking or proposing
+  is not started again, and nothing says so on the idea. An owner or approver
+  can propose or ask instead, over the API or MCP.
+- Turning a workflow on does not plan ideas already waiting: the engine only
+  reads events after it was turned on.
+- A planning card is never moved or closed, automation rules can act on it, and
+  when it cannot be made (no person caused the event, or the board refuses the
+  card) nothing is recorded.
+- Changed tasks skip the readiness checks; only new tasks are tried against
+  them.
+- New tasks can depend only on other new tasks of the same proposal, not on
+  existing cards.
 
 **What no test covers**
 
