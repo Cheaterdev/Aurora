@@ -268,6 +268,8 @@ struct World {
     /// Two approved ideas nothing was proposed for: number, requirement id and
     /// version.
     unplanned: [(i64, i64, i64); 2],
+    /// An approved idea of TPL waiting for its planner, for plan again.
+    waiting: i64,
     dropped: i64,
     cols: Vec<i64>,
     col_order: Vec<i64>,
@@ -868,7 +870,9 @@ async fn build_world(s: &Server) -> World {
         approved_idea(s, "To ask about").await,
         approved_idea(s, "To break down").await,
     ];
+    let waiting = waiting_idea(s).await;
     World {
+        waiting,
         dropped,
         proposals,
         unplanned,
@@ -984,6 +988,64 @@ async fn approved_idea(s: &Server, title: &str) -> (i64, i64, i64) {
         must["id"].as_i64().unwrap(),
         approved["version"].as_i64().unwrap(),
     )
+}
+
+/// A project of its own with a planner workflow, so no other idea is planned,
+/// and an approved idea waiting for it. The planner link settles for a day:
+/// no run starts while the samples run, so nothing changes behind a dump.
+async fn waiting_idea(s: &Server) -> i64 {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "TPL", "name": "Planned"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "bot-plan", "command": "echo", "projects": ["TPL"],
+                    "on_assign": false, "on_mention": false}),
+        ),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/TPL/workflows",
+        Some(json!({"definition": {
+            "name": "plan",
+            "budget": {"max_runs_per_day": 5},
+            "nodes": [{"key": "plan", "role": "Planner", "agent": "bot-plan",
+                       "rights": ["read", "plan_ideas"]}],
+            "links": [{"key": "approved", "on": "idea.approved", "settle_seconds": 86_400,
+                       "action": {"kind": "start_node"}, "to": "plan"}],
+        }})),
+    )
+    .await;
+    s.ok("POST", "/api/v1/projects/TPL/workflows/plan/enable", None)
+        .await;
+    let made = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TPL/ideas",
+            Some(json!({"title": "Waits"})),
+        )
+        .await;
+    let number = made["number"].as_i64().unwrap();
+    let path = format!("/api/v1/projects/TPL/ideas/{number}");
+    s.ok(
+        "POST",
+        &format!("{path}/requirements"),
+        Some(json!({"text": "It works", "kind": "must"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        &format!("{path}/stage"),
+        Some(json!({"stage": "approved"})),
+    )
+    .await;
+    number
 }
 
 fn tasks(title: &str, requirement: i64) -> Value {
@@ -1826,6 +1888,12 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             proposal_of(w.unplanned[1].2, w.unplanned[1].1, "Proposed"),
             proposal_of(w.unplanned[1].2, w.unplanned[1].1, "Proposed, other"),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/plan-again",
+            &format!("/projects/TPL/ideas/{}/plan-again", w.waiting),
+            200,
         ),
         sample(
             "PUT",
