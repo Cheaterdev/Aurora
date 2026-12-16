@@ -17,6 +17,7 @@ mod area_map;
 mod assets;
 mod automations;
 mod automations_view;
+mod blocks;
 mod claude_form;
 mod contexts;
 mod contexts_view;

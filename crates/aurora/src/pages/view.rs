@@ -5037,6 +5037,7 @@ fn run_alerts(data: &RunPageData) -> Markup {
                     }
                 }
             }
+            (super::blocks::section(&data.blocks, data.project.key.as_str()))
             (outcome_evidence(run))
         }
     }
@@ -5700,6 +5701,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                 p.field-msg #page-msg role="alert" {}
                 (workflow_confirmations(data))
                 (workflow_limits(data))
+                (super::blocks::section(&data.blocks, key))
                 div.issue-grid {
                     div.issue-main {
                         (card_text(issue))

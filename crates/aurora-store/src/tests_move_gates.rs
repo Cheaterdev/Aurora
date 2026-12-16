@@ -347,3 +347,64 @@ async fn asking_all_gates_about_a_move_reports_every_block_in_order() {
         .unwrap();
     assert!(decision.allowed());
 }
+
+impl Board {
+    async fn blocks(&self, number: i64) -> Vec<crate::why_blocked::ActiveBlock> {
+        self.store
+            .read(move |conn| crate::why_blocked::for_issue(conn, "AA", number))
+            .await
+            .unwrap()
+            .blocks
+    }
+
+    async fn assign(&self, number: i64, user: i64) {
+        let owner = self.owner;
+        let patch = issues::IssuePatch {
+            assignee_id: Some(Some(user)),
+            ..issues::IssuePatch::default()
+        };
+        self.store
+            .write(move |tx| issues::update_issue(tx, 9, &owner, "AA", number, patch))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn why_blocked_lists_the_assigned_agents_blocked_moves_and_nothing_for_a_person() {
+    use crate::why_blocked::About;
+
+    let b = board().await;
+    b.turn_intake_off().await;
+    let (agent, owner) = (b.agent, b.owner);
+    let (_, number) = b.create("anything").await;
+
+    b.assign(number, agent.user_id).await;
+    assert!(
+        b.blocks(number).await.is_empty(),
+        "nothing needs a person yet"
+    );
+
+    b.require_confirmation(number).await;
+    let list = b.blocks(number).await;
+    assert_eq!(list.len(), 1, "only the completed column: {list:?}");
+    let block = &list[0];
+    assert_eq!(block.operation, Operation::MoveCard);
+    assert_eq!(block.gate, confirmation::CONFIRMATION_GATE);
+    assert_eq!(block.block.owner, Owner::Completion);
+    assert_eq!(block.block.lasting, Lasting::Permanent);
+    assert_eq!(block.block.lift, Lift::Person);
+    assert_eq!(
+        block.about,
+        About::Move {
+            column_id: b.done,
+            column: "Done".to_string(),
+            agent_id: agent.user_id,
+            agent: "bot".to_string(),
+        }
+    );
+
+    // A person's moves are not asked about.
+    b.assign(number, owner.user_id).await;
+    assert!(b.blocks(number).await.is_empty());
+}

@@ -322,6 +322,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
 | PATCH | `/projects/{key}/issues/{number}/readiness` | Writer (a card waiting for triage: a person or the triage agent) | - |
 | POST | `/projects/{key}/issues/{number}/triage` | A person or the triage agent | - |
+| GET | `/projects/{key}/issues/{number}/blocks` | Any | - |
 | GET | `/projects/{key}/issues/{number}/removal` | Any | - |
 | POST | `/projects/{key}/issues/{number}/removal` | Writer (options: a person, the triage agent or a removal review run; decisions: a person) | - |
 | GET | `/projects/{key}/issues/{number}/confirmation` | Any | - |
@@ -454,6 +455,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/runs/{id}` | Any (an agent gets less) | runs.read |
 | POST | `/runs/{id}/cancel` | Person | - |
 | POST | `/runs/{id}/override-hold` | Person | - |
+| GET | `/runs/{id}/blocks` | Any | - |
 | GET | `/runs/{id}/transcript` | Person | - |
 | GET | `/runs/{id}/transcript.txt` | Person | - |
 | GET | `/queue` | Any | - |
@@ -1079,6 +1081,32 @@ first), `triaging` (`true`: triage of this card in the wanted column is under
 way; asking a question ends it). `null` clears the two texts. `200` with the
 issue detail, `403` for an agent other than the triage agent on a card that
 waits for triage, `422` for `triaging: true` on any other card.
+
+### `GET /api/v1/projects/{key}/issues/{number}/blocks`
+
+Why the card's work is blocked: every block an execution gate holds on it now
+(see `docs/gates.md`), asked at the moment of the request, so the answer is
+what the operation itself would get. Nothing is written. It asks about each
+queued run of the card, each workflow firing of the card that is pending or
+stopped at a limit whose marker is open, and, when an agent is assigned, that
+agent moving the card into each other column. A person's own moves are not
+asked about: a refused move answers with its reason. `200` with:
+
+```json
+{"project": "TRK", "issue": "TRK-4", "run_id": null,
+ "blocks": [{"operation": "move_card",
+             "about": {"kind": "move", "column_id": 4, "column": "Done", "agent_id": 7, "agent": "builder"},
+             "gate": "confirmation",
+             "reason": "completion refused: only a person can confirm this card; it is now ready for confirmation",
+             "owner": "completion", "lasting": "permanent", "lift": {"by": "person"}}]}
+```
+
+`about` is `{"kind": "run", "run_id", "agent"}` (starting a queued run),
+`{"kind": "firing", "firing_id", "workflow", "link"}` (a workflow link acting
+on the card) or `{"kind": "move", "column_id", "column", "agent_id", "agent"}`.
+`owner`, `lasting` and `lift` are as in the `gate.decided` event: `lift.by` is
+`nobody`, `person`, or `person_or_agent_with` with the right in `lift.right`.
+An empty `blocks` means nothing is blocked. `404` for an unknown card.
 
 ### `POST /api/v1/projects/{key}/issues/{number}/triage`
 
@@ -3055,6 +3083,13 @@ runner does not settle in time the answer is the run as committed (its
 without a runner. It takes a request id; a repeat returns the response recorded
 with the change (the run as committed, with the `Idempotent-Replay` header) and
 stops nothing a second time.
+
+### `GET /api/v1/runs/{id}/blocks`
+
+Why the run has not started: the blocks the execution gates hold on starting
+it now, in the shape of `GET /projects/{key}/issues/{number}/blocks` with
+`run_id` set. A run that is not `queued` has none. `404`, or `403` for a
+project the key may not use.
 
 ### `GET /api/v1/runs/{id}/transcript`
 

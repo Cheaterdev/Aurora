@@ -35,7 +35,7 @@ use crate::gitwork::Git;
 use crate::ideas;
 use crate::{
     agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, notes,
-    prompts, runs, webhooks, workflows,
+    prompts, runs, webhooks, why_blocked, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -247,6 +247,7 @@ fn api_tables() -> (Table, Table) {
             &["POST"],
             post(areas::override_hold),
         )
+        .route("/runs/{id}/blocks", &["GET"], get(why_blocked::for_run))
         .route("/runs/{id}/transcript", &["GET"], get(runs::get_transcript))
         .route(
             "/runs/{id}/transcript.txt",
@@ -278,6 +279,11 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/issues/{number}/readiness",
             &["PATCH"],
             patch(mark_readiness),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/blocks",
+            &["GET"],
+            get(why_blocked::for_issue),
         )
         .route(
             "/projects/{key}/issues/{number}/triage",

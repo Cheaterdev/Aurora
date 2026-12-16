@@ -247,3 +247,30 @@ Neither gate writes `gate.decided` events. The refusals are already recorded
 as `issue.readiness_refused` and `issue.ready_for_confirmation`, and a decision
 on a move would be an event on the card, which workflows, automations and
 webhooks see; adding one would change what they do.
+
+## Why is this blocked
+
+The card page and the run page have one place that lists every block the
+gates hold now: a "Why this is blocked" note under the head, shown only when
+something is blocked. Each line says what is stopped, the plain reason, the
+part that owns the rule, whether it clears by itself, and who may lift it.
+It is server-rendered and works without script. The same data is
+`GET /api/v1/projects/{key}/issues/{number}/blocks` and
+`GET /api/v1/runs/{id}/blocks` in the API (see `docs/api.md`) and the
+read-only MCP tool `get_blocks` (see `docs/mcp.md`).
+
+The list is asked live with `gates::evaluate` (`why_blocked::for_issue` and
+`why_blocked::for_run` in the store), so it is what the operation itself would
+be told now; it writes nothing. On a card it asks about:
+
+- starting each queued run of the card (`start_run`);
+- each workflow firing of the card that is pending, or stopped at a limit
+  whose marker is still open (`follow_link`);
+- when an agent is assigned, that agent moving the card into each other
+  column (`move_card`). Moves are not recorded, so this is the only way to see
+  what would stop them. A person's moves are not asked about: a person who
+  moves the card is told the reason at once.
+
+On a run it asks about starting it while it is queued; a run that started has
+nothing listed. Rules that are not gates yet (see the inventory) are not in
+the list.

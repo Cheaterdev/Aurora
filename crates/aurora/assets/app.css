@@ -3252,6 +3252,26 @@ mark {
   z-index: 2;
 }
 
+/* "Why this is blocked": one entry per block, no bullets, full width inside
+   the alert. In the overrides layer, as the library's alert list rules are in its own. */
+.alert .why-blocked {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+  flex: 1 1 100%;
+  justify-self: stretch;
+}
+
+.alert .why-blocked li > p {
+  margin: 0;
+}
+
+.issue > #why-blocked {
+  margin-bottom: var(--space-4);
+}
+
 } /* @layer app-overrides */
 
 @layer app {

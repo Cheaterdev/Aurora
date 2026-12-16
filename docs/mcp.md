@@ -186,6 +186,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
 | `get_issue_areas` | ISSUE | yes | - |
+| `get_blocks` | ISSUE, or **run** | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
 | `get_area_map` | **project** | yes | - |
 | `set_area_map` | **project**, **areas**, request_id | no | - |
@@ -444,6 +445,21 @@ latest run that kept changes did against them (`state` `match`, `mismatch` or
 array clears them), `issue` or `project` and `number`; optional `request_id`.
 Replaces the list and answers like `get_issue_areas`. Runs of issues in the
 same repository whose areas overlap do not start together.
+
+### `get_blocks`
+
+`issue` (or `project` and `number`), or `run` (a run id). Why the work is
+blocked: every block an execution gate holds now, as `GET
+/projects/{key}/issues/{number}/blocks` and `GET /runs/{id}/blocks` answer
+(`project`, `issue`, `run_id`, `blocks`). For an issue it asks about its
+queued runs, its pending workflow links and its assigned agent moving it into
+each other column; for a run, about starting it while it is queued. Each block
+has `operation`, `about`, `gate`, `reason`, `owner`, `lasting` and `lift`. The
+summary lists the reasons, or says nothing blocks it.
+
+```json
+{"name": "get_blocks", "arguments": {"issue": "DEMO-12"}}
+```
 
 ### `get_area_map`
 

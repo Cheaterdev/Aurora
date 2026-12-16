@@ -269,3 +269,148 @@ async fn the_list_needs_a_signed_in_person() {
         assert!(!body.contains("Title of BB"));
     }
 }
+
+impl Server {
+    async fn get_json(&self, path: &str, key: &str) -> (u16, Value) {
+        let (status, text) = self.request("GET", path, Some(key), "").await;
+        (
+            status,
+            serde_json::from_str(text.trim()).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn mcp(&self, key: &str, name: &str, arguments: Value) -> Value {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        });
+        let (status, text) = self
+            .request("POST", "/mcp", Some(key), &body.to_string())
+            .await;
+        assert_eq!(status, 200, "{text}");
+        serde_json::from_str::<Value>(text.trim()).unwrap()["result"].clone()
+    }
+}
+
+#[tokio::test]
+async fn a_held_run_is_explained_on_its_page_its_card_the_api_and_mcp() {
+    let server = Server::start().await;
+    let (ant, _, ant_key) = server.world().await;
+    // AA-1 and BB-1 share a repository and touch the same code.
+    server
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE project SET repo_path = 'shared-repo'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for key in ["AA", "BB"] {
+        let (status, text) = server
+            .request(
+                "PUT",
+                &format!("/api/v1/projects/{key}/issues/1/areas"),
+                Some(&server.owner),
+                &json!({"areas": ["crates/a"]}).to_string(),
+            )
+            .await;
+        assert_eq!(status, 200, "{text}");
+    }
+    server.run(1, ant, 1, "running").await;
+    server.run(2, ant, 2, "queued").await;
+
+    // The REST API, on the run and on its card.
+    let (status, run) = server
+        .get_json("/api/v1/runs/2/blocks", &server.owner)
+        .await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["issue"], "BB-1");
+    assert_eq!(run["run_id"], 2);
+    let blocks = run["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "{run}");
+    let block = &blocks[0];
+    assert_eq!(block["operation"], "start_run");
+    assert_eq!(block["gate"], "areas");
+    assert_eq!(block["reason"], "touches the same code as AA-1");
+    assert_eq!(block["owner"], "areas");
+    assert_eq!(block["lasting"], "temporary");
+    assert_eq!(block["lift"], json!({"by": "person"}));
+    assert_eq!(block["about"]["kind"], "run");
+    assert_eq!(block["about"]["run_id"], 2);
+    let (status, card) = server
+        .get_json("/api/v1/projects/BB/issues/1/blocks", &server.owner)
+        .await;
+    assert_eq!(status, 200, "{card}");
+    assert_eq!(card["run_id"], Value::Null);
+    assert_eq!(card["blocks"], run["blocks"]);
+    // The running run and its card have nothing blocked.
+    let (_, other) = server
+        .get_json("/api/v1/runs/1/blocks", &server.owner)
+        .await;
+    assert_eq!(other["blocks"], json!([]));
+    let (_, other) = server
+        .get_json("/api/v1/projects/AA/issues/1/blocks", &server.owner)
+        .await;
+    assert_eq!(other["blocks"], json!([]));
+    // Unknown things are 404; an agent limited to AA may not read BB's run.
+    let (status, _) = server
+        .get_json("/api/v1/runs/99/blocks", &server.owner)
+        .await;
+    assert_eq!(status, 404);
+    let (status, _) = server
+        .get_json("/api/v1/projects/BB/issues/9/blocks", &server.owner)
+        .await;
+    assert_eq!(status, 404);
+    let (status, _) = server.get_json("/api/v1/runs/2/blocks", &ant_key).await;
+    assert_eq!(status, 403);
+
+    // MCP gives the same data, for the run and for the card.
+    let by_run = server
+        .mcp(&server.owner, "get_blocks", json!({"run": 2}))
+        .await;
+    assert_ne!(by_run["isError"], true, "{by_run}");
+    assert_eq!(
+        by_run["structuredContent"]["blocks"], run["blocks"],
+        "{by_run}"
+    );
+    let text = by_run["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("touches the same code as AA-1"), "{text}");
+    let by_card = server
+        .mcp(&server.owner, "get_blocks", json!({"issue": "BB-1"}))
+        .await;
+    assert_eq!(
+        by_card["structuredContent"]["blocks"], run["blocks"],
+        "{by_card}"
+    );
+    let free = server
+        .mcp(&server.owner, "get_blocks", json!({"issue": "AA-1"}))
+        .await;
+    assert!(
+        free["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing blocks AA-1"),
+        "{free}"
+    );
+    let refused = server.mcp(&ant_key, "get_blocks", json!({"run": 2})).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+
+    // The run page and the card page list it in words; the free ones do not.
+    for path in ["/p/BB/runs/2", "/p/BB/1"] {
+        let page = server.page(path).await;
+        for text in [
+            "id=\"why-blocked\"",
+            "Why this is blocked",
+            "data-gate=\"areas\"",
+            "href=\"/p/BB/runs/2\">run 2</a> of ant",
+            "touches the same code as AA-1",
+            "Owned by areas · clears by itself · a person can lift it",
+        ] {
+            assert!(page.contains(text), "{path} misses {text:?}: {page}");
+        }
+    }
+    for path in ["/p/AA/runs/1", "/p/AA/1"] {
+        let page = server.page(path).await;
+        assert!(!page.contains("id=\"why-blocked\""), "{path}: {page}");
+    }
+}

@@ -656,6 +656,17 @@ fn build_specs() -> Vec<Spec> {
             object(issue_props(), &[]),
         ),
         read_spec(
+            "get_blocks",
+            "Why work is blocked: every block the execution gates hold now on an issue (its queued runs, its pending workflow links, and its assigned agent moving it) or on one queued run. Each block has the plain reason, the owning part, whether it clears by itself, and who may lift it. Name the issue, or pass run.",
+            object(
+                with(
+                    issue_props(),
+                    vec![("run", integer("Run id, instead of the issue"))],
+                ),
+                &[],
+            ),
+        ),
+        read_spec(
             "get_area_map",
             "The project's named areas: each name (@store) and the path prefixes it stands for. Names an issue declares are expanded through this map when runs are compared.",
             object(vec![project()], &["project"]),
@@ -2384,6 +2395,7 @@ async fn run(
         "link_issues" => link_issues(store, p, args, key).await,
         "unlink_issues" => unlink_issues(store, p, args, key).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
+        "get_blocks" => get_blocks(store, access, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
         "get_area_map" => get_area_map(store, args).await,
         "list_project_contexts" => list_project_contexts(store, args).await,
@@ -3344,6 +3356,52 @@ async fn get_issue_areas(store: &Store, mut args: Args) -> Outcome {
         .map_err(describe)?;
     let (text, data) = areas_outcome(&check);
     Ok(made(text, data))
+}
+
+async fn get_blocks(store: &Store, access: &Access, mut args: Args) -> Outcome {
+    let run = args.opt_i64("run")?;
+    let list = match run {
+        Some(id) => {
+            args.finish()?;
+            let list = store
+                .read(move |c| aurora_store::why_blocked::for_run(c, id))
+                .await
+                .map_err(describe)?;
+            access
+                .check_project(&list.project)
+                .map_err(|err| err.message().to_string())?;
+            list
+        }
+        None => {
+            let target = take_issue(&mut args)?;
+            args.finish()?;
+            let (key, number) = (target.key, target.number);
+            store
+                .read(move |c| aurora_store::why_blocked::for_issue(c, &key, number))
+                .await
+                .map_err(describe)?
+        }
+    };
+    let what = match list.run_id {
+        Some(id) => format!("run {id} of {}", list.issue),
+        None => list.issue.clone(),
+    };
+    let summary = if list.blocks.is_empty() {
+        format!("Nothing blocks {what}")
+    } else {
+        let reasons: Vec<&str> = list
+            .blocks
+            .iter()
+            .map(|b| b.block.reason.as_str())
+            .collect();
+        format!(
+            "{} block(s) on {what}: {}",
+            list.blocks.len(),
+            reasons.join("; ")
+        )
+    };
+    let data = serde_json::to_value(&list).map_err(|err| err.to_string())?;
+    done(summary, data)
 }
 
 fn area_map_outcome(map: &[aurora_store::areas::NamedArea]) -> Done {

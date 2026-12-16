@@ -205,6 +205,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "list_contexts"
         | "get_context_rules"
         | "get_issue_areas"
+        | "get_blocks"
         | "get_area_map"
         | "get_coordinator_notes" => Call::new("read", project, Reach::Wide),
         "create_issue" => create_card(project, args),

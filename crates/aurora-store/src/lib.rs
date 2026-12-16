@@ -64,6 +64,7 @@ pub mod runs;
 pub mod search;
 pub mod snapshot;
 pub mod webhooks;
+pub mod why_blocked;
 pub mod workflow_auto_pause;
 pub(crate) mod workflow_check;
 pub mod workflow_engine;

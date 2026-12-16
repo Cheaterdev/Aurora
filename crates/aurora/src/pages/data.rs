@@ -82,6 +82,8 @@ pub struct IssueData {
     pub waiting_links: Vec<aurora_store::workflow_engine::Firing>,
     /// Limit stops on the card that wait for a person.
     pub limit_markers: Vec<aurora_store::workflow_engine::Firing>,
+    /// Every block the execution gates hold on the card now.
+    pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
     /// `confirmed`, `rejected`, `gone`, `dismissed` or `unmarked`, right after
     /// a person decided.
     pub link_answer: Option<String>,
@@ -125,6 +127,8 @@ pub struct RunPageData {
     /// Why the run is held back for touching the same code as another run
     /// (with the warning for an unknown named area); `None` when it is not held.
     pub hold: Option<String>,
+    /// Every block the execution gates hold on starting the run now.
+    pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
     /// The title of the run's issue; empty when it can no longer be read.
     pub issue_title: String,
 }
@@ -151,6 +155,7 @@ pub fn load_run(
         detail,
         last_event,
         hold,
+        blocks: aurora_store::why_blocked::for_run(conn, id)?.blocks,
         issue_title,
     })
 }
@@ -596,6 +601,7 @@ pub fn load_issue(
         created_by_workflow: aurora_store::workflow_engine::created_by(conn, key, number)?,
         waiting_links: aurora_store::workflow_engine::waiting(conn, key, number)?,
         limit_markers: aurora_store::workflow_engine::limit_markers(conn, key, number)?,
+        blocks: aurora_store::why_blocked::for_issue(conn, key, number)?.blocks,
         link_answer: None,
         last_event,
     })

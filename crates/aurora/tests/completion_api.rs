@@ -861,3 +861,42 @@ async fn the_mcp_move_tool_takes_the_note() {
     assert!(text.contains("ready for confirmation"), "{text}");
     assert_eq!(api.confirmation(1).await["state"], "ready");
 }
+
+#[tokio::test]
+async fn why_blocked_names_the_assigned_agents_move_that_waits_for_a_person() {
+    let server = start().await;
+    let api = &server.api;
+    let blocks = || async {
+        let reply = api
+            .owner("GET", "/api/v1/projects/TRK/issues/1/blocks", None)
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.body["blocks"].as_array().unwrap().clone()
+    };
+    let bot = api.agent("GET", "/api/v1/auth/me", None).await.body["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let assigned = api
+        .owner(
+            "PATCH",
+            "/api/v1/projects/TRK/issues/1",
+            Some(json!({ "assignee_id": bot })),
+        )
+        .await;
+    assert_eq!(assigned.status, 200, "{}", assigned.body);
+    assert!(blocks().await.is_empty());
+
+    assert_eq!(api.mark(1, true).await.status, 200);
+    let list = blocks().await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["operation"], "move_card");
+    assert_eq!(list[0]["gate"], "confirmation");
+    assert_eq!(list[0]["owner"], "completion");
+    assert_eq!(list[0]["lasting"], "permanent");
+    assert_eq!(list[0]["about"]["kind"], "move");
+    assert_eq!(list[0]["about"]["column_id"], api.column("completed").await);
+    assert_eq!(list[0]["about"]["agent_id"], bot);
+    // The agent asks too, through MCP.
+    let asked = mcp(api, "get_blocks", json!({"issue": "TRK-1"})).await;
+    assert_eq!(asked["structuredContent"]["blocks"], json!(list), "{asked}");
+}

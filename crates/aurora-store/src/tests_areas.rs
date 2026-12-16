@@ -1023,3 +1023,75 @@ async fn run_anyway_is_recorded_as_a_gate_decision_caused_by_the_release() {
     assert_eq!(gate_events(&w, held.id).await.len(), 2);
     invariants_hold(&w).await;
 }
+
+#[tokio::test]
+async fn why_blocked_lists_a_held_run_on_its_card_and_its_run_and_nothing_once_it_starts() {
+    use crate::gates::{Lasting, Lift, Operation, Owner};
+    use crate::why_blocked::{self, About};
+
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+
+    let (card, run, other) = w
+        .store
+        .read(move |c| {
+            Ok((
+                why_blocked::for_issue(c, "TRK", 2)?,
+                why_blocked::for_run(c, held.id)?,
+                why_blocked::for_run(c, first.id)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(card.issue, "TRK-2");
+    assert_eq!(card.run_id, None);
+    assert_eq!(run.run_id, Some(held.id));
+    for list in [&card, &run] {
+        assert_eq!(list.blocks.len(), 1, "{list:?}");
+        let block = &list.blocks[0];
+        assert_eq!(block.operation, Operation::StartRun);
+        assert_eq!(block.gate, areas::AREA_HOLD_GATE);
+        assert_eq!(block.block.reason, "touches the same code as TRK-1");
+        assert_eq!(block.block.owner, Owner::Areas);
+        assert_eq!(block.block.lasting, Lasting::Temporary);
+        assert_eq!(block.block.lift, Lift::Person);
+        assert!(matches!(&block.about, About::Run { run_id, .. } if *run_id == held.id));
+    }
+    assert!(other.blocks.is_empty(), "a running run is not held");
+
+    let json = serde_json::to_value(&run).unwrap();
+    assert_eq!(json["blocks"][0]["about"]["kind"], "run");
+    assert_eq!(json["blocks"][0]["operation"], "start_run");
+    assert_eq!(json["blocks"][0]["lift"]["by"], "person");
+
+    // The other run ends and the held one starts: nothing is blocked.
+    finish(&w, 12, first.id, None).await;
+    assert_eq!(pass(&w, 13).await.promoted.len(), 1);
+    let (card, run) = w
+        .store
+        .read(move |c| {
+            Ok((
+                why_blocked::for_issue(c, "TRK", 2)?,
+                why_blocked::for_run(c, held.id)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(card.blocks.is_empty(), "{card:?}");
+    assert!(run.blocks.is_empty(), "{run:?}");
+
+    let missing = w
+        .store
+        .read(|c| why_blocked::for_issue(c, "TRK", 99))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        missing,
+        StoreError::Rejected(Rejection::NotFound(_))
+    ));
+    invariants_hold(&w).await;
+}
