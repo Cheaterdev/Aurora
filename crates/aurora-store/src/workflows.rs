@@ -1567,6 +1567,15 @@ pub fn set_enabled(
         "workflow.disabled"
     };
     emit(tx, now, actor, &project, &workflow, kind)?;
+    let plans_ideas = workflow
+        .definition
+        .links
+        .iter()
+        .any(|l| l.on == crate::idea_planner::TRIGGER);
+    if enabled && plans_ideas {
+        // After `since_event`, so this workflow sees them.
+        crate::idea_planner::request_waiting(tx, now, actor, &project)?;
+    }
     Ok(workflow)
 }
 

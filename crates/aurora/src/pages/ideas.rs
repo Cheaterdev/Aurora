@@ -22,7 +22,7 @@ use aurora_store::ideas::{
 use aurora_store::projects::{self, Project, Rejection};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::rusqlite::{Connection, Transaction};
-use aurora_store::{Store, StoreError, idea_delivery, now_millis};
+use aurora_store::{Store, StoreError, idea_delivery, idea_planner, now_millis};
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
@@ -110,6 +110,10 @@ pub fn next_actor(idea: &Idea, offered_done: bool) -> (&'static str, &'static st
         Stage::Approved if idea.approved_version != Some(idea.version) => {
             ("Approver", "approve the edited version")
         }
+        Stage::Approved | Stage::Planning if idea.planner_attention.is_some() => (
+            "Approver",
+            "look at the planner's failed run and plan again",
+        ),
         Stage::Approved => ("Planner", "plan the approved version"),
         Stage::Planning => ("Planner", "finish the plan"),
         Stage::NeedsAnswers => ("Owner", "answer the open questions"),
@@ -136,6 +140,7 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "accepted" => "The proposal was accepted and its cards were made.",
         "refused" => "The proposal was refused; the idea is back with the planner.",
         "open-tasks" => "The choice for the open cards was recorded.",
+        "plan-again" => "The planner was asked to plan the idea again.",
         _ => return None,
     })
 }
@@ -830,6 +835,37 @@ pub(super) async fn refuse(
             move |tx, by, key, number| {
                 let now = now_millis();
                 idea_planning::refuse(tx, now, by, key, number, proposal, &reason).map(|_| ())
+            },
+        )
+        .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlanAgainForm {
+    request_id: Option<String>,
+}
+
+pub(super) async fn plan_again(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<PlanAgainForm>,
+) -> Result<Response, ApiError> {
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id: form.request_id,
+    };
+    change
+        .run(
+            serde_json::json!(["plan-again"]),
+            "plan-again",
+            "",
+            None,
+            move |tx, by, key, number| {
+                idea_planner::plan_again(tx, now_millis(), by, key, number).map(|_| ())
             },
         )
         .await

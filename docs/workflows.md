@@ -208,6 +208,18 @@ no context.
   and no agent can accept or refuse.
 - Settle time, limits, budgets, confirmation and pauses apply as for any link.
   The idea's own limit of three failed proposals per version applies too.
+- A run the link started that fails, is interrupted or canceled, or ends without
+  asking or proposing while the idea still waits is recorded on the idea as
+  `planner_attention` (the run, what happened, the run's reason) with an
+  `idea.planner_needs_attention` event, and shown on the idea page and in the
+  list. It is not started again by itself. The owner or an approver uses
+  **Plan again** on the page or [over the API](api.md#ideas), which the link
+  follows like an approval. A run that proposed is not recorded, also when its
+  proposal failed the check: that sends the idea back and the link follows on
+  its own.
+- Turning on a workflow with a planner link asks it to plan every idea of the
+  project that already waits (`idea.planning_requested`), since the engine reads
+  only the events after it was turned on.
 
 ## The plan
 
@@ -693,11 +705,11 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
   an edit, the open questions with an answer form and the question about a
   dropped idea's open cards (see [Ideas](api.md#ideas)). Proposing and asking
   have no form there; they are in the API and MCP only.
-- A planner run that fails, is interrupted or ends without asking or proposing
-  is not started again, and nothing says so on the idea. An owner or approver
-  can propose or ask instead, over the API or MCP.
-- Turning a workflow on does not plan ideas already waiting: the engine only
-  reads events after it was turned on.
+- A planner run that ends while no workflow is on is not recorded on the idea:
+  the engine skips the events of that time. Turning a planner workflow on plans
+  the waiting ideas again anyway. Editing a workflow that is on so that it gains
+  a planner link does not.
+- Plan again has no MCP tool.
 - A planning card is never moved or closed, automation rules can act on it, and
   when it cannot be made (no person caused the event, or the board refuses the
   card) nothing is recorded.

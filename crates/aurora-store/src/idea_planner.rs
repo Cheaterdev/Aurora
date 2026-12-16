@@ -6,21 +6,28 @@
 //! Links see nothing else that happens to that card.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
 use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
 use crate::events::Event;
+use crate::failpoints::{self, Point};
 use crate::idea_delivery;
 use crate::idea_planning::{self, Breakdown, Proposal};
 use crate::ideas::{self, IdeaDetail, Stage};
 use crate::issues::{self, NewIssue};
-use crate::projects::{self, Project, Rejection};
+use crate::projects::{self, Project, Rejection, conflict};
 
 /// The `on` of a planner link.
 pub const TRIGGER: &str = "idea.approved";
 /// The right of a planner node: asking questions and proposing breakdowns.
 pub const RIGHT: &str = "plan_ideas";
+/// A person asked for the planner again, or a planner workflow was turned on
+/// while the idea waited.
+pub const REQUESTED: &str = "idea.planning_requested";
+/// A planner run ended without asking or proposing while the idea waited.
+pub const NEEDS_ATTENTION: &str = "idea.planner_needs_attention";
 const MAX_PLAN_CARDS: i64 = 200;
 
 /// Whether an idea event may leave the idea waiting for its planner.
@@ -28,11 +35,217 @@ pub(crate) fn is_due(kind: &str) -> bool {
     matches!(
         kind,
         TRIGGER
+            | REQUESTED
             | "idea.answered"
             | "idea.breakdown_returned"
             | "idea.breakdown_refused"
             | "idea.replanning_opened"
     )
+}
+
+/// The last planner run of an idea that ended without asking or proposing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlannerAttention {
+    pub run_id: i64,
+    /// `failed`, `interrupted`, `canceled` or `empty` (it ended well but did
+    /// neither).
+    pub outcome: String,
+    pub reason: String,
+    pub at: i64,
+}
+
+const WAITING_IDEA: &str = "(i.stage = 'planning'
+     OR (i.stage = 'approved' AND i.approved_version = i.version))";
+
+/// Records on the idea a planner run that ended (`run.finished`) without
+/// asking or proposing while the idea still waits. Only runs a link started on
+/// the planning card count. Safe to repeat: the row is replaced.
+pub(crate) fn run_ended(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), StoreError> {
+    let found: Option<(i64, i64, i64, i64, String, Option<String>)> = tx
+        .query_row(
+            &format!(
+                "SELECT i.id, i.project_id, i.number, a.user_id, r.status, r.outcome_reason
+                 FROM run r JOIN agent a ON a.id = r.agent_id
+                 JOIN idea_planner_card c ON c.issue_id = r.issue_id
+                 JOIN idea i ON i.id = c.idea_id
+                 WHERE r.id = ?1 AND {WAITING_IDEA}
+                   AND EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)"
+            ),
+            [event.entity_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((idea_id, project_id, number, agent_user, status, why)) = found else {
+        return Ok(());
+    };
+    // A proposal that failed its check also leaves the idea waiting, but the
+    // planner did answer and the engine plans again by itself.
+    let answered: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM event e
+             WHERE e.entity_kind = 'idea' AND e.entity_id = ?1 AND e.actor_id = ?2
+               AND e.kind IN ('idea.questions_asked', 'idea.breakdown_proposed')
+               AND e.id > (SELECT MIN(id) FROM event
+                           WHERE entity_kind = 'run' AND entity_id = ?3))",
+        params![idea_id, agent_user, event.entity_id],
+        |r| r.get(0),
+    )?;
+    if answered {
+        return Ok(());
+    }
+    let (outcome, reason) = match status.as_str() {
+        "succeeded" => (
+            "empty",
+            "the run ended without asking questions or proposing a breakdown".to_string(),
+        ),
+        "failed" => (
+            "failed",
+            why.unwrap_or_else(|| "the run failed".to_string()),
+        ),
+        "interrupted" => (
+            "interrupted",
+            why.unwrap_or_else(|| "the run was interrupted".to_string()),
+        ),
+        "canceled" => (
+            "canceled",
+            why.unwrap_or_else(|| "the run was canceled".to_string()),
+        ),
+        _ => return Ok(()),
+    };
+    tx.execute(
+        "INSERT INTO idea_planner_attention (idea_id, run_id, outcome, reason, created)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (idea_id) DO UPDATE SET run_id = excluded.run_id,
+             outcome = excluded.outcome, reason = excluded.reason, created = excluded.created",
+        params![idea_id, event.entity_id, outcome, reason, now],
+    )?;
+    projects::emit_as(
+        tx,
+        now,
+        None,
+        Some(project_id),
+        "idea",
+        idea_id,
+        NEEDS_ATTENTION,
+        &json!({
+            "number": number,
+            "run_id": event.entity_id,
+            "outcome": outcome,
+            "reason": reason,
+        }),
+    )?;
+    failpoints::hit(Point::IdeaPlannerMidAttention);
+    Ok(())
+}
+
+/// Planning goes on: the last failed run no longer needs a person.
+pub(crate) fn clear_attention(tx: &Transaction<'_>, idea_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM idea_planner_attention WHERE idea_id = ?1",
+        [idea_id],
+    )?;
+    Ok(())
+}
+
+/// [`clear_attention`] for the idea of a planning card, as its run starts.
+pub(crate) fn run_starting(tx: &Transaction<'_>, issue_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM idea_planner_attention
+         WHERE idea_id = (SELECT idea_id FROM idea_planner_card WHERE issue_id = ?1)",
+        [issue_id],
+    )?;
+    Ok(())
+}
+
+fn has_planner(tx: &Transaction<'_>, project: &Project) -> Result<bool, StoreError> {
+    Ok(crate::workflows::enabled_workflows(tx, &project.key)?
+        .iter()
+        .any(|w| w.definition.links.iter().any(|l| l.on == TRIGGER)))
+}
+
+/// Asks the planner to plan a waiting idea again, typically after a run that
+/// needs attention. The owner and the project's approvers only.
+pub fn plan_again(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+) -> Result<IdeaDetail, StoreError> {
+    let (project, idea) = ideas::resolve(tx, project_key, number)?;
+    ideas::check_approver(tx, actor, project.id)?;
+    let waits = idea.stage == Stage::Planning
+        || (idea.stage == Stage::Approved && idea.approved_version == Some(idea.version));
+    if !waits {
+        return Err(conflict(format!(
+            "an idea in the stage {} does not wait for its planner",
+            idea.stage.as_str()
+        )));
+    }
+    if !has_planner(tx, &project)? {
+        return Err(conflict(
+            "no workflow that is on plans the ideas of this project",
+        ));
+    }
+    let busy: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r JOIN idea_planner_card c ON c.issue_id = r.issue_id
+             WHERE c.idea_id = ?1 AND r.status IN ('queued', 'starting', 'running'))",
+        [idea.id],
+        |r| r.get(0),
+    )?;
+    if busy {
+        return Err(conflict("the planner is already running on this idea"));
+    }
+    clear_attention(tx, idea.id)?;
+    projects::emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "idea",
+        idea.id,
+        REQUESTED,
+        &json!({ "number": number, "version": idea.version, "why": "asked" }),
+    )?;
+    ideas::get_idea(tx, project_key, number)
+}
+
+/// When a workflow with a planner link is turned on: asks it to plan every idea
+/// of the project that already waits, since the engine reads only later events.
+pub(crate) fn request_waiting(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+) -> Result<(), StoreError> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT i.id, i.number, i.version FROM idea i
+         WHERE i.project_id = ?1 AND {WAITING_IDEA} ORDER BY i.number"
+    ))?;
+    let waiting = stmt
+        .query_map([project.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<Vec<(i64, i64, i64)>, _>>()?;
+    for (id, number, version) in waiting {
+        projects::emit(
+            tx,
+            now,
+            actor,
+            project.id,
+            "idea",
+            id,
+            REQUESTED,
+            &json!({ "number": number, "version": version, "why": "workflow_enabled" }),
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn is_planning_card(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
@@ -291,7 +504,9 @@ pub fn ask(
     questions: &[String],
 ) -> Result<IdeaDetail, StoreError> {
     check_planner(tx, actor, run, project_key, number)?;
-    idea_planning::ask(tx, now, actor, project_key, number, version, questions)
+    let detail = idea_planning::ask(tx, now, actor, project_key, number, version, questions)?;
+    clear_attention(tx, detail.idea.id)?;
+    Ok(detail)
 }
 
 /// [`idea_planning::propose`] for a caller who may plan the idea.
@@ -307,5 +522,8 @@ pub fn propose(
     breakdown: Breakdown,
 ) -> Result<Proposal, StoreError> {
     check_planner(tx, actor, run, project_key, number)?;
-    idea_planning::propose(tx, now, actor, project_key, number, version, breakdown)
+    let proposal = idea_planning::propose(tx, now, actor, project_key, number, version, breakdown)?;
+    let (_, idea) = ideas::resolve(tx, project_key, number)?;
+    clear_attention(tx, idea.id)?;
+    Ok(proposal)
 }

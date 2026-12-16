@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::documents::LinkedDocument;
+use crate::idea_planner::PlannerAttention;
 use crate::idea_tracing::{self, Tracing};
 use crate::projects::{
     Project, Rejection, conflict, emit, get_project, invalid, not_found, refusal,
@@ -150,6 +151,10 @@ pub struct Idea {
     pub author_kind: AuthorKind,
     pub created: i64,
     pub updated: i64,
+    /// Set while the idea waits for its planner and the last planner run ended
+    /// without asking or proposing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planner_attention: Option<PlannerAttention>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -220,9 +225,14 @@ pub struct RequirementPatch {
     pub status: Option<RequirementStatus>,
 }
 
-const SELECT: &str = "SELECT id, project_id, number, title, body, stage, version,
-            approved_version, author_id, author_kind, created, updated
-     FROM idea";
+// The planner's attention shows only while the idea waits for its planner, the
+// same test as `idea_planner::waiting`.
+const SELECT: &str = "SELECT idea.id, project_id, number, title, body, stage, version,
+            approved_version, author_id, author_kind, idea.created, updated,
+            pa.run_id, pa.outcome, pa.reason, pa.created
+     FROM idea LEFT JOIN idea_planner_attention pa ON pa.idea_id = idea.id
+          AND (idea.stage = 'planning'
+               OR (idea.stage = 'approved' AND idea.approved_version = idea.version))";
 
 fn idea_row(row: &Row<'_>) -> rusqlite::Result<Idea> {
     Ok(Idea {
@@ -238,6 +248,15 @@ fn idea_row(row: &Row<'_>) -> rusqlite::Result<Idea> {
         author_kind: row.get(9)?,
         created: row.get(10)?,
         updated: row.get(11)?,
+        planner_attention: match row.get::<_, Option<i64>>(12)? {
+            Some(run_id) => Some(PlannerAttention {
+                run_id,
+                outcome: row.get(13)?,
+                reason: row.get(14)?,
+                at: row.get(15)?,
+            }),
+            None => None,
+        },
     })
 }
 

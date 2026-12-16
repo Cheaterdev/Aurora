@@ -675,6 +675,11 @@ fn api_tables() -> (Table, Table) {
             post(ideas::refuse),
         )
         .route(
+            "/projects/{key}/ideas/{number}/plan-again",
+            &["POST"],
+            post(ideas::plan_again),
+        )
+        .route(
             "/projects/{key}/ideas/{number}/auto-accept",
             &["PUT", "DELETE"],
             put(ideas::auto_accept_on).delete(ideas::auto_accept_off),

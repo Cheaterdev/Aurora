@@ -114,16 +114,47 @@ impl Board {
     fn planned(&self, number: i64) -> Value {
         self.ok("GET", &format!("{IDEAS}/{number}/proposal"), None)
     }
+
+    /// A page as the owner's key reads it.
+    fn page(&self, path: &str) -> String {
+        let reply =
+            request(&self.server.addr, &self.owner, "GET", path, None, None).expect("answered");
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        reply.body
+    }
+
+    fn plan_again(&self, number: i64, idem: &str) -> (u16, Value) {
+        let reply = request(
+            &self.server.addr,
+            &self.owner,
+            "POST",
+            &format!("{IDEAS}/{number}/plan-again"),
+            None,
+            Some(idem),
+        )
+        .expect("answered");
+        let body = serde_json::from_str(reply.body.trim()).unwrap_or(Value::Null);
+        (reply.status, body)
+    }
 }
+
+const ATTENTION: &str = "SELECT COUNT(*) FROM idea_planner_attention";
+const ATTENTION_EVENTS: &str =
+    "SELECT COUNT(*) FROM event WHERE kind = 'idea.planner_needs_attention'";
 
 /// A project with one card, AA-1, and an enabled workflow whose only link
 /// starts the planner, an agent running the fake agent with `args`.
 fn board(dir: &Path, args: &[&str]) -> Board {
+    board_with(dir, args, None)
+}
+
+/// [`board`] on a server with `failpoint` armed.
+fn board_with(dir: &Path, args: &[&str], failpoint: Option<&str>) -> Board {
     let db = dir.join("test.db");
     let calls = dir.join("calls");
     std::fs::create_dir(&calls).expect("a folder");
     let owner = bootstrap(&db);
-    let mut server = Server::spawn_with(&db, None, ENGINE);
+    let mut server = Server::spawn_with(&db, failpoint, ENGINE);
     server.wait_ready(READY).expect("ready");
     let board = Board {
         server,
@@ -413,12 +444,21 @@ fn a_server_killed_while_the_planner_runs_loses_nothing() {
     assert_eq!(count(&b.db, RUNS), 1);
     assert_eq!(count(&b.db, "SELECT COUNT(*) FROM idea_planner_card"), 1);
     assert_eq!(b.read(number)["stage"], "approved");
+    // The interrupted run is on the idea, once.
+    wait_for(&b.db, ATTENTION, 1);
+    let attention = b.read(number)["planner_attention"].clone();
+    assert_eq!(attention["outcome"], "interrupted", "{attention}");
+    assert_eq!(attention["run_id"], 1, "{attention}");
+    assert_eq!(count(&b.db, ATTENTION_EVENTS), 1);
 
     let mut body = covering(number, version, ids, &[])["arguments"].clone();
     let fields = body.as_object_mut().expect("an object");
     fields.remove("project");
     fields.remove("number");
     let proposal = b.ok("POST", &format!("{IDEAS}/{number}/proposal"), Some(body));
+    // Planning went on: the failed run no longer needs a person.
+    assert_eq!(count(&b.db, ATTENTION), 0);
+    assert!(b.read(number).get("planner_attention").is_none());
     b.ok(
         "POST",
         &format!("{IDEAS}/{number}/proposal/accept"),
@@ -429,4 +469,141 @@ fn a_server_killed_while_the_planner_runs_loses_nothing() {
     let db = b.db.clone();
     drop(b);
     assert_checks_green(&db, "after the kill");
+}
+
+#[test]
+fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let b = board(dir.path(), &[]);
+    let (number, ids) = b.idea("Quiet planner");
+    // No script: the planner ends well without asking or proposing.
+    b.approve(number);
+    wait_for(&b.db, ATTENTION, 1);
+    let attention = b.read(number)["planner_attention"].clone();
+    assert_eq!(attention["outcome"], "empty", "{attention}");
+    assert_eq!(attention["run_id"], 1, "{attention}");
+    // Nothing starts it again by itself.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(count(&b.db, RUNS), 1);
+    let listed = b.ok("GET", IDEAS, None);
+    assert_eq!(listed[0]["planner_attention"]["outcome"], "empty");
+
+    let page = b.page(&format!("/p/AA/ideas/{number}"));
+    for part in [
+        "Planner needs attention",
+        "href=\"/p/AA/runs/1\"",
+        "ended without asking or proposing",
+        &format!("/p/AA/ideas/{number}/plan-again"),
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(b.page("/p/AA/ideas").contains("Planner needs attention"));
+
+    // The planning card is AA-2.
+    b.script(2, json!([covering(number, b.version(number), ids, &[])]));
+    let (status, idea) = b.plan_again(number, "again-0001");
+    assert_eq!(status, 200, "{idea}");
+    assert!(idea.get("planner_attention").is_none(), "{idea}");
+    assert_eq!(count(&b.db, ATTENTION), 0);
+    // The same request again is answered from the log and asks nothing more.
+    let (status, _) = b.plan_again(number, "again-0001");
+    assert_eq!(status, 200);
+    assert_eq!(
+        count(
+            &b.db,
+            "SELECT COUNT(*) FROM event WHERE kind = 'idea.planning_requested'"
+        ),
+        1
+    );
+    wait_for(&b.db, PROPOSALS, 1);
+    wait_for(&b.db, ENDED, 2);
+    assert_eq!(b.read(number)["stage"], "breakdown_proposed");
+    assert_eq!(count(&b.db, ATTENTION), 0);
+    assert_eq!(count(&b.db, RUNS), 2);
+    assert!(
+        !b.page(&format!("/p/AA/ideas/{number}"))
+            .contains("Planner needs attention")
+    );
+    // An idea that does not wait for its planner cannot be planned again.
+    let (status, body) = b.plan_again(number, "again-0002");
+    assert_eq!(status, 409, "{body}");
+
+    let db = b.db.clone();
+    drop(b);
+    assert_checks_green(&db, "after planning again");
+}
+
+#[test]
+fn a_failing_planner_is_recorded_and_turning_the_workflow_on_plans_waiting_ideas() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let b = board(dir.path(), &["--exit", "1"]);
+    let (first, _) = b.idea("Fails");
+    b.approve(first);
+    wait_for(&b.db, ATTENTION, 1);
+    let attention = b.read(first)["planner_attention"].clone();
+    assert_eq!(attention["outcome"], "failed", "{attention}");
+    assert!(
+        attention["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("code 1")),
+        "{attention}"
+    );
+
+    // Approved while no workflow is on: nothing plans it.
+    b.ok("POST", "/api/v1/projects/AA/workflows/plan/disable", None);
+    let (status, body) = b.plan_again(first, "again-0001");
+    assert_eq!(status, 409, "{body}");
+    let (second, _) = b.idea("Waits");
+    b.approve(second);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(count(&b.db, RUNS), 1);
+
+    // Turning it on plans both waiting ideas.
+    b.ok("POST", "/api/v1/projects/AA/workflows/plan/enable", None);
+    wait_for(&b.db, RUNS, 3);
+    wait_for(
+        &b.db,
+        "SELECT COUNT(*) FROM idea_planner_attention WHERE run_id > 1",
+        2,
+    );
+    assert_eq!(b.read(second)["planner_attention"]["outcome"], "failed");
+    assert_eq!(count(&b.db, "SELECT COUNT(*) FROM idea_planner_card"), 2);
+
+    let db = b.db.clone();
+    drop(b);
+    assert_checks_green(&db, "after failed planner runs");
+}
+
+#[test]
+fn a_kill_while_the_attention_is_written_records_it_once() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut b = board_with(
+        dir.path(),
+        &["--exit", "1"],
+        Some("idea_planner_mid_attention"),
+    );
+    let (number, _) = b.idea("Killed");
+    b.approve(number);
+    assert!(
+        b.server.wait_exit(Duration::from_secs(60)).is_some(),
+        "the failpoint never hit"
+    );
+    assert_eq!(
+        count(&b.db, "SELECT COUNT(*) FROM run WHERE status = 'failed'"),
+        1
+    );
+    assert_eq!(count(&b.db, ATTENTION), 0);
+    assert_eq!(count(&b.db, ATTENTION_EVENTS), 0);
+
+    b.server = Server::spawn_with(&b.db, None, ENGINE);
+    b.server.wait_ready(READY).expect("ready again");
+    wait_for(&b.db, ATTENTION, 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(count(&b.db, ATTENTION_EVENTS), 1);
+    assert_eq!(count(&b.db, RUNS), 1);
+    assert_eq!(b.read(number)["planner_attention"]["outcome"], "failed");
+
+    let db = b.db.clone();
+    drop(b);
+    assert_checks_green(&db, "after the kill during the attention");
 }

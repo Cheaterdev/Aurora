@@ -203,6 +203,9 @@ fn idea_row(key: &str, row: &super::ideas::Row) -> Markup {
                 }
             }
             aside {
+                @if idea.planner_attention.is_some() {
+                    span.badge data-variant="destructive" { "Planner needs attention" }
+                }
                 @if row.open_questions > 0 {
                     span.badge data-variant=(if idea.stage == Stage::NeedsAnswers { "destructive" } else { "secondary" }) {
                         (listing::count(row.open_questions, "open question", "open questions"))
@@ -369,6 +372,7 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                         "It stays open until a person confirms it."
                     }
                 }
+                (attention_section(data))
                 (text_section(data))
                 (question_section(data))
                 (proposal_section(data))
@@ -380,6 +384,46 @@ pub fn idea_page(data: &IdeaData) -> Markup {
             }
         },
     )
+}
+
+fn attention_label(outcome: &str) -> &'static str {
+    match outcome {
+        "failed" => "failed",
+        "interrupted" => "was interrupted",
+        "canceled" => "was canceled",
+        _ => "ended without asking or proposing",
+    }
+}
+
+/// The planner's last run ended without asking or proposing while the idea
+/// waits: what happened, a link to the run and, for an approver, Plan again.
+fn attention_section(data: &IdeaData) -> Markup {
+    let Some(attention) = &data.idea.idea.planner_attention else {
+        return html! {};
+    };
+    let key = &data.project.key;
+    let number = data.idea.idea.number;
+    html! {
+        section.surface-card #planner-attention aria-labelledby="planner-attention-h" {
+            h2 #planner-attention-h { "Planner needs attention" }
+            p.notice {
+                "The planner's "
+                a href={ "/p/" (key) "/runs/" (attention.run_id) } { "run " (attention.run_id) }
+                " " (attention_label(&attention.outcome)) ": " (attention.reason) ". "
+                "It is not started again by itself."
+            }
+            @if data.may_approve {
+                form.agent-form method="post"
+                    action={ "/p/" (key) "/ideas/" (number) "/plan-again" }
+                    data-busy="Working\u{2026}" {
+                    (request_field())
+                    div.row { button.btn data-variant="primary" type="submit" { "Plan again" } }
+                }
+            } @else {
+                p.hint { "Only the owner or an approver of this project can plan it again." }
+            }
+        }
+    }
 }
 
 /// A decision button. It carries the version on the page, so a decision about

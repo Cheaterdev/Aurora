@@ -186,6 +186,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             post(ideas::refuse),
         )
         .route(
+            "/p/{key}/ideas/{number}/plan-again",
+            post(ideas::plan_again),
+        )
+        .route(
             "/p/{key}/ideas/{number}/open-tasks",
             post(ideas::open_tasks),
         )

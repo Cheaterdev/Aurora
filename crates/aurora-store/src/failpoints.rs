@@ -27,6 +27,7 @@
 //! | `workflow_mid_write`           | saving a workflow: its row, nodes and links written, event not yet, `COMMIT` not yet issued | the definition as it was before (none, for a new one); a retry with the same request id applies once |
 //! | `workflow_mid_fire`            | the workflow engine decided a due firing: run row, markers, firing state and event written, `COMMIT` not yet issued | the firing is still `pending`, no run; after the restart it is decided once |
 //! | `workflow_mid_answer`          | confirming or rejecting a waiting firing: its state and event written, `COMMIT` not yet issued | the firing is still `waiting`; a retry with the same request id applies once |
+//! | `idea_planner_mid_attention`   | the workflow engine read a planner run's end: the idea's attention row and its event written, cursor not yet moved, `COMMIT` not yet issued | no attention row and no event; after the restart the run's end is read again and recorded once |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -73,10 +74,11 @@ pub enum Point {
     WorkflowMidWrite,
     WorkflowMidFire,
     WorkflowMidAnswer,
+    IdeaPlannerMidAttention,
 }
 
 impl Point {
-    pub const ALL: [Point; 22] = [
+    pub const ALL: [Point; 23] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -99,6 +101,7 @@ impl Point {
         Point::WorkflowMidWrite,
         Point::WorkflowMidFire,
         Point::WorkflowMidAnswer,
+        Point::IdeaPlannerMidAttention,
     ];
 
     pub fn name(self) -> &'static str {
@@ -125,6 +128,7 @@ impl Point {
             Point::WorkflowMidWrite => "workflow_mid_write",
             Point::WorkflowMidFire => "workflow_mid_fire",
             Point::WorkflowMidAnswer => "workflow_mid_answer",
+            Point::IdeaPlannerMidAttention => "idea_planner_mid_attention",
         }
     }
 

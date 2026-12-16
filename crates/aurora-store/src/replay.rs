@@ -909,6 +909,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.round_limit_reached"
         | "idea.replanning_opened"
         | "idea.planning_card_made"
+        | "idea.planning_requested"
+        | "idea.planner_needs_attention"
         | "idea.open_tasks_decided"
         | "idea.auto_accept_changed"
         | "idea.approver_added"

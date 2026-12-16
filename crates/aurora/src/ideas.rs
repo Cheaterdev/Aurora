@@ -264,6 +264,17 @@ pub(crate) async fn refuse(
     .await
 }
 
+pub(crate) async fn plan_again(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        idea_planner::plan_again(tx, now_millis(), &actor, &key, number)
+    })
+    .await
+}
+
 async fn set_auto_accept(
     store: Store,
     actor: Principal,

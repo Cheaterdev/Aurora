@@ -384,6 +384,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/ideas/{number}/questions` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/accept` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/refuse` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/plan-again` | Writer | - |
 | PUT | `/projects/{key}/ideas/{number}/auto-accept` | Writer | - |
 | DELETE | `/projects/{key}/ideas/{number}/auto-accept` | Writer | - |
 | GET | `/projects/{key}/idea-links` | Any | - |
@@ -1444,6 +1445,16 @@ It also says how far the idea is:
 * `open_tasks`, only for a `dropped` idea: its unfinished cards that nobody has
   [decided on](#post-apiv1projectskeyideasnumberopen-tasks) yet.
 
+The list and each idea have `planner_attention` while the idea waits for its
+planner and the last planner run a link started on it ended without asking or
+proposing: `{run_id, outcome, reason, at}`, `outcome` being `failed`,
+`interrupted`, `canceled` or `empty` (it ended well but did neither), `reason`
+the run's own end reason. Such a run is not started again by itself; a person
+uses [plan again](#post-apiv1projectskeyideasnumberplan-again). The field goes
+when planning goes on: a planner run starts, someone asks or proposes, or a
+person plans again. Recording it writes an `idea.planner_needs_attention`
+event.
+
 Editing the title or text of an idea in `in_delivery`, or adding, rewording or
 removing a `must` or `should` requirement, moves it back to `planning`. Order
 and `status` changes do not.
@@ -1492,8 +1503,11 @@ the same store functions, with the same permissions: it shows the newest proposa
 that is not accepted (its tasks with goal, done-when, dependencies and the
 requirements they cover, its changes and removals of existing cards, and its
 problems) with accept and refuse for the owner and approvers; the `difference`;
-each open question with an answer field; and, for a dropped idea, its
-`open_tasks` with a choice of `keep`, `park` or `remove` for the ticked cards.
+each open question with an answer field; for a dropped idea, its
+`open_tasks` with a choice of `keep`, `park` or `remove` for the ticked cards;
+and, while `planner_attention` is set, what happened with a link to the run and
+a Plan again button for the owner and approvers. The list of ideas marks such
+ideas "Planner needs attention".
 Answering a question adds `Answer: ` and the answer below its text and marks it
 `answered` in one change, as one `PATCH` of the requirement with `text` and
 `status` would; an empty answer only marks it answered.
@@ -1609,6 +1623,17 @@ Repeating it for an accepted proposal changes nothing. `200`, the proposal.
 Body `{"proposal_id", "reason"}`. Owner or approver. Adds the reason to the
 proposal's `problems` and moves the idea back to `planning`. `409` unless it is
 the current proposal of an idea in `breakdown_proposed`. `200`, the proposal.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/plan-again`
+
+No body. Owner or approver (`403`), never an agent. Asks the
+[planner](workflows.md#planning-ideas) to plan the idea again, typically after
+a run that left `planner_attention`: removes `planner_attention` and records an
+`idea.planning_requested` event, which the planner link follows like an
+approval. `409` when the idea does not wait for its planner (it is not
+`planning`, or not `approved` at its approved version), when no workflow that
+is on has a planner link, or while a planner run on the idea is queued or
+running. Safe to repeat with the same request id. `200`, the idea.
 
 ### `PUT /api/v1/projects/{key}/ideas/{number}/auto-accept`
 

@@ -860,6 +860,9 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     // Before matching, which asks how the run marked the card it ran on.
     if event.kind == "run.finished" {
         batch::settle(tx, now, &key, event)?;
+        if event.entity_kind == "run" {
+            idea_planner::run_ended(tx, now, event)?;
+        }
     }
     // A plan check is the engine's own business: its run sets no link off.
     if event.entity_kind == "run" {
@@ -1547,6 +1550,9 @@ fn act(
     }
     if node.rights.iter().any(|r| r == "triage") {
         crate::triage::handled(tx, due.issue_id)?;
+    }
+    if planning {
+        idea_planner::run_starting(tx, due.issue_id)?;
     }
     Ok(Ok(Done::Started(Box::new(created))))
 }

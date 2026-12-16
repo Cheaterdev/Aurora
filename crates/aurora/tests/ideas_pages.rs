@@ -1074,3 +1074,35 @@ async fn agents_and_members_cannot_accept_refuse_or_decide_from_the_page() {
     assert_eq!(refused.status, 403, "{}", refused.body);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn plan_again_from_the_page_is_refused_while_the_idea_does_not_wait() {
+    let server = Server::start().await;
+    server
+        .api("/projects/WEB/ideas", json!({"title": "Export"}))
+        .await;
+    let at = "/p/WEB/ideas/1/plan-again";
+    // A proposed idea does not wait for its planner.
+    let early = server.post(at, &[("request_id", "plan-again-1")]).await;
+    assert_eq!(early.status, 409, "{}", early.body);
+    assert!(
+        early.body.contains("does not wait for its planner"),
+        "{}",
+        early.body
+    );
+    // An approved one waits, but no workflow that is on plans it.
+    server
+        .api("/projects/WEB/ideas/1/stage", json!({"stage": "approved"}))
+        .await;
+    let idle = server.post(at, &[("request_id", "plan-again-2")]).await;
+    assert_eq!(idle.status, 409, "{}", idle.body);
+    assert!(
+        idle.body.contains("no workflow that is on"),
+        "{}",
+        idle.body
+    );
+    // With no failed run there is nothing to show.
+    let page = server.page("/p/WEB/ideas/1").await.body;
+    assert!(!page.contains("Planner needs attention"), "{page}");
+    server.shutdown().await;
+}
