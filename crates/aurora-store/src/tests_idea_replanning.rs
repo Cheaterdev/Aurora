@@ -152,6 +152,7 @@ async fn a_changed_requirement_reopens_planning_with_a_difference_to_accept() {
                 title: Some("Write the CSV file".into()),
                 goal: "Cards as CSV".into(),
                 done_when: "A CSV file opens".into(),
+                depends_on: Vec::new(),
             }],
             removals: vec![CardRemoval {
                 card: 2,
@@ -265,5 +266,197 @@ async fn a_removal_review_names_the_requirement_it_would_uncover() {
     let warnings = &request.options[0].warnings;
     let named = format!("leaves must requirement {cards} of idea 1 (\"Exports cards\") uncovered");
     assert!(warnings.contains(&named), "{warnings:?}");
+    store.close().await;
+}
+
+/// Adds a must requirement to the delivered idea, which sends it back to
+/// planning. Returns the requirement's id and the idea's version.
+async fn reopen(store: &Store) -> (i64, i64) {
+    let added = write(store, |tx, actor| {
+        let new = NewRequirement {
+            text: "Exports labels".into(),
+            kind: RequirementKind::Must,
+            status: None,
+        };
+        Ok(ideas::add_requirement(tx, 30, actor, "TRK", 1, new)?.id)
+    })
+    .await
+    .unwrap();
+    let reopened = idea(store).await.idea;
+    assert_eq!(reopened.stage, Stage::Planning);
+    (added, reopened.version)
+}
+
+fn labels_task(depends_on: &[&str]) -> Task {
+    Task {
+        depends_on: depends_on.iter().map(|k| k.to_string()).collect(),
+        ..task("labels")
+    }
+}
+
+fn change(card: i64, title: &str, depends_on: &[&str]) -> CardChange {
+    CardChange {
+        card,
+        title: Some(title.into()),
+        goal: "A goal".into(),
+        done_when: "It works".into(),
+        depends_on: depends_on.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+async fn propose(
+    store: &Store,
+    version: i64,
+    breakdown: Breakdown,
+) -> Result<idea_planning::Proposal, StoreError> {
+    write(store, move |tx, actor| {
+        idea_planning::propose(tx, 40, actor, "TRK", 1, version, breakdown)
+    })
+    .await
+}
+
+/// Whether card `from` blocks card `to` of TRK.
+async fn blocks(store: &Store, from: i64, to: i64) -> bool {
+    let links = card(store, to).await.links;
+    links.blocked_by.iter().any(|l| l.number == from)
+}
+
+#[tokio::test]
+async fn new_tasks_may_depend_on_cards_of_the_project_without_a_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    deliver(&store).await;
+    write(&store, |tx, actor| {
+        let new = issues::NewIssue {
+            title: "Set up logging".into(),
+            ..issues::NewIssue::default()
+        };
+        issues::create_issue(tx, 20, actor, "TRK", new)?;
+        create_project(tx, 21, "OPS", "Operations", None)?;
+        projects::create_issue_type(tx, 21, actor, "OPS", "Task")?;
+        let new = issues::NewIssue {
+            title: "Rotate the logs".into(),
+            ..issues::NewIssue::default()
+        };
+        issues::create_issue(tx, 22, actor, "OPS", new)?;
+        crate::links::add_link(tx, 23, actor, "TRK", 1, 2, crate::links::LinkKind::Blocks)
+    })
+    .await
+    .unwrap();
+    let (added, version) = reopen(&store).await;
+    let with = |task: Task, changes: Vec<CardChange>| Breakdown {
+        tasks: vec![task],
+        coverage: vec![covers(added, &["labels"])],
+        changes,
+        ..Breakdown::default()
+    };
+
+    // Refused outright: a card of another project, one there is not, one named
+    // twice, a card waiting on itself and a task named like a card.
+    let mut card_like = labels_task(&[]);
+    card_like.key = "TRK-9".into();
+    let refused = [
+        with(labels_task(&["OPS-1"]), Vec::new()),
+        with(labels_task(&["TRK-99"]), Vec::new()),
+        with(labels_task(&["TRK-3", "trk-3"]), Vec::new()),
+        with(labels_task(&[]), vec![change(1, "Cards", &["TRK-1"])]),
+        with(card_like, Vec::new()),
+    ];
+    for wrong in refused {
+        let result = propose(&store, version, wrong.clone()).await;
+        assert!(
+            matches!(result, Err(StoreError::Rejected(Rejection::Invalid(_)))),
+            "{wrong:?}: {result:?}"
+        );
+    }
+
+    // The new task waits on TRK-1, which would wait on the new task.
+    let through_new = with(
+        labels_task(&["TRK-1"]),
+        vec![change(1, "Cards", &["labels"])],
+    );
+    let problems = propose(&store, version, through_new)
+        .await
+        .unwrap()
+        .problems;
+    assert_eq!(
+        problems,
+        ["the dependencies form a cycle through the tasks labels and the cards TRK-1"]
+    );
+    // TRK-1 blocks TRK-2 already.
+    let through_old = with(labels_task(&[]), vec![change(1, "Cards", &["TRK-2"])]);
+    let problems = propose(&store, version, through_old)
+        .await
+        .unwrap()
+        .problems;
+    assert_eq!(
+        problems,
+        ["the dependencies form a cycle through the cards TRK-1, TRK-2"]
+    );
+
+    let right = with(
+        labels_task(&["TRK-3"]),
+        vec![change(2, "Comments", &["labels"])],
+    );
+    let proposal = propose(&store, version, right).await.unwrap();
+    assert!(proposal.problems.is_empty(), "{:?}", proposal.problems);
+    write(&store, move |tx, actor| {
+        idea_delivery::accept(tx, 41, actor, "TRK", 1, proposal.id)
+    })
+    .await
+    .unwrap();
+    let new = idea(&store).await.tracing.coverage;
+    assert!(new.iter().any(|c| c.requirement_id == added));
+    assert_eq!(card(&store, 4).await.issue.title, "Task labels");
+    assert!(blocks(&store, 3, 4).await);
+    assert!(blocks(&store, 4, 2).await);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn changed_tasks_have_to_pass_the_readiness_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    deliver(&store).await;
+    write(&store, |tx, actor| {
+        let gate = SettingsPatch {
+            enabled: Some(true),
+            ..SettingsPatch::default()
+        };
+        intake::set_settings(tx, 20, actor, "TRK", gate)
+    })
+    .await
+    .unwrap();
+    let (added, version) = reopen(&store).await;
+    let with = |changes: Vec<CardChange>| Breakdown {
+        tasks: vec![labels_task(&[])],
+        coverage: vec![covers(added, &["labels"])],
+        changes,
+        ..Breakdown::default()
+    };
+
+    let unmarked = with(vec![change(1, "Decision: CSV or JSON", &[])]);
+    let problems = propose(&store, version, unmarked).await.unwrap().problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("card TRK-1 fails the readiness check decision_marked"),
+        "{problems:?}"
+    );
+    assert_eq!(card(&store, 1).await.issue.title, "Task cards");
+
+    // A changed card that now waits on a new task keeps passing: the proposal
+    // reviews its links.
+    let linked = with(vec![change(1, "Write the CSV file", &["labels"])]);
+    let proposal = propose(&store, version, linked).await.unwrap();
+    assert!(proposal.problems.is_empty(), "{:?}", proposal.problems);
+    write(&store, move |tx, actor| {
+        idea_delivery::accept(tx, 41, actor, "TRK", 1, proposal.id)
+    })
+    .await
+    .unwrap();
+    assert!(blocks(&store, 3, 1).await);
+    let changed = card(&store, 1).await;
+    assert_eq!(changed.issue.title, "Write the CSV file");
+    assert!(changed.readiness.is_some_and(|r| r.ready));
     store.close().await;
 }

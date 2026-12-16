@@ -172,6 +172,32 @@ fn blocks_reach(conn: &Connection, start: i64, target: i64) -> Result<bool, Stor
     Ok(false)
 }
 
+/// Every issue `start` blocks, directly or through others, with the same limit
+/// as the cycle check.
+pub(crate) fn blocks_all(conn: &Connection, start: i64) -> Result<HashSet<i64>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT to_issue_id FROM issue_link WHERE kind = 'blocks' AND from_issue_id = ?1",
+    )?;
+    let mut seen = HashSet::new();
+    let mut pending = vec![start];
+    while let Some(id) = pending.pop() {
+        let next = stmt
+            .query_map([id], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for issue in next {
+            if seen.insert(issue) {
+                if seen.len() > MAX_WALK {
+                    return Err(invalid(
+                        "the chain of blocking issues is too long to check for cycles",
+                    ));
+                }
+                pending.push(issue);
+            }
+        }
+    }
+    Ok(seen)
+}
+
 // ---- reads ----
 
 /// The links of one issue, each group ordered by link id.

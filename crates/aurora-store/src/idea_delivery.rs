@@ -4,8 +4,9 @@
 //! A proposal passes when every must requirement is covered by a task, every
 //! task covers a requirement, the dependencies form no cycle, no task repeats
 //! the title of another task or of an unfinished card, and every card the tasks
-//! would make passes the project's readiness checks (while its intake gate is
-//! on).
+//! would make or change passes the project's readiness checks (while its intake
+//! gate is on). Dependencies may name cards of the project, so the cycle check
+//! also follows the blocking links between the cards a breakdown names.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -15,7 +16,7 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::Principal;
-use crate::idea_planning::{self, Breakdown, Proposal, Size, Task};
+use crate::idea_planning::{self, Breakdown, CardChange, Proposal, Size, Task};
 use crate::idea_tracing::{self, CoveringTask, TaskState};
 use crate::ideas::{self, Idea, IdeaDetail, RequirementKind, Stage};
 use crate::initiatives::{self, NewInitiative};
@@ -48,39 +49,134 @@ fn size_label(size: Size) -> &'static str {
     }
 }
 
-/// The keys of the tasks that wait on each other, in breakdown order.
-fn in_cycle(breakdown: &Breakdown) -> Vec<&str> {
-    let mut waiting: HashMap<&str, HashSet<&str>> = breakdown
-        .tasks
+/// A task of the breakdown, or a card of the project by its number.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Node<'a> {
+    Task(&'a str),
+    Card(i64),
+}
+
+/// Each node and what it waits on.
+type Waiting<'a> = HashMap<Node<'a>, HashSet<Node<'a>>>;
+
+/// What waits on what under the breakdown: its tasks' dependencies, those it
+/// adds to its changed cards, and the blocking links there are between the
+/// cards it names. Returns that and the ids of those cards by number.
+fn dependencies<'a>(
+    conn: &Connection,
+    project: &Project,
+    breakdown: &'a Breakdown,
+) -> Result<(Waiting<'a>, BTreeMap<i64, i64>), StoreError> {
+    let keys: HashSet<&str> = breakdown.tasks.iter().map(|t| t.key.as_str()).collect();
+    let mut cards = BTreeMap::new();
+    let mut node = |name: &'a String| -> Result<Node<'a>, StoreError> {
+        if keys.contains(name.as_str()) {
+            return Ok(Node::Task(name.as_str()));
+        }
+        let (id, number) = idea_planning::dependency_card(conn, project, name)?;
+        cards.insert(number, id);
+        Ok(Node::Card(number))
+    };
+    let mut waiting = Waiting::new();
+    for task in &breakdown.tasks {
+        let on = task.depends_on.iter().map(&mut node);
+        waiting.insert(Node::Task(&task.key), on.collect::<Result<_, _>>()?);
+    }
+    let mut changed = Vec::new();
+    for change in breakdown
+        .changes
         .iter()
-        .map(|t| {
-            let on = t.depends_on.iter().map(String::as_str).collect();
-            (t.key.as_str(), on)
-        })
-        .collect();
+        .filter(|c| !c.depends_on.is_empty())
+    {
+        let on: HashSet<Node<'a>> = change
+            .depends_on
+            .iter()
+            .map(&mut node)
+            .collect::<Result<_, _>>()?;
+        changed.push((change.card, on));
+    }
+    for (number, on) in changed {
+        let name = format!("{}-{number}", project.key);
+        cards.insert(
+            number,
+            idea_planning::dependency_card(conn, project, &name)?.0,
+        );
+        waiting.entry(Node::Card(number)).or_default().extend(on);
+    }
+    for (&number, &id) in &cards {
+        let blocked = links::blocks_all(conn, id)?;
+        for (&other, other_id) in &cards {
+            if blocked.contains(other_id) {
+                waiting
+                    .entry(Node::Card(other))
+                    .or_default()
+                    .insert(Node::Card(number));
+            }
+        }
+    }
+    Ok((waiting, cards))
+}
+
+/// The tasks and cards that wait on each other under the breakdown: tasks in
+/// breakdown order, then cards by number.
+fn in_cycle<'a>(
+    conn: &Connection,
+    project: &Project,
+    breakdown: &'a Breakdown,
+) -> Result<Vec<Node<'a>>, StoreError> {
+    let (mut waiting, _) = dependencies(conn, project, breakdown)?;
     // Take away what can be done, then what nothing left waits for.
     loop {
-        let free: Vec<&str> = waiting
+        let free: Vec<Node<'a>> = waiting
             .iter()
             .filter(|(key, on)| {
                 on.iter().all(|k| !waiting.contains_key(k))
                     || !waiting.values().any(|other| other.contains(*key))
             })
-            .map(|(key, _)| *key)
+            .map(|(key, _)| key.clone())
             .collect();
         if free.is_empty() {
             break;
         }
         for key in free {
-            waiting.remove(key);
+            waiting.remove(&key);
         }
     }
-    breakdown
-        .tasks
+    let mut left: Vec<Node<'a>> = waiting.into_keys().collect();
+    let order = |n: &Node<'a>| match n {
+        Node::Task(key) => (0, breakdown.tasks.iter().position(|t| t.key == *key), 0),
+        Node::Card(number) => (1, None, *number),
+    };
+    left.sort_by_key(order);
+    Ok(left)
+}
+
+fn cycle_problem(project: &Project, cycle: &[Node<'_>]) -> String {
+    let tasks: Vec<&str> = cycle
         .iter()
-        .map(|t| t.key.as_str())
-        .filter(|k| waiting.contains_key(k))
-        .collect()
+        .filter_map(|n| match n {
+            Node::Task(key) => Some(*key),
+            Node::Card(_) => None,
+        })
+        .collect();
+    let cards: Vec<String> = cycle
+        .iter()
+        .filter_map(|n| match n {
+            Node::Card(number) => Some(format!("{}-{number}", project.key)),
+            Node::Task(_) => None,
+        })
+        .collect();
+    let mut through = Vec::new();
+    if !tasks.is_empty() {
+        through.push(format!("the tasks {}", tasks.join(", ")));
+    }
+    if !cards.is_empty() {
+        through.push(format!("the cards {}", cards.join(", ")));
+    }
+    format!(
+        "the dependencies form a cycle through {}",
+        through.join(" and ")
+    )
 }
 
 fn unfinished_card_titled(
@@ -174,12 +270,9 @@ pub(crate) fn check(
             ));
         }
     }
-    let cycle = in_cycle(breakdown);
+    let cycle = in_cycle(tx, project, breakdown)?;
     if !cycle.is_empty() {
-        problems.push(format!(
-            "the dependencies form a cycle through the tasks {}",
-            cycle.join(", ")
-        ));
+        problems.push(cycle_problem(project, &cycle));
         // Cards with such links cannot be made, so there is nothing to try.
         return Ok(problems);
     }
@@ -205,16 +298,27 @@ fn unready(
     breakdown: &Breakdown,
 ) -> Result<Vec<String>, StoreError> {
     let (_, cards) = make_cards(tx, now, actor, project, idea, breakdown)?;
+    for change in &breakdown.changes {
+        rewrite(tx, now, actor, project, idea, change)?;
+    }
+    let new = breakdown
+        .tasks
+        .iter()
+        .zip(cards)
+        .map(|(task, number)| (format!("task {:?}", task.key), number));
+    let changed = breakdown
+        .changes
+        .iter()
+        .map(|c| (format!("card {}-{}", project.key, c.card), c.card));
     let mut problems = Vec::new();
-    for (task, number) in breakdown.tasks.iter().zip(cards) {
+    for (name, number) in new.chain(changed) {
         let card = issues::get_issue(tx, &project.key, number)?.issue;
         let Some(readiness) = intake::readiness_of(tx, project.id, card.id, card.column_id)? else {
             break;
         };
         for state in readiness.checks.iter().filter(|c| !c.passed) {
             problems.push(format!(
-                "task {:?} fails the readiness check {}: it needs {}",
-                task.key,
+                "{name} fails the readiness check {}: it needs {}",
                 state.check.name(),
                 state.requirement
             ));
@@ -316,6 +420,21 @@ fn covered_by(breakdown: &Breakdown, key: &str) -> Vec<i64> {
         .collect()
 }
 
+/// Whether card `from` blocks card `to` directly.
+fn blocks(conn: &Connection, project: &Project, from: i64, to: i64) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM issue_link l
+             JOIN issue f ON f.id = l.from_issue_id JOIN issue t ON t.id = l.to_issue_id
+             WHERE l.kind = 'blocks' AND f.project_id = ?1 AND f.number = ?2
+               AND t.project_id = ?1 AND t.number = ?3",
+            [project.id, from, to],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// Makes the initiative, the cards and their blocking links. Returns the
 /// initiative's id and the card numbers in breakdown order.
 fn make_cards(
@@ -368,24 +487,54 @@ fn make_cards(
         numbers.insert(task.key.as_str(), card.number);
         made.push((card.id, card.number));
     }
-    for task in &breakdown.tasks {
-        for blocker in &task.depends_on {
-            let (Some(&from), Some(&to)) = (
-                numbers.get(blocker.as_str()),
-                numbers.get(task.key.as_str()),
-            ) else {
+    let (_, existing) = dependencies(tx, project, breakdown)?;
+    // Cards there are keep links that were reviewed reviewed; the changed ones
+    // with new dependencies are reviewed by the proposal.
+    let mut reviewed = Vec::new();
+    for (&number, &id) in &existing {
+        let depends = breakdown
+            .changes
+            .iter()
+            .any(|c| c.card == number && !c.depends_on.is_empty());
+        if depends || intake::links_reviewed(tx, id)? {
+            reviewed.push(id);
+        }
+    }
+    let number_of = |name: &String| {
+        numbers
+            .get(name.as_str())
+            .copied()
+            .or_else(|| idea_planning::card_number(project, name))
+    };
+    let waits = breakdown
+        .tasks
+        .iter()
+        .map(|t| (numbers.get(t.key.as_str()).copied(), &t.depends_on))
+        .chain(
+            breakdown
+                .changes
+                .iter()
+                .map(|c| (Some(c.card), &c.depends_on)),
+        );
+    for (this, depends_on) in waits {
+        for blocker in depends_on {
+            let (Some(from), Some(to)) = (number_of(blocker), this) else {
                 continue;
             };
-            links::add_link(tx, now, actor, &project.key, from, to, LinkKind::Blocks)?;
+            if !blocks(tx, project, from, to)? {
+                links::add_link(tx, now, actor, &project.key, from, to, LinkKind::Blocks)?;
+            }
         }
     }
     // After the links, since a review is of the links as they are.
+    for id in reviewed {
+        intake::mark_links_reviewed(tx, now, actor, project.id, id)?;
+    }
     for (task, &(id, _)) in breakdown.tasks.iter().zip(&made) {
+        let named = |depends_on: &Vec<String>| depends_on.contains(&task.key);
         let linked = !task.depends_on.is_empty()
-            || breakdown
-                .tasks
-                .iter()
-                .any(|t| t.depends_on.contains(&task.key));
+            || breakdown.tasks.iter().any(|t| named(&t.depends_on))
+            || breakdown.changes.iter().any(|c| named(&c.depends_on));
         let alone = (!linked).then(|| {
             format!(
                 "A task of idea {} that depends on no other",
@@ -483,29 +632,42 @@ fn change_cards(
     }
     let mut numbers = Vec::new();
     for change in &breakdown.changes {
-        let card = issues::get_issue(tx, &project.key, change.card)?;
-        let requirements: Vec<i64> = card.serves.iter().map(|s| s.requirement_id).collect();
-        let task = Task {
-            key: String::new(),
-            title: change.title.clone().unwrap_or(card.issue.title),
-            goal: change.goal.clone(),
-            done_when: change.done_when.clone(),
-            size: Size::Small,
-            depends_on: Vec::new(),
-        };
-        let patch = IssuePatch {
-            title: Some(task.title.clone()),
-            description: Some(Some(description(idea, &task, &requirements))),
-            ..IssuePatch::default()
-        };
-        issues::update_issue(tx, now, actor, &project.key, change.card, patch)?;
+        let id = rewrite(tx, now, actor, project, idea, change)?;
         tx.execute(
             "UPDATE idea_card SET idea_version = ?1 WHERE issue_id = ?2",
-            [proposal.idea_version, card.issue.id],
+            [proposal.idea_version, id],
         )?;
         numbers.push(change.card);
     }
     Ok(numbers)
+}
+
+/// Gives a changed card its new title and description. Returns its id.
+fn rewrite(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    idea: &IdeaDetail,
+    change: &CardChange,
+) -> Result<i64, StoreError> {
+    let card = issues::get_issue(tx, &project.key, change.card)?;
+    let requirements: Vec<i64> = card.serves.iter().map(|s| s.requirement_id).collect();
+    let task = Task {
+        key: String::new(),
+        title: change.title.clone().unwrap_or(card.issue.title),
+        goal: change.goal.clone(),
+        done_when: change.done_when.clone(),
+        size: Size::Small,
+        depends_on: Vec::new(),
+    };
+    let patch = IssuePatch {
+        title: Some(task.title.clone()),
+        description: Some(Some(description(idea, &task, &requirements))),
+        ..IssuePatch::default()
+    };
+    issues::update_issue(tx, now, actor, &project.key, change.card, patch)?;
+    Ok(card.issue.id)
 }
 
 /// The owner's, or an approver's, one step from a proposal to cards. Accepting

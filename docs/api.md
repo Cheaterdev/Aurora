@@ -1483,9 +1483,10 @@ version, so a planner reads the idea again before it answers.
 
 A proposal passes the check when every `must` requirement is covered by a task,
 every task covers a `must` or `should` requirement, the dependencies form no
-cycle, no task has the title of another task or of an unfinished card of the
-project, and, while the intake gate is on, every card the tasks would make passes
-the readiness checks of its type. A failing proposal sends the idea back to
+cycle (counting the `blocks` links there are between the cards they name), no
+task has the title of another task or of an unfinished card of the project, and,
+while the intake gate is on, every card the tasks would make and every card it
+changes passes the readiness checks of its type, as it would be after accepting. A failing proposal sends the idea back to
 `planning` with the reasons. Failed and refused proposals are counted per version
 of the idea: a proposal that fails the check as the third or a later one of them
 leaves the idea in `breakdown_proposed` for the owner, with a notification of
@@ -1496,7 +1497,8 @@ Accepting a proposal makes one initiative named after the idea and one card per
 task: type "Task" (else the project's first type), the label `size-S`, `size-M`
 or `size-L`, a description with goal, done-when, the idea and its version and the
 covered requirements, and a `blocks` link per dependency. The links count as
-reviewed. The cards enter like any new card of whoever accepted (the proposer,
+reviewed, on a changed card that got new dependencies too, and on another card
+that gets a link only when its links were reviewed before. The cards enter like any new card of whoever accepted (the proposer,
 when accepted automatically), so the intake gate routes and holds them as usual.
 The idea moves to `in_delivery`.
 
@@ -1586,10 +1588,31 @@ initiative, duplicates}`; `problems` is empty when it passed, and `breakdown` is
 tasks}]}`. `cards` lists what was made from the idea: `{issue, task,
 idea_version, requirements}`.
 
+The proposal format, as it is sent:
+
+- `tasks`: at most 50 new tasks. `key` (1-40 characters, unique in the
+  breakdown, not of the form `KEY-n` of the project) names the task inside the
+  breakdown; `title`, `goal` and `done_when` are the card's text; `size` is
+  `small`, `medium` or `large`. `depends_on` lists what has to be finished
+  first: keys of tasks of the breakdown, or cards of the same project as
+  `KEY-n` (any card that is not archived, not only the idea's).
+- `coverage`: `[{requirement_id, tasks}]`, each `must` or `should`
+  requirement at most once, `tasks` being task keys (or the idea's cards as
+  `KEY-n`).
+- `changes` and `removals`: only for an idea that has cards already (see below).
+
+`422` when a dependency names a card of another project, a card there is not or
+an archived one, the same task or card twice, a card it changes itself, or a
+card the breakdown removes. A dependency cycle, also one that runs through the
+existing `blocks` links of the cards named, is a problem of the proposal, not a
+`422`.
+
 For an idea that has cards already, `tasks` are only the new ones (none is
 allowed), `coverage` may also name existing cards as `KEY-n`, and the breakdown
-may have `changes: [{card, title?, goal, done_when}]` and `removals: [{card,
-reason}]`, both for unfinished cards of the idea (`card` is the number).
+may have `changes: [{card, title?, goal, done_when, depends_on?}]` and
+`removals: [{card, reason}]`, both for unfinished cards of the idea (`card` is
+the number). A change's `depends_on` is as for a task and adds to the card's
+blockers; links it has are kept.
 
 `duplicates` is the existing work the proposal looks like repeating, found
 when it was made: `{task?, kind, target, id, title, state, match, shared?}`.

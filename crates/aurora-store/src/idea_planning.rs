@@ -26,7 +26,7 @@ use crate::ideas::{
     self, Idea, IdeaDetail, MAX_REQUIREMENT_CHARS, MAX_TITLE_CHARS, NewRequirement,
     RequirementKind, Stage,
 };
-use crate::projects::{self, conflict, invalid};
+use crate::projects::{self, Project, conflict, invalid};
 
 pub const MAX_QUESTIONS: usize = 20;
 pub const MAX_TASKS: usize = 50;
@@ -53,7 +53,8 @@ pub struct Task {
     pub goal: String,
     pub done_when: String,
     pub size: Size,
-    /// Keys of the tasks that have to be finished first.
+    /// What has to be finished first: keys of tasks of the breakdown, or cards
+    /// of the project as `KEY-n`.
     #[serde(default)]
     pub depends_on: Vec<String>,
 }
@@ -77,6 +78,9 @@ pub struct CardChange {
     pub title: Option<String>,
     pub goal: String,
     pub done_when: String,
+    /// More to finish first, as for a task: added to the blockers the card has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
 }
 
 /// An unfinished card of the idea that is no longer needed.
@@ -259,10 +263,54 @@ fn check_text(what: &str, text: &str, max: usize) -> Result<(), StoreError> {
     }
 }
 
-/// Every key a breakdown names has to be one of its tasks, and every
-/// requirement one of the idea's. `cards` are the idea's cards as (number,
-/// identifier); `replanning` says whether it was broken down before.
+/// The number `name` gives when it has the form `KEY-n` of a card of the
+/// project.
+pub(crate) fn card_number(project: &Project, name: &str) -> Option<i64> {
+    let (key, number) = name.rsplit_once('-')?;
+    if !key.eq_ignore_ascii_case(&project.key) || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// The id and number of the card a dependency names as `KEY-n`, which has to be
+/// a card of the project that is not archived.
+pub(crate) fn dependency_card(
+    conn: &Connection,
+    project: &Project,
+    name: &str,
+) -> Result<(i64, i64), StoreError> {
+    let Some(number) = card_number(project, name) else {
+        let other_card = name
+            .rsplit_once('-')
+            .is_some_and(|(key, n)| !key.is_empty() && n.parse::<i64>().is_ok());
+        return Err(invalid(if other_card {
+            format!(
+                "{name} is not a card of project {}: dependencies stay in the project",
+                project.key
+            )
+        } else {
+            format!("there is no task {name:?}")
+        }));
+    };
+    let id = conn
+        .query_row(
+            "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2 AND archived = 0",
+            [project.id, number],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| invalid(format!("there is no card {}-{number}", project.key)))?;
+    Ok((id, number))
+}
+
+/// Every key a breakdown names has to be one of its tasks or, in a dependency,
+/// a card of the project, and every requirement one of the idea's. `cards` are
+/// the idea's cards as (number, identifier); `replanning` says whether it was
+/// broken down before.
 fn check_shape(
+    conn: &Connection,
+    project: &Project,
     breakdown: &Breakdown,
     requirements: &HashSet<i64>,
     cards: &[(i64, String)],
@@ -306,6 +354,13 @@ fn check_shape(
         if existing.contains(task.key.as_str()) || !keys.insert(task.key.as_str()) {
             return Err(invalid(format!("task key {:?} is used twice", task.key)));
         }
+        // Dependencies name cards this way.
+        if card_number(project, &task.key).is_some() {
+            return Err(invalid(format!(
+                "task key {:?} has the form of a card; name the task differently",
+                task.key
+            )));
+        }
         check_text("a task title", &task.title, MAX_TITLE_CHARS)?;
         check_text("a task goal", &task.goal, MAX_REQUIREMENT_CHARS)?;
         check_text("a task done_when", &task.done_when, MAX_REQUIREMENT_CHARS)?;
@@ -317,15 +372,34 @@ fn check_shape(
             Err(invalid(format!("there is no task {key:?}")))
         }
     };
-    for task in &breakdown.tasks {
+    // What waits, as it is named in messages, and what it waits on.
+    let waiting = breakdown
+        .tasks
+        .iter()
+        .map(|t| (format!("task {:?}", t.key), None, &t.depends_on))
+        .chain(breakdown.changes.iter().map(|c| {
+            let name = format!("card {}-{}", project.key, c.card);
+            (name, Some(c.card), &c.depends_on)
+        }));
+    for (name, card, depends_on) in waiting {
         let mut seen = HashSet::new();
-        for key in &task.depends_on {
-            known(key)?;
-            if !seen.insert(key) {
+        for key in depends_on {
+            let on = if keys.contains(key.as_str()) {
+                None
+            } else {
+                Some(dependency_card(conn, project, key)?.1)
+            };
+            if on.is_some() && on == card {
+                return Err(invalid(format!("{name} cannot depend on itself")));
+            }
+            if let Some(number) = on.filter(|n| breakdown.removals.iter().any(|r| r.card == *n)) {
                 return Err(invalid(format!(
-                    "task {:?} names a dependency twice",
-                    task.key
+                    "{name} depends on card {}-{number}, which the breakdown removes",
+                    project.key
                 )));
+            }
+            if !seen.insert(on.ok_or(key)) {
+                return Err(invalid(format!("{name} names a dependency twice")));
             }
         }
     }
@@ -403,7 +477,7 @@ pub fn propose(
         })
         .collect();
     let replanning = idea_replanning::planned_version(tx, idea.id)?.is_some();
-    check_shape(&breakdown, &requirements, &cards, replanning)?;
+    check_shape(tx, &project, &breakdown, &requirements, &cards, replanning)?;
     let problems = idea_delivery::check(tx, now, actor, &project, &detail, &breakdown)?;
     let duplicates = idea_discovery::duplicates(tx, &project, &idea, &breakdown)?;
     tx.execute(

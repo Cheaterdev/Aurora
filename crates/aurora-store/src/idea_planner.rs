@@ -415,8 +415,8 @@ pub(crate) fn brief(conn: &Connection, issue_id: i64) -> Result<String, StoreErr
          project \"{key}\", number {number} and version {version}:\n\
          - `ask_idea_questions` with `questions`, when you need information;\n\
          - `propose_idea_breakdown` with `tasks` (key, title, goal, done_when, size small, medium \
-         or large, depends_on) and `coverage` (requirement_id, tasks), covering every must \
-         requirement. Tasks that look like existing cards are flagged for the person who \
+         or large, depends_on: task keys, or existing cards of the project as {key}-n) and \
+         `coverage` (requirement_id, tasks), covering every must requirement. Tasks that look like existing cards are flagged for the person who \
          decides, so do not repeat work the project already has.\n"
     ));
     Ok(text)

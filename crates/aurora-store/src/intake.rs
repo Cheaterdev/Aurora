@@ -1132,6 +1132,25 @@ pub(crate) fn mark_accepted(
     emit_marks(tx, now, actor, project_id, issue_id, &marks)
 }
 
+/// Whether the card's links are marked as reviewed as they are now.
+pub(crate) fn links_reviewed(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
+    passes(conn, issue_id, Check::LinksReviewed)
+}
+
+/// Marks the card's links as reviewed as they are now, keeping its other marks.
+pub(crate) fn mark_links_reviewed(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+) -> Result<(), StoreError> {
+    let mut marks = marks_of(tx, issue_id)?;
+    marks.reviewed_links = Some(link_fingerprint(tx, issue_id)?);
+    save_marks(tx, issue_id, &marks)?;
+    emit_marks(tx, now, actor, project_id, issue_id, &marks)
+}
+
 pub fn mark(
     tx: &Transaction<'_>,
     now: i64,

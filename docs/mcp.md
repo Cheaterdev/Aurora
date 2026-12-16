@@ -547,8 +547,23 @@ callers as `ask_idea_questions`.
 ### `propose_idea_breakdown`
 
 `project`, `number`, `version`; `tasks` and `coverage`, and for an idea that has
-cards also `changes` and `removals`, shaped as in `api.md`. Checked at once. The
-same callers as `ask_idea_questions`.
+cards also `changes` and `removals`, shaped as in `api.md`:
+
+- `tasks`: `[{key, title, goal, done_when, size, depends_on?}]`, `size` being
+  `small`, `medium` or `large`. `depends_on` names tasks of the breakdown by
+  key, or cards of the same project as `KEY-n`. A key must not look like
+  `KEY-n`.
+- `coverage`: `[{requirement_id, tasks}]`, tasks by key (or the idea's cards as
+  `KEY-n`).
+- `changes`: `[{card, title?, goal, done_when, depends_on?}]` for unfinished
+  cards of the idea; `depends_on` adds blockers as for a task.
+- `removals`: `[{card, reason}]`.
+
+A dependency on a card of another project, on a missing or archived card, on
+itself or on a card being removed is refused as invalid. A dependency cycle,
+also through the `blocks` links between the cards named, and a new or changed
+card failing the readiness checks are problems of the proposal. Checked at
+once. The same callers as `ask_idea_questions`.
 
 ### `accept_idea_proposal`
 
