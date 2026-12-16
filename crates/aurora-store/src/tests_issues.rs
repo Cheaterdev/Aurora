@@ -214,6 +214,7 @@ async fn create_with_every_field() {
             type_id: Some(bug.id),
             column_id: Some(s.columns[2]),
             assignee_id: Some(7),
+            context_id: None,
             parent: Some(parent.issue.number),
             initiative: None,
             priority: Some(Priority::High),

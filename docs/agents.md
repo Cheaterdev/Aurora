@@ -441,7 +441,30 @@ uncommitted. A `success` with uncommitted changes stays `success`, has
 **Notifications.** A run that ends `needs_person` or `limit_reached` notifies
 every owner and member (the **Notifications** page).
 
-## Contexts
+## Project contexts
+
+Open **Contexts** in the project to create a context such as UI or Packaging.
+Write the project instructions and link the agents that should use them. The
+link can override model and effort for supported commands. Leave those fields
+blank to inherit the agent's settings.
+
+Choose a **Context** when creating or editing an issue. The assignee picker
+shows which agents will use that context. You can still select another agent
+with access to the project. That run uses the agent's defaults and skips the
+project context. The issue keeps its tag when reassigned. The Board can filter
+by that tag, and run details show the context and overrides that were applied.
+
+Each agent link keeps its own resumable session where the runner supports it.
+Changing a context or its overrides starts a fresh session for future runs.
+Queued runs keep the instructions and overrides selected when they were created.
+
+Use **Import legacy contexts** on the project tab to copy approved instructions
+from an agent context. Review the suggested issue tags and select the ones to
+apply. Link agents after importing. Old sessions and run history stay attached
+to their original records. After the first project context is created, runs
+in that project use the issue tag and agent link to select a context.
+
+## Legacy agent contexts
 
 A context keeps an agent program's own session (its working memory) from one
 run to the next. Aurora stores the name, the instructions and an opaque

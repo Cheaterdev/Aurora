@@ -122,7 +122,7 @@ fn chars(text: &str) -> usize {
     text.chars().count()
 }
 
-fn clean_name(name: &str) -> Result<String, StoreError> {
+pub(crate) fn clean_name(name: &str) -> Result<String, StoreError> {
     let name = name.trim();
     if (1..=MAX_NAME_CHARS).contains(&chars(name)) && !name.chars().any(char::is_control) {
         Ok(name.to_string())
@@ -133,7 +133,7 @@ fn clean_name(name: &str) -> Result<String, StoreError> {
     }
 }
 
-fn clean_instructions(text: &str) -> Result<String, StoreError> {
+pub(crate) fn clean_instructions(text: &str) -> Result<String, StoreError> {
     if chars(text) > MAX_INSTRUCTIONS_CHARS || text.contains('\0') {
         return Err(invalid(format!(
             "instructions must be at most {MAX_INSTRUCTIONS_CHARS} characters without NUL"
@@ -276,8 +276,18 @@ pub fn context_config(conn: &Connection, id: i64) -> Result<Context, StoreError>
         .ok_or_else(|| not_found("context"))
 }
 
+fn legacy_config(conn: &Connection, id: i64) -> Result<Context, StoreError> {
+    conn.query_row(
+        &format!("{SELECT} WHERE c.id = ?1 AND c.project_owned = 0"),
+        [id],
+        context_row,
+    )
+    .optional()?
+    .ok_or_else(|| not_found("agent context"))
+}
+
 pub fn get_context(conn: &Connection, reader: &Principal, id: i64) -> Result<Context, StoreError> {
-    let context = context_config(conn, id)?;
+    let context = legacy_config(conn, id)?;
     authorize_read(conn, reader, context.agent_id)?;
     Ok(redact(context, reader))
 }
@@ -292,7 +302,7 @@ pub fn list_contexts(
     require_agent_exists(conn, agent_id)?;
     authorize_read(conn, reader, agent_id)?;
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE c.agent_id = ?1 AND (?2 OR c.status = 'active') ORDER BY c.id"
+        "{SELECT} WHERE c.agent_id = ?1 AND c.project_owned = 0 AND (?2 OR c.status = 'active') ORDER BY c.id"
     ))?;
     let rows = stmt.query_map(params![agent_id, include_archived], context_row)?;
     let mut out = Vec::new();
@@ -319,7 +329,7 @@ pub fn create_context(
     )?;
     if mode == "single" {
         let active: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM agent_context WHERE agent_id = ?1 AND status = 'active'",
+            "SELECT COUNT(*) FROM agent_context WHERE agent_id = ?1 AND status = 'active' AND project_owned = 0",
             [agent_id],
             |row| row.get(0),
         )?;
@@ -366,7 +376,7 @@ pub fn update_context(
     id: i64,
     patch: ContextPatch,
 ) -> Result<Context, StoreError> {
-    let current = context_config(tx, id)?;
+    let current = legacy_config(tx, id)?;
     authorize_write(tx, actor, current.agent_id)?;
     let name = patch.name.as_deref().map(clean_name).transpose()?;
     let instructions = patch
@@ -433,7 +443,7 @@ pub fn reset_context(
     actor: &Principal,
     id: i64,
 ) -> Result<Context, StoreError> {
-    let current = context_config(tx, id)?;
+    let current = legacy_config(tx, id)?;
     authorize_write(tx, actor, current.agent_id)?;
     if !current.has_session {
         return Ok(current);
@@ -463,7 +473,7 @@ pub fn archive_context(
     actor: &Principal,
     id: i64,
 ) -> Result<Context, StoreError> {
-    let current = context_config(tx, id)?;
+    let current = legacy_config(tx, id)?;
     authorize_write(tx, actor, current.agent_id)?;
     if current.status == "archived" {
         return Ok(current);
@@ -498,7 +508,7 @@ pub fn delete_context(
     actor: &Principal,
     id: i64,
 ) -> Result<(), StoreError> {
-    let current = context_config(tx, id)?;
+    let current = legacy_config(tx, id)?;
     authorize_write(tx, actor, current.agent_id)?;
     let busy: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM run WHERE context_id = ?1
@@ -615,7 +625,7 @@ pub fn instruction_history(
     id: i64,
     limit: usize,
 ) -> Result<Vec<Revision>, StoreError> {
-    let context = context_config(conn, id)?;
+    let context = legacy_config(conn, id)?;
     authorize_read(conn, reader, context.agent_id)?;
     let mut stmt = conn.prepare(
         "SELECT COALESCE(json_extract(e.payload_json, '$.version'),
@@ -732,7 +742,7 @@ pub fn approve_instructions(
         )
         .into());
     }
-    let current = context_config(tx, id)?;
+    let current = legacy_config(tx, id)?;
     if current.instructions_version != version {
         return Err(conflict(format!(
             "the instructions are at version {}, not {version}; read them again before approving",
@@ -1036,6 +1046,36 @@ fn target_name(rules: &Rules, facts: &Facts) -> Option<(String, String)> {
         .map(|name| (name, "default context".to_string()))
 }
 
+/// Preview legacy routing without creating a session or changing an issue.
+pub(crate) fn suggested_tags(
+    conn: &Connection,
+    project: i64,
+    agent: i64,
+    mode: &str,
+    name: &str,
+) -> Result<Vec<crate::project_contexts::SuggestedIssue>, StoreError> {
+    let rules = rules_of(conn, agent)?;
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.number, i.title FROM issue i JOIN agent a ON a.user_id = i.assignee_id
+         WHERE i.project_id = ?1 AND a.id = ?2 AND i.archived = 0 AND i.context_id IS NULL
+         ORDER BY i.updated DESC, i.id DESC LIMIT 200",
+    )?;
+    let rows = stmt.query_map(params![project, agent], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    let mut suggested = Vec::new();
+    for row in rows {
+        let (id, number, title) = row?;
+        if mode == "single"
+            || target_name(&rules, &issue_facts(conn, id)?)
+                .is_some_and(|(target, _)| same_name(&target, name))
+        {
+            suggested.push(crate::project_contexts::SuggestedIssue { number, title });
+        }
+    }
+    Ok(suggested)
+}
+
 /// The agent's context of that name, active or archived: `(id, active)`.
 fn find_by_name(
     conn: &Connection,
@@ -1045,7 +1085,7 @@ fn find_by_name(
     Ok(conn
         .query_row(
             "SELECT id, status = 'active' FROM agent_context
-             WHERE agent_id = ?1 AND lower(name) = lower(?2) ORDER BY name = ?2 DESC, id LIMIT 1",
+             WHERE agent_id = ?1 AND project_owned = 0 AND lower(name) = lower(?2) ORDER BY name = ?2 DESC, id LIMIT 1",
             params![agent_id, name],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -1115,7 +1155,7 @@ pub fn choose_context(
         problem: None,
     };
     let own_active = |id: i64| -> Result<Choice, StoreError> {
-        let context = context_config(tx, id)?;
+        let context = legacy_config(tx, id)?;
         if context.agent_id != agent_id {
             return Err(invalid("the context belongs to another agent"));
         }
@@ -1129,7 +1169,7 @@ pub fn choose_context(
     };
     let only: Option<i64> = if single {
         tx.query_row(
-            "SELECT id FROM agent_context WHERE agent_id = ?1 AND status = 'active'
+            "SELECT id FROM agent_context WHERE agent_id = ?1 AND status = 'active' AND project_owned = 0
              ORDER BY id LIMIT 1",
             [agent_id],
             |row| row.get(0),

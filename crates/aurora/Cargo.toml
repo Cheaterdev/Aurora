@@ -29,6 +29,7 @@ rustls-pki-types = "1.16"
 tower-http = { version = "0.7.1", default-features = false, features = ["catch-panic"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [target.'cfg(windows)'.dependencies]
 # Job objects, process times and thread resume for the runner's containment

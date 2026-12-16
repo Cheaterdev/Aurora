@@ -135,7 +135,7 @@ enum Outcome<'a> {
 
 fn preview() -> Markup {
     html! {
-        section.appearance-preview aria-labelledby="appearance-preview-heading" {
+        section.appearance-preview.surface-card aria-labelledby="appearance-preview-heading" {
             h2 #appearance-preview-heading { "Live preview" }
             p.hint { "An example board in your selected theme and accent colour." }
             div.appearance-preview-board {
@@ -207,7 +207,7 @@ fn view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                                     @for choice in offered() {
                                         @let value = choice.as_str();
                                         @let (name, description) = theme_words(choice);
-                                        label.theme-card for={ "theme-" (value) } {
+                                        label.theme-card.surface-card for={ "theme-" (value) } {
                                             input.choice-input type="radio" id={ "theme-" (value) }
                                                 name="theme" value=(value) required
                                                 checked[choice == shown_as(chosen.theme)]

@@ -175,6 +175,28 @@ pub(super) struct PageQuery {
     done: Option<String>,
 }
 
+fn load_list(
+    c: &Conn,
+    principal: &Principal,
+    key: &str,
+    done: Option<&str>,
+) -> Result<ListData, StoreError> {
+    let workflows = workflows::list_workflows(c, principal, key)?;
+    // Agents and columns may have changed since a workflow was saved.
+    let problems = workflows
+        .iter()
+        .map(|workflow| {
+            let definition = serde_json::to_value(&workflow.definition)?;
+            Ok(check(c, principal, key, &definition)?.len())
+        })
+        .collect::<Result<_, StoreError>>()?;
+    Ok(ListData {
+        workflows,
+        problems,
+        shell: shell(c, principal, key, done)?,
+    })
+}
+
 pub(super) async fn list(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -182,22 +204,7 @@ pub(super) async fn list(
     Query(query): Query<PageQuery>,
 ) -> PageResult {
     let data = store
-        .read(move |c| {
-            let workflows = workflows::list_workflows(c, &principal, &key)?;
-            // Agents and columns may have changed since one was saved.
-            let problems = workflows
-                .iter()
-                .map(|w| {
-                    let definition = serde_json::to_value(&w.definition)?;
-                    Ok(check(c, &principal, &key, &definition)?.len())
-                })
-                .collect::<Result<Vec<usize>, StoreError>>()?;
-            Ok(ListData {
-                workflows,
-                problems,
-                shell: shell(c, &principal, &key, query.done.as_deref())?,
-            })
-        })
+        .read(move |c| load_list(c, &principal, &key, query.done.as_deref()))
         .await?;
     Ok(no_store(ok(workflow_editor_view::list(&data))))
 }
@@ -412,6 +419,8 @@ async fn submit(
 pub(super) struct ToggleForm {
     enabled: String,
     request_id: Option<String>,
+    #[serde(default)]
+    from_list: bool,
 }
 
 pub(super) async fn toggle(
@@ -431,8 +440,22 @@ pub(super) async fn toggle(
         move |tx| workflows::set_enabled(tx, now_millis(), &by, &at, &which, enabled).map(|_| ()),
     )
     .await;
+    let done = if enabled { "on" } else { "off" };
     match result {
-        Ok(()) => Ok(to_editor(&key, &name, if enabled { "on" } else { "off" })),
+        Ok(()) if form.from_list => {
+            Ok(Redirect::to(&format!("/p/{key}/workflows?done={done}")).into_response())
+        }
+        Ok(()) => Ok(to_editor(&key, &name, done)),
+        Err(err) if form.from_list => {
+            let mut data = store
+                .read(move |c| load_list(c, &principal, &key, None))
+                .await?;
+            data.shell.error = Some(err.message().to_string());
+            Ok(html_response(
+                err.status(),
+                workflow_editor_view::list(&data),
+            ))
+        }
         Err(err) => {
             let mut data = store
                 .read(move |c| editor(c, &principal, &key, Some(&name), None))

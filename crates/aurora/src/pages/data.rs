@@ -31,6 +31,7 @@ pub struct HomeData {
 }
 
 pub struct BoardData {
+    pub contexts: Vec<aurora_store::project_contexts::ProjectContext>,
     pub user: User,
     pub project: Project,
     pub columns: Vec<Column>,
@@ -60,6 +61,7 @@ pub struct BoardData {
 }
 
 pub struct IssueData {
+    pub contexts: Vec<aurora_store::project_contexts::ProjectContext>,
     pub user: User,
     pub project: Project,
     pub detail: IssueDetail,
@@ -385,6 +387,7 @@ pub struct AgentsData {
 }
 
 pub struct AgentData {
+    pub linked_contexts: Vec<(String, i64, String)>,
     pub user: User,
     pub owner: bool,
     pub agent: Agent,
@@ -460,6 +463,7 @@ pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<Agen
         None
     };
     Ok(AgentData {
+        linked_contexts: aurora_store::project_contexts::linked_to_agent(conn, id)?,
         default_context,
         user: auth::get_user(conn, reader.user_id)?,
         owner: reader.is_owner(),
@@ -493,6 +497,7 @@ fn all_issues(conn: &Connection, key: &str) -> Result<Vec<Issue>, StoreError> {
 pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
     Ok(BoardData {
+        contexts: aurora_store::project_contexts::list(conn, key)?,
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         columns: projects::list_columns(conn, key)?,
@@ -573,6 +578,7 @@ pub fn load_issue(
     };
     let activity = events::entity_events(conn, "issue", detail.issue.id, ACTIVITY_LIMIT)?;
     Ok(IssueData {
+        contexts: aurora_store::project_contexts::list(conn, key)?,
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         detail,

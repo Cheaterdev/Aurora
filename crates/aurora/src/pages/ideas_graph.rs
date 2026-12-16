@@ -267,7 +267,7 @@ fn view(data: &IdeaGraph) -> Markup {
                     "Each box is an idea. An arrow reads from the box at its tail to the one at its head, "
                     "for example \u{201c}depends on\u{201d}. A dashed line without a head is a conflict."
                 }
-                form.search-filters.graph-filters method="get" action={ "/p/" (key) "/ideas/graph" }
+                form.search-filters.graph-filters.surface-list method="get" action={ "/p/" (key) "/ideas/graph" }
                     role="search" aria-label="Filter the idea graph" {
                     div.field {
                         label for="graph-stage" { "Stage" }
@@ -280,9 +280,9 @@ fn view(data: &IdeaGraph) -> Markup {
                             }
                         }
                     }
-                    button type="submit" { "Apply" }
+                    button.btn data-variant="primary" type="submit" { "Apply" }
                     @if data.stage.is_some() {
-                        a.button href={ "/p/" (key) "/ideas/graph" } { "Clear" }
+                        a.btn data-variant="outline" href={ "/p/" (key) "/ideas/graph" } { "Clear" }
                     }
                 }
                 @if data.ideas.is_empty() {
@@ -301,13 +301,13 @@ fn view(data: &IdeaGraph) -> Markup {
                         }
                     }
                     div.graph-view data-graph-view {
-                        div.graph-tools role="group" aria-label="Zoom" {
-                            button type="button" data-graph-zoom="out" aria-label="Zoom out" { "\u{2212}" }
-                            button type="button" data-graph-zoom="in" aria-label="Zoom in" { "+" }
-                            button type="button" data-graph-zoom="fit" { "Fit width" }
-                            button type="button" data-graph-zoom="reset" { "100%" }
+                        div.button-group.graph-tools role="group" aria-label="Zoom" {
+                            button.btn data-variant="outline" data-size="icon" type="button" data-graph-zoom="out" aria-label="Zoom out" { "\u{2212}" }
+                            button.btn data-variant="outline" data-size="icon" type="button" data-graph-zoom="in" aria-label="Zoom in" { "+" }
+                            button.btn data-variant="outline" type="button" data-graph-zoom="fit" { "Fit width" }
+                            button.btn data-variant="outline" type="button" data-graph-zoom="reset" { "100%" }
                         }
-                        div.graph-scroll tabindex="0" role="region" aria-label="Idea graph, scrollable" {
+                        div.graph-scroll.surface-canvas tabindex="0" role="region" aria-label="Idea graph, scrollable" {
                             (drawing(data))
                         }
                     }

@@ -168,7 +168,7 @@ fn rules_section(data: &ListData) -> Markup {
     };
     let total = shown.rules.len() + SPARE_RULE_ROWS;
     html! {
-        details.context-settings open[data.rules_draft.is_some()] {
+        details.context-settings.surface-card open[data.rules_draft.is_some()] {
             summary { "Routing rules" }
             p.hint {
                 "Which context a run uses when nobody picks one. The first rule that matches "
@@ -429,7 +429,7 @@ pub fn edit(data: &EditData) -> Markup {
                     @if context.has_session { " · saved session" }
                 }), html! {}))
                 (top)
-                details.context-settings {
+                details.context-settings.surface-card {
                     summary { "Activity" }
                     dl.facts {
                         dt { "Author" }
@@ -490,7 +490,7 @@ pub fn edit(data: &EditData) -> Markup {
                         }
                     }
                 }
-                details.context-settings {
+                details.context-settings.surface-card {
                     summary { "Versions of the instructions" }
                     @if data.history.is_empty() {
                         p.empty { "No record of changes is kept any more." }
@@ -506,7 +506,7 @@ pub fn edit(data: &EditData) -> Markup {
                         p.hint { "Earlier texts are not kept; only who changed them and when." }
                     }
                 }
-                section.context-settings aria-labelledby="actions-heading" {
+                section.context-settings.surface-card aria-labelledby="actions-heading" {
                     header.holder-head { h2 #actions-heading { "Actions" } }
                     div.row {
                         @if !archived {
@@ -552,7 +552,7 @@ pub fn confirm(data: &ConfirmData) -> Markup {
     layout(
         &frame,
         html! {
-            section.card-form {
+            section.card-form.surface-card {
                 h1 { (title) }
                 p { strong { (context.name) } " of " (agent.name) }
                 p { (consequence) }

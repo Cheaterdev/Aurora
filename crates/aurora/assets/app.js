@@ -35,8 +35,9 @@
     location.href = '/sign-in?next=' + encodeURIComponent(location.pathname + location.search);
   }
 
-  function api(method, path, payload) {
+  function api(method, path, payload, requestId) {
     var options = { method: method, credentials: 'same-origin', headers: { 'X-Requested-With': 'aurora' } };
+    if (requestId) { options.headers['Idempotency-Key'] = requestId; }
     if (payload !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(payload);
@@ -576,6 +577,7 @@
     // A hidden input keeps what was set in it through a reset.
     $$('.picker', form).forEach(function (picker) { setPicker(picker, picker.dataset.default); });
     setPicker($('#ni-column'), String(columnId));
+    groupContextAssignees($('#ni-context'));
     $$('#ni-labels-menu [aria-checked]').forEach(function (item) { item.setAttribute('aria-checked', 'false'); });
     showChosenLabels();
     message($('.field-msg', form), '');
@@ -602,7 +604,7 @@
     ticked.forEach(function (item) {
       (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
     });
-    var field = { label: 'labels', assignee: 'assignee', initiative: 'initiative' };
+    var field = { label: 'labels', assignee: 'assignee', initiative: 'initiative', context: 'context' };
     $$('.card', board).forEach(function (card) {
       var shown = !words || (card.dataset.text || '').indexOf(words) !== -1;
       Object.keys(rules).forEach(function (rule) {
@@ -734,6 +736,8 @@
       copyKey(button);
     } else if (action === 'copy-text') {
       copyText(button);
+    } else if (action === 'install-mcp-client') {
+      installMcpClient(button);
     } else if (action === 'enable-agent-row' || action === 'disable-agent-row') {
       api('POST', '/agents/' + button.dataset.agentId + '/' + (action === 'enable-agent-row' ? 'enable' : 'disable'))
         .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
@@ -1454,8 +1458,9 @@
   function copyText(button) {
     var failed = function () { toast('Select the text and copy it by hand.', 'error'); };
     if (!navigator.clipboard) { failed(); return; }
+    var label = $('[data-copy-label]', button) || button;
     navigator.clipboard.writeText(document.getElementById(button.dataset.copy).textContent)
-      .then(function () { button.textContent = 'Copied'; }, failed);
+      .then(function () { label.textContent = 'Copied'; }, failed);
   }
 
   function startMcpSetup() {
@@ -1474,6 +1479,84 @@
       JSON.stringify(Object.assign({ name: 'aurora' }, config))
     );
     installer.hidden = false;
+    var dialog = $('#mcp-create-key', page);
+    var form = $('form', dialog);
+    var result = $('#mcp-key-result', dialog);
+    function clearSecret() {
+      $$('[data-mcp-fresh]', result).forEach(function (node) { node.textContent = ''; });
+      $$('[data-copy-label]', result).forEach(function (label) { label.textContent = label.dataset.copyLabel; });
+      $$('.field-msg', result).forEach(function (out) { message(out, ''); });
+      result.hidden = true;
+      form.hidden = false;
+      delete form.dataset.requestId;
+      delete form.dataset.requestBody;
+    }
+    dialog.addEventListener('close', clearSecret);
+    window.addEventListener('pagehide', clearSecret);
+    dialog.addEventListener('cancel', function (event) {
+      if (form.getAttribute('aria-busy') === 'true') { event.preventDefault(); }
+    });
+  }
+
+  function createMcpKey(form) {
+    var data = { name: form.elements.name.value.trim(), scope: form.elements.scope.value };
+    var body = JSON.stringify(data);
+    if (form.dataset.requestBody !== body) {
+      form.dataset.requestBody = body;
+      form.dataset.requestId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    }
+    var dialog = form.closest('dialog');
+    var close = $('[aria-label="Close"]', dialog);
+    var result = $('#mcp-key-result', dialog);
+    form.setAttribute('aria-busy', 'true');
+    close.disabled = true;
+    return api('POST', '/keys', data, form.dataset.requestId).then(function (made) {
+      if (!made.key) { throw new Error('This key was already generated. Use Manage keys to revoke it before generating a replacement.'); }
+      var endpoint = $('#mcp-endpoint').textContent;
+      var authorization = 'Bearer ' + made.key;
+      $('#mcp-fresh-key', result).textContent = made.key;
+      $('#mcp-fresh-codex', result).textContent = '[mcp_servers.aurora]\nurl = ' + JSON.stringify(endpoint)
+        + '\nhttp_headers = { Authorization = ' + JSON.stringify(authorization) + ' }';
+      $('#mcp-fresh-claude', result).textContent = JSON.stringify({mcpServers: {aurora: {
+        type: 'http', url: endpoint, headers: {Authorization: authorization}
+      }}}, null, 2);
+      form.hidden = true;
+      result.hidden = false;
+      $('#mcp-result-codex-tab', result).click();
+      $('#mcp-result-codex-tab', result).focus();
+    }).finally(function () {
+      form.removeAttribute('aria-busy');
+      close.disabled = false;
+    });
+  }
+
+  function installMcpClient(button) {
+    var dialog = button.closest('dialog');
+    var key = $('#mcp-fresh-key', dialog).textContent;
+    var panel = button.closest('[role="tabpanel"]');
+    var actions = $$('[data-action="install-mcp-client"]', panel);
+    var out = $('.field-msg', panel);
+    var open = button.hasAttribute('data-open-client');
+    actions.forEach(function (action) { action.disabled = true; });
+    message(out, open ? 'Saving and opening…' : 'Saving…');
+    fetch('/mcp-setup/install', {
+      method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({client: button.dataset.client, key: key, open: open})
+    }).then(async function (response) {
+      var data = await response.json().catch(function () { return null; });
+      if (!response.ok || !data || !data.installed) {
+        throw new Error((data && data.error) || 'Local setup could not finish. Sign in again or copy the configuration.');
+      }
+      if ($('#mcp-fresh-key', dialog).textContent === key) {
+        if (data.launch_error) {
+          message(out, 'Aurora saved. ' + data.launch_error, 'error');
+        } else {
+          message(out, data.opened ? 'Aurora saved. Opening a fresh session.' : 'Aurora saved for the next session.', 'saved');
+        }
+      }
+    }).catch(function (err) {
+      if ($('#mcp-fresh-key', dialog).textContent === key) { message(out, err.message, 'error'); }
+    }).finally(function () { actions.forEach(function (action) { action.disabled = false; }); });
   }
 
   function agentPath() { return '/agents/' + $('[data-agent-id]').dataset.agentId; }
@@ -1893,7 +1976,49 @@
     startOutput(panel, wanted, true);
   }
 
+  function reopenContextSetup(id, tab) {
+    var url = new URL(location.href);
+    url.searchParams.set('setup', id);
+    if (tab) { url.searchParams.set('tab', tab); } else { url.searchParams.delete('tab'); }
+    url.hash = 'context-' + id;
+    location.replace(url.href);
+  }
+
   var formHandlers = {
+    'mcp-key': createMcpKey,
+    'project-context-import': function (form) {
+      return api('POST', '/projects/' + encodeURIComponent(project) + '/contexts/import', {
+        source_id: Number(form.dataset.sourceId),
+        name: form.elements.name.value,
+        issues: $$('input[name="issue"]:checked', form).map(function (item) { return Number(item.value); })
+      }).then(function (context) {
+        reopenContextSetup(context.id, 'agents');
+      });
+    },
+    'project-context': function (form) {
+      var id = form.dataset.contextId;
+      var path = '/projects/' + encodeURIComponent(project) + '/contexts';
+      var fields = form.elements;
+      return api(id ? 'PUT' : 'POST', id ? path + '/' + id : path, {
+        name: fields.name.value,
+        instructions: fields.instructions.value,
+        archived: Boolean(fields.archived && fields.archived.checked)
+      }).then(function (context) {
+        reopenContextSetup(context.id, id ? null : 'agents');
+      });
+    },
+    'project-context-link': function (form, submitter) {
+      var id = form.dataset.contextId;
+      var fields = form.elements;
+      var unlink = submitter && submitter.value === 'unlink';
+      return api('PUT', '/projects/' + encodeURIComponent(project) + '/contexts/' + id + '/agents/' + form.dataset.agentId, {
+        model: fields.model ? fields.model.value : null,
+        effort: fields.effort ? fields.effort.value : null,
+        unlink: Boolean(unlink)
+      }).then(function () {
+        reopenContextSetup(id, 'agents');
+      });
+    },
     'start-run': function (form) {
       var area = form.elements.message;
       var payload = { issue: form.elements.project.value + '-' + Number(form.elements.number.value) };
@@ -1964,6 +2089,7 @@
       if (el.description.value.trim()) { payload.description = el.description.value; }
       if (el.priority.value) { payload.priority = el.priority.value; }
       if (el.assignee_id.value) { payload.assignee_id = Number(el.assignee_id.value); }
+      if (el.context_id.value) { payload.context_id = Number(el.context_id.value); }
       if (el.initiative.value) { payload.initiative = Number(el.initiative.value); }
       if (el.parent.value) { payload.parent = Number(el.parent.value); }
       var labels = $$('#ni-labels-menu [aria-checked="true"]').map(function (item) { return Number(item.dataset.value); });
@@ -2107,11 +2233,19 @@
     var form = event.target.closest && event.target.closest('form[data-form]');
     if (!form || !formHandlers[form.dataset.form]) { return; }
     event.preventDefault();
-    withBusy(form, function () { return formHandlers[form.dataset.form](form); });
+    withBusy(form, function () { return formHandlers[form.dataset.form](form, event.submitter); });
   });
 
   document.addEventListener('input', function (event) {
     if (event.target.id === 'project-key') { event.target.value = event.target.value.toUpperCase(); }
+  });
+
+  document.addEventListener('change', function (event) {
+    var picker = event.target.closest('[data-context-agent-picker]');
+    if (!picker) { return; }
+    $$('[data-context-agent-option]', picker.closest('.context-add-agent')).forEach(function (choice) {
+      choice.hidden = choice.dataset.contextAgentOption !== picker.value;
+    });
   });
 
   // ---- issue page ----
@@ -2121,6 +2255,43 @@
   }
 
   function nullableNumber(value) { return value === '' ? null : Number(value); }
+
+  function groupContextAssignees(picker) {
+    var assignee = picker.id === 'ni-context' ? $('#ni-assignee') : $('#f-assignee');
+    if (!assignee) { return; }
+    var selected = picker.options[picker.selectedIndex];
+    var chosen = assignee.value;
+    var options = Array.from(assignee.options);
+    assignee.replaceChildren();
+    if (!selected || !selected.value) {
+      options.sort(function (a, b) {
+        return a.value && b.value ? a.text.localeCompare(b.text) : Number(Boolean(a.value)) - Number(Boolean(b.value));
+      });
+      options.forEach(function (option) { assignee.append(option); });
+    } else {
+      var linked = (selected.dataset.linked || '').split(' ');
+      var using = document.createElement('optgroup');
+      using.label = 'Uses ' + selected.dataset.contextName + ' context';
+      var other = document.createElement('optgroup');
+      other.label = 'Runs without context';
+      options.forEach(function (option) {
+        if (option.value && option.hasAttribute('data-agent')) {
+          var group = !selected.hasAttribute('data-archived') && linked.includes(option.value) ? using : other;
+          group.append(option);
+        } else {
+          assignee.append(option);
+        }
+      });
+      if (using.children.length) { assignee.append(using); }
+      if (other.children.length) { assignee.append(other); }
+    }
+    assignee.value = chosen;
+  }
+
+  $$('[data-context-picker]').forEach(groupContextAssignees);
+  document.addEventListener('change', function (event) {
+    if (event.target.hasAttribute('data-context-picker')) { groupContextAssignees(event.target); }
+  });
 
   function currentValue(holder) {
     if (holder.dataset.field === 'labels') {
@@ -2162,7 +2333,7 @@
       payload.type_id = Number(value);
     } else if (field === 'priority') {
       payload.priority = value === '' ? null : value;
-    } else if (field === 'assignee_id' || field === 'parent' || field === 'initiative') {
+    } else if (field === 'assignee_id' || field === 'context_id' || field === 'parent' || field === 'initiative') {
       payload[field] = nullableNumber(value);
     } else if (field === 'labels') {
       payload.labels = JSON.parse(currentValue(holder));
@@ -2201,6 +2372,8 @@
     if (!holder || currentValue(holder) === holder.dataset.saved) { return; }
     var out = fieldMessage(holder);
     message(out, 'Saving…');
+    var assignee = holder.dataset.field === 'context_id' ? $('#f-assignee') : null;
+    if (assignee) { assignee.disabled = true; holder.disabled = true; }
     request(holder).then(function () {
       remember(holder);
       var title = $('#initiative-title');
@@ -2210,9 +2383,12 @@
       setTimeout(function () { if (out && out.classList.contains('saved')) { message(out, ''); } }, 2500);
     }, function (err) {
       revert(holder);
+      if (assignee) { groupContextAssignees(holder); }
       message(out, err.message, 'error');
       // The panel or the form may have been closed while the field was being saved.
       if (!document.contains(holder) || holder.closest('[hidden], dialog:not([open])')) { toast(err.message, 'error'); }
+    }).finally(function () {
+      if (assignee) { assignee.disabled = false; holder.disabled = false; }
     });
   }
 
@@ -2446,6 +2622,10 @@
   function openDialog(button) {
     var dialog = document.getElementById(button.dataset.dialog);
     if (!dialog) { return; }
+    if ($('.context-dialog', dialog)) {
+      dialog.showModal();
+      return;
+    }
     var form = $('form', dialog);
     if (form) {
       form.reset();
@@ -3039,7 +3219,9 @@
     var ranges = $('.dash-ranges', holder);
     if (ranges) { ranges.dataset.range = dashboardRange; }
     $$('[data-dash-range]', holder).forEach(function (button) {
-      button.setAttribute('aria-pressed', String(button.dataset.dashRange === dashboardRange));
+      var on = button.dataset.dashRange === dashboardRange;
+      button.setAttribute('aria-pressed', String(on));
+      button.dataset.variant = on ? 'secondary' : 'outline';
     });
   }
 
@@ -4643,6 +4825,14 @@
   startWizards();
   // A form the server refused comes back open, with its message.
   $$('dialog[data-open-on-load]').forEach(function (dialog) { dialog.showModal(); });
+  if (page === 'project-contexts') {
+    var contextUrl = new URL(location.href);
+    if (contextUrl.searchParams.has('setup')) {
+      contextUrl.searchParams.delete('setup');
+      contextUrl.searchParams.delete('tab');
+      history.replaceState(history.state, '', contextUrl.href);
+    }
+  }
   startDocumentPage();
   initOutput();
   syncIssueOutput();

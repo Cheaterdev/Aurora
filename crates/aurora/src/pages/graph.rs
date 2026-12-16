@@ -565,7 +565,7 @@ fn graph_card(data: &GraphPage) -> Markup {
                     (shell::icon(ICON_FIT)) "Fit"
                 }
             }
-            div.graph-scroll tabindex="0" role="region"
+            div.graph-scroll.surface-canvas tabindex="0" role="region"
                 aria-label="Dependency graph, drag or scroll to move" {
                 (drawing(data))
             }

@@ -482,8 +482,35 @@ async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
         .post_from("http://elsewhere.example", toggle, &[("enabled", "yes")])
         .await;
     assert_eq!(foreign.status, 403);
+    let listing = server.page("/p/WEB/workflows").await;
+    assert!(listing.body.contains(r#"name="from_list" value="true""#));
+    for (enabled, done, checked) in [("yes", "on", "true"), ("no", "off", "false")] {
+        let changed = server
+            .post(toggle, &[("enabled", enabled), ("from_list", "true")])
+            .await;
+        assert_eq!(changed.status, 303, "{}", changed.body);
+        let path = format!("/p/WEB/workflows?done={done}");
+        assert!(
+            changed
+                .head
+                .lines()
+                .any(|line| line == format!("location: {path}"))
+        );
+        let listing = server.page(&path).await;
+        assert!(
+            listing
+                .body
+                .contains(&format!("aria-checked=\"{checked}\""))
+        );
+        assert!(listing.body.contains(r#"href="/p/WEB/workflows/build""#));
+    }
     let on = server.post(toggle, &[("enabled", "yes")]).await;
     assert_eq!(on.status, 303, "{}", on.body);
+    assert!(
+        on.head
+            .lines()
+            .any(|line| line == "location: /p/WEB/workflows/build?done=on")
+    );
     let (status, _) = server
         .api(
             "POST",

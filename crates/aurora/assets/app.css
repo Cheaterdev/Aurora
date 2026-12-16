@@ -270,7 +270,7 @@ textarea {
 /* Elements that carry a component-library class (`btn`, `input`, `select`,
    `textarea`) are styled by the library; the plain rules below are for the
    pages that have not moved to it. `:where` keeps their specificity. */
-button:where(:not(.btn)) {
+button:where(:not(.btn, [role="tab"])) {
   min-height: var(--target);
   padding: 0 16px;
   background: var(--surface);
@@ -279,23 +279,12 @@ button:where(:not(.btn)) {
   cursor: pointer;
 }
 
-button:where(:not(.btn)):hover {
+button:where(:not(.btn, [role="tab"])):hover {
   background: var(--surface-alt);
 }
 
-.tabs button[role="tab"] {
-  min-height: 0;
+.tabs [role="tab"] {
   background: transparent;
-}
-
-button.primary:where(:not(.btn)) {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground);
-}
-
-button.primary:where(:not(.btn)):hover {
-  filter: brightness(1.08);
 }
 
 button[disabled],
@@ -585,7 +574,7 @@ main pre {
 
 @media (max-width: 480px) {
   .row > button,
-  .row > a.button {
+  .row > a.btn {
     flex: 1 1 auto;
   }
 }
@@ -1108,9 +1097,6 @@ main pre {
 
 .appearance-preview {
   padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
 }
 
 .appearance-preview h2,
@@ -1124,7 +1110,7 @@ main pre {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
-  background: var(--surface-alt);
+  background: var(--surface);
 }
 
 .appearance-preview-bar {
@@ -1165,7 +1151,7 @@ main pre {
   gap: var(--space-2);
   padding: var(--space-2);
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--raised);
 }
 
 .appearance-preview-content li:first-child {
@@ -1253,15 +1239,7 @@ main pre {
   flex-direction: column;
   gap: var(--space-1);
   padding: var(--space-2);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-  background: var(--surface);
   cursor: pointer;
-}
-
-.theme-card:has(input:checked) {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--primary);
 }
 
 .theme-card:has(input:focus-visible),
@@ -1423,9 +1401,6 @@ main {
 .card-form {
   max-width: 380px;
   margin: 8vh auto 0;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: 20px;
 }
 
@@ -1466,6 +1441,35 @@ main {
    the board is drawn above the library. */
 @layer app-overrides {
 
+/* Work surfaces are raised, canvases are opaque and flat, and lists let the
+   page show through. Component rules still own layout and interactive states. */
+:where(.card, .surface-card, .surface-canvas, .surface-list) {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+:where(.card, .surface-card) {
+  background: var(--raised);
+  box-shadow: var(--shadow);
+}
+
+:where(.surface-canvas) {
+  background: var(--surface);
+}
+
+:where(.surface-list) {
+  background: transparent;
+}
+
+.theme-card {
+  border-color: var(--control-border);
+}
+
+.theme-card:has(input:checked) {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary);
+}
+
 /* ---- board ---- */
 
 .board {
@@ -1483,8 +1487,6 @@ main {
 
 .column {
   min-width: 0;
-  background: var(--surface-alt);
-  border-radius: var(--radius);
   padding: var(--space-2);
   display: flex;
   flex-direction: column;
@@ -1577,10 +1579,6 @@ main {
   overflow: visible;
   font-size: inherit;
   line-height: inherit;
-  background: var(--raised);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
   padding: 8px 10px;
   cursor: grab;
   display: flex;
@@ -1812,9 +1810,6 @@ main {
 }
 
 .issue-side {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: var(--space-3);
   align-self: start;
   min-width: 0;
@@ -1839,21 +1834,10 @@ main {
 
 /* The edit form and the parts of an initiative are framed; the reading view
    of a card is the page's own text. */
-.issue-side,
 .card-edit,
 .initiative-page .initiative-details,
 .initiative-page #initiative-progress,
 .initiative-page #documents {
-  box-shadow: var(--shadow);
-}
-
-.card-edit,
-.initiative-page .initiative-details,
-.initiative-page #initiative-progress,
-.initiative-page #documents {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
   margin: 0 0 var(--space-4);
   min-width: 0;
@@ -2067,11 +2051,7 @@ main {
   padding: 0;
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
-  background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
 }
 
 .card-panel[open] {
@@ -2248,9 +2228,6 @@ main {
 }
 
 .initiative-item {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: 8px 14px 12px;
 }
 
@@ -2432,18 +2409,6 @@ main {
 .doc-tree li[data-depth="6"] { padding-left: 120px; }
 .doc-tree li[data-depth="7"] { padding-left: 140px; }
 .doc-tree li[data-depth="8"] { padding-left: 160px; }
-
-a.button {
-  display: inline-flex;
-  align-items: center;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-small);
-  background: var(--surface);
-  color: var(--text);
-  text-decoration: none;
-}
 
 .revisions {
   padding-left: 28px;
@@ -2806,9 +2771,6 @@ mark {
 }
 
 .search-hit {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: 8px 14px;
 }
 
@@ -2876,9 +2838,6 @@ mark {
 }
 
 .run-text {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: 10px 14px;
   margin: 0 0 var(--space-4);
   max-height: 32rem;
@@ -3001,7 +2960,6 @@ mark {
   }
 
   button,
-  a.button,
   .theme-card,
   .accent-choice {
     transition: scale 0.15s ease-out, filter 0.15s, background-color 0.15s;
@@ -3109,8 +3067,7 @@ mark {
     transition: none;
   }
 
-  button:not([disabled], [aria-disabled="true"]):active,
-  a.button:active {
+  button:not([disabled], [aria-disabled="true"]):active {
     scale: 0.97;
   }
 
@@ -3301,6 +3258,135 @@ mark {
   gap: var(--space-3);
 }
 
+.context-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: var(--space-4);
+}
+
+.context-tile {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.context-tile:focus-within,
+.context-tile:target {
+  border-color: var(--ring);
+}
+
+.context-tile header,
+.context-tile footer,
+.context-linked,
+.context-agent-row summary,
+.context-link-actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.context-tile footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+
+.context-tile h3,
+.context-tile p,
+.context-empty :is(h3, p) {
+  margin: 0;
+}
+
+.context-excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--muted-foreground);
+}
+
+.context-symbol {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: 0 0 auto;
+  border-radius: var(--radius);
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--primary) 12%, var(--raised));
+  border: 1px solid color-mix(in srgb, var(--primary) 16%, var(--border));
+}
+
+.context-empty {
+  padding: clamp(1.5rem, 6vw, 4rem) var(--space-4);
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  text-align: center;
+}
+
+.context-dialog :is(.context-form, .context-add-agent) {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.context-dialog .context-form footer,
+.context-link-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.context-dialog .context-form footer {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.context-dialog .context-form fieldset label {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.context-agent-row,
+.context-add-agent {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3);
+}
+
+.context-agent-row summary {
+  cursor: pointer;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.context-agent-row summary::after {
+  content: "";
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  padding: 3px;
+  margin-inline-start: auto;
+  margin-inline-end: 3px;
+  transform: rotate(45deg);
+}
+
+.context-agent-row[open] summary::after {
+  transform: rotate(225deg);
+}
+
+.context-agent-row .context-form {
+  margin-top: var(--space-3);
+}
+
+.context-instructions {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .contexts-page > .item-group,
 .contexts-page > .empty {
   margin-bottom: var(--space-4);
@@ -3339,10 +3425,6 @@ mark {
   color: var(--danger);
 }
 
-a.button.danger {
-  color: var(--danger);
-}
-
 /* Automations */
 .rule-list {
   list-style: none;
@@ -3353,9 +3435,6 @@ a.button.danger {
 }
 
 .rule-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: 10px 12px;
 }
 
@@ -3464,9 +3543,6 @@ a.button.danger {
 
 .wf-canvas {
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
   user-select: none;
 }
 
@@ -3681,24 +3757,13 @@ ul.wf-problems {
 .swatch.is-ready { border: 2px solid var(--success); }
 
 .graph-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
   margin-bottom: var(--space-2);
-}
-
-.graph-tools button {
-  min-height: var(--target);
-  min-width: var(--target);
 }
 
 .graph-scroll {
   overflow: auto;
   max-width: 100%;
   max-height: 75vh;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -3772,21 +3837,11 @@ ul.wf-problems {
   font-weight: 600;
 }
 
-.rule-card,
-.card-form,
-.page .run-list,
-.page .doc-tree,
-.agent-list,
-.template-list,
-.key-list,
-.housekeeping,
+/* Plain tables and field groups use the same outline as the shared lists. */
 .page .table-wrap,
-.page fieldset:not(.checks),
-.wf-canvas {
-  background: var(--surface);
+.page fieldset:not(.checks) {
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow);
 }
 
 .page .run-list,
@@ -3856,10 +3911,6 @@ ul.wf-problems {
 .page > .context-form,
 .contexts-page > .context-settings,
 .idea-page > section {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
   padding: var(--space-3) var(--space-4);
   margin: 0 0 var(--space-4);
   min-width: 0;
@@ -3909,9 +3960,6 @@ ul.wf-problems {
 
 /* A list that is already inside a frame needs none of its own. */
 .queue-panel .run-list {
-  background: none;
-  border: 0;
-  box-shadow: none;
   padding: 0;
 }
 
@@ -3925,19 +3973,6 @@ ul.wf-problems {
 
 .page progress {
   accent-color: var(--primary);
-}
-
-/* Search, the project list, initiatives, a run and the forms that add things. */
-.search-filters,
-.search-hit,
-.project-list a,
-.initiative-item,
-.page > .inline-form,
-.run-alerts > .run-outcome {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
 }
 
 .search-filters,
@@ -4125,10 +4160,6 @@ ul.wf-problems {
 
 .appearance-motion-note {
   display: none;
-}
-
-:root[data-theme="aurora"] button.primary:hover {
-  box-shadow: 0 0 0 2px var(--aurora-3);
 }
 
 :root[data-theme="aurora"] .progress-bar {
@@ -4467,16 +4498,22 @@ article.issue .issue-side > p.meta a:hover {
   text-decoration: underline;
 }
 
-/* Comments and activity: the library's line tabs, ruled across the column. */
+.tabs > [role="tablist"][aria-orientation="horizontal"] {
+  max-width: 100%;
+  min-height: calc(var(--spacing) * 9);
+  height: auto;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+/* Rule the top of the conversation across both panels. */
 article.issue .conversation > [role="tablist"] {
   width: 100%;
-  justify-content: flex-start;
   border-bottom: 1px solid var(--border);
 }
 
 article.issue .conversation > [role="tablist"] > [role="tab"] {
   flex: none;
-  font-size: 0.8125rem;
 }
 
 .tab-count {
@@ -4898,15 +4935,41 @@ dialog:is(.dialog, .sheet) {
   border: 0;
 }
 
+dialog.dialog > :is(form, div) {
+  width: min(var(--dialog-width, 560px), calc(100vw - 2rem));
+  max-width: none;
+}
+
+dialog:is(.confirm-dialog, #new-project) {
+  --dialog-width: 440px;
+}
+
+dialog:is(.wizard, #new-issue, .dash-how, :has(> .context-dialog)) {
+  --dialog-width: 640px;
+}
+
+dialog:is(.wf-json, :has(> .context-form)) {
+  --dialog-width: 760px;
+}
+
+dialog.dialog > :is(form, div) > section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+dialog.sheet > div > section {
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+dialog.dialog .field-msg:empty {
+  display: none;
+}
+
 /* The close button of a dialog or sheet is a bare icon, as in the library. */
 dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"] {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
-}
-
-#new-project .field-msg:empty {
-  display: none;
 }
 
 /* The new-project dialog: the key reads as a code. */
@@ -5061,16 +5124,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   height: 16px;
 }
 
-#new-issue > form {
-  width: min(640px, calc(100vw - 32px));
-  max-width: none;
-}
-
-#new-issue section {
-  display: grid;
-  gap: 14px;
-}
-
 #new-issue textarea {
   min-height: 96px;
   font-family: inherit;
@@ -5087,7 +5140,7 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   gap: 12px 14px;
 }
 
-.issue-props .input,
+.issue-props :is(.input, .select),
 .issue-props .dropdown-menu,
 .issue-props .dropdown-menu > .btn {
   width: 100%;
@@ -5185,23 +5238,10 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   font-size: 0.8125rem;
 }
 
-#new-issue .field-msg:empty {
-  display: none;
-}
-
 @media (max-width: 560px) {
   .issue-props {
     grid-template-columns: 1fr;
   }
-}
-
-#board-settings > div {
-  width: min(480px, 100%);
-}
-
-#board-settings section {
-  overflow: auto;
-  padding: 0 16px 16px;
 }
 
 #board-settings [role="tabpanel"] {
@@ -5444,15 +5484,9 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .health[data-health="at_risk"] .dot { --label-color: oklch(0.80 0.15 80); }
 .health[data-health="off_track"] .dot { --label-color: oklch(0.65 0.2 25); }
 
-/* The dialogs of the list pages. */
-.list-page dialog.dialog > form {
-  width: min(560px, calc(100vw - 32px));
-  max-width: none;
-}
-
-.list-page dialog section {
+.list-page dialog :is(.tabs [role="tabpanel"], .sheet > div) > section {
   display: grid;
-  gap: 14px;
+  gap: var(--space-3);
 }
 
 .list-page dialog textarea:not(.json-box, .mono) {
@@ -5467,19 +5501,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .list-page :is(input, textarea).mono {
   font-family: var(--font-mono);
   font-size: 0.8125rem;
-}
-
-.list-page dialog .field-msg:empty {
-  display: none;
-}
-
-.list-page dialog.sheet > div {
-  width: min(560px, 100%);
-}
-
-.list-page dialog.sheet section {
-  overflow: auto;
-  padding: 0 16px 16px;
 }
 
 .issue-props.one {
@@ -5782,6 +5803,29 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   margin-bottom: var(--space-5);
 }
 
+#mcp-create-key form[hidden],
+#mcp-key-result[hidden],
+#mcp-key-result [role="tabpanel"][hidden] {
+  display: none;
+}
+
+#mcp-create-key :is(form, #mcp-key-result) footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+#mcp-key-result [data-mcp-fresh] {
+  user-select: all;
+}
+
+#mcp-key-result footer p {
+  flex: 1 1 220px;
+  margin: 0;
+}
+
 .holder-head {
   display: flex;
   align-items: center;
@@ -5863,11 +5907,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   accent-color: var(--primary);
 }
 
-.list-page dialog.dialog > div {
-  width: min(600px, calc(100vw - 32px));
-  max-width: none;
-}
-
 .list-page dialog .field > .picker,
 .list-page dialog .field > .picker > .btn {
   width: 100%;
@@ -5876,10 +5915,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .list-page dialog .field > .picker > .btn {
   justify-content: space-between;
   font-weight: 400;
-}
-
-.list-page dialog.confirm-dialog > form {
-  width: min(440px, calc(100vw - 32px));
 }
 
 .secret-line {
@@ -6034,15 +6069,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   font-weight: 600;
 }
 
-/* New agent: a small window that shows one step of the form at a time. */
-.list-page dialog.wizard > form {
-  width: min(620px, calc(100vw - 32px));
-}
-
-.contexts-page dialog.dialog > form.context-form {
-  width: min(820px, calc(100vw - 32px));
-}
-
 .context-editor-columns .textarea {
   min-height: 12rem;
 }
@@ -6082,12 +6108,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 }
 
 @media (max-width: 480px) {
-  .wizard .tabs > [role="tablist"] {
-    flex-wrap: wrap;
-    max-width: 100%;
-    height: auto;
-  }
-
   .wizard footer {
     flex-wrap: wrap;
   }
@@ -6423,10 +6443,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 
 .editor-bar .tabs {
   width: auto;
-}
-
-.editor-bar [role="tablist"] {
-  border: 0;
 }
 
 .editor-bar .format {
@@ -7227,7 +7243,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   border: 0;
   border-radius: 0;
   cursor: grab;
-  background: var(--card);
 }
 
 .dg-card .graph-scroll.dragging {
@@ -7335,10 +7350,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .dg.lit .dg-edge.hot { stroke: var(--primary); stroke-dasharray: none; stroke-width: 2.2; }
 
 /* The sheet of one issue: its lists stack from the top. */
-.dg-page dialog.sheet > div {
-  width: min(440px, 100%);
-}
-
 .dg-page dialog.sheet section.dg-sheet {
   display: block;
   align-self: start;
@@ -7435,7 +7446,7 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   display: block;
   height: 116px;
   border-bottom: 1px solid var(--border);
-  background: color-mix(in oklab, var(--muted) 35%, var(--card));
+  background: var(--surface);
 }
 
 .wf-thumb:hover {
@@ -7650,26 +7661,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   border-bottom: 1px solid var(--border);
 }
 
-.wf-bar .button-group {
-  display: inline-flex;
-}
-
-.wf-bar .button-group > .btn {
-  border-radius: 0;
-}
-
-.wf-bar .button-group > .btn + .btn {
-  margin-left: -1px;
-}
-
-.wf-bar .button-group > .btn:first-child {
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
-}
-
-.wf-bar .button-group > .btn:last-child {
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-}
-
 .wf-bar div.wf-view:not(.button-group) {
   gap: var(--space-2);
 }
@@ -7763,8 +7754,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .wf-board .wf-canvas {
   border: 0;
   border-radius: 0;
-  box-shadow: none;
-  background: var(--card);
 }
 
 .wf-board .wf-canvas.live svg {
@@ -8232,17 +8221,12 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 }
 
 /* The settings sheet and the JSON dialog */
-.wf-editor-page dialog.sheet > div {
-  width: min(460px, 100%);
-}
-
 .wf-editor-page dialog.sheet section.wf-sheet-body {
   display: grid;
   align-self: start;
   align-content: start;
   gap: 14px;
   overflow-y: auto;
-  padding: 0 16px 16px;
 }
 
 .wf-sub {
@@ -8252,10 +8236,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--muted-foreground);
-}
-
-.wf-json > div {
-  width: min(760px, 100%);
 }
 
 @media (max-width: 900px) {
@@ -8585,11 +8565,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   display: none;
 }
 
-.dash-range .btn[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--accent-foreground);
-}
-
 .dash-chart {
   display: block;
   width: 100%;
@@ -8823,11 +8798,11 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   height: 140px;
   padding: 14px;
   border-bottom: 1px solid var(--border);
-  background: color-mix(in oklab, var(--muted) 45%, transparent);
+  background: var(--surface);
 }
 
 .dash-live-card .dash-thumb {
-  background: color-mix(in oklab, oklch(0.75 0.14 160) 6%, transparent);
+  background: color-mix(in oklab, oklch(0.75 0.14 160) 6%, var(--surface));
 }
 
 .dash-thumb-art {
@@ -8938,10 +8913,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   flex-direction: row;
   flex-wrap: wrap;
   justify-content: center;
-}
-
-.dash-how > div {
-  width: min(640px, 100%);
 }
 
 .dash-example {

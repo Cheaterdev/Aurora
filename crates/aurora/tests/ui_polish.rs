@@ -449,7 +449,10 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
 
     // Every board column says it is empty; the add button stays where it was.
     let board = server.page("/p/WEB").await;
-    let columns = board.body.matches(r#"class="column""#).count();
+    let columns = board
+        .body
+        .matches(r#"class="column surface-canvas""#)
+        .count();
     assert!(columns >= 3, "{}", board.body);
     assert_eq!(board.body.matches("column-empty").count(), columns);
     assert!(board.body.contains("No issues in Backlog."));
@@ -982,19 +985,13 @@ async fn a_missing_page_keeps_the_sidebar_of_a_signed_in_person() {
 #[test]
 fn the_framed_pages_share_one_frame_and_charts_take_the_accent() {
     let css = stylesheet();
-    let at = css.find("\n.rule-card,\n").expect("the shared rule");
-    let frame = &css[at..];
-    let frame = &frame[..frame.find('{').expect("the shared rule")];
-    for selector in [
-        ".rule-card,",
-        ".card-form,",
-        ".page .run-list,",
-        ".page .doc-tree,",
-        ".agent-list,",
-        ".page fieldset:not(.checks),",
-        ".wf-canvas",
+    for rule in [
+        ":where(.card, .surface-card, .surface-canvas, .surface-list) {\n  border:",
+        ":where(.card, .surface-card) {\n  background: var(--raised);",
+        ":where(.surface-canvas) {\n  background: var(--surface);",
+        ":where(.surface-list) {\n  background: transparent;",
     ] {
-        assert!(frame.contains(selector), "{selector}");
+        assert!(css.contains(rule), "{rule}");
     }
     assert!(css.contains("  --dash-ok: var(--primary);\n"));
     assert!(css.contains(".dash-ok {\n  fill: var(--dash-ok);"));
@@ -1052,7 +1049,7 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
     // This is true both of the plain elements and of those that carry a
     // component-library class.
     for rule in [
-        "\nbutton:where(:not(.btn)) {",
+        "\nbutton:where(:not(.btn, [role=\"tab\"])) {",
         "\ninput:where(:not(.input)),\nselect:where(:not(.select)),\ntextarea:where(:not(.textarea)) {",
         "\n.btn,\n.input:where(:not([type=\"checkbox\"], [type=\"radio\"], [type=\"color\"])),\n.select {",
     ] {

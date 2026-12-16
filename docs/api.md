@@ -339,6 +339,11 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/issues/{number}/areas` | Writer | issues.write |
 | GET | `/projects/{key}/areas` | Any | issues.read |
 | PUT | `/projects/{key}/areas` | Owner | - |
+| GET | `/projects/{key}/contexts` | Any | - |
+| POST | `/projects/{key}/contexts` | Owner | - |
+| POST | `/projects/{key}/contexts/import` | Owner | - |
+| PUT | `/projects/{key}/contexts/{id}` | Owner | - |
+| PUT | `/projects/{key}/contexts/{id}/agents/{agent}` | Owner | - |
 | GET | `/projects/{key}/notes` | Any | - |
 | PUT | `/projects/{key}/notes` | Owner | - |
 | DELETE | `/projects/{key}/notes` | Owner | - |
@@ -1233,6 +1238,39 @@ Body `{"areas": ["crates/aurora-store", "@docs"]}` replaces the list (at most
 `issue.areas_changed` `{areas}` is the event otherwise. It takes a request id.
 `422` for an invalid area, or for a name that is not in the project's area map
 when the project has one.
+
+### `GET /api/v1/projects/{key}/contexts`
+
+`GET /api/v1/projects/{key}/contexts` lists the project's contexts, including
+archived entries and their agent links.
+
+Issue creation and updates accept `context_id`. A null update clears the tag.
+The issue listing accepts `?context_id=<id>`. After a project adds its first
+context, runs apply the task context only when the selected agent has an active
+link. The run response includes `project_context_id`, `project_context_revision`,
+`context_model` and `context_effort` when applicable. The context name and
+instructions are captured when the run is enqueued.
+
+### `POST /api/v1/projects/{key}/contexts`
+
+Create a context as the owner. Pass `name` and optional `instructions` and `archived`.
+
+### `PUT /api/v1/projects/{key}/contexts/{id}`
+
+Replace the context's name, instructions, and archive state as the owner.
+Archiving preserves issue tags and run history.
+
+### `POST /api/v1/projects/{key}/contexts/import`
+
+Copy approved legacy instructions from `source_id` into a new context with the
+given `name` as the owner. Pass any explicitly reviewed issue numbers in `issues`.
+The imported context starts with an empty set of agent links.
+
+### `PUT /api/v1/projects/{key}/contexts/{id}/agents/{agent}`
+
+Set a link as the owner with optional `model` and `effort` overrides. Null or
+omitted overrides inherit the agent's launch configuration. Send `{"unlink":true}`
+to remove the link. The agent must have access to the project before it can be linked.
 
 ### `GET /api/v1/projects/{key}/areas`
 

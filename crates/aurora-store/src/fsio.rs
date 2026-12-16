@@ -31,8 +31,29 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Like [`write_atomic`], creating the temporary file with private access.
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = temp_sibling(path);
+    let mut options = std::fs::OpenOptions::new();
+    platform::private_file_mode(&mut options);
+    let file = options.write(true).create_new(true).open(&tmp)?;
+    let result = flush_and_rename(file, &tmp, path, bytes);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 fn write_and_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(tmp)?;
+    flush_and_rename(std::fs::File::create(tmp)?, tmp, path, bytes)
+}
+
+fn flush_and_rename(
+    mut file: std::fs::File,
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
     file.write_all(bytes)?;
     file.flush()?;
     file.sync_all()?;

@@ -465,7 +465,7 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
     let (width, height) = (right - left, bottom - top);
     let end = |link: &Value, key| p.index.get(text(link, key)).copied();
     html! {
-        div.wf-canvas data-wf-canvas {
+        div.wf-canvas.surface-canvas data-wf-canvas {
             @if p.nodes.is_empty() {
                 div.wf-none {
                     p { strong { "No steps yet." } }

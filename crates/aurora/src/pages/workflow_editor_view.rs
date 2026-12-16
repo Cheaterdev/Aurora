@@ -70,12 +70,13 @@ fn address(workflow: &Workflow) -> String {
 }
 
 /// The one switch that turns a workflow on or off.
-fn switch(shell: &Shell, workflow: &Workflow) -> Markup {
+fn switch(shell: &Shell, workflow: &Workflow, from_list: bool) -> Markup {
     let name = &workflow.definition.name;
     html! {
         form.switch-form method="post" action={ (address(workflow)) "/toggle" } data-busy {
             input type="hidden" name="request_id" value=(shell.request_id);
             input type="hidden" name="enabled" value=(if workflow.enabled { "no" } else { "yes" });
+            @if from_list { input type="hidden" name="from_list" value="true"; }
             button.switch type="submit" role="switch"
                 aria-checked=(if workflow.enabled { "true" } else { "false" })
                 aria-label={ "Workflow " (name) " is " (if workflow.enabled { "on" } else { "off" }) } {
@@ -155,7 +156,7 @@ fn card(data: &ListData, workflow: &Workflow, problems: usize) -> Markup {
             div.wf-card-body {
                 header {
                     h2 { a href=(href) { (workflow.definition.name) } }
-                    (switch(&data.shell, workflow))
+                    (switch(&data.shell, workflow, true))
                 }
                 @if !workflow.definition.description.is_empty() {
                     p { (workflow.definition.description) }
@@ -842,7 +843,7 @@ fn head(data: &EditorData, title: &str) -> Markup {
             }
             div.page-tools {
                 @if let Some(workflow) = &data.saved {
-                    (switch(&data.shell, workflow))
+                    (switch(&data.shell, workflow, false))
                 }
                 button.btn data-variant="outline" type="button" data-action="open-dialog"
                     data-dialog="wf-settings" aria-controls="wf-settings" {
@@ -972,7 +973,7 @@ pub fn import(data: &ImportData) -> Markup {
                     }
                 }
             }
-            form.agent-form method="post" action={ "/p/" (key) "/workflow-import" } data-busy {
+            form.agent-form.surface-card method="post" action={ "/p/" (key) "/workflow-import" } data-busy {
                 input type="hidden" name="request_id" value=(data.shell.request_id);
                 @if let Some(update) = data.offer.as_ref().and_then(|o| o.update.as_ref()) {
                     input type="hidden" name="update" value=(update.workflow_version);

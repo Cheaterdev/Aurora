@@ -1,7 +1,8 @@
 use aurora_store::Store;
 use aurora_store::auth::{Principal, User, get_user};
 use axum::Extension;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
 use maud::{Markup, html};
 use serde_json::json;
 
@@ -9,13 +10,19 @@ use super::listing;
 use super::shell;
 use super::view::{Frame, layout};
 use super::{PageResult, ok};
+use crate::shield::Peer;
+
+pub(super) mod install;
 
 const LOCAL: &str = "http://127.0.0.1:8787";
 
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
 ) -> PageResult {
+    let local_install = principal.is_owner() && install::is_local(peer.as_ref(), &headers);
     let user = store
         .read(move |conn| get_user(conn, principal.user_id))
         .await?;
@@ -25,14 +32,14 @@ pub(super) async fn page(
         url.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~:/[]%".contains(&b))
     });
-    Ok(ok(view(&user, public)))
+    Ok(ok(view(&user, public, local_install)))
 }
 
 fn copy(id: &str, label: &str) -> Markup {
     html! {
         button.btn type="button" data-variant="outline" data-size="sm"
             data-action="copy-text" data-copy=(id) {
-            (shell::icon(listing::ICON_COPY)) (label)
+            (shell::icon(listing::ICON_COPY)) span data-copy-label=(label) { (label) }
         }
     }
 }
@@ -82,7 +89,109 @@ fn guide(id: &str, title: &str, about: &str, content: Markup, actions: Markup) -
     )
 }
 
-fn view(user: &User, public: Option<&str>) -> Markup {
+fn install_buttons(client: &str, name: &str, local_install: bool) -> Markup {
+    html! {
+        @if local_install {
+            button.btn type="button" data-size="sm" data-action="install-mcp-client" data-client=(client) data-open-client
+                aria-label={ "Set up & open " (name) } {
+                "Set up & open"
+            }
+            button.btn type="button" data-size="sm" data-variant="outline" data-action="install-mcp-client"
+                data-client=(client) aria-label={ "Set up " (name) " only" } {
+                "Set up only"
+            }
+        }
+    }
+}
+
+fn key_setup(local_install: bool) -> Markup {
+    listing::dialog(
+        "mcp-create-key",
+        false,
+        html! {
+            div {
+                (listing::dialog_parts("mcp-create-key", "Generate MCP API key",
+                    "Create a key for your account. Its secret is shown once.", html! {
+                    form data-form="mcp-key" {
+                        section {
+                            div.field {
+                                label for="mcp-key-name" { "Key name" }
+                                input.input #mcp-key-name name="name" required maxlength="80"
+                                    autocomplete="off" value="MCP client";
+                            }
+                            fieldset.fieldset.choice {
+                                legend { "Permissions" }
+                                label {
+                                    input type="radio" name="scope" value="read" checked;
+                                    span { strong { (shell::icon(listing::ICON_EYE)) "Read" } span.meta { "Browse projects and issues" } }
+                                }
+                                label {
+                                    input type="radio" name="scope" value="write";
+                                    span { strong { (shell::icon(listing::ICON_EDIT)) "Write" } span.meta { "Read and make changes" } }
+                                }
+                            }
+                            p.field-msg role="alert" {}
+                        }
+                        footer {
+                            (listing::cancel())
+                            button.btn type="submit" { "Generate key" }
+                        }
+                    }
+                    div #mcp-key-result hidden {
+                        div.tabs {
+                            nav role="tablist" aria-label="MCP client setup" aria-orientation="horizontal" {
+                                button type="button" role="tab" #mcp-result-codex-tab aria-controls="mcp-result-codex"
+                                    aria-selected="true" tabindex="0" { "Codex" }
+                                button type="button" role="tab" #mcp-result-claude-tab aria-controls="mcp-result-claude"
+                                    aria-selected="false" tabindex="-1" { "Claude Code" }
+                                button type="button" role="tab" #mcp-result-key-tab aria-controls="mcp-result-key"
+                                    aria-selected="false" tabindex="-1" { "API key" }
+                            }
+                            section #mcp-result-codex role="tabpanel" aria-labelledby="mcp-result-codex-tab" {
+                                p.hint {
+                                    @if local_install { "Save the connection and open a fresh Codex terminal session." }
+                                    @else { "Add or replace the Aurora section in your user " code { "~/.codex/config.toml" } " and restart Codex." }
+                                }
+                                pre.connect-text { code #mcp-fresh-codex data-mcp-fresh tabindex="0" aria-label="Codex TOML configuration" {} }
+                                div.row {
+                                    (install_buttons("codex", "Codex", local_install))
+                                    (copy("mcp-fresh-codex", "Copy Codex TOML"))
+                                }
+                                p.field-msg aria-live="polite" {}
+                            }
+                            section #mcp-result-claude role="tabpanel" aria-labelledby="mcp-result-claude-tab" hidden {
+                                p.hint {
+                                    @if local_install { "Save the connection and open a fresh Claude Code terminal session." }
+                                    @else { "Merge the Aurora server into " code { "mcpServers" } " in your user " code { "~/.claude.json" } " and restart Claude Code." }
+                                }
+                                pre.connect-text { code #mcp-fresh-claude data-mcp-fresh tabindex="0" aria-label="Claude Code JSON configuration" {} }
+                                div.row {
+                                    (install_buttons("claude", "Claude Code", local_install))
+                                    (copy("mcp-fresh-claude", "Copy Claude JSON"))
+                                }
+                                p.field-msg aria-live="polite" {}
+                            }
+                            section #mcp-result-key role="tabpanel" aria-labelledby="mcp-result-key-tab" hidden {
+                                p.hint { "Copy the key to use with another client." }
+                                pre.connect-text { code #mcp-fresh-key data-mcp-fresh tabindex="0" aria-label="Your API key" {} }
+                                div.row { (copy("mcp-fresh-key", "Copy key")) }
+                            }
+                        }
+                        footer {
+                            p.hint {
+                                @if local_install { "Setup updates the Aurora entry for the account running this server." }
+                                @else { "The copied configuration includes your key. Keep it in your private user settings." }
+                            }
+                            button.btn type="button" data-action="close-dialog" { "Done" }
+                        }
+                    }
+                }))
+            }
+        },
+    )
+}
+
+fn view(user: &User, public: Option<&str>, local_install: bool) -> Markup {
     let mut frame = Frame::new("MCP", "mcp-setup");
     frame.user = Some(user);
     let endpoint = format!("{}/mcp", public.unwrap_or(LOCAL));
@@ -118,12 +227,12 @@ fn view(user: &User, public: Option<&str>) -> Markup {
                     "Connect an external assistant to Aurora’s projects and issues."
                 }), html! {
                     a.btn href="/keys" data-variant="outline" {
-                        (shell::icon(listing::ICON_KEY)) "API keys"
+                        "Manage keys"
                     }
-                }))
-                (listing::about("Connect with an API key", html! {
-                    "Create a read key to browse projects and issues, or a write key if your client needs to make changes. "
-                    "Once connected, try asking the client to list your Aurora projects."
+                    button.btn data-variant="primary" type="button" data-action="open-dialog"
+                        data-dialog="mcp-create-key" aria-controls="mcp-create-key" aria-haspopup="dialog" {
+                        (shell::icon(listing::ICON_KEY)) "Generate API key"
+                    }
                 }))
                 section.list-section aria-labelledby="mcp-connection-heading" {
                     header.holder-head { h2 #mcp-connection-heading { "Connection" } }
@@ -155,6 +264,7 @@ fn view(user: &User, public: Option<&str>) -> Markup {
                     }
                 }
 
+                (key_setup(local_install))
                 (guide("mcp-env", "Client environment",
                     "Set the variable in the shell that starts the client, or configure it in the desktop app’s environment and restart the app.",
                     html! {

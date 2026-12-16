@@ -306,6 +306,10 @@ fn build_specs() -> Vec<Spec> {
                         ("label_id", integer("Only issues with this label id")),
                         ("label", string("Only issues with the label of this name")),
                         (
+                            "context_id",
+                            integer("Only issues with this project context id"),
+                        ),
+                        (
                             "assignee_id",
                             integer("Only issues assigned to this user id"),
                         ),
@@ -353,6 +357,7 @@ fn build_specs() -> Vec<Spec> {
                     ),
                     vec![
                         ("assignee_id", integer("User id to assign")),
+                        ("context_id", integer("Context id in this project")),
                         (
                             "assignee",
                             string("User name to assign, instead of assignee_id"),
@@ -383,6 +388,10 @@ fn build_specs() -> Vec<Spec> {
                         ("type_id", integer("Issue type id")),
                         ("type", string("Issue type name, instead of type_id")),
                         ("assignee_id", nullable_integer("User id; null unassigns")),
+                        (
+                            "context_id",
+                            nullable_integer("Project context id; null clears it"),
+                        ),
                         (
                             "assignee",
                             json!({"type": ["string", "null"], "description": "User name, instead of assignee_id; null unassigns"}),
@@ -647,6 +656,44 @@ fn build_specs() -> Vec<Spec> {
             "get_area_map",
             "The project's named areas: each name (@store) and the path prefixes it stands for. Names an issue declares are expanded through this map when runs are compared.",
             object(vec![project()], &["project"]),
+        ),
+        read_spec(
+            "list_project_contexts",
+            "List the project's contexts and their linked agents. Use the context id to tag an issue.",
+            object(vec![project()], &["project"]),
+        ),
+        write_spec(
+            "save_project_context",
+            "Create or replace a project context. Only the owner can change contexts.",
+            object(
+                vec![
+                    project(),
+                    ("context_id", integer("Existing context id")),
+                    ("name", string("Context name")),
+                    ("instructions", string("Project instructions")),
+                    ("archived", boolean("Archive the context")),
+                ],
+                &["project", "name"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "set_project_context_agent",
+            "Link or unlink an agent and set its model and effort overrides for a project context. Owner only.",
+            object(
+                vec![
+                    project(),
+                    ("context_id", integer("Project context id")),
+                    ("agent_id", integer("Registered agent id")),
+                    ("model", string("Model override")),
+                    ("effort", string("Effort override")),
+                    ("unlink", boolean("Remove the link")),
+                ],
+                &["project", "context_id", "agent_id"],
+            ),
+            false,
+            true,
         ),
         write_spec(
             "set_area_map",
@@ -2251,6 +2298,9 @@ async fn run(
         "get_issue_areas" => get_issue_areas(store, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
         "get_area_map" => get_area_map(store, args).await,
+        "list_project_contexts" => list_project_contexts(store, args).await,
+        "save_project_context" => save_project_context(store, p, args, key).await,
+        "set_project_context_agent" => set_project_context_agent(store, p, args, key).await,
         "set_area_map" => set_area_map(store, p, args, key).await,
         "get_coordinator_notes" => get_coordinator_notes(store, args).await,
         "pin_coordinator_notes" => pin_coordinator_notes(store, p, args, key).await,
@@ -2559,6 +2609,7 @@ async fn list_issues(store: &Store, mut args: Args) -> Outcome {
     let label_id = args.opt_i64("label_id")?;
     let label = args.opt_str("label")?;
     let assignee_id = args.opt_i64("assignee_id")?;
+    let context_id = args.opt_i64("context_id")?;
     let parent = match args.take("parent") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) if text == "none" => Some(ParentFilter::None),
@@ -2595,6 +2646,7 @@ async fn list_issues(store: &Store, mut args: Args) -> Outcome {
                 state_type: state,
                 label_id,
                 assignee_id,
+                context_id,
                 parent,
                 include_archived,
                 archived_only,
@@ -2718,6 +2770,7 @@ async fn create_issue(
     let type_name = args.opt_str("type")?;
     let column = take_column(&mut args)?;
     let assignee_id = args.opt_i64("assignee_id")?;
+    let context_id = args.opt_i64("context_id")?;
     let assignee = args.opt_str("assignee")?;
     let parent = take_issue_number(&mut args, "parent", &key)?;
     let initiative = args.opt_i64("initiative")?;
@@ -2752,6 +2805,7 @@ async fn create_issue(
             type_id,
             column_id,
             assignee_id,
+            context_id,
             parent,
             initiative,
             priority,
@@ -2826,6 +2880,7 @@ async fn update_issue(
     let type_id = args.opt_i64("type_id")?;
     let type_name = args.opt_str("type")?;
     let assignee_id = args.patch("assignee_id", as_i64)?;
+    let context_id = args.patch("context_id", as_i64)?;
     let assignee = args.patch("assignee", as_string)?;
     let parent_key = key.clone();
     let parent = args.patch("parent", |_, v| issue_number_in(&parent_key, v))?;
@@ -2852,6 +2907,7 @@ async fn update_issue(
         && type_name.is_none()
         && assignee_id.is_none()
         && assignee.is_none()
+        && context_id.is_none()
         && parent.is_none()
         && initiative.is_none()
         && priority.is_none()
@@ -2878,6 +2934,7 @@ async fn update_issue(
             description,
             type_id,
             assignee_id,
+            context_id,
             parent,
             initiative,
             priority,
@@ -3211,6 +3268,77 @@ async fn get_area_map(store: &Store, mut args: Args) -> Outcome {
         .await
         .map_err(describe)?;
     Ok(area_map_outcome(&map))
+}
+
+async fn list_project_contexts(store: &Store, mut args: Args) -> Outcome {
+    let project = args.req_str("project")?;
+    args.finish()?;
+    let contexts = store
+        .read(move |c| aurora_store::project_contexts::list(c, &project))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} project context(s)", contexts.len()),
+        json!({"contexts": contexts}),
+    )
+}
+
+async fn save_project_context(
+    store: &Store,
+    actor: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let id = args.opt_i64("context_id")?;
+    let input = aurora_store::project_contexts::ContextInput {
+        name: args.req_str("name")?,
+        instructions: args.opt_str("instructions")?.unwrap_or_default(),
+        archived: args.opt_bool("archived")?.unwrap_or(false),
+    };
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let context =
+            aurora_store::project_contexts::save(tx, now_millis(), &actor, &project, id, input)?;
+        Ok(made(
+            format!("Saved context {}", context.name),
+            json!(context),
+        ))
+    })
+    .await
+}
+
+async fn set_project_context_agent(
+    store: &Store,
+    actor: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let project = args.req_str("project")?;
+    let context = args.req_i64("context_id")?;
+    let agent = args.req_i64("agent_id")?;
+    let input = aurora_store::project_contexts::LinkInput {
+        model: args.opt_str("model")?,
+        effort: args.opt_str("effort")?,
+        unlink: args.opt_bool("unlink")?.unwrap_or(false),
+    };
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        aurora_store::project_contexts::set_link(
+            tx,
+            now_millis(),
+            &actor,
+            &project,
+            context,
+            agent,
+            input,
+        )?;
+        Ok(made(
+            "Saved agent link",
+            json!({"context_id": context, "agent_id": agent}),
+        ))
+    })
+    .await
 }
 
 async fn set_area_map(

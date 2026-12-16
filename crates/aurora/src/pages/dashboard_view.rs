@@ -377,8 +377,9 @@ fn throughput(d: &Dashboard) -> Markup {
             (card_head("dash-through-h", "Runs that ended", None, html! {
                 div.button-group.dash-range role="group" aria-label="Time shown" {
                     @for (key, words, ..) in &ranges {
-                        button.btn data-variant="outline" data-size="sm" type="button"
-                            data-dash-range=(key) aria-pressed=(if *key == "hours" { "true" } else { "false" }) {
+                        @let selected = *key == "hours";
+                        button.btn data-variant=(if selected { "secondary" } else { "outline" }) data-size="sm" type="button"
+                            data-dash-range=(key) aria-pressed=(selected.to_string()) {
                             (words)
                         }
                     }

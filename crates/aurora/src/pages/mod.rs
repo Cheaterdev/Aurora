@@ -34,6 +34,7 @@ mod keys_view;
 mod listing;
 mod mcp_setup;
 mod notifications;
+mod project_contexts;
 mod runs_view;
 mod shell;
 mod stream;
@@ -121,6 +122,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/ideas/{number}", get(ideas::idea_page))
         .route("/p/{key}/graph", get(graph::page))
         .route("/p/{key}/areas", get(area_map::page))
+        .route("/p/{key}/contexts", get(project_contexts::page))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/webhooks", get(webhooks::page))
         .route("/p/{key}/workflows", get(workflow_editor::list))
@@ -142,6 +144,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         ));
     let forms = Router::new()
         .route("/appearance", post(appearance::save))
+        .route("/mcp-setup/install", post(mcp_setup::install::install))
         .route("/notifications", post(notifications::mark_read))
         .route("/keys", post(keys::create))
         .route("/keys/agents", post(keys::create_agent))

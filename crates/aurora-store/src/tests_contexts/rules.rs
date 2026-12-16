@@ -36,6 +36,112 @@ fn label_rule(value: &str, context: &str) -> Rule {
     }
 }
 
+#[tokio::test]
+async fn project_context_controls_runs_and_snapshots_the_instructions() {
+    use crate::project_contexts::{self, ContextInput, LinkInput};
+
+    let w = with_issues().await;
+    let builder = w.builder.0;
+    let other = w.coordinator.0;
+    w.store
+        .write(move |tx| {
+            let actor = owner();
+            create_context(tx, 10, &actor, other, named("legacy"))?;
+            set_rules(
+                tx,
+                11,
+                &actor,
+                other,
+                Rules {
+                    default_context: Some("legacy".into()),
+                    rules: Vec::new(),
+                },
+            )?;
+            let context = project_contexts::save(
+                tx,
+                11,
+                &actor,
+                "TRK",
+                None,
+                ContextInput {
+                    name: "UI".into(),
+                    instructions: "Original instructions".into(),
+                    archived: false,
+                },
+            )?;
+            project_contexts::set_link(
+                tx,
+                12,
+                &actor,
+                "TRK",
+                context.id,
+                builder,
+                LinkInput::default(),
+            )?;
+            for number in 1..=4 {
+                crate::issues::update_issue(
+                    tx,
+                    13,
+                    &actor,
+                    "TRK",
+                    number,
+                    crate::issues::IssuePatch {
+                        context_id: Some(Some(context.id)),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            let first = create_run_choosing(tx, 14, Some(1), new_run(builder, 1), &Pick::Auto)?.run;
+            assert_eq!(first.project_context_id, Some(context.id));
+            assert_eq!(first.context_name.as_deref(), Some("UI"));
+            let same_link =
+                create_run_choosing(tx, 15, Some(1), new_run(builder, 3), &Pick::Auto)?.run;
+            assert_eq!(same_link.status, RunStatus::Queued);
+            assert_eq!(same_link.context_id, first.context_id);
+            let unlinked =
+                create_run_choosing(tx, 16, Some(1), new_run(other, 2), &Pick::Auto)?.run;
+            assert!(unlinked.context_id.is_none());
+            assert_eq!(
+                unlinked.context_reason.as_deref(),
+                Some("agent is not linked to the task context")
+            );
+            let blank = create_run_choosing(tx, 17, Some(1), new_run(other, 5), &Pick::Auto)?.run;
+            assert!(blank.context_id.is_none());
+            assert_eq!(
+                blank.context_reason.as_deref(),
+                Some("no task context selected")
+            );
+            project_contexts::save(
+                tx,
+                18,
+                &actor,
+                "TRK",
+                Some(context.id),
+                ContextInput {
+                    name: "Renamed".into(),
+                    instructions: "New instructions".into(),
+                    archived: false,
+                },
+            )?;
+            let next = create_run_choosing(tx, 19, Some(1), new_run(builder, 4), &Pick::Auto)?.run;
+            assert_ne!(next.context_id, first.context_id);
+            assert_eq!(next.project_context_revision, Some(2));
+            let private = first.context_id.unwrap();
+            assert!(contexts::get_context(tx, &actor, private).is_err());
+            assert_eq!(
+                contexts::context_config(tx, private)?.instructions,
+                "Original instructions"
+            );
+            assert_eq!(
+                get_run(tx, first.id)?.run.context_name.as_deref(),
+                Some("UI")
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 fn type_rule(value: &str, context: &str) -> Rule {
     Rule {
         kind: RuleKind::IssueType,

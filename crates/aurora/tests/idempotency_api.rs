@@ -301,6 +301,7 @@ struct World {
     /// Contexts of `agent_runs`: edit, reset (holding a session) and archive,
     /// for the REST samples, then the same three for the MCP cases.
     contexts: Vec<i64>,
+    project_context: i64,
     /// Extensions for the update, enable (starts disabled), disable, rotate
     /// and delete samples.
     ext: Vec<i64>,
@@ -590,6 +591,13 @@ async fn build_world(s: &Server) -> World {
             .await;
         contexts.push(id(&made));
     }
+    let project_context = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/contexts",
+            Some(json!({"name": "Fixture project context"})),
+        )
+        .await);
     let mut ext = Vec::new();
     for n in 0..5 {
         let made = s
@@ -868,6 +876,7 @@ async fn build_world(s: &Server) -> World {
         run_cancel,
         run_held,
         contexts,
+        project_context,
         rules,
         hooks,
         hook_delivery,
@@ -1344,6 +1353,18 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"name": "fresh"}), json!({"name": "fresh two"})),
+        sample("POST", "/projects/{key}/contexts", "/projects/TRK/contexts", 201)
+            .body(json!({"name": "UI"}), json!({"name": "Rendering"})),
+        sample("POST", "/projects/{key}/contexts/import", "/projects/TRK/contexts/import", 201)
+            .body(json!({"source_id": w.contexts[0], "name": "Imported"}),
+                  json!({"source_id": w.contexts[0], "name": "Different import"})),
+        sample("PUT", "/projects/{key}/contexts/{id}",
+            &format!("/projects/TRK/contexts/{}", w.project_context), 200)
+            .body(json!({"name": "Edited context", "instructions": "revised"}),
+                  json!({"name": "Another edited context", "instructions": "other"})),
+        sample("PUT", "/projects/{key}/contexts/{id}/agents/{agent}",
+            &format!("/projects/TRK/contexts/{}/agents/{}", w.project_context, w.agent_runs), 200)
+            .body(json!({"unlink": false}), json!({"unlink": true})),
         sample(
             "PUT",
             "/agents/{id}/context-rules",
@@ -2580,6 +2601,16 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "set_context_rules",
             json!({"agent": w.agent_runs, "rules": [{"kind": "label", "value": "mcp", "context": "Mcp"}]}),
             json!({"agent": w.agent_runs, "rules": [{"kind": "label", "value": "mcp", "context": "Other"}]}),
+        ),
+        (
+            "save_project_context",
+            json!({"project": "TRK", "name": "MCP project context"}),
+            json!({"project": "TRK", "name": "Another MCP project context"}),
+        ),
+        (
+            "set_project_context_agent",
+            json!({"project": "TRK", "context_id": w.project_context, "agent_id": w.agent_runs}),
+            json!({"project": "TRK", "context_id": w.project_context, "agent_id": w.agent_runs, "unlink": true}),
         ),
         (
             "update_context",

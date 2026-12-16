@@ -7,6 +7,9 @@ use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 // windows-sys only exposes this under another feature; the value is fixed by the Win32 API.
 const DRIVE_REMOTE: u32 = 4;
 
+// Client configuration files live in the Windows user's profile and inherit its ACL.
+pub fn private_file_mode(_options: &mut std::fs::OpenOptions) {}
+
 /// Flushes a folder by opening it with backup semantics and flushing the
 /// handle. Some volumes refuse a folder handle with write access (and NTFS
 /// journals the rename itself), so that refusal is not an error.

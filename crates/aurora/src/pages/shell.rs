@@ -76,7 +76,7 @@ const GLOBAL: [Entry; 9] = [
     },
 ];
 
-const PROJECT: [Entry; 9] = [
+const PROJECT: [Entry; 10] = [
     Entry {
         name: "Board",
         path: "",
@@ -112,6 +112,12 @@ const PROJECT: [Entry; 9] = [
         path: "/areas",
         icon: "M3 7l6-3 6 3 6-3v13l-6 3-6-3-6 3z M9 4v13 M15 7v13",
         pages: &["areas"],
+    },
+    Entry {
+        name: "Contexts",
+        path: "/contexts",
+        icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5",
+        pages: &["project-contexts"],
     },
     Entry {
         name: "Automations",

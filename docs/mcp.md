@@ -284,7 +284,7 @@ No arguments. `{"projects": [{id, key, name, created}]}`.
 ### `list_issues`
 
 `project`; optional `column_id` or `column`, `state_type`, `label_id` or `label`,
-`assignee_id`, `parent` (issue number or `"none"`), `include_archived`,
+`assignee_id`, `context_id`, `parent` (issue number or `"none"`), `include_archived`,
 `archived_only`, `limit` (25, max 100), `offset`. `{"issues", "total", "limit",
 "offset", "next_offset"?}`.
 
@@ -303,7 +303,7 @@ of an idea also has `serves`, as in `api.md`.
 
 `project`, `title`; optional `description`, `type_id` or `type` (needed unless
 the project has one type), `column_id` / `column` / `state_type` (default first
-backlog column), `assignee_id` or `assignee` (user name), `parent`, `initiative`
+backlog column), `assignee_id` or `assignee` (user name), `context_id`, `parent`, `initiative`
 (id), `priority` (`urgent`, `high`, `medium`, `low`), `labels` (ids or names),
 `request_id`. Returns the issue detail.
 
@@ -314,7 +314,7 @@ backlog column), `assignee_id` or `assignee` (user name), `parent`, `initiative`
 ### `update_issue`
 
 `issue` or `project` + `number`, and at least one of `title`, `description`,
-`type_id` / `type`, `assignee_id` / `assignee`, `parent`, `initiative`,
+`type_id` / `type`, `assignee_id` / `assignee`, `context_id` (null clears it), `parent`, `initiative`,
 `priority`, `labels` (replaces the set). Only what is passed changes; `null`
 clears `description`, `assignee_id`, `assignee`, `parent`, `initiative` and
 `priority`. The column is changed with `move_issue`. Optional `request_id`.
@@ -685,6 +685,23 @@ matches.
 `rules` (the whole ordered list, at most 50), optional `default_context` and
 `agent`. Replaces the agent's rules; a name that does not exist yet is created
 empty the first time a run needs it. Same rights as `create_context`.
+
+### `list_project_contexts`
+
+`project`. Lists contexts and agent links. Use a context ID when creating,
+updating, or filtering issues in that project.
+
+### `save_project_context`
+
+`project`, `name`, optional `instructions`, `archived`, `context_id`, and
+`request_id`. The owner can create a context or replace the fields of an
+existing context by passing its ID.
+
+### `set_project_context_agent`
+
+`project`, `context_id`, `agent_id`, optional `model`, `effort`, `unlink` and
+`request_id`. Only the owner can change links. Omit model or effort to inherit
+the agent's configuration. Pass `unlink: true` to remove the link.
 
 The automation tools manage rules that react to events (see
 `docs/automations.md` for the triggers, the condition grammar and the actions).

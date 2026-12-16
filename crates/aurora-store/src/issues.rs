@@ -94,6 +94,7 @@ pub struct Issue {
     pub title: String,
     pub description: String,
     pub assignee_id: Option<i64>,
+    pub context_id: Option<i64>,
     /// The parent's number in the same project.
     pub parent: Option<i64>,
     /// The initiative of the same project this issue counts towards.
@@ -165,6 +166,7 @@ pub struct NewIssue {
     /// Defaults to the first backlog column, else the first column.
     pub column_id: Option<i64>,
     pub assignee_id: Option<i64>,
+    pub context_id: Option<i64>,
     /// Number of the parent issue.
     pub parent: Option<i64>,
     /// Id of an initiative of the same project.
@@ -185,6 +187,8 @@ pub struct IssuePatch {
     pub type_id: Option<i64>,
     #[serde(default, deserialize_with = "present")]
     pub assignee_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "present")]
+    pub context_id: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present")]
     pub parent: Option<Option<i64>>,
     /// Id of an initiative of the same project; `null` clears.
@@ -232,6 +236,7 @@ pub struct IssueFilter {
     pub state_type: Option<StateType>,
     pub label_id: Option<i64>,
     pub assignee_id: Option<i64>,
+    pub context_id: Option<i64>,
     pub parent: Option<ParentFilter>,
     /// Archived issues too.
     pub include_archived: bool,
@@ -256,7 +261,7 @@ const ISSUE_COLUMNS: &str = concat!(
                JOIN \"column\" bc ON bc.id = b.column_id
               WHERE l.kind = 'blocks' AND l.to_issue_id = i.id AND ",
     open_blocker!(),
-    "), i.initiative_id"
+    "), i.initiative_id, i.context_id"
 );
 
 const ISSUE_ORDER: &str = "ORDER BY c.position, i.position, i.id";
@@ -275,6 +280,7 @@ fn issue_row(row: &Row<'_>) -> rusqlite::Result<Issue> {
         title: row.get(6)?,
         description: row.get(7)?,
         assignee_id: row.get(8)?,
+        context_id: row.get(18)?,
         parent: row.get(9)?,
         initiative_id: row.get(17)?,
         priority: row.get(10)?,
@@ -595,6 +601,10 @@ pub fn list_issues(
         conditions.push("i.assignee_id = ?".into());
         values.push(SqlValue::Integer(assignee_id));
     }
+    if let Some(context_id) = filter.context_id {
+        conditions.push("i.context_id = ?".into());
+        values.push(SqlValue::Integer(context_id));
+    }
     match filter.parent {
         None => {}
         Some(ParentFilter::None) => conditions.push("i.parent_id IS NULL".into()),
@@ -678,6 +688,9 @@ pub fn create_issue(
     if let Some(id) = new.assignee_id {
         check_assignee(tx, id)?;
     }
+    if let Some(id) = new.context_id {
+        crate::project_contexts::check_tag(tx, project.id, id)?;
+    }
     let parent_id = new
         .parent
         .map(|number| check_parent(tx, &project, number, None))
@@ -704,8 +717,8 @@ pub fn create_issue(
     tx.execute(
         "INSERT INTO issue (project_id, number, type_id, column_id, title, description,
                             assignee_id, parent_id, priority, position, created, updated,
-                            initiative_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+                            initiative_id, context_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)",
         params![
             project.id,
             number,
@@ -718,7 +731,8 @@ pub fn create_issue(
             new.priority,
             last + POSITION_STEP,
             now,
-            new.initiative
+            new.initiative,
+            new.context_id
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -738,6 +752,7 @@ pub fn create_issue(
         "column_id": column_id,
         "parent": new.parent,
         "assignee_id": new.assignee_id,
+        "context_id": new.context_id,
         "initiative": new.initiative,
         "priority": new.priority,
         "labels": labels,
@@ -866,6 +881,20 @@ pub fn update_issue(
         next.parent = parent;
         changed(&mut changes, "parent", json!(current.parent), json!(parent));
     }
+    if let Some(context) = patch.context_id
+        && context != current.context_id
+    {
+        if let Some(id) = context {
+            crate::project_contexts::check_tag(tx, project.id, id)?;
+        }
+        next.context_id = context;
+        changed(
+            &mut changes,
+            "context_id",
+            json!(current.context_id),
+            json!(context),
+        );
+    }
     if let Some(initiative) = patch.initiative {
         if let Some(id) = initiative {
             check_initiative(tx, &project, id)?;
@@ -908,8 +937,9 @@ pub fn update_issue(
     }
     tx.execute(
         "UPDATE issue SET title = ?1, description = ?2, type_id = ?3, assignee_id = ?4,
-                          parent_id = ?5, priority = ?6, updated = ?7, initiative_id = ?8
-         WHERE id = ?9",
+                          parent_id = ?5, priority = ?6, updated = ?7, initiative_id = ?8,
+                          context_id = ?9
+         WHERE id = ?10",
         params![
             next.title,
             next.description,
@@ -919,6 +949,7 @@ pub fn update_issue(
             next.priority,
             now,
             next.initiative_id,
+            next.context_id,
             current.id
         ],
     )?;

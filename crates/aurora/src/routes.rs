@@ -285,6 +285,26 @@ fn api_tables() -> (Table, Table) {
             post(triage_issue),
         )
         .route(
+            "/projects/{key}/contexts",
+            &["GET", "POST"],
+            get(list_project_contexts).post(create_project_context),
+        )
+        .route(
+            "/projects/{key}/contexts/import",
+            &["POST"],
+            post(import_project_context),
+        )
+        .route(
+            "/projects/{key}/contexts/{id}",
+            &["PUT"],
+            put(update_project_context),
+        )
+        .route(
+            "/projects/{key}/contexts/{id}/agents/{agent}",
+            &["PUT"],
+            put(link_project_context),
+        )
+        .route(
             "/projects/{key}/issues/{number}/removal",
             &["GET", "POST"],
             get(get_removal).post(step_removal),
@@ -1301,6 +1321,7 @@ struct IssueQuery {
     state_type: Option<String>,
     label_id: Option<i64>,
     assignee_id: Option<i64>,
+    context_id: Option<i64>,
     /// An issue number, or `none` for top-level issues.
     parent: Option<String>,
     include_archived: Option<bool>,
@@ -1329,6 +1350,7 @@ impl IssueQuery {
                 .transpose()?,
             label_id: self.label_id,
             assignee_id: self.assignee_id,
+            context_id: self.context_id,
             parent,
             include_archived: self.include_archived.unwrap_or(false),
             archived_only: self.archived_only.unwrap_or(false),
@@ -1348,6 +1370,65 @@ async fn list_issues(
         .read(move |c| issues::list_issues(c, &key, &filter))
         .await?;
     Ok(Json(list).into_response())
+}
+
+async fn list_project_contexts(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let contexts = store
+        .read(move |c| aurora_store::project_contexts::list(c, &key))
+        .await?;
+    Ok(Json(contexts).into_response())
+}
+
+async fn create_project_context(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<aurora_store::project_contexts::ContextInput>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        aurora_store::project_contexts::save(tx, now_millis(), &actor, &key, None, body)
+    })
+    .await
+}
+
+async fn import_project_context(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<aurora_store::project_contexts::LegacyImport>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        aurora_store::project_contexts::import_legacy(tx, now_millis(), &actor, &key, body)
+    })
+    .await
+}
+
+async fn update_project_context(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<aurora_store::project_contexts::ContextInput>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::project_contexts::save(tx, now_millis(), &actor, &key, Some(id), body)
+    })
+    .await
+}
+
+async fn link_project_context(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, agent)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<aurora_store::project_contexts::LinkInput>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::project_contexts::set_link(tx, now_millis(), &actor, &key, id, agent, body)?;
+        Ok(json!({"context_id": id, "agent_id": agent}))
+    })
+    .await
 }
 
 async fn create_issue(

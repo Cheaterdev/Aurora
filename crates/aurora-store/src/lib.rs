@@ -49,6 +49,7 @@ pub mod outcome;
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;
 pub mod preferences;
+pub mod project_contexts;
 pub mod projects;
 pub mod prompt;
 pub mod removal;

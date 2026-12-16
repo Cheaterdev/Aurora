@@ -493,6 +493,10 @@ pub struct Run {
     pub context_reason: Option<String>,
     /// The name of that context now (it may have been renamed since).
     pub context_name: Option<String>,
+    pub project_context_id: Option<i64>,
+    pub project_context_revision: Option<i64>,
+    pub context_model: Option<String>,
+    pub context_effort: Option<String>,
     /// A person released this run from an area hold (see `areas`).
     pub area_override: bool,
     /// The files the run's working copy changed, when they were listed (see
@@ -645,12 +649,12 @@ const RUN_SELECT: &str = concat!(
         END, r.reaped,
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
-        COALESCE(cx.name, 'deleted context ' || r.context_deleted_name),
+        COALESCE(r.project_context_name, cx.name, 'deleted context ' || r.context_deleted_name),
         r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut,
         r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence,
         r.plan_json, r.lines_added, r.lines_removed, r.files_edited, r.activity, ",
     step_columns!(),
-    "
+    ", r.project_context_id, r.project_context_revision, r.context_model, r.context_effort
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -737,6 +741,10 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
                 activity: row.get(59)?,
             },
             workflow_step: step_row(row, 60)?,
+            project_context_id: row.get(67)?,
+            project_context_revision: row.get(68)?,
+            context_model: row.get(69)?,
+            context_effort: row.get(70)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -1004,8 +1012,22 @@ pub fn create_run_choosing(
     }
 
     let mut choice = contexts::Choice::default();
+    let mut selected = crate::project_contexts::Selected::default();
     if new.failed.is_none() {
-        choice = contexts::choose_context(tx, now, actor, agent.id, issue_id, pick)?;
+        if let Some(context) =
+            crate::project_contexts::resolve(tx, now, actor, &agent, issue_id, project_id)?
+        {
+            if *pick != contexts::Pick::Auto {
+                return Err(invalid(
+                    "choose the context on the issue before starting a run",
+                ));
+            }
+            choice.context = context.session_id;
+            choice.reason = Some(context.reason.to_string());
+            selected = context;
+        } else {
+            choice = contexts::choose_context(tx, now, actor, agent.id, issue_id, pick)?;
+        }
         if let Some(problem) = &choice.problem {
             new.failed = Some(problem.clone());
         }
@@ -1065,9 +1087,10 @@ pub fn create_run_choosing(
         "INSERT INTO run (agent_id, issue_id, project_id, trigger_event_id, reason, status,
                           boot_id, message, template_source, template_id, edited, error,
                           finished, created, created_by, queued_at, trigger_comment_id,
-                          requested_base_branch, context_id, context_reason)
+                          requested_base_branch, context_id, context_reason, project_context_id,
+                          project_context_name, project_context_revision, context_model, context_effort)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19, ?20)",
+                 ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         params![
             agent.id,
             issue_id,
@@ -1088,7 +1111,12 @@ pub fn create_run_choosing(
             comment,
             requested_branch,
             context_id,
-            choice.reason
+            choice.reason,
+            selected.id,
+            selected.name,
+            selected.revision,
+            selected.model,
+            selected.effort,
         ],
     )
     .map_err(|err| {
@@ -1148,7 +1176,7 @@ pub fn create_run_choosing(
             "worktree_state": worktree_state,
             "queued": queued,
             "hold": hold,
-            "context_id": context_id,
+            "context_id": selected.id.or(context_id),
         }),
     )?;
     if let Some(error) = &error {

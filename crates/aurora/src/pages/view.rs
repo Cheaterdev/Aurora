@@ -183,7 +183,7 @@ pub fn sign_in(next: Option<&str>, error: Option<&str>, name: &str) -> Markup {
     layout(
         &frame,
         html! {
-            section.card-form {
+            section.card-form.surface-card {
                 h1 { "Sign in" }
                 @if let Some(error) = error {
                     (error_summary(&[FieldError { id: bad, label: "Sign in", message: error }]))
@@ -206,7 +206,7 @@ pub fn setup(error: Option<&str>, name: &str) -> Markup {
     layout(
         &frame,
         html! {
-            section.card-form {
+            section.card-form.surface-card {
                 h1 { "Welcome to Aurora" }
                 p { "Create the owner account. You will be signed in afterwards." }
                 @if let Some(error) = error {
@@ -227,7 +227,7 @@ pub fn message(title: &str, text: &str, user: Option<&User>) -> Markup {
     layout(
         &frame,
         html! {
-            section.card-form {
+            section.card-form.surface-card {
                 h1 { (title) }
                 p { (text) }
                 p { a.btn data-variant="outline" href="/" { "Back to the projects" } }
@@ -286,7 +286,7 @@ fn search_hit(hit: &Hit) -> Markup {
         _ => format!("/p/{key}"),
     };
     html! {
-        li.search-hit {
+        li.search-hit.surface-card {
             div.hit-head {
                 span.badge data-variant="secondary" { (kind_label(hit.kind)) }
                 a.hit-title href=(href) {
@@ -325,7 +325,7 @@ pub fn search_page(data: &SearchData) -> Markup {
         html! {
             section.page.search-page {
                 h1 { "Search" }
-                form.search-filters method="get" action="/search" {
+                form.search-filters.surface-list method="get" action="/search" {
                     div.field {
                         label.label for="search-page-q" { "Words" }
                         input.input #search-page-q type="search" name="q" value=(data.q)
@@ -921,6 +921,16 @@ fn filter_menu(data: &BoardData) -> Markup {
                         (check_item("assignee", "", menu_nobody("No one")))
                     }
                     hr role="separator";
+                    @if !data.contexts.is_empty() {
+                        div role="group" aria-labelledby="filter-context" {
+                            div role="heading" #filter-context { "Context" }
+                            @for context in &data.contexts {
+                                (check_item("context", &context.id.to_string(), html! { (context.name) }))
+                            }
+                            (check_item("context", "", html! { "No context" }))
+                        }
+                        hr role="separator";
+                    }
                     div role="group" aria-labelledby="filter-initiative" {
                         div role="heading" #filter-initiative { "Initiative" }
                         @for initiative in &data.initiatives {
@@ -940,6 +950,23 @@ fn filter_menu(data: &BoardData) -> Markup {
 
 /// The library's dialog behind every column's "+": each field an issue can be
 /// created with. Status starts at the column whose "+" opened it.
+fn context_options(
+    contexts: &[aurora_store::project_contexts::ProjectContext],
+    selected: Option<i64>,
+) -> Markup {
+    html! {
+        option value="" selected[selected.is_none()] { "No context" }
+        @for context in contexts.iter().filter(|context| !context.archived || Some(context.id) == selected) {
+            option value=(context.id) selected[Some(context.id) == selected]
+                data-context-name=(context.name)
+                data-linked=(context.agents.iter().filter(|agent| agent.available).map(|agent| agent.user_id.to_string()).collect::<Vec<_>>().join(" "))
+                data-archived[context.archived] {
+                (context.name) @if context.archived { " (archived)" }
+            }
+        }
+    }
+}
+
 fn new_issue_dialog(data: &BoardData) -> Markup {
     let project = &data.project;
     let status: Vec<(String, Markup)> = data
@@ -980,8 +1007,6 @@ fn new_issue_dialog(data: &BoardData) -> Markup {
             },
         ));
     }
-    let mut people = vec![(String::new(), menu_nobody("No one"))];
-    people.extend(assignable(&data.users).map(|u| (u.id.to_string(), menu_user(u))));
     let mut initiatives = vec![(String::new(), html! { (shell::icon(ICON_FLAG_OFF)) "None" })];
     initiatives.extend(data.initiatives.iter().map(|i| {
         (
@@ -1011,7 +1036,19 @@ fn new_issue_dialog(data: &BoardData) -> Markup {
                         (picker_field("ni-column", "column_id", "Status", &status))
                         (picker_field("ni-type", "type_id", "Type", &types))
                         (picker_field("ni-priority", "priority", "Priority", &priorities))
-                        (picker_field("ni-assignee", "assignee_id", "Assignee", &people))
+                        div.field {
+                            label for="ni-context" { "Context" }
+                            select.select #ni-context name="context_id" data-context-picker { (context_options(&data.contexts, None)) }
+                        }
+                        div.field {
+                            label for="ni-assignee" { "Assignee" }
+                            select.select #ni-assignee name="assignee_id" {
+                                option value="" { "Unassigned" }
+                                @for user in assignable(&data.users) {
+                                    option value=(user.id) data-agent[user.role == Role::Agent] { (user.name) }
+                                }
+                            }
+                        }
                         div.field {
                             label #ni-labels-label { "Labels" }
                             @if data.labels.is_empty() {
@@ -1294,6 +1331,7 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             data-text=(format!("{} {}", issue.identifier, issue.title).to_lowercase())
             data-labels=(issue.labels.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))
             data-assignee=(issue.assignee_id.map(|id| id.to_string()).unwrap_or_default())
+            data-context=(issue.context_id.map(|id| id.to_string()).unwrap_or_default())
             data-initiative=(issue.initiative_id.map(|id| id.to_string()).unwrap_or_default()) {
             a.card-link href={ "/p/" (key) "/" (issue.number) } draggable="false" {
                 span.ident { (issue.identifier) }
@@ -1322,6 +1360,9 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                     @if let Some(label) = lookup.labels.get(id) {
                         span.chip.chip-label data-color=(label.color) { (label.name) }
                     }
+                }
+                @if let Some(context) = data.contexts.iter().find(|context| Some(context.id) == issue.context_id) {
+                    span.chip.chip-type title="Task context" { (context.name) }
                 }
                 @if let Some(initiative) = issue.initiative_id {
                     span.chip.chip-initiative {
@@ -1361,7 +1402,7 @@ pub fn board_fragment(data: &BoardData) -> Markup {
             @for column in &data.columns {
                 @let cards: Vec<&Issue> =
                     data.issues.iter().filter(|i| i.column_id == column.id).collect();
-                section.column data-column-id=(column.id) data-state=(column.state_type.as_str())
+                section.column.surface-canvas data-column-id=(column.id) data-state=(column.state_type.as_str())
                     aria-labelledby={ "column-" (column.id) } {
                     header.column-head {
                         (state_icon(column.state_type))
@@ -1506,7 +1547,7 @@ fn settings_sheet(data: &BoardData) -> Markup {
                 }
                 section {
                     div.tabs #settings-tabs {
-                        nav role="tablist" aria-orientation="horizontal" data-variant="line" {
+                        nav role="tablist" aria-label="Project settings" aria-orientation="horizontal" {
                             (settings_tab("types", "Issue types", true))
                             (settings_tab("labels", "Labels", false))
                             @if owner {
@@ -1579,7 +1620,7 @@ fn settings_sheet(data: &BoardData) -> Markup {
 /// page. It stays outside `#board`, which live updates replace as a whole.
 fn card_panel() -> Markup {
     html! {
-        dialog #card-panel.card-panel aria-label="Card" {
+        dialog #card-panel.card-panel.surface-card aria-label="Card" {
             div.panel-head {
                 a.btn #card-panel-full data-variant="ghost" data-size="sm" {
                     (shell::icon(ICON_EXTERNAL))
@@ -1979,7 +2020,7 @@ pub fn initiative_progress_fragment(data: &InitiativeData) -> Markup {
         .collect();
     let shown = i64::try_from(data.detail.issues.len()).unwrap_or(i64::MAX);
     html! {
-        section #initiative-progress aria-labelledby="progress-heading" {
+        section.surface-card #initiative-progress aria-labelledby="progress-heading" {
             h2 #progress-heading { "Progress" }
             (progress_bar(&view.initiative.name, progress, view.health))
             p.meta {
@@ -2046,7 +2087,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                 p.field-msg #page-msg role="alert" {}
                 div.issue-grid {
                     div.issue-main {
-                        div.initiative-details {
+                        div.initiative-details.surface-card {
                             div.field {
                                 label.label for="f-name" { "Name" }
                                 input.input #f-name data-field="name" value=(initiative.name) maxlength="200";
@@ -2066,7 +2107,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                         (initiative_progress_fragment(data))
                         (documents_section(&data.detail.documents, key))
                     }
-                    aside.issue-side aria-label="Fields" {
+                    aside.issue-side.surface-card aria-label="Fields" {
                         div.field {
                             label.label for="f-status" { "Status" }
                             select.select #f-status data-field="status" {
@@ -2102,7 +2143,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
 /// The documents linked to an issue or an initiative.
 fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
     html! {
-        section #documents.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
+        section #documents.surface-card.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
             h2 #documents-heading { "Documents" }
             @if documents.is_empty() {
                 p.empty { "No linked documents. Link one from the document's page." }
@@ -2629,7 +2670,7 @@ fn doc_editor(doc: &Document) -> Markup {
                     aria-label="Title" autocomplete="off";
                 div.editor-bar {
                     div.tabs #doc-write-tabs {
-                        nav role="tablist" aria-orientation="horizontal" {
+                        nav role="tablist" aria-label="Document editor" aria-orientation="horizontal" data-variant="line" {
                             button type="button" role="tab" #doc-tab-write aria-controls="doc-write-panel"
                                 aria-selected="true" tabindex="0" { "Write" }
                             button type="button" role="tab" #doc-tab-preview aria-controls="doc-preview-panel"
@@ -3020,9 +3061,6 @@ fn agent_menu(owner: bool, agent: &Agent, id: &str) -> Markup {
                 (shell::icon(listing::ICON_EDIT)) @if owner { "Open and edit" } @else { "Open" }
             }
             @if owner {
-                a role="menuitem" href={ "/agents/" (agent.id) "/contexts" } {
-                    (shell::icon(listing::ICON_BRAIN)) "Contexts"
-                }
                 button role="menuitem" type="button" data-agent-id=(agent.id)
                     data-action=(if agent.enabled { "disable-agent-row" } else { "enable-agent-row" }) {
                     (shell::icon(listing::ICON_POWER)) (if agent.enabled { "Turn off" } else { "Turn on" })
@@ -3421,7 +3459,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
             @if prompt.templates.is_empty() {
                 (empty_box(html! { "No overrides." }))
             } @else {
-                ul.template-list {
+                ul.template-list.surface-list {
                     @for template in &prompt.templates {
                         li {
                             span.template-scope {
@@ -3577,7 +3615,7 @@ pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
                     @if !agent.enabled { span.badge data-variant="outline" { "disabled" } }
                     div.row.head-actions {
                         a.btn data-variant="outline" href={ "/agents/" (agent.id) "/contexts" } {
-                            (shell::icon(listing::ICON_BRAIN)) "Contexts"
+                            (shell::icon(listing::ICON_BRAIN)) "Legacy contexts"
                         }
                         @if data.owner {
                             button.btn type="button" data-action="open-dialog" data-dialog="edit-agent"
@@ -3590,6 +3628,15 @@ pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
                                 button.btn data-variant="outline" type="button" data-action="enable-agent" { "Enable" }
                             }
                             button.btn.danger data-variant="outline" type="button" data-action="delete-agent" { "Delete" }
+                        }
+                    }
+                }
+                @if !data.linked_contexts.is_empty() {
+                    p.meta {
+                        "Project contexts "
+                        @for (project, id, name) in &data.linked_contexts {
+                            a.badge data-variant="secondary" href={ "/p/" (project) "/contexts#context-" (id) } { (project) " · " (name) }
+                            " "
                         }
                     }
                 }
@@ -3606,7 +3653,7 @@ pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
                     @if data.keys.is_empty() {
                         (empty_box(html! { "This agent has no keys." }))
                     } @else {
-                        ul.key-list {
+                        ul.key-list.surface-list {
                             @for key in &data.keys {
                                 li {
                                     span { (key.name) }
@@ -3673,7 +3720,7 @@ pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
 fn queue_panel(data: &AgentData) -> Markup {
     let agent = &data.agent;
     html! {
-        section.queue-panel aria-labelledby="queue-heading" {
+        section.queue-panel.surface-card aria-labelledby="queue-heading" {
             h2 #queue-heading { "Queue" }
             p.queue-summary {
                 (data.queue.running) " running of " (agent.max_concurrent)
@@ -3736,7 +3783,7 @@ fn queue_panel(data: &AgentData) -> Markup {
 /// through the API.
 fn run_now_section(agent: &Agent) -> Markup {
     html! {
-        section.run-now aria-labelledby="run-now-heading" {
+        section.run-now.surface-card aria-labelledby="run-now-heading" {
             h2 #run-now-heading { "Run on an issue now" }
             @if !agent.enabled {
                 p.hint { "The agent is disabled. Enable it to start a run." }
@@ -4213,7 +4260,7 @@ fn add_link_form() -> Markup {
         "Add a link",
         None,
         html! {
-            form.inline-form data-form="add-link" {
+            form.inline-form.surface-list data-form="add-link" {
                 div.field {
                     label for="link-kind" { "Link type" }
                     select.select #link-kind name="kind" {
@@ -4587,7 +4634,7 @@ fn outcome_evidence(run: &Run) -> Markup {
     let paths = after["uncommitted"].as_array();
     let count = after["uncommitted_count"].as_i64().unwrap_or(0);
     html! {
-        section #run-outcome.run-outcome aria-labelledby="run-outcome-h" {
+        section #run-outcome.run-outcome.surface-card aria-labelledby="run-outcome-h" {
             h2 #run-outcome-h { "Outcome" }
             p { (outcome_chip(run)) " " (run.outcome_reason.as_deref().unwrap_or_default()) }
             @if let Some(question) = detail["question"].as_str() {
@@ -4835,7 +4882,7 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
             @if runs.is_empty() {
                 p.empty { "No runs yet." }
             } @else {
-                ul.run-list {
+                ul.run-list.surface-list {
                     @for run in runs {
                         li.run-row {
                             div.run-line {
@@ -5057,15 +5104,19 @@ fn run_side(data: &RunPageData) -> Markup {
                     @if let Some(source) = &run.template_source {
                         (side_fact("Message from", html! { (source.replace('_', " ")) }))
                     }
-                    @if run.context_id.is_some() || run.context_name.is_some() {
+                    @if run.context_reason.is_some() || run.context_name.is_some() {
                         (side_fact("Context", html! {
-                            @if let Some(name) = &run.context_name { strong { (name) } ", " }
-                            @if let Some(reason) = &run.context_reason { "chosen: " (reason) "; " }
-                            @if run.context_resumed { "continued a saved session" }
-                            @else { "started a fresh session" }
-                            @if let Some(note) = &run.context_note { ": " (note) }
+                            @if let Some(name) = &run.context_name {
+                                strong { (name) }
+                                @if let Some(revision) = run.project_context_revision { " · Revision " (revision) }
+                                @if run.context_resumed { " · Continued a saved session" }
+                            }
+                            @if let Some(reason) = &run.context_reason { @if run.context_name.is_some() { " · " } (reason) }
+                            @if let Some(note) = &run.context_note { " · " (note) }
                         }))
                     }
+                    @if let Some(model) = &run.context_model { (side_fact("Context model", html! { (model) })) }
+                    @if let Some(effort) = &run.context_effort { (side_fact("Context effort", html! { (effort) })) }
                 }
             }
             (plan_part(run))
@@ -5237,7 +5288,7 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
                 }
             }
             div.sr-only data-role="live" role="status" aria-live="polite" {}
-            pre.run-text.transcript data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
+            pre.run-text.transcript.surface-canvas data-role="view" tabindex="0" hidden[tail.is_empty()] { (tail) }
             button.btn data-variant="outline" type="button" data-action="more-output" data-role="more" hidden { "Load more" }
         }
     }
@@ -5576,7 +5627,7 @@ fn card_text(issue: &Issue) -> Markup {
                 span.sr-only { "Edit title and description" }
             }
         }
-        div.card-edit #card-edit hidden {
+        div.card-edit.surface-card #card-edit hidden {
             div.field {
                 label for="f-title" { "Title" }
                 input.input #f-title data-field="title" value=(issue.title) maxlength="300";
@@ -5658,7 +5709,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (output_panel("issue-output", None, ""))
                         (conversation(data, &lookup))
                     }
-                    aside.issue-side aria-label="Fields" {
+                    aside.issue-side.surface-card aria-label="Fields" {
                         div.field {
                             label for="f-column" { "Column" }
                             select.select #f-column data-field="column" {
@@ -5695,11 +5746,18 @@ pub fn issue_page(data: &IssueData) -> Markup {
                             p.field-msg role="alert" {}
                         }
                         div.field {
+                            label for="f-context" { "Context" }
+                            select.select #f-context data-field="context_id" data-context-picker {
+                                (context_options(&data.contexts, issue.context_id))
+                            }
+                            p.field-msg role="alert" {}
+                        }
+                        div.field {
                             label for="f-assignee" { "Assignee" }
                             select.select #f-assignee data-field="assignee_id" {
                                 option value="" selected[issue.assignee_id.is_none()] { "Unassigned" }
                                 @for user in data.users.iter().filter(|u| !u.disabled || Some(u.id) == issue.assignee_id) {
-                                    option value=(user.id) selected[Some(user.id) == issue.assignee_id] {
+                                    option value=(user.id) selected[Some(user.id) == issue.assignee_id] data-agent[user.role == Role::Agent] {
                                         (user.name)
                                     }
                                 }

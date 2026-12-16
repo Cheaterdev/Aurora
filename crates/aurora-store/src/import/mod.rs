@@ -620,6 +620,7 @@ impl Run<'_, '_> {
                         type_id: Some(type_id),
                         column_id: Some(column),
                         assignee_id: assignee.flatten(),
+                        context_id: None,
                         parent: None,
                         initiative,
                         priority: issue.priority,

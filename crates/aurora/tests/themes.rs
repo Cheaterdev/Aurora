@@ -229,7 +229,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         "<fieldset",
         "<legend>Theme",
         r#"name="request_id""#,
-        r#"<label class="theme-card" for="theme-aurora">"#,
+        r#"<label class="theme-card surface-card" for="theme-aurora">"#,
         r#"id="theme-auto-hint""#,
         "moves slowly",
         "reduce motion",

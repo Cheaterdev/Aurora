@@ -1121,7 +1121,7 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
     assert!(page.contains("<strong>bold</strong>"), "{page}");
     assert!(!page.contains("<script>x()"));
     assert!(page.contains(r#"data-action="edit-card""#));
-    assert!(page.contains(r#"<div class="card-edit" id="card-edit" hidden>"#));
+    assert!(page.contains(r#"<div class="card-edit surface-card" id="card-edit" hidden>"#));
     assert!(index_of(&page, r#"id="card-text""#) < index_of(&page, r#"id="f-title""#));
     assert!(index_of(&page, r#"id="card-edit""#) < index_of(&page, r#"id="f-description""#));
 
@@ -1351,7 +1351,7 @@ async fn board_panel_and_two_column_card_page() {
     // replace; the card's link still leads to the full page.
     let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
     let at = |body: &str, needle: &str| index_of(body, needle);
-    let panel = r#"<dialog class="card-panel" id="card-panel" aria-label="Card">"#;
+    let panel = r#"<dialog class="card-panel surface-card" id="card-panel" aria-label="Card">"#;
     assert!(
         at(&board, r#"id="board""#) < at(&board, panel),
         "the panel follows the board"
@@ -1374,8 +1374,8 @@ async fn board_panel_and_two_column_card_page() {
     assert!(head < at(&page, r#"class="state-icon""#));
     assert!(at(&page, r#"class="state-icon""#) < at(&page, r#"class="issue-main""#));
     assert!(at(&page, r#"class="issue-main""#) < at(&page, r#"id="comments""#));
-    assert!(at(&page, r#"id="activity""#) < at(&page, r#"class="issue-side""#));
-    assert!(at(&page, r#"class="issue-side""#) < at(&page, r#"id="f-column""#));
+    assert!(at(&page, r#"id="activity""#) < at(&page, r#"class="issue-side surface-card""#));
+    assert!(at(&page, r#"class="issue-side surface-card""#) < at(&page, r#"id="f-column""#));
     assert!(at(&page, r#"id="f-column""#) < at(&page, r#"id="touches""#));
     // Nobody but a person has acted on the card.
     assert!(!page.contains(r#"class="badge""#), "{page}");
@@ -2560,7 +2560,6 @@ async fn every_signed_in_page_carries_the_command_search_and_one_control_for_it(
         ".command-search[open]",
         ".top-crumbs li.section {\n  flex: none;",
         "width: min(620px, calc(100vw - 24px));",
-        ".search-filters,\n.search-hit,\n.project-list a,\n.initiative-item,",
         ".run-side .facts {\n  display: grid;",
         ".project-list a .key {\n  flex: none;",
         ".hit-title {\n  display: inline-block;",
@@ -2626,7 +2625,13 @@ async fn search_page_has_empty_and_error_states_and_pages() {
         assert_eq!(status, 201);
     }
     let first = get(server.addr, "/search?q=pageword", Some(&cookie)).await;
-    assert_eq!(first.body.matches(r#"class="search-hit""#).count(), 20);
+    assert_eq!(
+        first
+            .body
+            .matches(r#"class="search-hit surface-card""#)
+            .count(),
+        20
+    );
     assert!(first.body.contains("Results 1\u{2013}20 of 25"));
     assert!(
         first
@@ -2635,7 +2640,13 @@ async fn search_page_has_empty_and_error_states_and_pages() {
     );
     assert!(!first.body.contains(">Previous<"));
     let second = get(server.addr, "/search?q=pageword&page=2", Some(&cookie)).await;
-    assert_eq!(second.body.matches(r#"class="search-hit""#).count(), 5);
+    assert_eq!(
+        second
+            .body
+            .matches(r#"class="search-hit surface-card""#)
+            .count(),
+        5
+    );
     assert!(second.body.contains("Results 21\u{2013}25 of 25"));
     assert!(second.body.contains(">Previous<"));
     assert!(!second.body.contains(">Next<"));
@@ -2794,6 +2805,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/p/WEB/ideas/graph",
         "/p/WEB/graph",
         "/p/WEB/areas",
+        "/p/WEB/contexts",
         "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/webhooks",
@@ -2866,6 +2878,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB/ideas",
         "/p/WEB/graph",
         "/p/WEB/areas",
+        "/p/WEB/contexts",
         "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/webhooks",
@@ -2925,6 +2938,59 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
 }
 
 #[tokio::test]
+async fn project_context_setup_opens_to_the_agent_picker_after_creation() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let (status, context) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/contexts",
+            json!({"name": "Rendering", "instructions": "Check the layout."}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    let context_id = context["id"].as_i64().unwrap();
+    let (status, agent) = server
+        .api(
+            &cookie,
+            "POST",
+            "/agents",
+            json!({"name": "Builder", "command": "claude", "projects": ["WEB"]}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    let agent_id = agent["id"].as_i64().unwrap();
+
+    let path = format!("/p/WEB/contexts?setup={context_id}&tab=agents");
+    let response = get(server.addr, &path, Some(&cookie)).await;
+    assert_eq!(response.status, 200);
+    let body = response.body;
+    assert!(body.contains(r#"class="context-tile surface-card""#));
+    assert!(body.contains(&format!("data-dialog=\"context-setup-{context_id}\"")));
+    let dialog = body
+        .split_once(&format!(
+            "<dialog class=\"dialog\" id=\"context-setup-{context_id}\""
+        ))
+        .unwrap()
+        .1;
+    assert!(
+        dialog
+            .split_once('>')
+            .unwrap()
+            .0
+            .contains("data-open-on-load")
+    );
+    let agents_tab =
+        format!("aria-controls=\"context-setup-{context_id}-agents\" aria-selected=\"true\"");
+    assert!(dialog.contains(&agents_tab));
+    assert!(dialog.contains("data-context-agent-picker"));
+    assert!(dialog.contains(&format!("data-context-agent-option=\"{agent_id}\" hidden")));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
@@ -2945,6 +3011,18 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
         r#"class="page projects-page list-page narrow-page mcp-setup""#,
         r#"class="item-group""#,
         r#"data-dialog="mcp-codex" aria-controls="mcp-codex""#,
+        r#"data-dialog="mcp-create-key" aria-controls="mcp-create-key""#,
+        r#"data-form="mcp-key""#,
+        r#"name="scope" value="read" checked"#,
+        r#"id="mcp-key-result" hidden"#,
+        r#"aria-controls="mcp-result-codex""#,
+        r#"aria-controls="mcp-result-claude""#,
+        r#"data-copy="mcp-fresh-codex""#,
+        r#"data-copy="mcp-fresh-claude""#,
+        r#"aria-label="Set up &amp; open Codex""#,
+        r#"aria-label="Set up Codex only""#,
+        r#"aria-label="Set up &amp; open Claude Code""#,
+        r#"aria-label="Set up Claude Code only""#,
         r#"href="/keys""#,
         "claude mcp add --transport http aurora",
         "Authorization: Bearer ${AURORA_API_KEY}",
@@ -2959,6 +3037,19 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
         assert!(guide.body.contains(part), "missing {part}");
     }
     assert!(!guide.body.contains("id=\"fresh-key\""));
+    let (status, key) = server
+        .api(
+            &cookie,
+            "POST",
+            "/keys",
+            json!({"name": "MCP client", "scope": "read"}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    assert_eq!(key["scope"], "read");
+    let secret = key["key"].as_str().unwrap();
+    let refreshed = get(server.addr, "/mcp-setup", Some(&cookie)).await;
+    assert!(!refreshed.body.contains(secret));
     server.shutdown().await;
 }
 

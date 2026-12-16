@@ -689,10 +689,25 @@ impl Runner {
         now: i64,
         run_id: i64,
     ) -> Result<(), StoreError> {
-        let Some(context) = runs::get_run(tx, run_id)?.run.context_id else {
+        let detail = runs::get_run(tx, run_id)?;
+        let Some(context) = detail.run.context_id else {
             return Ok(());
         };
         let plan = contexts::plan_start(&contexts::context_config(tx, context)?);
+        if detail.run.project_context_id.is_some() {
+            if let Some((instructions, revision)) = &plan.instructions {
+                let layer = prompt::render_context_layer(&prompt::ContextLayer {
+                    name: detail.run.context_name.unwrap_or_default(),
+                    resumed: plan.resume,
+                    instructions: Some(instructions.clone()),
+                })?;
+                let message = format!("{layer}\n\n{}", detail.message);
+                runs::set_message(tx, run_id, &message, "inline", None)?;
+                runs::set_context_state(tx, now, run_id, plan.resume, plan.note.as_deref())?;
+                return contexts::mark_instructions_sent(tx, context, run_id, *revision);
+            }
+            return runs::set_context_state(tx, now, run_id, plan.resume, plan.note.as_deref());
+        }
         let note = plan.instructions.is_some().then_some(
             "the first message was written by a person, so the context's instructions were not added",
         );
@@ -726,7 +741,11 @@ impl Runner {
         let layer = context
             .as_ref()
             .map(|(context, plan)| prompt::ContextLayer {
-                name: context.name.clone(),
+                name: created
+                    .run
+                    .context_name
+                    .clone()
+                    .unwrap_or_else(|| context.name.clone()),
                 resumed: plan.resume,
                 instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
             });
@@ -1290,7 +1309,12 @@ impl Runner {
                 let detail = runs::get_run(c, run_id)?;
                 let agent = agents::agent_config(c, detail.run.agent_id)?;
                 let context = match detail.run.context_id {
-                    Some(id) => Some(contexts::context_config(c, id)?),
+                    Some(id) => {
+                        if detail.run.project_context_id.is_some() && !aurora_store::project_contexts::launch_matches(c, id, &agent)? {
+                            return Err(Rejection::Invalid("agent execution settings changed after the run was queued; start a new run".into()).into());
+                        }
+                        Some(contexts::context_config(c, id)?)
+                    }
                     None => None,
                 };
                 Ok((detail, agent, context))
@@ -1358,13 +1382,22 @@ impl Runner {
             message: first_message,
             ..
         } = detail;
+        let args = match spawn::context_args(
+            &private.command,
+            private.args,
+            started_run.context_model.as_deref(),
+            started_run.context_effort.as_deref(),
+        ) {
+            Ok(args) => args,
+            Err(why) => return fail(why),
+        };
         let launch = Launch {
             run_id,
             issue: started_run.issue.clone(),
             project: started_run.project.clone(),
             reason: started_run.reason.as_str(),
             command: private.command.clone(),
-            args: private.args.clone(),
+            args,
             work_dir: private.work_dir.clone(),
             tree,
             context_dir,
@@ -1836,10 +1869,11 @@ impl Runner {
         let mut note = "resuming the saved session failed, so this run started a fresh session \
                         in the same context"
             .to_string();
-        if edited {
+        let detail = runs::get_run(tx, run_id)?;
+        if edited && detail.run.project_context_id.is_none() {
             return Ok((None, note));
         }
-        let run = runs::get_run(tx, run_id)?.run;
+        let run = detail.run;
         let comment_id: Option<i64> = tx
             .query_row(
                 "SELECT trigger_comment_id FROM run WHERE id = ?1",
@@ -1854,10 +1888,20 @@ impl Runner {
             note.push_str(held);
         }
         let layer = prompt::ContextLayer {
-            name: context.name.clone(),
+            name: run
+                .context_name
+                .clone()
+                .unwrap_or_else(|| context.name.clone()),
             resumed: false,
             instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
         };
+        if edited {
+            let block = prompt::render_context_layer(&layer)?;
+            if let Some((_, version)) = &plan.instructions {
+                contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
+            }
+            return Ok((Some(format!("{block}\n\n{}", detail.message)), note));
+        }
         let rendered = prompt::render_prompt_with(
             tx,
             now,

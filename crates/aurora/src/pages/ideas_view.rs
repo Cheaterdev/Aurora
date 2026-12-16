@@ -384,7 +384,7 @@ pub fn idea_page(data: &IdeaData) -> Markup {
 
 /// A decision button. It carries the version on the page, so a decision about
 /// text that has changed since is refused.
-fn decision_form(data: &IdeaData, stage: &str, label: &str, class: &str) -> Markup {
+fn decision_form(data: &IdeaData, stage: &str, label: &str, variant: &str) -> Markup {
     let idea = &data.idea.idea;
     html! {
         form.agent-form method="post"
@@ -393,7 +393,7 @@ fn decision_form(data: &IdeaData, stage: &str, label: &str, class: &str) -> Mark
             (request_field())
             input type="hidden" name="stage" value=(stage);
             input type="hidden" name="version" value=(idea.version);
-            div.row { button class=(class) type="submit" { (label) } }
+            div.row { button.btn data-variant=(variant) type="submit" { (label) } }
         }
     }
 }
@@ -410,7 +410,7 @@ fn decision_section(data: &IdeaData) -> Markup {
     }
     let questions = open_questions(&data.idea).count();
     html! {
-        section #decision aria-labelledby="decision-h" {
+        section.surface-card #decision aria-labelledby="decision-h" {
             h2 #decision-h { "Decision" }
             @if !data.may_approve {
                 p.hint {
@@ -454,7 +454,7 @@ fn decision_section(data: &IdeaData) -> Markup {
                         "Dropping closes the idea without finishing it. It stays listed with its text "
                         "and requirements, tasks are not changed, and it cannot be reopened."
                     }
-                    (decision_form(data, "dropped", "Drop idea", "danger"))
+                    (decision_form(data, "dropped", "Drop idea", "destructive"))
                 }
             }
         }
@@ -470,7 +470,7 @@ fn text_section(data: &IdeaData) -> Markup {
     };
     let (title, body) = draft.unwrap_or((&idea.title, &idea.body));
     html! {
-        section aria-labelledby="text-h" {
+        section.surface-card aria-labelledby="text-h" {
             h2 #text-h { "Text" }
             @if idea.body.trim().is_empty() {
                 p.empty { "No text yet." }
@@ -485,7 +485,7 @@ fn text_section(data: &IdeaData) -> Markup {
                         data-busy="Saving\u{2026}" {
                         (request_field())
                         (idea_fields(title, body))
-                        div.row { button.primary type="submit" { "Save idea" } }
+                        div.row { button.btn data-variant="primary" type="submit" { "Save idea" } }
                     }
                 }
             }
@@ -496,7 +496,7 @@ fn text_section(data: &IdeaData) -> Markup {
 fn question_section(data: &IdeaData) -> Markup {
     let questions: Vec<&Requirement> = open_questions(&data.idea).collect();
     html! {
-        section #open-questions aria-labelledby="questions-h" {
+        section.surface-card #open-questions aria-labelledby="questions-h" {
             h2 #questions-h { "Open questions (" (questions.len()) ")" }
             @if questions.is_empty() {
                 p.empty { "No open questions." }
@@ -525,14 +525,14 @@ fn kind_select(id: &str, chosen: RequirementKind) -> Markup {
 }
 
 /// A one-button form, so it works without the script.
-fn button_form(action: &str, field: Option<(&str, &str)>, label: &str, class: &str) -> Markup {
+fn button_form(action: &str, field: Option<(&str, &str)>, label: &str, variant: &str) -> Markup {
     html! {
         form.switch-form method="post" action=(action) data-busy="Working\u{2026}" {
             (request_field())
             @if let Some((name, value)) = field {
                 input type="hidden" name=(name) value=(value);
             }
-            button class=(class) type="submit" { (label) }
+            button.btn data-variant=(variant) type="submit" { (label) }
         }
     }
 }
@@ -564,7 +564,7 @@ fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) ->
         .map_or("", String::as_str);
     let last = index + 1 == data.idea.requirements.len();
     html! {
-        li.rule-card.requirement id={ "req-" (id) } data-kind=(requirement.kind.as_str())
+        li.rule-card.requirement.surface-list id={ "req-" (id) } data-kind=(requirement.kind.as_str())
             data-status=(requirement.status.as_str()) {
             p {
                 span.chip { (kind_label(requirement.kind)) }
@@ -580,18 +580,18 @@ fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) ->
                 div.row {
                     @if requirement.status == RequirementStatus::Open {
                         (button_form(&format!("{base}/status"), Some(("status", "answered")),
-                            "Mark answered", ""))
+                            "Mark answered", "outline"))
                     } @else {
                         (button_form(&format!("{base}/status"), Some(("status", "open")),
-                            "Open again", ""))
+                            "Open again", "outline"))
                     }
                     @if index > 0 {
                         (button_form(&format!("{base}/move"), Some(("direction", "up")),
-                            "Move up", ""))
+                            "Move up", "outline"))
                     }
                     @if !last {
                         (button_form(&format!("{base}/move"), Some(("direction", "down")),
-                            "Move down", ""))
+                            "Move down", "outline"))
                     }
                 }
                 details open[draft.is_some()] {
@@ -614,9 +614,9 @@ fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) ->
                                 }
                             }
                         }
-                        div.row { button.primary type="submit" { "Save requirement" } }
+                        div.row { button.btn data-variant="primary" type="submit" { "Save requirement" } }
                     }
-                    (button_form(&format!("{base}/remove"), None, "Remove requirement", "danger"))
+                    (button_form(&format!("{base}/remove"), None, "Remove requirement", "destructive"))
                 }
             }
         }
@@ -637,7 +637,7 @@ fn requirement_section(data: &IdeaData) -> Markup {
     };
     let (text, kind) = draft.unwrap_or(("", RequirementKind::Must));
     html! {
-        section aria-labelledby="requirements-h" {
+        section.surface-card aria-labelledby="requirements-h" {
             h2 #requirements-h { "Requirements" }
             @if !is_planned(&data.idea) {
                 p.hint { "The tasks that cover each requirement show here once the idea is planned." }
@@ -663,7 +663,7 @@ fn requirement_section(data: &IdeaData) -> Markup {
                         }
                     }
                     (kind_select("new-requirement-kind", kind))
-                    div.row { button.primary type="submit" { "Add requirement" } }
+                    div.row { button.btn data-variant="primary" type="submit" { "Add requirement" } }
                 }
             }
         }
@@ -677,7 +677,7 @@ fn link_row(data: &IdeaData, link: &IdeaLink) -> Markup {
     let other = if outward { link.to } else { link.from };
     let found: Option<&Idea> = data.all.iter().find(|idea| idea.number == other);
     html! {
-        li.rule-card data-link=(link.id) {
+        li.rule-card.surface-list data-link=(link.id) {
             p {
                 (link_label(link.kind, outward)) " "
                 a href={ "/p/" (key) "/ideas/" (other) } {
@@ -690,7 +690,7 @@ fn link_row(data: &IdeaData, link: &IdeaLink) -> Markup {
             }
             @if data.may_edit {
                 (button_form(&format!("/p/{key}/ideas/{number}/links/{}/remove", link.id), None,
-                    "Remove link", ""))
+                    "Remove link", "outline"))
             }
         }
     }
@@ -701,7 +701,7 @@ fn link_section(data: &IdeaData) -> Markup {
     let number = data.idea.idea.number;
     let others: Vec<&Idea> = data.all.iter().filter(|i| i.number != number).collect();
     html! {
-        section #links aria-labelledby="links-h" {
+        section.surface-card #links aria-labelledby="links-h" {
             h2 #links-h { "Links to other ideas" }
             @if data.idea.links.is_empty() {
                 p.empty { "No links yet." }
@@ -730,7 +730,7 @@ fn link_section(data: &IdeaData) -> Markup {
                             }
                         }
                     }
-                    div.row { button.primary type="submit" { "Link ideas" } }
+                    div.row { button.btn data-variant="primary" type="submit" { "Link ideas" } }
                 }
             }
         }

@@ -241,7 +241,7 @@ fn clean_args(args: &[String]) -> Result<Vec<String>, StoreError> {
     Ok(args.to_vec())
 }
 
-fn clean_model(model: Option<&str>) -> Result<Option<String>, StoreError> {
+pub(crate) fn clean_model(model: Option<&str>) -> Result<Option<String>, StoreError> {
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
         return Ok(None);
     };
@@ -743,7 +743,7 @@ pub fn update_agent(
         if next.context_mode != current.context_mode {
             if next.context_mode == "single" {
                 let active: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM agent_context WHERE agent_id = ?1 AND status = 'active'",
+                    "SELECT COUNT(*) FROM agent_context WHERE agent_id = ?1 AND status = 'active' AND project_owned = 0",
                     [id],
                     |row| row.get(0),
                 )?;
@@ -917,6 +917,10 @@ pub fn delete_agent(
             "the agent has {contexts} context(s) on record; disable it instead of deleting it"
         )));
     }
+    tx.execute(
+        "DELETE FROM project_context_agent WHERE agent_id = ?1",
+        [id],
+    )?;
     tx.execute("DELETE FROM agent WHERE id = ?1", [id])?;
     emit_as(
         tx,
