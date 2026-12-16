@@ -2584,7 +2584,9 @@ A person takes down the marker of a link
 `stopped_limit` and is not retried. `200` with `{id, workflow, link, issue,
 action, state, reason}`; `403` for an agent or an extension, `404` for a firing
 that is not this project's, `409` when it has no open marker. It takes a request
-id.
+id. `workflow.dismissed` is followed by the firing's `gate.decided` event (the
+[limit gate's override](gates.md#workflow-limits-budgets-and-pauses)) when its
+stop was recorded as a decision.
 
 ## Webhooks
 

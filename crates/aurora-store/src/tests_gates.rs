@@ -120,10 +120,18 @@ async fn decide(
 }
 
 #[tokio::test]
-async fn the_registry_holds_the_area_hold_and_a_card_without_areas_is_allowed() {
+async fn the_registry_holds_the_moved_rules_and_a_card_without_areas_is_allowed() {
     let (_dir, store, subject) = world().await;
     let names: Vec<&str> = gates::REGISTRY.iter().map(|g| g.name()).collect();
-    assert_eq!(names, ["areas"]);
+    assert_eq!(
+        names,
+        [
+            "areas",
+            "workflow_pause",
+            "workflow_limits",
+            "creation_caps"
+        ]
+    );
     for operation in [Operation::StartRun, Operation::FollowLink] {
         let decision = store
             .read(move |conn| gates::evaluate(conn, operation, subject))

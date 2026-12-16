@@ -47,6 +47,7 @@ use crate::auth::{Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::completion::{self, Plan, Refusal};
 use crate::events::{self, Event, EventFilter, Start};
+use crate::gates::{self, Decision, Lasting, Operation, Subject};
 use crate::idea_planner;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, emit_as};
@@ -58,6 +59,9 @@ use crate::workflow_plan;
 use crate::workflows::{self, Link, LinkAction, Node, Workflow};
 
 mod batch;
+mod gate;
+
+pub use gate::{CAPS_GATE, CreationCap, LIMITS_GATE, PAUSE_GATE, WorkflowLimit, WorkflowPause};
 
 /// The name of the engine's cursor.
 pub const CONSUMER: &str = "workflow-engine";
@@ -417,8 +421,10 @@ pub(crate) fn inherit_mark(
     Ok(())
 }
 
-/// The limit that following `link` now would pass, in words. The words name
-/// the limit and not the amount spent: one comment per card and wording.
+/// The limit that following `link` now would pass, in words, and whether it
+/// clears by itself. The words name the limit and not the amount spent: one
+/// comment per card and wording. A per-day budget clears as the day passes;
+/// a round limit or a per-run budget holds for the rest of that pass of work.
 fn limit_reached(
     conn: &Connection,
     now: i64,
@@ -427,7 +433,7 @@ fn limit_reached(
     matched: &Link,
     origin: &Origin,
     starts_run: bool,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<(String, Lasting)>, StoreError> {
     let definition = &workflow.definition;
     // The limits as they are now, so that a person can raise them.
     let own = definition
@@ -446,8 +452,9 @@ fn limit_reached(
     let this = step_key(workflow.id, link_key);
     let followed = origin.path.iter().filter(|k| **k == this).count();
     if i64::try_from(followed).unwrap_or(i64::MAX) >= rounds {
-        return Ok(Some(format!(
-            "round limit of link \"{link_key}\" reached ({rounds})"
+        return Ok(Some((
+            format!("round limit of link \"{link_key}\" reached ({rounds})"),
+            Lasting::Permanent,
         )));
     }
     if !starts_run {
@@ -504,26 +511,34 @@ fn limit_reached(
     let day_runs = day_runs.saturating_add(day_coming);
     let pass_runs = pass_runs.saturating_add(pass_coming);
     let budgets = [
-        ("max_runs_per_day", budget.max_runs_per_day, day_runs),
+        (
+            "max_runs_per_day",
+            budget.max_runs_per_day,
+            day_runs,
+            Lasting::Temporary,
+        ),
         (
             "max_cost_micros_per_day",
             budget.max_cost_micros_per_day,
             day_cost,
+            Lasting::Temporary,
         ),
         (
             "max_runs_per_workflow_run",
             budget.max_runs_per_workflow_run,
             pass_runs,
+            Lasting::Permanent,
         ),
         (
             "max_cost_micros_per_workflow_run",
             budget.max_cost_micros_per_workflow_run,
             pass_cost,
+            Lasting::Permanent,
         ),
     ];
-    Ok(budgets.into_iter().find_map(|(name, max, used)| {
+    Ok(budgets.into_iter().find_map(|(name, max, used, lasting)| {
         let max = max?;
-        (used >= max).then(|| format!("budget {name} reached ({max})"))
+        (used >= max).then(|| (format!("budget {name} reached ({max})"), lasting))
     }))
 }
 
@@ -1081,7 +1096,9 @@ enum No {
     Stale(String),
     Refused(String),
     /// A round limit or a budget: a person decides what happens next.
-    Limit(String),
+    Limit(Box<Decision>),
+    /// A creation cap: refused.
+    Capped(Box<Decision>),
     /// The link needs a person's confirmation first.
     Ask,
 
@@ -1127,15 +1144,14 @@ fn load_due(conn: &Connection, firing: i64) -> Result<Due, StoreError> {
 }
 
 fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
-    let due = tx
-        .query_row(
-            &format!(
-                "{DUE}
+    let mut found = None;
+    {
+        let mut stmt = tx.prepare(&format!(
+            "{DUE}
                  WHERE f.state = 'pending' AND f.due <= ?1
                    AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
                    AND NOT EXISTS (SELECT 1 FROM workflow w
-                       WHERE w.id = f.workflow_id
-                         AND (w.paused_at IS NOT NULL OR w.validating_run IS NOT NULL))
+                       WHERE w.id = f.workflow_id AND w.validating_run IS NOT NULL)
                    -- Triage, removal review and planning of a card with an active run wait
                    -- for it to end: a card has one active run at a time, and a
                    -- change made while it was going is triaged too.
@@ -1145,14 +1161,20 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                        ELSE 0 END
                        AND EXISTS (SELECT 1 FROM run r WHERE r.issue_id = f.issue_id
                            AND r.status IN ('queued', 'starting', 'running')))
-                 ORDER BY f.due, f.id LIMIT 1"
-            ),
-            [now],
-            due_row,
-        )
-        .optional()?;
+                 ORDER BY f.due, f.id"
+        ))?;
+        let mut rows = stmt.query([now])?;
+        while let Some(row) = rows.next()? {
+            let due = due_row(row)?;
+            // The firings of a paused workflow wait.
+            if gate::ask(tx, &WorkflowPause, due.project_id, due.id)?.allowed() {
+                found = Some(due);
+                break;
+            }
+        }
+    }
     // Every due firing first, so that a batch takes all that is there.
-    let Some(due) = due else {
+    let Some(due) = found else {
         return batch::start_due(tx, now, starter);
     };
     let before = events::latest_event_id(tx)?;
@@ -1197,6 +1219,13 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     let mut created_issue = None;
     // The confirmation refusal brings its own comment.
     let mut told = false;
+    // What a gate said, to be written once the firing is decided.
+    let mut gated = None;
+    let mut gate_says = |decision: Box<Decision>| {
+        let why = decision.reason().unwrap_or_default();
+        gated = Some(decision);
+        why
+    };
     let (state, reason) = match decision {
         Ok(Ok(Done::Started(created))) => {
             started = Some(*created);
@@ -1214,7 +1243,8 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         }
         Ok(Err(No::Stale(why))) => ("skipped_stale", why),
         Ok(Err(No::Refused(why))) => ("refused", why),
-        Ok(Err(No::Limit(why))) => ("stopped_limit", why),
+        Ok(Err(No::Limit(decision))) => ("stopped_limit", gate_says(decision)),
+        Ok(Err(No::Capped(decision))) => ("refused", gate_says(decision)),
         Ok(Err(No::Ask)) => ("waiting", String::new()),
         // Handled above: it either started the check or became an error.
         Ok(Err(No::Check(_))) => ("failed", "the plan was not checked".to_string()),
@@ -1265,6 +1295,11 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
          SELECT 0, '', id, ?1 FROM event WHERE id > ?2",
         params![due.id, before],
     )?;
+    // After the firing's own writes are listed: the decision is about the
+    // firing, not something it did.
+    if let Some(decision) = &gated {
+        gates::record(tx, now, None, decision, Some(due.event_id))?;
+    }
     let kind = match state {
         "fired" => "workflow.fired",
         "skipped_stale" => "workflow.skipped",
@@ -1454,16 +1489,9 @@ fn act(
         LinkAction::Comment { text } => mentions_agent(tx, text)?,
         _ => false,
     };
-    if let Some(limit) = limit_reached(
-        tx,
-        now,
-        &workflow,
-        &due.link_key,
-        &body.link,
-        &body.origin,
-        starts_run || wakes_agent,
-    )? {
-        return Ok(Err(No::Limit(limit)));
+    let limits = gate::ask(tx, &WorkflowLimit::at(now), due.project_id, due.id)?;
+    if !limits.allowed() {
+        return Ok(Err(No::Limit(Box::new(limits))));
     }
     // Last of the checks: nobody is asked about what would not happen anyway.
     if body.link.requires_confirmation && body.confirmed_by.is_none() {
@@ -1617,8 +1645,9 @@ fn board_action(
             column_id,
             description,
         } => {
-            if let Some(cap) = cap_reached(tx, now, workflow, &body.origin)? {
-                return Ok(Err(No::Refused(cap)));
+            let capped = gate::ask(tx, &CreationCap::at(now), due.project_id, due.id)?;
+            if !capped.allowed() {
+                return Ok(Err(No::Capped(Box::new(capped))));
             }
             let type_id: i64 = tx.query_row(
                 "SELECT type_id FROM issue WHERE id = ?1",
@@ -1715,14 +1744,15 @@ fn board_action(
     Ok(Ok(Done::Board { created_issue }))
 }
 
-/// The creation cap one more card would pass, in words. A "run" here is one
-/// pass of work through the links; a day is the last 24 hours.
+/// The creation cap one more card would pass, in words, and whether it clears
+/// by itself. A "run" here is one pass of work through the links; a day is the
+/// last 24 hours.
 fn cap_reached(
     conn: &Connection,
     now: i64,
     workflow: &Workflow,
     origin: &Origin,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<(String, Lasting)>, StoreError> {
     let caps = &workflow.definition.caps;
     let in_pass: i64 = match origin.root {
         Some(root) => conn.query_row(
@@ -1741,12 +1771,22 @@ fn cap_reached(
         |r| r.get(0),
     )?;
     Ok([
-        ("cards_per_run", caps.cards_per_run, in_pass),
-        ("cards_per_day", caps.cards_per_day, in_day),
+        (
+            "cards_per_run",
+            caps.cards_per_run,
+            in_pass,
+            Lasting::Permanent,
+        ),
+        (
+            "cards_per_day",
+            caps.cards_per_day,
+            in_day,
+            Lasting::Temporary,
+        ),
     ]
     .into_iter()
-    .find_map(|(name, max, used)| {
-        (used >= max).then(|| format!("creation cap {name} reached ({max})"))
+    .find_map(|(name, max, used, lasting)| {
+        (used >= max).then(|| (format!("creation cap {name} reached ({max})"), lasting))
     }))
 }
 
@@ -1990,6 +2030,18 @@ pub fn dismiss(
         "workflow.dismissed",
         &json!({ "firing_id": firing_id, "link": link, "issue_id": issue_id }),
     )?;
+    // The dismissal is the limit gate's override: the person lets the card go
+    // on without the workflow. Written only over a recorded stop.
+    let dismissed = events::latest_event_id(tx)?;
+    let lifted = Decision {
+        operation: Operation::FollowLink,
+        subject: Subject::Firing {
+            project_id,
+            firing_id,
+        },
+        blocks: Vec::new(),
+    };
+    gates::record(tx, now, Some(actor.user_id), &lifted, Some(dismissed))?;
     crate::failpoints::hit(crate::failpoints::Point::WorkflowMidAnswer);
     firings(tx, "f.id = ?1", [firing_id])?
         .pop()

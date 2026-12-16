@@ -4,9 +4,16 @@ Several separate rules decide today whether a run may start or a workflow link
 may act. This document lists them all, with the code that applies each one,
 and describes the gate interface they will be moved behind, one at a time.
 
-One rule has moved so far: the area hold (a run that touches the same code as
-another waits) is the gate `areas`, and "Run anyway" lifts it (see [The area
-hold](#the-area-hold)). Every other rule below still runs where it always has.
+Rules moved so far:
+
+- the area hold (a run that touches the same code as another waits) is the
+  gate `areas`, and "Run anyway" lifts it (see [The area hold](#the-area-hold));
+- a paused workflow, round limits and budgets, and creation caps are the gates
+  `workflow_pause`, `workflow_limits` and `creation_caps`; the "Waiting for a
+  person" marker's Dismiss is the override of a limit (see [Workflow limits,
+  budgets and pauses](#workflow-limits-budgets-and-pauses)).
+
+Every other rule below still runs where it always has.
 The interface and the decision event exist so that each rule can be moved
 without changing what it does.
 
@@ -70,16 +77,16 @@ Checked in `workflow_engine::match_event` (when an event is matched),
 
 | Rule | Where | What happens | Owner | Lasting | Lifted by |
 |---|---|---|---|---|---|
-| Workflow paused (by a person, an agent, or automatically) | `fire_due` (`paused_at`) | Firings wait | workflow | temporary | a person; an agent with `manage_workflows` only for an agent's pause |
-| Automatic pause: burst of people's changes, plan document edited, card in flight taken away | `workflow_auto_pause::check` | The workflow pauses (`workflow.paused`, `automatic`) | workflow | temporary | a person |
+| Workflow paused (by a person, an agent, or automatically) | gate `workflow_pause` (`workflow_engine::WorkflowPause`), asked by `fire_due` and by the batch start | Firings wait | workflow | temporary | a person; an agent with `manage_workflows` only for an agent's pause |
+| Automatic pause: burst of people's changes, plan document edited, card in flight taken away | `workflow_auto_pause::check` makes the pause; gate `workflow_pause` holds the firings | The workflow pauses (`workflow.paused`, `automatic`) | workflow | temporary | a person |
 | Plan check needed or running (`validating_run`), plan needs re-planning | `fire_due`, `workflow_check::needed`, `act` | Firings wait; a check run starts; `NEEDS_REPLAN` pauses | workflow | temporary | a person accepting or validating the plan |
 | Card has an active run (triage, removal review, idea planning links) | `fire_due` | The firing waits | workflow | temporary | nobody |
 | Held card (`hold_label`) | `workflow_engine::held`, in `match_event` and `act` | Events match nothing; a due firing ends `skipped_stale` "the card is held" | workflow | temporary | anyone who may edit the card's labels |
 | Workflow off or deleted, card gone, archived, moved, reassigned, closed by a person, newer run, event no longer kept, condition no longer holds | `act` | `skipped_stale` with the reason | workflow | permanent for that firing | nobody |
 | Definition problem now, node outside scope, missing right, unknown or disabled agent, batching misuse | `act` | `refused` with the reason (one comment per card and reason for board actions) | workflow | permanent | a person editing the workflow or agent |
-| Round limit | `workflow_engine::limit_reached` | `stopped_limit`, a "Waiting for a person" marker | workflow | permanent | a person: Dismiss, or raise the limit |
-| Budgets per day and per workflow run (runs, cost) | `workflow_engine::limit_reached` | `stopped_limit`, a marker | workflow | temporary for per-day budgets (the day passes); permanent for per-run budgets | a person: Dismiss, or raise the budget |
-| Creation caps (`cards_per_run`, `cards_per_day`) | `workflow_engine::cap_reached` | `stopped_limit`, a marker | workflow | temporary for per-day caps; permanent per run | a person |
+| Round limit | gate `workflow_limits` (`workflow_engine::WorkflowLimit`, over `limit_reached`), asked by `act` | `stopped_limit`, a "Waiting for a person" marker | workflow | permanent | a person: Dismiss, or raise the limit |
+| Budgets per day and per workflow run (runs, cost) | gate `workflow_limits`, as above | `stopped_limit`, a marker | workflow | temporary for per-day budgets (the day passes); permanent for per-run budgets | a person: Dismiss, or raise the budget |
+| Creation caps (`cards_per_run`, `cards_per_day`) | gate `creation_caps` (`workflow_engine::CreationCap`, over `cap_reached`), asked by `board_action` for `create_card` | `refused`, one comment per card and reason; no marker | workflow | temporary for per-day caps; permanent per run | a person raising the cap |
 | Link `requires_confirmation` | `act` (`No::Ask`) | `waiting`; a notification | workflow | permanent until answered | a person: Confirm or Reject |
 | Move refused by confirmation or completion policy | `workflow_engine::board_action` via `completion::plan_move` | `refused`; the card is marked ready for confirmation | completion | permanent until a person confirms | a person |
 | Then everything under "Starting a run" | `starter.start_node` → `runs::create_run_choosing` | `refused` with the run's reason | as above | as above | as above |
@@ -163,3 +170,46 @@ did not change. What is new is the record:
   when the other run ends is an `allowed` decision with no actor;
 - "Run anyway" records an `allowed` decision by the person, whose
   `cause_event_id` is the `run.hold_overridden` event.
+
+## Workflow limits, budgets and pauses
+
+Three gates guard `follow_link`; their subject is the workflow firing. They
+answer *allow* for any other subject and do not guard `start_run`.
+
+| Gate | Blocks when | `reason` | `lasting` | `lift` |
+|---|---|---|---|---|
+| `workflow_pause` | the firing's workflow is paused, by anyone | `workflow "build" is paused: <pause reason>` (an automatic pause's reason starts `automatic:`) | `temporary` | `person`; for a pause an agent made, a person or an agent with `manage_workflows` |
+| `workflow_limits` | following the link now would pass its round limit or one of the workflow's budgets | the words of the firing's reason, e.g. `round limit of link "again" reached (2)`, `budget max_runs_per_day reached (5)` | `temporary` for per-day budgets, `permanent` for round limits and per-run budgets | `person` |
+| `creation_caps` | a `create_card` link would pass `cards_per_run` or `cards_per_day` | `creation cap cards_per_day reached (50)` | `temporary` per day, `permanent` per run | `person` |
+
+The owner of each is `workflow`.
+
+The engine asks each gate on its own, with `gates::evaluate_with`, at the
+point where it always checked the rule: the pause when it picks the next due
+firing or batch, the limits after the scope, rights and agent checks and
+before confirmation, the caps when it is about to create the card. The order of
+the checks, the firing states, the reasons, the comments and the markers are
+unchanged. The three are also in the registry, so `gates::evaluate` on a firing
+reports every one that stops it.
+
+Budgets and caps count over the last day. The engine asks them at its own
+time (`WorkflowLimit::at(now)`, `CreationCap::at(now)`); the registered ones
+(`::NOW`) count up to the present moment.
+
+What is recorded:
+
+- a firing stopped by a limit or refused by a cap gets a `blocked` decision on
+  the firing, with the firing's newest event as cause, written with the
+  firing's own state;
+- **Dismiss** on the "Waiting for a person" marker is the override of a limit.
+  The marker and Dismiss work as before (only a person, once, the firing stays
+  `stopped_limit`); it also records an `allowed` decision by the person, whose
+  `cause_event_id` is the `workflow.dismissed` event. A cap refusal has no
+  marker: a person lifts it by raising the cap;
+- a pause records nothing on the firings it holds: the pause and the resume
+  are already `workflow.paused` and `workflow.resumed` events, and the held
+  firings act or are decided once it ends.
+
+Not moved: a queued run of a paused workflow, or on a card carrying the
+workflow's `hold_label`, still waits through `runs::held_back` and
+`runs::next_startable`.

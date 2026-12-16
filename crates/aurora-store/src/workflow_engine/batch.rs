@@ -74,6 +74,9 @@ struct Group {
     project: String,
     waiting: i64,
     oldest: i64,
+    project_id: i64,
+    /// One of the waiting firings, to ask whether the workflow is paused.
+    firing_id: i64,
 }
 
 /// Starts the first batch that is ready, if any.
@@ -97,13 +100,13 @@ pub(super) fn start_due(
     }
     let groups = {
         let mut stmt = tx.prepare(
-            "SELECT i.workflow_id, i.node, p.key, COUNT(*), MIN(i.added)
+            "SELECT i.workflow_id, i.node, p.key, COUNT(*), MIN(i.added), p.id, MIN(f.id)
              FROM workflow_batch_item i
              JOIN workflow_firing f ON f.id = i.firing_id
              JOIN project p ON p.id = f.project_id
              JOIN workflow w ON w.id = i.workflow_id
              WHERE i.run_id IS NULL AND f.state = 'pending'
-               AND w.paused_at IS NULL AND w.validating_run IS NULL
+               AND w.validating_run IS NULL
                AND NOT EXISTS (SELECT 1 FROM run r
                    WHERE r.workflow_id = i.workflow_id AND r.workflow_node = i.node
                      AND r.workflow_batch IS NOT NULL
@@ -118,11 +121,19 @@ pub(super) fn start_due(
                 project: r.get(2)?,
                 waiting: r.get(3)?,
                 oldest: r.get(4)?,
+                project_id: r.get(5)?,
+                firing_id: r.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?
     };
     for group in groups {
+        // The batches of a paused workflow wait.
+        if !super::gate::ask(tx, &super::WorkflowPause, group.project_id, group.firing_id)?
+            .allowed()
+        {
+            continue;
+        }
         let Some(workflow) = workflows::enabled_workflows(tx, &group.project)?
             .into_iter()
             .find(|w| w.id == group.workflow_id)

@@ -53,7 +53,12 @@ use crate::projects::emit_as;
 pub const DECIDED_EVENT: &str = "gate.decided";
 
 /// Every gate Aurora asks, in the order their blocks are reported.
-pub static REGISTRY: &[&dyn Gate] = &[&crate::areas::AreaHold];
+pub static REGISTRY: &[&dyn Gate] = &[
+    &crate::areas::AreaHold,
+    &crate::workflow_engine::WorkflowPause,
+    &crate::workflow_engine::WorkflowLimit::NOW,
+    &crate::workflow_engine::CreationCap::NOW,
+];
 
 /// What is about to happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
