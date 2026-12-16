@@ -26,6 +26,7 @@ pub mod events;
 pub mod extensions;
 pub mod failpoints;
 pub mod fsio;
+pub mod gates;
 pub mod graph;
 pub mod idea_delivery;
 pub mod idea_discovery;
@@ -1107,6 +1108,8 @@ mod tests_documents;
 mod tests_events;
 #[cfg(test)]
 mod tests_extensions;
+#[cfg(test)]
+mod tests_gates;
 #[cfg(test)]
 mod tests_graph;
 #[cfg(test)]

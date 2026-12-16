@@ -1,0 +1,139 @@
+# Execution gates
+
+Several separate rules decide today whether a run may start or a workflow link
+may act. This document lists them all, with the code that applies each one,
+and describes the gate interface they will be moved behind, one at a time.
+
+Nothing has moved yet: the registry of gates is empty, and every rule below
+still runs where it always has. The interface and the decision event exist so
+that each rule can be moved without changing what it does.
+
+## The operations
+
+| Operation | What happens when it goes ahead |
+|---|---|
+| `start_run` | A run is created for an agent on a card and starts, or waits in the queue and is promoted later. Triggers: assignment, mention, manual start, an automation's `start_agent`, a workflow's `start_node` or `delegate`. |
+| `follow_link` | The workflow engine acts on a due firing of a link: start a node's run, delegate, comment, move, create a card. |
+
+Card moves into a working or completed column are guarded too (intake
+readiness, completion policy). They are listed below because a workflow link
+can make such a move and a run's end can depend on it, but a move is not yet
+an operation of its own.
+
+## Inventory
+
+Columns: **Rule**: what stops the operation. **Where**: the function that
+decides it today. **Owner**: the part of Aurora that owns it. **Lasting**:
+whether it clears by itself (temporary) or stays until a person changes
+something (permanent). **Lifted by**: who can let the operation go ahead
+anyway.
+
+### Starting a run
+
+| Rule | Where | What happens | Owner | Lasting | Lifted by |
+|---|---|---|---|---|---|
+| Agent disabled, or its user disabled | `runs::create_run_choosing`; re-checked for queued runs in `runs::queued_problem` | Refused (`422`); a queued run is canceled "agent disabled" | agent | permanent | a person enabling the agent |
+| Project not in the agent's `projects` | same | Refused; a queued run is canceled | agent | permanent | a person editing the agent |
+| Card archived | `runs::queued_problem` | A queued run is canceled "issue archived" | runner | permanent | a person restoring the card |
+| Card already has an active run | `runs::create_run_choosing` | Refused (`409`) | runner | temporary (the run ends) | nobody |
+| Same trigger event already started this agent | `runs::create_run_choosing` | Answered with the existing run (`duplicate`) | runner | permanent | nobody |
+| Context must be chosen on the card | `runs::create_run_choosing` via `project_contexts::resolve` | Refused "choose the context on the issue" | runner | permanent | a person choosing a context |
+| Context problem (missing, archived, `single` agent busy elsewhere) | `contexts::choose_context`; `runs::queued_problem` for archived | The run is recorded `failed` with the reason; a queued run is canceled "context archived" | runner | permanent | a person fixing the context |
+| Context busy (another run of the same context) | `runs::context_is_busy`, `CONTEXT_FREE` in `runs::next_startable` | Queued "context busy" | runner | temporary | nobody |
+| Machine limit `max_runs` | `runs::has_capacity` | Queued | runner | temporary | nobody (an operator can raise the limit) |
+| Agent limit `max_concurrent` | `runs::has_capacity`, `runs::next_startable` | Queued | runner | temporary | a person raising the limit |
+| Older startable run waits | `runs::has_capacity` | Queued (it goes first) | runner | temporary | nobody |
+| Queue full (`max_queued_per_agent`) | `runs::create_run_choosing` | Refused (`409`, "queue full") | runner | temporary | nobody |
+| Queue wait exceeded (`max_queue_wait_ms`) | `runs::schedule` | The queued run is canceled | runner | permanent | nobody |
+| Area hold: a run that touches the same code goes ahead | `areas::hold_for`, `areas::queued_hold`, used by `runs::create_run_choosing` and `runs::next_startable` | Queued with the hold text | areas | temporary (the other run ends) | a person: "Run anyway" (`areas::override_hold`, `run.hold_overridden`) |
+| The run's workflow is paused, or the card carries the workflow's `hold_label` | `runs::next_startable`, `runs::held_back` | The queued run stays queued | workflow | temporary | whoever may resume the pause, or edit the card's labels |
+| Server stopping | `runs::schedule` (`start` false) | Nothing is promoted | runner | temporary | nobody |
+| Agent trigger off (`on_assign`, `on_mention`) or card outside the agent's projects | `agents::triggers_for_event` | No run is created | agent | permanent | a person editing the agent |
+
+Rules that **stop a run that is already going** (they do not stop a start, but
+the gate view must explain them):
+
+| Rule | Where | What happens | Owner | Lasting | Lifted by |
+|---|---|---|---|---|---|
+| Agent budget `max_run_seconds` / `max_cost_micros` | `aurora::runner` (`End::Budget`, `budget_text`) | The run ends `canceled`, `budget_stop` set | agent | permanent for that run | a person raising the budget for later runs |
+| Usage-limit hit (provider limit in the last output lines) | `aurora::runner` with `runner::limit`; stored by `runs::finish_run` | The run ends `canceled`, `limit_hit` and `limit_reset_at` set, `run.limit_hit` | agent | temporary (until the reset time) | nobody; later runs are not held back automatically |
+| Run time limit `timeout_seconds` | `aurora::runner` | The run ends `failed` | agent | permanent for that run | a person raising the limit |
+| A workflow node's rights and scope (calls of a run the node started) | `workflow_limits` (`record_refusal`, `run.access_refused`) | The call is refused | workflow | permanent for that run | a person editing the node |
+
+### Following a workflow link
+
+Checked in `workflow_engine::match_event` (when an event is matched),
+`workflow_engine::fire_due` (which firings are due) and `workflow_engine::act`
+(the due firing), in this order.
+
+| Rule | Where | What happens | Owner | Lasting | Lifted by |
+|---|---|---|---|---|---|
+| Workflow paused (by a person, an agent, or automatically) | `fire_due` (`paused_at`) | Firings wait | workflow | temporary | a person; an agent with `manage_workflows` only for an agent's pause |
+| Automatic pause: burst of people's changes, plan document edited, card in flight taken away | `workflow_auto_pause::check` | The workflow pauses (`workflow.paused`, `automatic`) | workflow | temporary | a person |
+| Plan check needed or running (`validating_run`), plan needs re-planning | `fire_due`, `workflow_check::needed`, `act` | Firings wait; a check run starts; `NEEDS_REPLAN` pauses | workflow | temporary | a person accepting or validating the plan |
+| Card has an active run (triage, removal review, idea planning links) | `fire_due` | The firing waits | workflow | temporary | nobody |
+| Held card (`hold_label`) | `workflow_engine::held`, in `match_event` and `act` | Events match nothing; a due firing ends `skipped_stale` "the card is held" | workflow | temporary | anyone who may edit the card's labels |
+| Workflow off or deleted, card gone, archived, moved, reassigned, closed by a person, newer run, event no longer kept, condition no longer holds | `act` | `skipped_stale` with the reason | workflow | permanent for that firing | nobody |
+| Definition problem now, node outside scope, missing right, unknown or disabled agent, batching misuse | `act` | `refused` with the reason (one comment per card and reason for board actions) | workflow | permanent | a person editing the workflow or agent |
+| Round limit | `workflow_engine::limit_reached` | `stopped_limit`, a "Waiting for a person" marker | workflow | permanent | a person: Dismiss, or raise the limit |
+| Budgets per day and per workflow run (runs, cost) | `workflow_engine::limit_reached` | `stopped_limit`, a marker | workflow | temporary for per-day budgets (the day passes); permanent for per-run budgets | a person: Dismiss, or raise the budget |
+| Creation caps (`cards_per_run`, `cards_per_day`) | `workflow_engine::cap_reached` | `stopped_limit`, a marker | workflow | temporary for per-day caps; permanent per run | a person |
+| Link `requires_confirmation` | `act` (`No::Ask`) | `waiting`; a notification | workflow | permanent until answered | a person: Confirm or Reject |
+| Move refused by confirmation or completion policy | `workflow_engine::board_action` via `completion::plan_move` | `refused`; the card is marked ready for confirmation | completion | permanent until a person confirms | a person |
+| Then everything under "Starting a run" | `starter.start_node` → `runs::create_run_choosing` | `refused` with the run's reason | as above | as above | as above |
+
+### Moving a card (guarded by the same parts)
+
+| Rule | Where | What happens | Owner | Lasting | Lifted by |
+|---|---|---|---|---|---|
+| Intake readiness checks failing on entry to a working column, or an untriaged card leaving the wanted column | `intake::judge`, called from `issues::create_issue`, `issues::move_issue`, `completion::settle_move` | Refused, `issue.readiness_refused` | intake | permanent until the card passes | a person with a `skip_reason` (`issue.readiness_skipped`); never an agent |
+| Completion policy: blockers not done | `completion::plan_move`, `completion::guard_move`, `completion::guard_create` | Refused for agents, `issue.completion_refused` | completion | temporary (blockers finish) | a person (the move says `policy.bypassed`) |
+| Completion policy: check command | `completion::plan_move`, `completion::settle_move` | Refused for agents unless the check passes | completion | permanent until a passing check | a person |
+| Human confirmation required | `confirmation::awaits_person`, in `completion` | An agent's move is refused and the card becomes ready for confirmation | completion | permanent until confirmed | a person only |
+
+### Other refusals that are not about work going ahead
+
+Automation loop protection (`automations`: depth and per-minute limits) and
+rate limits on the API refuse an action, but they protect the server rather
+than decide whether a card's work may proceed. They are not planned as gates.
+
+## The gate interface
+
+The interface lives in `crates/aurora-store/src/gates.rs`.
+
+- **Input:** an operation (`start_run`, `follow_link`) and a subject: a card,
+  a run or a workflow firing, each with its project.
+- **Output:** *allow*, or *block* with:
+  - `reason`: one plain sentence for the person looking at the card or run;
+  - `owner`: `runner`, `areas`, `workflow`, `intake`, `completion` or `agent`;
+  - `lasting`: `temporary` (clears by itself) or `permanent`;
+  - `lift`: `nobody`, `person`, or a person or an agent holding a named right.
+- A gate implements the `Gate` trait (`name`, `guards`, `check`). It only
+  reads. Gates are listed in the static `REGISTRY`; adding a gate is writing
+  the type and adding one line there. There is no loading of gates at run
+  time.
+- `gates::evaluate` asks every registered gate that guards the operation and
+  keeps every block, in registration order.
+
+## The decision event
+
+`gates::record` writes a `gate.decided` event on the subject (`issue`, `run`
+or `workflow_firing`), in the caller's transaction, so a decision commits with
+the change it belongs to or not at all:
+
+```json
+{"operation":"start_run","outcome":"blocked",
+ "blocks":[{"gate":"areas","reason":"DEMO-4 is held by DEMO-2, which changes the same code",
+            "owner":"areas","lasting":"temporary","lift":{"by":"person"}}],
+ "cause_event_id":812}
+```
+
+Recording is safe to repeat. An event is written only when the decision
+differs from the last one recorded for the same subject and operation (outcome
+and blocks); an *allow* is written only when it lifts an earlier block. A
+repeated delivery of the same event, or a re-evaluation that finds nothing new,
+writes nothing. `cause_event_id` is the event that led to the evaluation,
+when there is one.
+
+The event is not yet in the extension catalogue: it becomes readable by
+extensions when the first rule is moved behind a gate.
