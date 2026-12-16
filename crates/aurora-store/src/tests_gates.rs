@@ -129,7 +129,9 @@ async fn the_registry_holds_the_moved_rules_and_a_card_without_areas_is_allowed(
             "areas",
             "workflow_pause",
             "workflow_limits",
-            "creation_caps"
+            "creation_caps",
+            "intake_readiness",
+            "confirmation"
         ]
     );
     for operation in [Operation::StartRun, Operation::FollowLink] {

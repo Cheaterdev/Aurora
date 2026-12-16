@@ -645,7 +645,7 @@ impl Gate for AreaHold {
                 }
             }
             Subject::Run { run_id, .. } => queued_hold(conn, run_id)?,
-            Subject::Firing { .. } => None,
+            Subject::Firing { .. } | Subject::Move { .. } => None,
         };
         Ok(match reason {
             None => Verdict::Allow,

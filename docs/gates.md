@@ -11,7 +11,10 @@ Rules moved so far:
 - a paused workflow, round limits and budgets, and creation caps are the gates
   `workflow_pause`, `workflow_limits` and `creation_caps`; the "Waiting for a
   person" marker's Dismiss is the override of a limit (see [Workflow limits,
-  budgets and pauses](#workflow-limits-budgets-and-pauses)).
+  budgets and pauses](#workflow-limits-budgets-and-pauses));
+- intake readiness and confirmation by a person are the gates
+  `intake_readiness` and `confirmation` on moving a card (see [Readiness and
+  confirmation](#readiness-and-confirmation)).
 
 Every other rule below still runs where it always has.
 The interface and the decision event exist so that each rule can be moved
@@ -23,11 +26,11 @@ without changing what it does.
 |---|---|
 | `start_run` | A run is created for an agent on a card and starts, or waits in the queue and is promoted later. Triggers: assignment, mention, manual start, an automation's `start_agent`, a workflow's `start_node` or `delegate`. |
 | `follow_link` | The workflow engine acts on a due firing of a link: start a node's run, delegate, comment, move, create a card. |
+| `move_card` | A card enters a column: a person, an agent or a workflow link moves it, or it is created there. |
 
-Card moves into a working or completed column are guarded too (intake
-readiness, completion policy). They are listed below because a workflow link
-can make such a move and a run's end can depend on it, but a move is not yet
-an operation of its own.
+Of the rules on moving a card, intake readiness and confirmation are gates of
+`move_card`; the completion policy's blockers and check rules are not moved
+yet.
 
 ## Inventory
 
@@ -95,10 +98,10 @@ Checked in `workflow_engine::match_event` (when an event is matched),
 
 | Rule | Where | What happens | Owner | Lasting | Lifted by |
 |---|---|---|---|---|---|
-| Intake readiness checks failing on entry to a working column, or an untriaged card leaving the wanted column | `intake::judge`, called from `issues::create_issue`, `issues::move_issue`, `completion::settle_move` | Refused, `issue.readiness_refused` | intake | permanent until the card passes | a person with a `skip_reason` (`issue.readiness_skipped`); never an agent |
+| Intake readiness checks failing on entry to a working column, or an untriaged card leaving the wanted column | gate `intake_readiness` (`intake::IntakeReadiness`, over `intake::judge`); `intake::judge` is called from `issues::create_issue`, `issues::move_issue`, `completion::settle_move` | Refused, `issue.readiness_refused` | intake | permanent until the card passes | a person with a `skip_reason` (`issue.readiness_skipped`); never an agent |
 | Completion policy: blockers not done | `completion::plan_move`, `completion::guard_move`, `completion::guard_create` | Refused for agents, `issue.completion_refused` | completion | temporary (blockers finish) | a person (the move says `policy.bypassed`) |
 | Completion policy: check command | `completion::plan_move`, `completion::settle_move` | Refused for agents unless the check passes | completion | permanent until a passing check | a person |
-| Human confirmation required | `confirmation::awaits_person`, in `completion` | An agent's move is refused and the card becomes ready for confirmation | completion | permanent until confirmed | a person only |
+| Human confirmation required | gate `confirmation` (`confirmation::NeedsPerson`, over `confirmation::awaits_person`), asked by `completion` through `confirmation::stops_move` | An agent's move is refused and the card becomes ready for confirmation | completion | permanent until confirmed | a person only |
 
 ### Other refusals that are not about work going ahead
 
@@ -110,8 +113,9 @@ than decide whether a card's work may proceed. They are not planned as gates.
 
 The interface lives in `crates/aurora-store/src/gates.rs`.
 
-- **Input:** an operation (`start_run`, `follow_link`) and a subject: a card,
-  a run or a workflow firing, each with its project.
+- **Input:** an operation (`start_run`, `follow_link`, `move_card`) and a
+  subject: a card, a run, a workflow firing, or a move (a card, the column it
+  leaves, the column it enters and who moves it), each with its project.
 - **Output:** *allow*, or *block* with:
   - `reason`: one plain sentence for the person looking at the card or run;
   - `owner`: `runner`, `areas`, `workflow`, `intake`, `completion` or `agent`;
@@ -213,3 +217,33 @@ What is recorded:
 Not moved: a queued run of a paused workflow, or on a card carrying the
 workflow's `hold_label`, still waits through `runs::held_back` and
 `runs::next_startable`.
+
+## Readiness and confirmation
+
+Two gates guard `move_card`; their subject is the move. They answer *allow*
+for any other subject and guard no other operation.
+
+| Gate | Blocks when | `reason` | `owner` | `lasting` | `lift` |
+|---|---|---|---|---|---|
+| `intake_readiness` | the project's intake gate is on and the card enters a working column without passing its readiness checks, or it leaves the wanted column and the mover is not the triage agent (for a person: only into the working list) | the refusal text, e.g. `readiness gate: DEMO-4 cannot move to Todo: failing checks: goal (...). Only a person may skip the gate.` | `intake` | `permanent` (until the card passes) | `person`: a move with a `skip_reason`; never an agent |
+| `confirmation` | an agent moves a card that needs a person's confirmation into a completed column from outside one | `completion refused: only a person can confirm this card; it is now ready for confirmation` | `completion` | `permanent` (until confirmed) | `person`: Confirm, or moving the card by hand |
+
+The words are the ones the refused move answers with; they depend on the
+mover, which is why the mover is part of the subject.
+
+The completion policy asks `confirmation` with `gates::evaluate_with` at the
+three points where it always checked the rule: when it plans an agent's move,
+after a passing check in `issues::move_issue_with`, and in
+`completion::settle_move`. The order of the rules (blockers, then the check,
+then confirmation), the refusals, comments and events are unchanged.
+
+Moves still call `intake::judge` itself, because a move records more than a
+yes or no: the checks a card passed (`issue.readiness_passed`) and a person's
+skip with its reason (`issue.readiness_skipped`). The gate is the same
+function without a skip reason, so it blocks exactly when such a move would
+be refused.
+
+Neither gate writes `gate.decided` events. The refusals are already recorded
+as `issue.readiness_refused` and `issue.ready_for_confirmation`, and a decision
+on a move would be an event on the card, which workflows, automations and
+webhooks see; adding one would change what they do.

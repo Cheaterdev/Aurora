@@ -1,7 +1,8 @@
 //! Execution gates: one question asked before an operation goes ahead.
 //!
 //! A gate is plain code that looks at an operation (start a run, follow a
-//! workflow link) and its subject (a card, a run, a firing) and answers
+//! workflow link, move a card) and its subject (a card, a run, a firing, a
+//! move) and answers
 //! *allow*, or *block* with a reason for people, the part of Aurora that owns
 //! the rule, whether the block clears by itself, and who may lift it.
 //!
@@ -47,6 +48,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::StoreError;
+use crate::auth::{Principal, Role};
 use crate::projects::emit_as;
 
 /// The kind of the decision event.
@@ -58,6 +60,8 @@ pub static REGISTRY: &[&dyn Gate] = &[
     &crate::workflow_engine::WorkflowPause,
     &crate::workflow_engine::WorkflowLimit::NOW,
     &crate::workflow_engine::CreationCap::NOW,
+    &crate::intake::IntakeReadiness,
+    &crate::confirmation::NeedsPerson,
 ];
 
 /// What is about to happen.
@@ -68,6 +72,8 @@ pub enum Operation {
     StartRun,
     /// A workflow link acts on a card.
     FollowLink,
+    /// A card enters a column: it is moved, or created in it.
+    MoveCard,
 }
 
 impl Operation {
@@ -75,6 +81,7 @@ impl Operation {
         match self {
             Operation::StartRun => "start_run",
             Operation::FollowLink => "follow_link",
+            Operation::MoveCard => "move_card",
         }
     }
 }
@@ -83,9 +90,44 @@ impl Operation {
 /// where its decision event is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject {
-    Issue { project_id: i64, issue_id: i64 },
-    Run { project_id: i64, run_id: i64 },
-    Firing { project_id: i64, firing_id: i64 },
+    Issue {
+        project_id: i64,
+        issue_id: i64,
+    },
+    Run {
+        project_id: i64,
+        run_id: i64,
+    },
+    Firing {
+        project_id: i64,
+        firing_id: i64,
+    },
+    /// A card about to enter `to_column` from `from_column` (`None` for a card
+    /// being created), moved by `mover`. The rules of a move depend on who
+    /// moves the card, so the mover is part of the subject.
+    Move {
+        project_id: i64,
+        issue_id: i64,
+        from_column: Option<i64>,
+        to_column: i64,
+        mover: Mover,
+    },
+}
+
+/// Who moves a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mover {
+    pub user_id: i64,
+    pub agent: bool,
+}
+
+impl Mover {
+    pub fn of(actor: &Principal) -> Self {
+        Mover {
+            user_id: actor.user_id,
+            agent: actor.role == Role::Agent,
+        }
+    }
 }
 
 impl Subject {
@@ -93,14 +135,15 @@ impl Subject {
         match *self {
             Subject::Issue { project_id, .. }
             | Subject::Run { project_id, .. }
-            | Subject::Firing { project_id, .. } => project_id,
+            | Subject::Firing { project_id, .. }
+            | Subject::Move { project_id, .. } => project_id,
         }
     }
 
     /// The event entity the decision is written on.
     pub fn entity(&self) -> (&'static str, i64) {
         match *self {
-            Subject::Issue { issue_id, .. } => ("issue", issue_id),
+            Subject::Issue { issue_id, .. } | Subject::Move { issue_id, .. } => ("issue", issue_id),
             Subject::Run { run_id, .. } => ("run", run_id),
             Subject::Firing { firing_id, .. } => ("workflow_firing", firing_id),
         }

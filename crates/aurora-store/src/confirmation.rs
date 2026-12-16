@@ -12,6 +12,9 @@
 //! again). Agents can neither mark, unmark, confirm nor send back.
 //!
 //! A person who moves the card into a completed column by hand confirms it.
+//!
+//! The rule is the execution gate [`NeedsPerson`]; the completion policy asks
+//! it where it always checked the rule.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -20,8 +23,10 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::comments::{self, NewComment};
+use crate::completion::Refusal;
+use crate::gates::{self, Block, Gate, Lasting, Lift, Mover, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, MoveTarget};
-use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found};
+use crate::projects::{Rejection, StateType, conflict, emit, get_project, invalid, not_found};
 
 pub const MAX_NOTE_CHARS: usize = 4000;
 
@@ -114,6 +119,97 @@ pub fn get_confirmation(
 /// for a person.
 pub(crate) fn awaits_person(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
     Ok(row(conn, issue_id)?.is_some_and(|c| c.state != State::Confirmed))
+}
+
+/// Confirmation as an execution gate, guarding card moves: an agent's move of
+/// a card that needs confirmation into a completed column waits for a person.
+/// Only a person lifts it, by confirming the card or moving it there by hand.
+pub struct NeedsPerson;
+
+/// The name of [`NeedsPerson`] in decision events.
+pub const CONFIRMATION_GATE: &str = "confirmation";
+
+impl Gate for NeedsPerson {
+    fn name(&self) -> &'static str {
+        CONFIRMATION_GATE
+    }
+
+    fn guards(&self, operation: Operation) -> bool {
+        operation == Operation::MoveCard
+    }
+
+    fn check(
+        &self,
+        conn: &Connection,
+        _: Operation,
+        subject: &Subject,
+    ) -> Result<Verdict, StoreError> {
+        let Subject::Move {
+            issue_id,
+            from_column,
+            to_column,
+            mover,
+            ..
+        } = *subject
+        else {
+            return Ok(Verdict::Allow);
+        };
+        if !mover.agent || !completed(conn, Some(to_column))? || completed(conn, from_column)? {
+            return Ok(Verdict::Allow);
+        }
+        if !awaits_person(conn, issue_id)? {
+            return Ok(Verdict::Allow);
+        }
+        Ok(Verdict::Block(Block {
+            reason: Refusal::Confirmation {
+                note: String::new(),
+            }
+            .message(),
+            owner: Owner::Completion,
+            lasting: Lasting::Permanent,
+            lift: Lift::Person,
+        }))
+    }
+}
+
+/// Whether `column` is of the completed kind; `false` for no column.
+fn completed(conn: &Connection, column: Option<i64>) -> Result<bool, StoreError> {
+    let Some(column) = column else {
+        return Ok(false);
+    };
+    let state: Option<StateType> = conn
+        .query_row(
+            "SELECT state_type FROM \"column\" WHERE id = ?1",
+            [column],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(state == Some(StateType::Completed))
+}
+
+/// Whether the gate [`NeedsPerson`] stops `actor` moving the card from
+/// `from_column` into `to_column`.
+pub(crate) fn stops_move(
+    conn: &Connection,
+    actor: &Principal,
+    project_id: i64,
+    issue_id: i64,
+    from_column: i64,
+    to_column: i64,
+) -> Result<bool, StoreError> {
+    let decision = gates::evaluate_with(
+        &[&NeedsPerson],
+        conn,
+        Operation::MoveCard,
+        Subject::Move {
+            project_id,
+            issue_id,
+            from_column: Some(from_column),
+            to_column,
+            mover: Mover::of(actor),
+        },
+    )?;
+    Ok(!decision.allowed())
 }
 
 /// A person moved the card into a completed column: that confirms it. `true`

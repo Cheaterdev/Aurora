@@ -537,7 +537,7 @@ fn plan(
             timeout_seconds: policy.check_timeout_seconds,
         }));
     }
-    if confirmation::awaits_person(conn, issue_id)? {
+    if confirmation::stops_move(conn, actor, project.id, issue_id, from_column, to_column)? {
         return Ok(Plan::Refuse(Refusal::Confirmation {
             note: String::new(),
         }));
@@ -590,7 +590,14 @@ pub(crate) fn guard_move(
         Plan::Refuse(refusal) => return Err(conflict(refusal.message())),
         Plan::Check(_) => match passed {
             Some(Passed(())) => {
-                if confirmation::awaits_person(conn, issue_id)? {
+                if confirmation::stops_move(
+                    conn,
+                    actor,
+                    project.id,
+                    issue_id,
+                    from_column,
+                    to_column,
+                )? {
                     return Err(conflict(
                         Refusal::Confirmation {
                             note: String::new(),
@@ -745,7 +752,14 @@ pub fn settle_move(
             }
             match evidence.result.outcome {
                 CheckOutcome::Passed => {
-                    if confirmation::awaits_person(tx, issue_id)? {
+                    if confirmation::stops_move(
+                        tx,
+                        actor,
+                        project.id,
+                        issue_id,
+                        from_column,
+                        target.column_id,
+                    )? {
                         return ask_person(tx);
                     }
                     passed = Some(Passed(()));

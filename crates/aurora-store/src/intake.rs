@@ -13,6 +13,9 @@
 //!
 //! Passes, skips and refusals are events written with the move (or, for a
 //! refusal, in the transaction that decided it).
+//!
+//! The rule is also the execution gate [`IntakeReadiness`], so asking all gates
+//! about a move explains a readiness refusal.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -22,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::StoreError;
 use crate::auth::{Principal, Role};
+use crate::gates::{self, Block, Lasting, Lift, Mover, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, present};
 use crate::projects::{self, Project, StateType, emit, get_project, invalid, not_found};
 
@@ -959,9 +963,33 @@ fn working(state: StateType) -> bool {
 }
 
 /// Judges a move. `from_column` is `None` for a card being created.
+///
+/// This is the readiness rule in full, with the pass and the skip that the
+/// move's events record; [`IntakeReadiness`] is the same rule as an execution
+/// gate, which only says whether the move may go ahead without a skip.
 pub(crate) fn judge(
     conn: &Connection,
     actor: &Principal,
+    project: &Project,
+    issue_id: i64,
+    from_column: Option<i64>,
+    to_column: i64,
+    skip_reason: Option<&str>,
+) -> Result<Gate, StoreError> {
+    judge_as(
+        conn,
+        Mover::of(actor),
+        project,
+        issue_id,
+        from_column,
+        to_column,
+        skip_reason,
+    )
+}
+
+fn judge_as(
+    conn: &Connection,
+    mover: Mover,
     project: &Project,
     issue_id: i64,
     from_column: Option<i64>,
@@ -983,8 +1011,8 @@ pub(crate) fn judge(
     if !entering && !leaving_wanted {
         return Ok(Gate::Open);
     }
-    let by_agent = actor.role == Role::Agent;
-    let triage = by_agent && settings.triage_agent_id == Some(actor.user_id);
+    let by_agent = mover.agent;
+    let triage = by_agent && settings.triage_agent_id == Some(mover.user_id);
     // A person may park or cancel a wanted card; an agent other than the
     // triage agent may not take it out at all.
     let untriaged = leaving_wanted && !triage && (by_agent || entering);
@@ -1032,6 +1060,66 @@ pub(crate) fn judge(
         untriaged,
         by_agent,
     }))
+}
+
+/// The readiness rule as an execution gate, guarding card moves: a card enters
+/// the working list only when it passes its readiness checks, and only the
+/// triage agent takes a card out of the wanted column. A person lifts the block
+/// by giving a skip reason with the move; an agent never can.
+pub struct IntakeReadiness;
+
+/// The name of [`IntakeReadiness`] in decision events.
+pub const READINESS_GATE: &str = "intake_readiness";
+
+impl gates::Gate for IntakeReadiness {
+    fn name(&self) -> &'static str {
+        READINESS_GATE
+    }
+
+    fn guards(&self, operation: Operation) -> bool {
+        operation == Operation::MoveCard
+    }
+
+    fn check(
+        &self,
+        conn: &Connection,
+        _: Operation,
+        subject: &Subject,
+    ) -> Result<Verdict, StoreError> {
+        let Subject::Move {
+            project_id,
+            issue_id,
+            from_column,
+            to_column,
+            mover,
+        } = *subject
+        else {
+            return Ok(Verdict::Allow);
+        };
+        let key: String =
+            conn.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
+                r.get(0)
+            })?;
+        let project = get_project(conn, &key)?;
+        let judged = judge_as(
+            conn,
+            mover,
+            &project,
+            issue_id,
+            from_column,
+            to_column,
+            None,
+        )?;
+        Ok(match judged {
+            Gate::Held(hold) => Verdict::Block(Block {
+                reason: hold.message(),
+                owner: Owner::Intake,
+                lasting: Lasting::Permanent,
+                lift: Lift::Person,
+            }),
+            Gate::Open | Gate::Passed(_) | Gate::Skipped { .. } => Verdict::Allow,
+        })
+    }
 }
 
 /// Writes the event of a gate decision; nothing for [`Gate::Open`].

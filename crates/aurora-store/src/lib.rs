@@ -1136,6 +1136,8 @@ mod tests_issues;
 #[cfg(test)]
 mod tests_links;
 #[cfg(test)]
+mod tests_move_gates;
+#[cfg(test)]
 mod tests_notes;
 #[cfg(test)]
 mod tests_preferences;
