@@ -201,6 +201,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_ideas` | **project** | yes | - |
 | `get_idea` | **project**, **number** | yes | - |
 | `get_idea_proposal` | **project**, **number** | yes | - |
+| `get_idea_discovery` | **project**, **number** | yes | - |
+| `record_idea_discovery` | **project**, **number**, **version**, **existing**, **feasibility**, **size**, dependencies, alternatives, risks, open_questions, request_id | no | - |
 | `ask_idea_questions` | **project**, **number**, **version**, **questions**, request_id | no | - |
 | `propose_idea_breakdown` | **project**, **number**, **version**, tasks, coverage, changes, removals, request_id | no | - |
 | `accept_idea_proposal` | **project**, **number**, **proposal_id**, request_id | no | - |
@@ -521,7 +523,20 @@ documents, plus `coverage` (the cards of each requirement and their state),
 ### `get_idea_proposal`
 
 `project`, `number`. Read only. `{proposal, auto_accept, cards}`, as the `GET`
-of an idea's proposal in `api.md`.
+of an idea's proposal in `api.md`; `proposal.duplicates` lists the existing
+cards and initiatives it looks like repeating.
+
+### `get_idea_discovery`
+
+`project`, `number`. Read only. `{reports}`, the idea's discovery reports, the
+newest version first, as the `GET` of an idea's discovery in `api.md`.
+
+### `record_idea_discovery`
+
+`project`, `number`, `version`, `existing`, `feasibility`, `size`, and the
+lists `dependencies`, `alternatives`, `risks` and `open_questions`. What the
+planner found out before it proposes, once per version of the idea. The same
+callers as `ask_idea_questions`.
 
 ### `ask_idea_questions`
 

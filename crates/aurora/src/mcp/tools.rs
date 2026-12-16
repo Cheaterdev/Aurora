@@ -34,7 +34,9 @@ use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
-use aurora_store::{idea_delivery, idea_planner, idea_planning, idea_replanning, workflow_limits};
+use aurora_store::{
+    idea_delivery, idea_discovery, idea_planner, idea_planning, idea_replanning, workflow_limits,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -930,6 +932,51 @@ fn build_specs() -> Vec<Spec> {
             "get_idea_proposal",
             "Read the current proposal of an idea with what the check found wrong, the auto-accept setting and the cards made from the idea.",
             idea_schema(vec![], &[]),
+        ),
+        read_spec(
+            "get_idea_discovery",
+            "Read the discovery reports of an idea, the newest version first: related existing functionality, feasibility, dependencies, alternatives, risks, open questions and rough size.",
+            idea_schema(vec![], &[]),
+        ),
+        write_spec(
+            "record_idea_discovery",
+            "Record what you found out about an approved idea before proposing a breakdown. Once per version of the idea. For the owner, an approver or the idea's planner run.",
+            idea_schema(
+                vec![
+                    ("version", integer("Version of the idea you read")),
+                    (
+                        "existing",
+                        string("Related functionality the project already has, and where"),
+                    ),
+                    (
+                        "feasibility",
+                        string("Whether and how the idea can be built"),
+                    ),
+                    (
+                        "dependencies",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "What it needs first"}),
+                    ),
+                    (
+                        "alternatives",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Other ways to reach the goal"}),
+                    ),
+                    (
+                        "risks",
+                        json!({"type": "array", "items": {"type": "string"}}),
+                    ),
+                    (
+                        "open_questions",
+                        json!({"type": "array", "items": {"type": "string"}}),
+                    ),
+                    (
+                        "size",
+                        json!({"type": "string", "enum": ["small", "medium", "large"], "description": "Rough size of the whole idea"}),
+                    ),
+                ],
+                &["version", "existing", "feasibility", "size"],
+            ),
+            false,
+            false,
         ),
         write_spec(
             "ask_idea_questions",
@@ -2326,12 +2373,14 @@ async fn run(
         | "attach_idea_document"
         | "detach_idea_document"
         | "ask_idea_questions"
+        | "record_idea_discovery"
         | "propose_idea_breakdown"
         | "accept_idea_proposal"
         | "refuse_idea_proposal"
         | "decide_idea_open_tasks"
         | "set_idea_approver" => change_idea(store, p, name, args, key).await,
         "get_idea_proposal" => get_idea_proposal(store, args).await,
+        "get_idea_discovery" => get_idea_discovery(store, args).await,
         _ => Err(format!("tool {name} is not implemented")),
     }
 }
@@ -3530,6 +3579,20 @@ async fn get_idea_proposal(store: &Store, mut args: Args) -> Outcome {
     done(format!("Planning of idea {number}"), js(&planned))
 }
 
+async fn get_idea_discovery(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let number = args.req_i64("number")?;
+    args.finish()?;
+    let list = store
+        .read(move |c| idea_discovery::list(c, &key, number))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} discovery report(s) of idea {number}", list.len()),
+        json!({ "reports": js(&list) }),
+    )
+}
+
 /// The remaining arguments as the body of the matching REST call.
 fn body_of<T: serde::de::DeserializeOwned>(args: Args) -> Result<T, String> {
     serde_json::from_value(Value::Object(args.map)).map_err(|e| format!("bad arguments: {e}"))
@@ -3581,6 +3644,22 @@ async fn change_idea(
             })
             .await
         }
+        "record_idea_discovery" => {
+            let body: crate::ideas::DiscoveryBody = body_of(args)?;
+            let run = workflow_limits::calling_run();
+            write_tool(store, request, move |tx| {
+                let (version, report) = body.split();
+                let now = now_millis();
+                let found =
+                    idea_discovery::record(tx, now, &p, run, &key, number, version, report)?;
+                let said = format!(
+                    "Discovery report of idea {number}, version {}",
+                    found.idea_version
+                );
+                Ok(made(said, js(&found)))
+            })
+            .await
+        }
         "propose_idea_breakdown" => {
             let body: crate::ideas::ProposeBody = body_of(args)?;
             let run = workflow_limits::calling_run();
@@ -3590,9 +3669,10 @@ async fn change_idea(
                 let proposal =
                     idea_planner::propose(tx, now, &p, run, &key, number, version, breakdown)?;
                 let said = format!(
-                    "Proposal {} of idea {number}: {} problem(s)",
+                    "Proposal {} of idea {number}: {} problem(s), {} possible duplicate(s)",
                     proposal.id,
-                    proposal.problems.len()
+                    proposal.problems.len(),
+                    proposal.duplicates.len()
                 );
                 Ok(made(said, js(&proposal)))
             })

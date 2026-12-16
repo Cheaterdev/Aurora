@@ -1002,6 +1002,11 @@ fn proposal_of(version: i64, requirement: i64, title: &str) -> Value {
     body
 }
 
+fn discovery_of(version: i64, existing: &str) -> Value {
+    json!({"version": version, "existing": existing, "feasibility": "Feasible",
+           "risks": ["None known"], "size": "small"})
+}
+
 /// An approved idea with a proposal that passed. Returns the idea's number and
 /// the proposal's id.
 async fn planned_idea(s: &Server, title: &str) -> (i64, i64) {
@@ -1790,6 +1795,17 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"proposal_id": w.proposals[1].1, "reason": "Too big"}),
             json!({"proposal_id": w.proposals[1].1, "reason": "Too small"}),
+        ),
+        // Before the questions: they make a new version of the same idea.
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/discovery",
+            &format!("{p}/ideas/{}/discovery", w.unplanned[0].0),
+            201,
+        )
+        .body(
+            discovery_of(w.unplanned[0].2, "Nothing yet"),
+            discovery_of(w.unplanned[0].2, "Something else"),
         ),
         sample(
             "POST",
@@ -2779,6 +2795,21 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "detach_idea_document",
             json!({"project": "TRK", "number": 1, "link_id": 1}),
             json!({"project": "TRK", "number": 1, "link_id": 2}),
+        ),
+        (
+            "record_idea_discovery",
+            {
+                let mut body = discovery_of(w.unplanned[0].2, "Nothing yet");
+                body["project"] = json!("TRK");
+                body["number"] = json!(w.unplanned[0].0);
+                body
+            },
+            {
+                let mut body = discovery_of(w.unplanned[0].2, "Something else");
+                body["project"] = json!("TRK");
+                body["number"] = json!(w.unplanned[0].0);
+                body
+            },
         ),
         (
             "ask_idea_questions",

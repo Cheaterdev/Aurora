@@ -4,9 +4,10 @@
 
 use aurora_store::auth::Principal;
 use aurora_store::idea_delivery::{self, IdeaCard};
+use aurora_store::idea_discovery::{self, Report};
 use aurora_store::idea_planner;
 use aurora_store::idea_planning::{
-    self, Breakdown, CardChange, CardRemoval, Coverage, Proposal, Task,
+    self, Breakdown, CardChange, CardRemoval, Coverage, Proposal, Size, Task,
 };
 use aurora_store::idea_replanning::{self, OpenTasks};
 use aurora_store::ideas::{
@@ -198,6 +199,64 @@ pub(crate) async fn propose(
         let (version, breakdown) = body.split();
         let now = now_millis();
         idea_planner::propose(tx, now, &actor, run, &key, number, version, breakdown)
+    })
+    .await
+}
+
+/// A discovery report with the version of the idea it is about.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiscoveryBody {
+    version: i64,
+    existing: String,
+    feasibility: String,
+    #[serde(default)]
+    dependencies: Vec<String>,
+    #[serde(default)]
+    alternatives: Vec<String>,
+    #[serde(default)]
+    risks: Vec<String>,
+    #[serde(default)]
+    open_questions: Vec<String>,
+    size: Size,
+}
+
+impl DiscoveryBody {
+    pub(crate) fn split(self) -> (i64, Report) {
+        let report = Report {
+            existing: self.existing,
+            feasibility: self.feasibility,
+            dependencies: self.dependencies,
+            alternatives: self.alternatives,
+            risks: self.risks,
+            open_questions: self.open_questions,
+            size: self.size,
+        };
+        (self.version, report)
+    }
+}
+
+pub(crate) async fn discovery(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let list = store
+        .read(move |c| idea_discovery::list(c, &key, number))
+        .await?;
+    Ok(Json(list).into_response())
+}
+
+pub(crate) async fn record_discovery(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<DiscoveryBody>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let (version, report) = body.split();
+        let now = now_millis();
+        idea_discovery::record(tx, now, &actor, run, &key, number, version, report)
     })
     .await
 }

@@ -1,6 +1,7 @@
 //! Markup of the ideas pages (see `ideas.rs`). Every value is escaped by maud;
 //! the free text of an idea goes through the Markdown renderer.
 
+use aurora_store::idea_discovery::{Duplicate, DuplicateKind, Match};
 use aurora_store::idea_planning::{Proposal, Size};
 use aurora_store::idea_replanning::{Change, Difference};
 use aurora_store::idea_tracing::{Progress, TaskState};
@@ -375,6 +376,7 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                 (attention_section(data))
                 (text_section(data))
                 (question_section(data))
+                (discovery_section(data))
                 (proposal_section(data))
                 (difference_section(data))
                 (open_tasks_section(data))
@@ -591,6 +593,83 @@ fn size_label(size: Size) -> &'static str {
     }
 }
 
+fn text_list(list: &[String]) -> Markup {
+    html! {
+        @if list.is_empty() {
+            "None given"
+        } @else {
+            ul { @for entry in list { li.requirement-text { (entry) } } }
+        }
+    }
+}
+
+/// The planner's discovery report on the idea: the one of its current version,
+/// else the newest, marked as written for an earlier version.
+fn discovery_section(data: &IdeaData) -> Markup {
+    let Some(found) = data.discovery.first() else {
+        return html! {};
+    };
+    let idea = &data.idea.idea;
+    let report = &found.report;
+    let writer = data.names.get(&found.created_by).map_or("", String::as_str);
+    html! {
+        section.surface-card #discovery aria-labelledby="discovery-h" data-discovery-version=(found.idea_version) {
+            h2 #discovery-h { "Discovery report" }
+            p.rule-meta {
+                "For version " (found.idea_version) " by " (writer)
+                @if found.idea_version != idea.version {
+                    " \u{00b7} the idea is at version " (idea.version) " now, which has no report yet"
+                }
+            }
+            dl.proposal-task {
+                dt { "Already exists" } dd.requirement-text { (report.existing) }
+                dt { "Feasibility" } dd.requirement-text { (report.feasibility) }
+                dt { "Dependencies" } dd { (text_list(&report.dependencies)) }
+                dt { "Alternatives" } dd { (text_list(&report.alternatives)) }
+                dt { "Risks" } dd { (text_list(&report.risks)) }
+                dt { "Open questions" } dd { (text_list(&report.open_questions)) }
+                dt { "Rough size" } dd { (size_label(report.size)) }
+            }
+            @if data.discovery.len() > 1 {
+                p.hint { (data.discovery.len() - 1) " earlier report(s) are kept and can be read over the API." }
+            }
+        }
+    }
+}
+
+fn duplicate_line(data: &IdeaData, proposal: &Proposal, duplicate: &Duplicate) -> Markup {
+    let key = &data.project.key;
+    let what = match &duplicate.task {
+        Some(task) => proposal
+            .breakdown
+            .tasks
+            .iter()
+            .find(|t| &t.key == task)
+            .map_or(task.clone(), |t| {
+                format!("Task \u{201c}{}\u{201d}", t.title)
+            }),
+        None => "The initiative of this idea".to_string(),
+    };
+    let how = match duplicate.matched {
+        Match::SameTitle => "has the same title as".to_string(),
+        Match::SimilarTitle => format!("shares the words {} with", duplicate.shared.join(", ")),
+    };
+    html! {
+        li data-duplicate=(duplicate.target) {
+            (what) " " (how) " "
+            @match duplicate.kind {
+                DuplicateKind::Card => {
+                    "the card " (card_link(key, duplicate.id)) " \u{201c}" (duplicate.title) "\u{201d}"
+                }
+                DuplicateKind::Initiative => {
+                    "the initiative \u{201c}" (duplicate.title) "\u{201d}"
+                }
+            }
+            " (" (duplicate.state) ")"
+        }
+    }
+}
+
 /// A requirement of the idea by id, as a short line; a removed one by its id.
 fn requirement_line(data: &IdeaData, id: i64) -> Markup {
     match data.idea.requirements.iter().find(|r| r.id == id) {
@@ -650,6 +729,13 @@ fn proposal_section(data: &IdeaData) -> Markup {
                 div.notice.proposal-problems {
                     p { strong { "What is wrong with it:" } }
                     ul { @for problem in &proposal.problems { li.requirement-text { (problem) } } }
+                }
+            }
+            @if !proposal.duplicates.is_empty() {
+                div.notice.proposal-duplicates {
+                    p { strong { "Possible duplicates of existing work:" } }
+                    ul { @for duplicate in &proposal.duplicates { (duplicate_line(data, proposal, duplicate)) } }
+                    p.hint { "Found by matching titles only. Check them before you accept." }
                 }
             }
             @if breakdown.tasks.is_empty() {

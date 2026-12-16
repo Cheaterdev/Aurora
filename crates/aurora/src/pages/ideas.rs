@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::idea_discovery::{self, Discovery};
 use aurora_store::idea_planning::{self, Proposal};
 use aurora_store::idea_replanning::{self, OpenChoice, OpenTasks};
 use aurora_store::idea_tracing::Progress;
@@ -72,6 +73,8 @@ pub struct IdeaData {
     pub idea: IdeaDetail,
     /// The newest proposal of the planner, accepted or not.
     pub proposal: Option<Proposal>,
+    /// The discovery reports of the idea, the newest version first.
+    pub discovery: Vec<Discovery>,
     /// Every idea of the project, for the titles of links and the link form.
     pub all: Vec<Idea>,
     /// User names by id.
@@ -195,6 +198,7 @@ fn load_idea(
         all: ideas::list_ideas(conn, key)?,
         names: names(conn)?,
         proposal: idea_planning::current_proposal(conn, key, number)?,
+        discovery: idea_discovery::list(conn, key, number)?,
         idea,
         notice: notice_text(done),
         error: None,

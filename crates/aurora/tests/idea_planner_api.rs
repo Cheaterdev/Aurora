@@ -380,6 +380,86 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
 }
 
 #[test]
+fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let b = board(dir.path(), &[]);
+    let (number, ids) = b.idea("Card export");
+    let version = b.version(number);
+    let discovery = format!("{IDEAS}/{number}/discovery");
+    // The planning card is AA-2; AA-1 is "Existing work".
+    b.script(
+        2,
+        json!([
+            {"tool": "record_idea_discovery",
+             "arguments": {"project": "AA", "number": number, "version": version,
+                           "existing": "Card search on the board",
+                           "feasibility": "Feasible with the current store",
+                           "dependencies": ["The card list"],
+                           "risks": ["Large projects"], "size": "medium"}},
+            propose(
+                number,
+                version,
+                json!([
+                    {"key": "search", "title": "existing WORK", "goal": "A goal",
+                     "done_when": "It works", "size": "small", "depends_on": []},
+                    task("export", &[]),
+                ]),
+                json!([{"requirement_id": ids[0], "tasks": ["search"]},
+                       {"requirement_id": ids[1], "tasks": ["export"]}]),
+            ),
+        ]),
+    );
+    b.approve(number);
+    wait_for(&b.db, PROPOSALS, 1);
+    wait_for(&b.db, ENDED, 1);
+
+    let first = text(&b.db, "SELECT message FROM run WHERE id = 1");
+    assert!(first.contains("record_idea_discovery"), "{first}");
+    let reports = b.ok("GET", &discovery, None);
+    assert_eq!(reports.as_array().map(Vec::len), Some(1), "{reports}");
+    assert_eq!(reports[0]["idea_version"], version);
+    assert_eq!(reports[0]["existing"], "Card search on the board");
+    assert_eq!(reports[0]["size"], "medium");
+    // Once per version, also for the owner, and only while the idea waits.
+    let again = json!({"version": version, "existing": "Other", "feasibility": "Yes",
+                       "size": "small"});
+    let reply = request(
+        &b.server.addr,
+        &b.owner,
+        "POST",
+        &discovery,
+        Some(&again),
+        None,
+    )
+    .expect("answered");
+    assert_eq!(reply.status, 409, "{}", reply.body);
+
+    let planned = b.planned(number);
+    let duplicates = &planned["proposal"]["duplicates"];
+    assert_eq!(duplicates.as_array().map(Vec::len), Some(1), "{duplicates}");
+    assert_eq!(duplicates[0]["task"], "search");
+    assert_eq!(duplicates[0]["kind"], "card");
+    assert_eq!(duplicates[0]["target"], "AA-1");
+    assert_eq!(duplicates[0]["match"], "same_title");
+
+    let page = b.page(&format!("/p/AA/ideas/{number}"));
+    for part in [
+        "Discovery report",
+        "Card search on the board",
+        "Large projects",
+        "Possible duplicates of existing work",
+        "data-duplicate=\"AA-1\"",
+        "href=\"/p/AA/1\"",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+
+    let db = b.db.clone();
+    drop(b);
+    assert_checks_green(&db, "after discovery");
+}
+
+#[test]
 fn the_round_limit_stops_the_planner_and_a_trusted_idea_is_accepted_at_once() {
     let dir = tempfile::tempdir().expect("a folder");
     let b = board(dir.path(), &[]);

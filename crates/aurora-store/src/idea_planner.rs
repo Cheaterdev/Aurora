@@ -14,6 +14,7 @@ use crate::auth::{Principal, Role, Scope};
 use crate::events::Event;
 use crate::failpoints::{self, Point};
 use crate::idea_delivery;
+use crate::idea_discovery;
 use crate::idea_planning::{self, Breakdown, Proposal};
 use crate::ideas::{self, IdeaDetail, Stage};
 use crate::issues::{self, NewIssue};
@@ -394,14 +395,29 @@ pub(crate) fn brief(conn: &Connection, issue_id: i64) -> Result<String, StoreErr
             names.join(", ")
         ));
     }
+    let version = detail.idea.version;
+    match idea_discovery::current(conn, &key, number)? {
+        Some(found) => text.push_str(&format!(
+            "\n### Your discovery report on this version\n{}\n",
+            serde_json::to_string(&found.report)?
+        )),
+        None => text.push_str(&format!(
+            "\n### Discovery first\nBefore you propose a breakdown, look at what the project \
+             already has and record what you found with `record_idea_discovery` (project \
+             \"{key}\", number {number}, version {version}): `existing` (related functionality \
+             that already exists, and where), `feasibility`, `dependencies`, `alternatives`, \
+             `risks`, `open_questions` and `size` (small, medium or large) of the whole idea. \
+             It can be written once per version.\n"
+        )),
+    }
     text.push_str(&format!(
         "\n### How to answer\nDo not do the work itself. End your run after one of these, with \
          project \"{key}\", number {number} and version {version}:\n\
          - `ask_idea_questions` with `questions`, when you need information;\n\
          - `propose_idea_breakdown` with `tasks` (key, title, goal, done_when, size small, medium \
          or large, depends_on) and `coverage` (requirement_id, tasks), covering every must \
-         requirement.\n",
-        version = detail.idea.version
+         requirement. Tasks that look like existing cards are flagged for the person who \
+         decides, so do not repeat work the project already has.\n"
     ));
     Ok(text)
 }
@@ -458,7 +474,7 @@ fn current_plan(conn: &Connection, project: &Project) -> Result<String, StoreErr
 /// Who may ask and propose: the owner and the project's approvers, and an agent
 /// only with the key of a run a link started on the idea's planning card. `run`
 /// is the run whose key made the call, when it is a workflow node's.
-fn check_planner(
+pub(crate) fn check_planner(
     conn: &Connection,
     actor: &Principal,
     run: Option<i64>,

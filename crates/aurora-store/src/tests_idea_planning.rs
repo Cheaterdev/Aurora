@@ -5,12 +5,14 @@ use rusqlite::Transaction;
 use crate::auth::{Principal, Role};
 use crate::events::{self, EventFilter};
 use crate::idea_delivery;
+use crate::idea_discovery::{self, Discovery, DuplicateKind, Match, Report};
 use crate::idea_planner;
 use crate::idea_planning::{self, Breakdown, Coverage, MAX_ROUNDS, Proposal, Size, Task};
 use crate::ideas::{
-    self, NewIdea, NewRequirement, RequirementKind, RequirementPatch, RequirementStatus, Stage,
-    StageMove,
+    self, IdeaPatch, NewIdea, NewRequirement, RequirementKind, RequirementPatch, RequirementStatus,
+    Stage, StageMove,
 };
+use crate::initiatives::{self, NewInitiative};
 use crate::intake::{self, SettingsPatch};
 use crate::issues::{self, NewIssue};
 use crate::projects::Rejection;
@@ -503,4 +505,170 @@ async fn a_proposal_is_stored_with_the_version_it_was_made_from() {
         .unwrap();
     assert_eq!((current.id, current.idea_version), (second, 2));
     assert_eq!(current.breakdown, changed);
+}
+
+fn report(existing: &str) -> Report {
+    Report {
+        existing: existing.into(),
+        feasibility: "Feasible with the current store".into(),
+        dependencies: vec!["The card list".into()],
+        alternatives: Vec::new(),
+        risks: vec!["Large projects".into()],
+        open_questions: Vec::new(),
+        size: Size::Medium,
+    }
+}
+
+async fn discover(
+    store: &Store,
+    role: Role,
+    version: i64,
+    wanted: Report,
+) -> Result<Discovery, StoreError> {
+    write(store, move |tx, actor| {
+        let who = Principal {
+            user_id: actor.user_id,
+            role,
+            scope: actor.scope,
+        };
+        idea_discovery::record(tx, 25, &who, None, "TRK", 1, version, wanted)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_discovery_report_is_written_once_per_version_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let store = Store::open(&path).unwrap();
+    seed(&store).await;
+    // A draft does not wait for planning.
+    assert!(is_conflict(
+        &discover(&store, Role::Owner, 2, report("None")).await
+    ));
+    approve(&store).await;
+    let (_, version) = stage_and_version(&store).await;
+    let refused = discover(&store, Role::Member, version, report("None")).await;
+    assert!(
+        matches!(refused, Err(StoreError::Rejected(Rejection::Forbidden(_)))),
+        "{refused:?}"
+    );
+    assert!(is_conflict(
+        &discover(&store, Role::Owner, version - 1, report("None")).await
+    ));
+    assert!(is_invalid(
+        &discover(&store, Role::Owner, version, report("  ")).await
+    ));
+    let mut long = report("None");
+    long.risks = vec!["A risk".into(); idea_discovery::MAX_ITEMS + 1];
+    assert!(is_invalid(
+        &discover(&store, Role::Owner, version, long).await
+    ));
+
+    let first = discover(&store, Role::Owner, version, report("The CSV import"))
+        .await
+        .unwrap();
+    assert_eq!(first.idea_version, version);
+    assert_eq!(first.report, report("The CSV import"));
+    // Written once: a second report of the same version is refused.
+    assert!(is_conflict(
+        &discover(&store, Role::Owner, version, report("Something else")).await
+    ));
+    let filter = EventFilter {
+        kind_prefix: Some("idea.discovery_recorded".into()),
+        ..EventFilter::default()
+    };
+    let recorded = store
+        .read(move |c| events::read_events(c, 0, Some(500), &filter))
+        .await
+        .unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].payload["version"], version);
+    assert_eq!(recorded[0].payload["size"], "medium");
+
+    // An edit makes a new version, which gets its own report once approved
+    // again; the old one is kept.
+    write(&store, |tx, actor| {
+        let patch = IdeaPatch {
+            title: None,
+            body: Some("Export every card, with labels".into()),
+        };
+        ideas::update_idea(tx, 26, actor, "TRK", 1, patch)
+    })
+    .await
+    .unwrap();
+    let (_, edited) = stage_and_version(&store).await;
+    assert!(edited > version);
+    assert!(is_conflict(
+        &discover(&store, Role::Owner, edited, report("None")).await
+    ));
+    approve(&store).await;
+    discover(&store, Role::Owner, edited, report("The first report's"))
+        .await
+        .unwrap();
+    store.close().await;
+
+    let store = Store::open(&path).unwrap();
+    let all = store
+        .read(|c| idea_discovery::list(c, "TRK", 1))
+        .await
+        .unwrap();
+    let versions: Vec<i64> = all.iter().map(|d| d.idea_version).collect();
+    assert_eq!(versions, [edited, version]);
+    let current = store
+        .read(|c| idea_discovery::current(c, "TRK", 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.report.existing, "The first report's");
+}
+
+#[tokio::test]
+async fn a_proposal_flags_existing_cards_and_initiatives_it_repeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    write(&store, |tx, actor| {
+        for title in ["task READ", "Write task results", "Login page"] {
+            let new = NewIssue {
+                title: title.into(),
+                ..NewIssue::default()
+            };
+            issues::create_issue(tx, 13, actor, "TRK", new)?;
+        }
+        let new = NewInitiative {
+            name: "export".into(),
+            description: None,
+            status: None,
+            target_date: None,
+        };
+        initiatives::create_initiative(tx, 13, actor, "TRK", new)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    approve(&store).await;
+    let (_, version) = stage_and_version(&store).await;
+    propose(&store, version, breakdown(must)).await.unwrap();
+    let current = proposal(&store).await;
+    let found: Vec<(Option<&str>, DuplicateKind, &str, Match)> = current
+        .duplicates
+        .iter()
+        .map(|d| (d.task.as_deref(), d.kind, d.target.as_str(), d.matched))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (None, DuplicateKind::Initiative, "export", Match::SameTitle),
+            (Some("read"), DuplicateKind::Card, "TRK-1", Match::SameTitle),
+            (
+                Some("write"),
+                DuplicateKind::Card,
+                "TRK-2",
+                Match::SimilarTitle
+            ),
+        ]
+    );
+    assert_eq!(current.duplicates[2].shared, ["task", "write"]);
+    assert_eq!(current.duplicates[1].state, "backlog");
 }

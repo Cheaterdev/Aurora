@@ -381,6 +381,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/ideas/{number}/open-tasks` | Writer | - |
 | GET | `/projects/{key}/ideas/{number}/proposal` | Any | - |
 | POST | `/projects/{key}/ideas/{number}/proposal` | Writer | - |
+| GET | `/projects/{key}/ideas/{number}/discovery` | Any | - |
+| POST | `/projects/{key}/ideas/{number}/discovery` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/questions` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/accept` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/refuse` | Writer | - |
@@ -1579,7 +1581,7 @@ Body `{"document_id"}`, a live document of the project. `201`, the idea.
 
 `{proposal, auto_accept, cards}`. `proposal` is the newest one or `null`: `{id,
 idea_version, breakdown, created, created_by, problems, accepted, accepted_by,
-initiative}`; `problems` is empty when it passed, and `breakdown` is `{tasks:
+initiative, duplicates}`; `problems` is empty when it passed, and `breakdown` is `{tasks:
 [{key, title, goal, done_when, size, depends_on}], coverage: [{requirement_id,
 tasks}]}`. `cards` lists what was made from the idea: `{issue, task,
 idea_version, requirements}`.
@@ -1588,6 +1590,33 @@ For an idea that has cards already, `tasks` are only the new ones (none is
 allowed), `coverage` may also name existing cards as `KEY-n`, and the breakdown
 may have `changes: [{card, title?, goal, done_when}]` and `removals: [{card,
 reason}]`, both for unfinished cards of the idea (`card` is the number).
+
+`duplicates` is the existing work the proposal looks like repeating, found
+when it was made: `{task?, kind, target, id, title, state, match, shared?}`.
+`kind` is `card` (`target` is `KEY-n`, `id` its number, `state` the state type
+of its column) or `initiative` (no `task`; `target` is its name, `state` its
+status). `match` is `same_title` (the same words, ignoring case and
+punctuation) or `similar_title` (at least two significant words in common and
+at least half of all of them, listed in `shared`). The idea's own cards and
+planning cards are not compared, and at most five matches are kept per task.
+Duplicates fail nothing.
+
+### `GET /api/v1/projects/{key}/ideas/{number}/discovery`
+
+The idea's discovery reports, the newest version first: `[{id, idea_version,
+existing, feasibility, dependencies, alternatives, risks, open_questions, size,
+created, created_by}]`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/discovery`
+
+Body `{"version", "existing", "feasibility", "dependencies"?, "alternatives"?,
+"risks"?, "open_questions"?, "size"}`: what the planner found out before it
+proposes. `existing` and `feasibility` are 1-20000 characters, each list at most
+30 entries of 1-2000 characters, `size` `small`, `medium` or `large`. Who may
+call it is as for questions. The idea is in `approved`, `planning` or
+`needs_answers` at `version` (`409` otherwise), and that version has no report
+yet (`409`): a report is written once per version and never changed. `201`, the
+report; an `idea.discovery_recorded` event.
 
 ### `POST /api/v1/projects/{key}/ideas/{number}/questions`
 

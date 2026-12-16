@@ -201,11 +201,22 @@ no context.
   single context uses that one for every idea.
 - The first message is the node's `message`, then the idea (version, text,
   requirements), what was wrong with the last proposal, what changed since the
-  planned version, the project's unfinished cards and how to answer. The
+  planned version, the project's unfinished cards, the discovery report of this
+  version (or the request to record one first) and how to answer. The
   project's rules come with the [first-message template](agents.md).
+- Before it proposes, the run records a **discovery report** with
+  `record_idea_discovery`: related functionality that already exists,
+  feasibility, dependencies, alternatives, risks, open questions and a rough
+  size. One per version of the idea, never changed; a new version needs a new
+  one. Every reader of the project sees it on the idea page and over the API.
 - The run asks with `ask_idea_questions` or proposes with
   `propose_idea_breakdown` ([MCP](mcp.md), [API](api.md)). Other agents cannot,
   and no agent can accept or refuse.
+- A proposal flags **possible duplicates**: a new task whose title is the same
+  as, or shares most of its significant words with, an existing card of the
+  project, and an idea whose first initiative would repeat an existing
+  initiative's name. The matching compares words only. The flags are shown on
+  the proposal for the person who decides and fail nothing.
 - Settle time, limits, budgets, confirmation and pauses apply as for any link.
   The idea's own limit of three failed proposals per version applies too.
 - A run the link started that fails, is interrupted or canceled, or ends without

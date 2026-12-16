@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::idea_delivery;
+use crate::idea_discovery::{self, Duplicate};
 use crate::idea_replanning;
 use crate::ideas::{
     self, Idea, IdeaDetail, MAX_REQUIREMENT_CHARS, MAX_TITLE_CHARS, NewRequirement,
@@ -118,6 +119,9 @@ pub struct Proposal {
     pub accepted_by: Option<i64>,
     /// The initiative that holds its cards.
     pub initiative: Option<i64>,
+    /// Existing cards and initiatives it looks like repeating, found when it
+    /// was made. They are for the person who decides and fail nothing.
+    pub duplicates: Vec<Duplicate>,
 }
 
 /// Refuses planning work on an idea that is not being planned, or that changed
@@ -401,17 +405,20 @@ pub fn propose(
     let replanning = idea_replanning::planned_version(tx, idea.id)?.is_some();
     check_shape(&breakdown, &requirements, &cards, replanning)?;
     let problems = idea_delivery::check(tx, now, actor, &project, &detail, &breakdown)?;
+    let duplicates = idea_discovery::duplicates(tx, &project, &idea, &breakdown)?;
     tx.execute(
         "INSERT INTO idea_proposal
-             (idea_id, idea_version, breakdown_json, created, created_by, problems_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (idea_id, idea_version, breakdown_json, created, created_by, problems_json,
+              duplicates_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             idea.id,
             version,
             serde_json::to_string(&breakdown)?,
             now,
             actor.user_id,
-            serde_json::to_string(&problems)?
+            serde_json::to_string(&problems)?,
+            serde_json::to_string(&duplicates)?
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -422,7 +429,12 @@ pub fn propose(
         &idea,
         Stage::BreakdownProposed,
         "idea.breakdown_proposed",
-        json!({ "proposal_id": id, "breakdown": &breakdown, "problems": &problems }),
+        json!({
+            "proposal_id": id,
+            "breakdown": &breakdown,
+            "problems": &problems,
+            "duplicates": duplicates.len(),
+        }),
     )?;
     let proposal = current_proposal(tx, project_key, number)?
         .ok_or_else(|| projects::not_found("proposal"))?;
@@ -571,7 +583,7 @@ pub fn current_proposal(
     let row = conn
         .query_row(
             "SELECT id, idea_version, breakdown_json, created, created_by, problems_json,
-                    accepted, accepted_by, initiative_id
+                    accepted, accepted_by, initiative_id, duplicates_json
              FROM idea_proposal WHERE idea_id = ?1 ORDER BY id DESC LIMIT 1",
             [idea.id],
             |r| {
@@ -585,15 +597,18 @@ pub fn current_proposal(
                     accepted: r.get(6)?,
                     accepted_by: r.get(7)?,
                     initiative: r.get(8)?,
+                    duplicates: Vec::new(),
                 };
-                Ok((proposal, r.get::<_, String>(2)?, r.get::<_, String>(5)?))
+                let texts: (String, String, String) = (r.get(2)?, r.get(5)?, r.get(9)?);
+                Ok((proposal, texts))
             },
         )
         .optional()?;
-    let Some((mut proposal, breakdown, problems)) = row else {
+    let Some((mut proposal, (breakdown, problems, duplicates))) = row else {
         return Ok(None);
     };
     proposal.breakdown = serde_json::from_str(&breakdown)?;
     proposal.problems = serde_json::from_str(&problems)?;
+    proposal.duplicates = serde_json::from_str(&duplicates)?;
     Ok(Some(proposal))
 }
