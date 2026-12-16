@@ -8,6 +8,11 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 
+# Debug info and the incremental cache made one build tree over 100 GB; neither is needed to build, test or lint.
+[profile.dev]
+debug = 0
+incremental = false
+
 # Argon2 is deliberately slow; unoptimised it makes every sign-in test take seconds.
 [profile.dev.package.argon2]
 opt-level = 3
