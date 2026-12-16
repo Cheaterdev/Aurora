@@ -192,7 +192,7 @@ pub fn for_key(conn: &Connection, key: &str) -> Result<Option<RunLimits>, StoreE
     }
 }
 
-fn of_run(conn: &Connection, run_id: i64) -> Result<Option<RunLimits>, StoreError> {
+pub(crate) fn of_run(conn: &Connection, run_id: i64) -> Result<Option<RunLimits>, StoreError> {
     type Found = (
         Option<i64>,
         Option<String>,

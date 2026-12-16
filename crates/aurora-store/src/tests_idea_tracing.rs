@@ -22,7 +22,7 @@ async fn write<T: Send + 'static>(
 
 /// An idea in delivery with a must requirement covered by the cards TRK-1 and
 /// TRK-2 and a should requirement covered by TRK-3. Returns the two ids.
-async fn deliver(store: &Store) -> [i64; 2] {
+pub(super) async fn deliver(store: &Store) -> [i64; 2] {
     write(store, |tx, actor| {
         create_project(tx, 1, "TRK", "Tracker", None)?;
         projects::create_issue_type(tx, 1, actor, "TRK", "Task")?;
@@ -77,7 +77,7 @@ async fn deliver(store: &Store) -> [i64; 2] {
     .unwrap()
 }
 
-async fn move_card(store: &Store, number: i64, state: StateType) {
+pub(super) async fn move_card(store: &Store, number: i64, state: StateType) {
     write(store, move |tx, actor| {
         let column_id = projects::list_columns(tx, "TRK")?
             .into_iter()
@@ -97,7 +97,7 @@ async fn move_card(store: &Store, number: i64, state: StateType) {
     .unwrap();
 }
 
-async fn idea(store: &Store) -> IdeaDetail {
+pub(super) async fn idea(store: &Store) -> IdeaDetail {
     store.read(|c| ideas::get_idea(c, "TRK", 1)).await.unwrap()
 }
 

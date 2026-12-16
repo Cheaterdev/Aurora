@@ -1106,3 +1106,127 @@ async fn plan_again_from_the_page_is_refused_while_the_idea_does_not_wait() {
     assert!(!page.contains("Planner needs attention"), "{page}");
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_delivered_idea_is_evaluated_and_a_proposed_evaluation_confirmed_from_the_page() {
+    let server = Server::start().await;
+    approved(&server).await;
+    let id = propose(&server, 2).await.to_string();
+    server
+        .done("/p/WEB/ideas/1/proposal/accept", &[("proposal_id", &id)])
+        .await;
+    let at = "/p/WEB/ideas/1";
+    // Open cards: no evaluation yet.
+    assert!(!server.page(at).await.body.contains("id=\"evaluation\""));
+
+    server
+        .store
+        .write(|tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let column_id = projects::list_columns(tx, "WEB")?
+                .into_iter()
+                .find(|c| c.state_type == projects::StateType::Completed)
+                .expect("a completed column")
+                .id;
+            for card in ideas::get_idea(tx, "WEB", 1)?.tracing.coverage[0]
+                .tasks
+                .iter()
+                .map(|t| t.number)
+            {
+                let target = aurora_store::issues::MoveTarget {
+                    column_id,
+                    before: None,
+                    after: None,
+                    position: None,
+                    skip_reason: None,
+                };
+                aurora_store::issues::move_issue(tx, 5, &owner, "WEB", card, target)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let page = server.page(at).await.body;
+    assert!(
+        page.contains("data-after-delivery=\"awaiting_evaluation\""),
+        "{page}"
+    );
+    assert!(page.contains("Awaiting evaluation"));
+    assert!(page.contains("Write the evaluation"));
+    assert!(page.contains("name=\"verdict-1\""));
+
+    // A blank note is refused and nothing is stored.
+    let blank = server
+        .post(&format!("{at}/evaluation"), &[("note", "  ")])
+        .await;
+    assert_eq!(blank.status, 422, "{}", blank.body);
+    assert_eq!(
+        server.count("SELECT COUNT(*) FROM idea_evaluation").await,
+        0
+    );
+
+    // The same form twice writes one note.
+    let form = [
+        ("note", HOSTILE),
+        ("verdict-1", "partly_met"),
+        ("remark-1", "Only commas"),
+        ("request_id", "evaluate-1"),
+    ];
+    for _ in 0..2 {
+        let to = server.done(&format!("{at}/evaluation"), &form).await;
+        assert_eq!(to, "/p/WEB/ideas/1?done=evaluated#evaluation");
+    }
+    assert_eq!(
+        server.count("SELECT COUNT(*) FROM idea_evaluation").await,
+        1
+    );
+    let page = server.page(&format!("{at}?done=evaluated")).await.body;
+    assert!(page.contains("The evaluation was saved."));
+    assert!(page.contains("data-after-delivery=\"evaluated\""), "{page}");
+    assert!(page.contains("Written by owner"));
+    assert!(page.contains("data-verdict=\"partly_met\""));
+    assert!(page.contains("Only commas"));
+    assert!(page.contains(ESCAPED));
+    assert!(!page.contains("<script>"));
+
+    // An agent's proposal waits for a person, who confirms it on the page.
+    let proposed: i64 = server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO idea_evaluation (idea_id, idea_version, note, outcomes_json,
+                     author_kind, created, created_by)
+                 VALUES (1, 2, 'The agent''s view', '[]', 'assistant', 7, 1)",
+                [],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    let page = server.page(at).await.body;
+    assert!(
+        page.contains("data-after-delivery=\"evaluation_proposed\""),
+        "{page}"
+    );
+    assert!(page.contains("Confirm evaluation"));
+    let proposed = proposed.to_string();
+    let to = server
+        .done(
+            &format!("{at}/evaluation/confirm"),
+            &[("evaluation_id", &proposed)],
+        )
+        .await;
+    assert_eq!(to, "/p/WEB/ideas/1?done=evaluation-confirmed#evaluation");
+    let listed = api_get(&server, "/projects/WEB/ideas/1/evaluation").await;
+    assert_eq!(listed[0]["status"], "confirmed");
+    assert_eq!(listed[0]["confirmed_by"], 1);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    let page = server.page(at).await.body;
+    assert!(page.contains("data-after-delivery=\"evaluated\""));
+    assert!(!page.contains("Confirm evaluation"));
+    server.shutdown().await;
+}

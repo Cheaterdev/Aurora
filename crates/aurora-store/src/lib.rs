@@ -30,6 +30,7 @@ pub mod gates;
 pub mod graph;
 pub mod idea_delivery;
 pub mod idea_discovery;
+pub mod idea_evaluation;
 pub mod idea_planner;
 pub mod idea_planning;
 pub mod idea_replanning;
@@ -1112,6 +1113,8 @@ mod tests_extensions;
 mod tests_gates;
 #[cfg(test)]
 mod tests_graph;
+#[cfg(test)]
+mod tests_idea_evaluation;
 #[cfg(test)]
 mod tests_idea_planning;
 #[cfg(test)]

@@ -203,6 +203,9 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_idea_proposal` | **project**, **number** | yes | - |
 | `get_idea_discovery` | **project**, **number** | yes | - |
 | `record_idea_discovery` | **project**, **number**, **version**, **existing**, **feasibility**, **size**, dependencies, alternatives, risks, open_questions, request_id | no | - |
+| `get_idea_evaluation` | **project**, **number** | yes | - |
+| `evaluate_idea` | **project**, **number**, **note**, outcomes, request_id | no | - |
+| `confirm_idea_evaluation` | **project**, **number**, **evaluation_id**, request_id | no | - |
 | `ask_idea_questions` | **project**, **number**, **version**, **questions**, request_id | no | - |
 | `propose_idea_breakdown` | **project**, **number**, **version**, tasks, coverage, changes, removals, request_id | no | - |
 | `accept_idea_proposal` | **project**, **number**, **proposal_id**, request_id | no | - |
@@ -517,7 +520,8 @@ them. Who may change what is the same as in "Ideas" of `api.md`.
 
 `project`, `number`. Read only. One idea with requirements, links and
 documents, plus `coverage` (the cards of each requirement and their state),
-`progress`, `offered_done`, `difference` after an edit of a planned idea and
+`progress`, `offered_done`, `delivered`, `after_delivery` and the current
+`evaluation` once it is delivered, `difference` after an edit of a planned idea and
 `open_tasks` of a dropped one, as in `api.md`.
 
 ### `get_idea_proposal`
@@ -537,6 +541,25 @@ newest version first, as the `GET` of an idea's discovery in `api.md`.
 lists `dependencies`, `alternatives`, `risks` and `open_questions`. What the
 planner found out before it proposes, once per version of the idea. The same
 callers as `ask_idea_questions`.
+
+### `get_idea_evaluation`
+
+`project`, `number`. Read only. `{evaluations}`, the idea's evaluation notes,
+the newest (current) first, as the `GET` of an idea's evaluation in `api.md`.
+
+### `evaluate_idea`
+
+`project`, `number`, `note`, and optionally `outcomes`
+(`[{requirement_id, verdict, remark?}]`, `verdict` being `met`, `partly_met` or
+`not_met`). How the outcome of a delivered or done idea compares with its
+requirements. The owner's or an approver's note is confirmed at once; an agent
+may only propose one from a workflow run whose node has the right `plan_ideas`,
+and not once the idea has a confirmed note.
+
+### `confirm_idea_evaluation`
+
+`project`, `number`, `evaluation_id`. Confirms the agent's note, which must be
+the idea's current one. For the owner or an approver, never an agent.
 
 ### `ask_idea_questions`
 

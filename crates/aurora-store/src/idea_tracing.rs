@@ -11,6 +11,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use crate::StoreError;
+use crate::idea_evaluation::{self, AfterDelivery, Evaluation};
 use crate::idea_replanning::{self, Difference};
 use crate::ideas::{Idea, Requirement, RequirementKind, Stage};
 use crate::projects::StateType;
@@ -83,6 +84,15 @@ pub struct Tracing {
     /// confirm the idea done. Without a must requirement every card has to be
     /// finished.
     pub offered_done: bool,
+    /// The idea has cards and every one still in the plan is finished.
+    pub delivered: bool,
+    /// Where the idea stands with its evaluation, once it can be evaluated:
+    /// delivered while in delivery, or confirmed done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_delivery: Option<AfterDelivery>,
+    /// The idea's current evaluation note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<Evaluation>,
     /// What changed since the version the cards were planned from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub difference: Option<Difference>,
@@ -183,6 +193,10 @@ pub(crate) fn trace(
         && progress.tasks_finished > 0
         && progress.must_finished == progress.must
         && (progress.must > 0 || progress.tasks_finished == progress.tasks);
+    tracing.delivered = progress.tasks > 0 && progress.tasks_finished == progress.tasks;
+    tracing.evaluation = idea_evaluation::newest(conn, idea.id)?;
+    tracing.after_delivery = idea_evaluation::evaluable(idea, tracing.delivered)
+        .then(|| AfterDelivery::of(tracing.evaluation.as_ref()));
     tracing.difference = idea_replanning::difference(conn, idea, requirements, &cards)?;
     if idea.stage == Stage::Dropped {
         let decided = idea_replanning::decided(conn, idea.id)?;

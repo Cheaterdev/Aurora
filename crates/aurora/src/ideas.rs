@@ -5,6 +5,7 @@
 use aurora_store::auth::Principal;
 use aurora_store::idea_delivery::{self, IdeaCard};
 use aurora_store::idea_discovery::{self, Report};
+use aurora_store::idea_evaluation::{self, NewEvaluation};
 use aurora_store::idea_planner;
 use aurora_store::idea_planning::{
     self, Breakdown, CardChange, CardRemoval, Coverage, Proposal, Size, Task,
@@ -257,6 +258,40 @@ pub(crate) async fn record_discovery(
         let (version, report) = body.split();
         let now = now_millis();
         idea_discovery::record(tx, now, &actor, run, &key, number, version, report)
+    })
+    .await
+}
+
+pub(crate) async fn evaluations(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let list = store
+        .read(move |c| idea_evaluation::list(c, &key, number))
+        .await?;
+    Ok(Json(list).into_response())
+}
+
+pub(crate) async fn evaluate(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<NewEvaluation>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        idea_evaluation::write(tx, now_millis(), &actor, run, &key, number, body)
+    })
+    .await
+}
+
+pub(crate) async fn confirm_evaluation(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number, id)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        idea_evaluation::confirm(tx, now_millis(), &actor, &key, number, id)
     })
     .await
 }

@@ -19,6 +19,7 @@ use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
+use aurora_store::idea_evaluation::{self, EvaluationStatus};
 use aurora_store::ideas;
 use aurora_store::initiatives::{self, InitiativeStatus};
 use aurora_store::intake::{self, MarkPatch};
@@ -1021,6 +1022,46 @@ fn build_specs() -> Vec<Spec> {
             ),
             false,
             false,
+        ),
+        read_spec(
+            "get_idea_evaluation",
+            "Read the evaluation notes of a delivered idea, the newest (current) first, each with its verdicts per requirement and whether a person has confirmed it.",
+            idea_schema(vec![], &[]),
+        ),
+        write_spec(
+            "evaluate_idea",
+            "Write an evaluation note on an idea whose cards are all finished, or that is confirmed done: how the outcome compares with its requirements. The owner's or an approver's note is confirmed at once; an agent may only propose one from a workflow run with the right plan_ideas, and a person confirms it.",
+            idea_schema(
+                vec![
+                    (
+                        "note",
+                        string("How the outcome compares with the idea's requirements"),
+                    ),
+                    (
+                        "outcomes",
+                        json!({"type": "array", "description": "A verdict per must or should requirement, optional",
+                               "items": {"type": "object", "additionalProperties": false,
+                                         "required": ["requirement_id", "verdict"],
+                                         "properties": {
+                                             "requirement_id": {"type": "integer"},
+                                             "verdict": {"type": "string", "enum": ["met", "partly_met", "not_met"]},
+                                             "remark": {"type": "string"}}}}),
+                    ),
+                ],
+                &["note"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "confirm_idea_evaluation",
+            "Confirm the evaluation note an agent proposed on an idea; it must be the current one. For the owner or an approver, never an agent.",
+            idea_schema(
+                vec![("evaluation_id", integer("Evaluation id"))],
+                &["evaluation_id"],
+            ),
+            false,
+            true,
         ),
         write_spec(
             "accept_idea_proposal",
@@ -2377,10 +2418,13 @@ async fn run(
         | "propose_idea_breakdown"
         | "accept_idea_proposal"
         | "refuse_idea_proposal"
+        | "evaluate_idea"
+        | "confirm_idea_evaluation"
         | "decide_idea_open_tasks"
         | "set_idea_approver" => change_idea(store, p, name, args, key).await,
         "get_idea_proposal" => get_idea_proposal(store, args).await,
         "get_idea_discovery" => get_idea_discovery(store, args).await,
+        "get_idea_evaluation" => get_idea_evaluation(store, args).await,
         _ => Err(format!("tool {name} is not implemented")),
     }
 }
@@ -3593,6 +3637,27 @@ async fn get_idea_discovery(store: &Store, mut args: Args) -> Outcome {
     )
 }
 
+fn status_word(status: EvaluationStatus) -> &'static str {
+    match status {
+        EvaluationStatus::Proposed => "proposed, waiting for a person to confirm it",
+        EvaluationStatus::Confirmed => "confirmed",
+    }
+}
+
+async fn get_idea_evaluation(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let number = args.req_i64("number")?;
+    args.finish()?;
+    let list = store
+        .read(move |c| idea_evaluation::list(c, &key, number))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} evaluation note(s) of idea {number}", list.len()),
+        json!({ "evaluations": js(&list) }),
+    )
+}
+
 /// The remaining arguments as the body of the matching REST call.
 fn body_of<T: serde::de::DeserializeOwned>(args: Args) -> Result<T, String> {
     serde_json::from_value(Value::Object(args.map)).map_err(|e| format!("bad arguments: {e}"))
@@ -3675,6 +3740,32 @@ async fn change_idea(
                     proposal.duplicates.len()
                 );
                 Ok(made(said, js(&proposal)))
+            })
+            .await
+        }
+        "evaluate_idea" => {
+            let new: idea_evaluation::NewEvaluation = body_of(args)?;
+            let run = workflow_limits::calling_run();
+            write_tool(store, request, move |tx| {
+                let written = idea_evaluation::write(tx, now_millis(), &p, run, &key, number, new)?;
+                let said = format!(
+                    "Evaluation {} of idea {number}, {}",
+                    written.id,
+                    status_word(written.status)
+                );
+                Ok(made(said, js(&written)))
+            })
+            .await
+        }
+        "confirm_idea_evaluation" => {
+            let id = args.req_i64("evaluation_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let confirmed = idea_evaluation::confirm(tx, now_millis(), &p, &key, number, id)?;
+                Ok(made(
+                    format!("Evaluation {id} of idea {number} confirmed"),
+                    js(&confirmed),
+                ))
             })
             .await
         }

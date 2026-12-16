@@ -383,6 +383,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/ideas/{number}/proposal` | Writer | - |
 | GET | `/projects/{key}/ideas/{number}/discovery` | Any | - |
 | POST | `/projects/{key}/ideas/{number}/discovery` | Writer | - |
+| GET | `/projects/{key}/ideas/{number}/evaluation` | Any | - |
+| POST | `/projects/{key}/ideas/{number}/evaluation` | Writer | - |
+| POST | `/projects/{key}/ideas/{number}/evaluation/{id}/confirm` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/questions` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/accept` | Writer | - |
 | POST | `/projects/{key}/ideas/{number}/proposal/refuse` | Writer | - |
@@ -1438,6 +1441,14 @@ It also says how far the idea is:
   finished and every `must` requirement is finished (an idea without a `must`
   requirement needs all of its cards finished). The offer changes nothing by
   itself: a person confirms it.
+* `delivered`: the idea has cards and every one of them in the plan is
+  finished.
+* `after_delivery`, only once the idea can be
+  [evaluated](#post-apiv1projectskeyideasnumberevaluation) (`delivered` while
+  `in_delivery`, or `done`): `awaiting_evaluation` (no note yet),
+  `evaluation_proposed` (an agent's note waits for a person) or `evaluated`.
+* `evaluation`, when the idea has one: its current evaluation note, as the
+  `GET` of an idea's evaluation lists them.
 * `difference`, only while the idea changed since the version of the last
   accepted proposal: `{from_version, to_version, text_changed, requirements,
   affected}`. `requirements` are the `added`, `changed` (with `was_kind` and
@@ -1640,6 +1651,35 @@ call it is as for questions. The idea is in `approved`, `planning` or
 `needs_answers` at `version` (`409` otherwise), and that version has no report
 yet (`409`): a report is written once per version and never changed. `201`, the
 report; an `idea.discovery_recorded` event.
+
+### `GET /api/v1/projects/{key}/ideas/{number}/evaluation`
+
+The idea's evaluation notes, the newest (the current one) first: `[{id,
+idea_version, note, outcomes, status, author_kind, created, created_by,
+confirmed?, confirmed_by?}]`. `outcomes` are `{requirement_id, verdict,
+remark?}` with `verdict` `met`, `partly_met` or `not_met`; `status` is
+`proposed` (an agent's note, not confirmed yet) or `confirmed`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/evaluation`
+
+Body `{"note", "outcomes"?}`: how the outcome of a delivered idea compares with
+its requirements. `note` is 1-20000 characters; `outcomes` give a verdict on
+`must` or `should` requirements of the idea, each at most once, with a remark
+of at most 2000 characters (`422` otherwise). The idea is `delivered` while
+`in_delivery`, or `done` (`409` otherwise). The owner or an approver writes a
+confirmed note. An agent may only propose one, with the key of a workflow run
+whose node has the right `plan_ideas` (`403` otherwise), and not once the idea
+has a confirmed note (`409`). Every note is kept and the newest is the current
+one. `201`, the note; an `idea.evaluation_written` event `{number, version,
+evaluation_id, status}`.
+
+### `POST /api/v1/projects/{key}/ideas/{number}/evaluation/{id}/confirm`
+
+No body. Owner or approver (`403`), never an agent. Confirms a proposed note,
+which must be the idea's current one (`409` when a newer one was written since,
+`404` for an unknown id). Confirming a confirmed note changes nothing. `200`,
+the note; an `idea.evaluation_confirmed` event `{number, version,
+evaluation_id}`.
 
 ### `POST /api/v1/projects/{key}/ideas/{number}/questions`
 

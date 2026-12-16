@@ -9,6 +9,8 @@ use aurora_store::Store;
 use aurora_store::auth::{Principal, Role, Scope};
 use aurora_store::idea_planning::{self, Breakdown};
 use aurora_store::ideas;
+use aurora_store::issues::{self, MoveTarget};
+use aurora_store::projects::{self, StateType};
 use axum::http::Method;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -270,6 +272,8 @@ struct World {
     unplanned: [(i64, i64, i64); 2],
     /// An approved idea of TPL waiting for its planner, for plan again.
     waiting: i64,
+    /// An idea whose card is finished and the id of its confirmed evaluation.
+    delivered: (i64, i64),
     dropped: i64,
     cols: Vec<i64>,
     col_order: Vec<i64>,
@@ -871,8 +875,10 @@ async fn build_world(s: &Server) -> World {
         approved_idea(s, "To break down").await,
     ];
     let waiting = waiting_idea(s).await;
+    let delivered = delivered_idea(s, "Delivered").await;
     World {
         waiting,
+        delivered,
         dropped,
         proposals,
         unplanned,
@@ -1090,6 +1096,57 @@ async fn planned_idea(s: &Server, title: &str) -> (i64, i64) {
         .unwrap();
     assert!(proposal.problems.is_empty(), "{:?}", proposal.problems);
     (number, proposal.id)
+}
+
+/// An accepted idea whose only card is finished, with a proposed evaluation.
+/// Returns the idea's number and the evaluation's id.
+async fn delivered_idea(s: &Server, title: &str) -> (i64, i64) {
+    let (number, proposal) = planned_idea(s, title).await;
+    s.ok(
+        "POST",
+        &format!("/api/v1/projects/TRK/ideas/{number}/proposal/accept"),
+        Some(json!({"proposal_id": proposal})),
+    )
+    .await;
+    let evaluation = s
+        .store
+        .write(move |tx| {
+            let actor = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let card = ideas::get_idea(tx, "TRK", number)?.tracing.coverage[0].tasks[0].number;
+            let column_id = projects::list_columns(tx, "TRK")?
+                .into_iter()
+                .find(|c| c.state_type == StateType::Completed)
+                .expect("a completed column")
+                .id;
+            let target = MoveTarget {
+                column_id,
+                before: None,
+                after: None,
+                position: None,
+                skip_reason: None,
+            };
+            issues::move_issue(tx, 2, &actor, "TRK", card, target)?;
+            let idea = ideas::get_idea(tx, "TRK", number)?.idea;
+            // Stored as an agent's proposal is, which only a workflow run can make.
+            tx.execute(
+                "INSERT INTO idea_evaluation (idea_id, idea_version, note, outcomes_json,
+                     author_kind, created, created_by)
+                 VALUES (?1, ?2, 'Delivered as planned', '[]', 'assistant', 3, 1)",
+                [idea.id, idea.version],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    (number, evaluation)
+}
+
+fn evaluation_of(note: &str) -> Value {
+    json!({"note": note, "outcomes": []})
 }
 
 fn sample(method: &'static str, template: &'static str, path: &str, status: u16) -> Sample {
@@ -1888,6 +1945,23 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             proposal_of(w.unplanned[1].2, w.unplanned[1].1, "Proposed"),
             proposal_of(w.unplanned[1].2, w.unplanned[1].1, "Proposed, other"),
+        ),
+        // Before a new evaluation: that would make this one stale.
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/evaluation/{id}/confirm",
+            &format!("{p}/ideas/{}/evaluation/{}/confirm", w.delivered.0, w.delivered.1),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/ideas/{number}/evaluation",
+            &format!("{p}/ideas/{}/evaluation", w.delivered.0),
+            201,
+        )
+        .body(
+            evaluation_of("Works as asked"),
+            evaluation_of("Works, mostly"),
         ),
         sample(
             "POST",
@@ -2903,6 +2977,17 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
                 body
             },
         ),
+        // Before a new evaluation: that would make this one stale.
+        (
+            "confirm_idea_evaluation",
+            json!({"project": "TRK", "number": w.delivered.0, "evaluation_id": w.delivered.1}),
+            json!({"project": "TRK", "number": w.delivered.0, "evaluation_id": 0}),
+        ),
+        (
+            "evaluate_idea",
+            json!({"project": "TRK", "number": w.delivered.0, "note": "Works as asked"}),
+            json!({"project": "TRK", "number": w.delivered.0, "note": "Works, mostly"}),
+        ),
         (
             "accept_idea_proposal",
             json!({"project": "TRK", "number": w.proposals[0].0,
@@ -2994,7 +3079,7 @@ async fn mcp_tool_errors_are_not_remembered_and_bad_ids_are_refused() {
     let s = Server::start().await;
     let w = build_world(&s).await;
     // The card after the last one the world makes.
-    let call = json!({"issue": "TRK-12", "body": "late comment", "request_id": "mcp-late-0001"});
+    let call = json!({"issue": "TRK-13", "body": "late comment", "request_id": "mcp-late-0001"});
 
     let failed = s.mcp("add_comment", call.clone()).await;
     assert_eq!(failed["isError"], true, "{failed}");
@@ -3002,7 +3087,7 @@ async fn mcp_tool_errors_are_not_remembered_and_bad_ids_are_refused() {
 
     s.mcp(
         "create_issue",
-        json!({"project": "TRK", "title": "Twelve", "type_id": w.task}),
+        json!({"project": "TRK", "title": "Thirteen", "type_id": w.task}),
     )
     .await;
     let retry = s.mcp("add_comment", call.clone()).await;

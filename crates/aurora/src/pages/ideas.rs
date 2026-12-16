@@ -1,7 +1,7 @@
 //! The ideas pages of a project: the list (`/p/{key}/ideas`) and one idea
 //! (`/p/{key}/ideas/{number}`) with its text, open questions, the planner's
-//! proposal, what changed since the planned version, requirements, links and
-//! the question about a dropped idea's open cards.
+//! proposal, what changed since the planned version, requirements, links, the
+//! question about a dropped idea's open cards and the evaluation after delivery.
 //!
 //! The forms are plain HTML posts that go through the same store functions as
 //! the REST API (so the same permission checks and events) and answer with a
@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::idea_discovery::{self, Discovery};
+use aurora_store::idea_evaluation::{self, AfterDelivery, NewEvaluation, Outcome, Verdict};
 use aurora_store::idea_planning::{self, Proposal};
 use aurora_store::idea_replanning::{self, OpenChoice, OpenTasks};
 use aurora_store::idea_tracing::Progress;
@@ -49,6 +50,8 @@ pub enum Draft {
     Answer { id: i64, text: String },
     /// The reason for refusing the proposal.
     Refusal { reason: String },
+    /// The evaluation note being written.
+    Evaluation { note: String },
 }
 
 pub struct Row {
@@ -57,6 +60,7 @@ pub struct Row {
     pub open_questions: usize,
     pub progress: Option<Progress>,
     pub offered_done: bool,
+    pub after_delivery: Option<AfterDelivery>,
 }
 
 pub struct ListData {
@@ -105,9 +109,19 @@ pub fn open_questions(detail: &IdeaDetail) -> impl Iterator<Item = &Requirement>
 }
 
 /// Who is expected to act next, and what is expected of them.
-pub fn next_actor(idea: &Idea, offered_done: bool) -> (&'static str, &'static str) {
+pub fn next_actor(
+    idea: &Idea,
+    offered_done: bool,
+    after: Option<AfterDelivery>,
+) -> (&'static str, &'static str) {
     match idea.stage {
         Stage::InDelivery if offered_done => ("Owner", "confirm that the idea is done"),
+        Stage::Done if after == Some(AfterDelivery::AwaitingEvaluation) => {
+            ("Approver", "evaluate the outcome against the requirements")
+        }
+        Stage::Done if after == Some(AfterDelivery::EvaluationProposed) => {
+            ("Approver", "confirm the proposed evaluation")
+        }
         Stage::Draft => ("Author", "keep shaping the idea"),
         Stage::Proposed => ("Approver", "approve or drop it"),
         Stage::Approved if idea.approved_version != Some(idea.version) => {
@@ -144,6 +158,8 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "refused" => "The proposal was refused; the idea is back with the planner.",
         "open-tasks" => "The choice for the open cards was recorded.",
         "plan-again" => "The planner was asked to plan the idea again.",
+        "evaluated" => "The evaluation was saved.",
+        "evaluation-confirmed" => "The evaluation was confirmed.",
         _ => return None,
     })
 }
@@ -169,6 +185,7 @@ fn load_list(conn: &Connection, principal: &Principal, key: &str) -> Result<List
                 open_questions: open_questions(&detail).count(),
                 progress: progress(&detail),
                 offered_done: detail.tracing.offered_done,
+                after_delivery: detail.tracing.after_delivery,
                 idea,
             })
         })
@@ -928,6 +945,96 @@ pub(super) async fn open_tasks(
                 };
                 idea_replanning::decide_open_tasks(tx, now_millis(), by, key, number, wanted)
                     .map(|_| ())
+            },
+        )
+        .await
+}
+
+/// The verdicts come as `verdict-{requirement}` and `remark-{requirement}`
+/// fields, one pair per requirement, so the form is read as pairs. A
+/// requirement left at "not judged" gets no verdict.
+pub(super) async fn evaluate(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Result<Response, ApiError> {
+    let field = |name: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let note = normalize(field("note").unwrap_or_default());
+    let outcomes: Vec<Outcome> = pairs
+        .iter()
+        .filter_map(|(k, v)| {
+            let requirement_id = k.strip_prefix("verdict-")?.parse().ok()?;
+            let verdict = Verdict::parse(v)?;
+            let remark = normalize(field(&format!("remark-{requirement_id}")).unwrap_or_default());
+            Some(Outcome {
+                requirement_id,
+                verdict,
+                remark: remark.trim().to_string(),
+            })
+        })
+        .collect();
+    let request_id = field("request_id").map(str::to_string);
+    let verdicts: Vec<_> = outcomes
+        .iter()
+        .map(|o| (o.requirement_id, o.verdict.as_str(), o.remark.clone()))
+        .collect();
+    let fingerprint = serde_json::json!(["evaluate", note, verdicts]);
+    let draft = Draft::Evaluation { note: note.clone() };
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id,
+    };
+    change
+        .run(
+            fingerprint,
+            "evaluated",
+            "#evaluation",
+            Some(draft),
+            move |tx, by, key, number| {
+                let new = NewEvaluation { note, outcomes };
+                idea_evaluation::write(tx, now_millis(), by, None, key, number, new).map(|_| ())
+            },
+        )
+        .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct ConfirmEvaluationForm {
+    evaluation_id: i64,
+    request_id: Option<String>,
+}
+
+pub(super) async fn confirm_evaluation(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<ConfirmEvaluationForm>,
+) -> Result<Response, ApiError> {
+    let id = form.evaluation_id;
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id: form.request_id,
+    };
+    change
+        .run(
+            serde_json::json!(["confirm-evaluation", id]),
+            "evaluation-confirmed",
+            "#evaluation",
+            None,
+            move |tx, by, key, number| {
+                idea_evaluation::confirm(tx, now_millis(), by, key, number, id).map(|_| ())
             },
         )
         .await

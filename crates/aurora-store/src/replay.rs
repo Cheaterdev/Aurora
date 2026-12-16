@@ -913,6 +913,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.planning_requested"
         | "idea.planner_needs_attention"
         | "idea.discovery_recorded"
+        | "idea.evaluation_written"
+        | "idea.evaluation_confirmed"
         | "idea.open_tasks_decided"
         | "idea.auto_accept_changed"
         | "idea.approver_added"

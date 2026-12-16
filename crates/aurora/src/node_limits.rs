@@ -160,7 +160,7 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
             key,
             "ideas",
             _,
-            "questions" | "proposal" | "discovery",
+            "questions" | "proposal" | "discovery" | "evaluation",
         ] if post => Call::new("plan_ideas", Some(key), Reach::Wide),
         // Handing the card on is the only edit a right covers.
         ["projects", key, "issues", n] if patch && only(body, &["assignee_id"], &[]) => {
@@ -196,6 +196,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "get_idea"
         | "get_idea_proposal"
         | "get_idea_discovery"
+        | "get_idea_evaluation"
         | "list_idea_approvers"
         | "list_agents"
         | "get_usage"
@@ -210,9 +211,10 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         "move_issue" => move_card(project, number?, args),
         "triage_issue" => Call::new("triage", project, Reach::Wide),
         "review_removal" => Call::new("removal_review", project, Reach::Wide),
-        "ask_idea_questions" | "propose_idea_breakdown" | "record_idea_discovery" => {
-            Call::new("plan_ideas", project, Reach::Wide)
-        }
+        "ask_idea_questions"
+        | "propose_idea_breakdown"
+        | "record_idea_discovery"
+        | "evaluate_idea" => Call::new("plan_ideas", project, Reach::Wide),
         "add_comment" => Call::new("comment", project, Reach::Card(number?)).writing(args, "body"),
         "edit_comment" | "delete_comment" => {
             Call::new("comment", project, Reach::Wide).writing(args, "body")

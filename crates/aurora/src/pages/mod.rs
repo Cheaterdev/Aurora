@@ -193,6 +193,11 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/ideas/{number}/open-tasks",
             post(ideas::open_tasks),
         )
+        .route("/p/{key}/ideas/{number}/evaluation", post(ideas::evaluate))
+        .route(
+            "/p/{key}/ideas/{number}/evaluation/confirm",
+            post(ideas::confirm_evaluation),
+        )
         .route("/p/{key}/ideas/{number}/links", post(ideas::add_link))
         .route(
             "/p/{key}/ideas/{number}/links/{id}/remove",

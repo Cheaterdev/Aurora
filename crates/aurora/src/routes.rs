@@ -665,6 +665,16 @@ fn api_tables() -> (Table, Table) {
             get(ideas::discovery).post(ideas::record_discovery),
         )
         .route(
+            "/projects/{key}/ideas/{number}/evaluation",
+            &["GET", "POST"],
+            get(ideas::evaluations).post(ideas::evaluate),
+        )
+        .route(
+            "/projects/{key}/ideas/{number}/evaluation/{id}/confirm",
+            &["POST"],
+            post(ideas::confirm_evaluation),
+        )
+        .route(
             "/projects/{key}/ideas/{number}/questions",
             &["POST"],
             post(ideas::ask),

@@ -231,6 +231,11 @@ no context.
 - Turning on a workflow with a planner link asks it to plan every idea of the
   project that already waits (`idea.planning_requested`), since the engine reads
   only the events after it was turned on.
+- After delivery an idea gets an **evaluation note** comparing the outcome with
+  its requirements ([API](api.md#post-apiv1projectskeyideasnumberevaluation)).
+  A run whose node has `plan_ideas` may propose one with `evaluate_idea`; it
+  counts once the owner or an approver confirms it. The owner or an approver may
+  also write one on the idea page, which is confirmed at once.
 
 ## The plan
 
@@ -721,6 +726,8 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
   the waiting ideas again anyway. Editing a workflow that is on so that it gains
   a planner link does not.
 - Plan again has no MCP tool.
+- No link starts a run when an idea is delivered: an agent proposes an
+  evaluation only from a run some other link started.
 - A planning card is never moved or closed, automation rules can act on it, and
   when it cannot be made (no person caused the event, or the board refuses the
   card) nothing is recorded.

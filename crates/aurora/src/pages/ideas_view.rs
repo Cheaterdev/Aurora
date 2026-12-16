@@ -2,6 +2,7 @@
 //! the free text of an idea goes through the Markdown renderer.
 
 use aurora_store::idea_discovery::{Duplicate, DuplicateKind, Match};
+use aurora_store::idea_evaluation::{AfterDelivery, EvaluationStatus, Verdict};
 use aurora_store::idea_planning::{Proposal, Size};
 use aurora_store::idea_replanning::{Change, Difference};
 use aurora_store::idea_tracing::{Progress, TaskState};
@@ -185,7 +186,7 @@ const IDEA_ABOUT: &str =
 
 fn idea_row(key: &str, row: &super::ideas::Row) -> Markup {
     let idea = &row.idea;
-    let (who, what) = next_actor(idea, row.offered_done);
+    let (who, what) = next_actor(idea, row.offered_done, row.after_delivery);
     html! {
         article.item.idea-row data-variant="outline" role="listitem" data-idea=(idea.number)
             data-filter=(format!("#{} {}", idea.number, idea.title).to_lowercase())
@@ -206,6 +207,11 @@ fn idea_row(key: &str, row: &super::ideas::Row) -> Markup {
             aside {
                 @if idea.planner_attention.is_some() {
                     span.badge data-variant="destructive" { "Planner needs attention" }
+                }
+                @if let Some(after) = row.after_delivery {
+                    span.badge data-variant=(if after == AfterDelivery::Evaluated { "secondary" } else { "outline" }) {
+                        (after_delivery_label(after))
+                    }
                 }
                 @if row.open_questions > 0 {
                     span.badge data-variant=(if idea.stage == Stage::NeedsAnswers { "destructive" } else { "secondary" }) {
@@ -233,7 +239,7 @@ fn idea_row(key: &str, row: &super::ideas::Row) -> Markup {
 fn ideas_filter(data: &ListData) -> Markup {
     let mut waiting: Vec<&str> = Vec::new();
     for row in &data.rows {
-        let who = next_actor(&row.idea, row.offered_done).0;
+        let who = next_actor(&row.idea, row.offered_done, row.after_delivery).0;
         if !waiting.contains(&who) {
             waiting.push(who);
         }
@@ -344,7 +350,8 @@ pub fn idea_page(data: &IdeaData) -> Markup {
     let mut frame = Frame::new(&title, "idea");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
-    let (who, what) = next_actor(idea, data.idea.tracing.offered_done);
+    let tracing = &data.idea.tracing;
+    let (who, what) = next_actor(idea, tracing.offered_done, tracing.after_delivery);
     let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
     layout(
         &frame,
@@ -359,6 +366,11 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                 (flash(data.notice, data.error.as_deref()))
                 p {
                     span.chip.idea-stage { (stage_label(idea.stage)) }
+                    @if let Some(after) = tracing.after_delivery {
+                        " " span.chip.idea-evaluation data-after-delivery=(after_delivery_word(after)) {
+                            (after_delivery_label(after))
+                        }
+                    }
                     " Version " (idea.version)
                     @if let Some(approved) = idea.approved_version {
                         " \u{00b7} Approved version " (approved)
@@ -380,6 +392,7 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                 (proposal_section(data))
                 (difference_section(data))
                 (open_tasks_section(data))
+                (evaluation_section(data))
                 (requirement_section(data))
                 (link_section(data))
                 (decision_section(data))
@@ -965,6 +978,146 @@ fn open_tasks_section(data: &IdeaData) -> Markup {
                     }
                     div.row { button.btn data-variant="primary" type="submit" { "Apply to the ticked cards" } }
                 }
+            }
+        }
+    }
+}
+
+fn after_delivery_label(after: AfterDelivery) -> &'static str {
+    match after {
+        AfterDelivery::AwaitingEvaluation => "Awaiting evaluation",
+        AfterDelivery::EvaluationProposed => "Evaluation proposed",
+        AfterDelivery::Evaluated => "Evaluated",
+    }
+}
+
+fn after_delivery_word(after: AfterDelivery) -> &'static str {
+    match after {
+        AfterDelivery::AwaitingEvaluation => "awaiting_evaluation",
+        AfterDelivery::EvaluationProposed => "evaluation_proposed",
+        AfterDelivery::Evaluated => "evaluated",
+    }
+}
+
+fn verdict_label(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Met => "Met",
+        Verdict::PartlyMet => "Partly met",
+        Verdict::NotMet => "Not met",
+    }
+}
+
+/// The evaluation of a delivered idea: where it stands, the current note with
+/// its verdicts, Confirm for a proposed one and the form for a new note.
+fn evaluation_section(data: &IdeaData) -> Markup {
+    let tracing = &data.idea.tracing;
+    let Some(after) = tracing.after_delivery else {
+        return html! {};
+    };
+    let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
+    let base = format!(
+        "/p/{}/ideas/{}/evaluation",
+        data.project.key, data.idea.idea.number
+    );
+    html! {
+        section.surface-card #evaluation aria-labelledby="evaluation-h" data-after-delivery=(after_delivery_word(after)) {
+            h2 #evaluation-h { "Evaluation" }
+            @match after {
+                AfterDelivery::AwaitingEvaluation => p.notice {
+                    "This idea is delivered. Nobody has compared the outcome with the "
+                    "requirements yet."
+                },
+                AfterDelivery::EvaluationProposed => p.notice {
+                    "An agent proposed the evaluation below. It counts once a person confirms it."
+                },
+                AfterDelivery::Evaluated => {},
+            }
+            @if let Some(evaluation) = &tracing.evaluation {
+                p.rule-meta {
+                    @match evaluation.status {
+                        EvaluationStatus::Proposed => {
+                            "Proposed by " (name(evaluation.created_by))
+                        }
+                        EvaluationStatus::Confirmed => {
+                            "Written by " (name(evaluation.created_by))
+                            @if let Some(by) = evaluation.confirmed_by.filter(|by| *by != evaluation.created_by) {
+                                ", confirmed by " (name(by))
+                            }
+                        }
+                    }
+                    " \u{00b7} version " (evaluation.idea_version)
+                }
+                div.requirement-text data-evaluation=(evaluation.id) { (evaluation.note) }
+                @if !evaluation.outcomes.is_empty() {
+                    ul.evaluation-outcomes {
+                        @for outcome in &evaluation.outcomes {
+                            li data-verdict=(outcome.verdict.as_str()) {
+                                strong { (verdict_label(outcome.verdict)) } ": "
+                                (requirement_line(data, outcome.requirement_id))
+                                @if !outcome.remark.is_empty() {
+                                    " \u{2013} " span.requirement-text { (outcome.remark) }
+                                }
+                            }
+                        }
+                    }
+                }
+                @if evaluation.status == EvaluationStatus::Proposed && data.may_approve {
+                    form.agent-form method="post" action={ (base) "/confirm" } data-busy="Working\u{2026}" {
+                        (request_field())
+                        input type="hidden" name="evaluation_id" value=(evaluation.id);
+                        div.row { button.btn data-variant="primary" type="submit" { "Confirm evaluation" } }
+                    }
+                }
+            }
+            @if data.may_approve {
+                (evaluation_form(data, &base, after == AfterDelivery::AwaitingEvaluation))
+            } @else {
+                p.hint { "Only the owner or an approver of this project can write or confirm the evaluation." }
+            }
+        }
+    }
+}
+
+/// The note and a verdict per must or should requirement, open while the
+/// idea has no note yet or a refused note is shown again.
+fn evaluation_form(data: &IdeaData, action: &str, first: bool) -> Markup {
+    let draft = match &data.draft {
+        Some(Draft::Evaluation { note }) => Some(note.as_str()),
+        _ => None,
+    };
+    let judged = data
+        .idea
+        .requirements
+        .iter()
+        .filter(|r| r.kind != RequirementKind::Question);
+    html! {
+        details open[first || draft.is_some()] {
+            summary { @if first { "Write the evaluation" } @else { "Write a new evaluation" } }
+            form.agent-form method="post" action=(action) data-busy="Working\u{2026}" {
+                (request_field())
+                div.field {
+                    label for="evaluation-note" { (label_text("How the outcome compares with the requirements", true)) }
+                    textarea #evaluation-note name="note" rows="5" required maxlength="20000" {
+                        "\n" (draft.unwrap_or_default())
+                    }
+                }
+                @for requirement in judged {
+                    @let verdict = format!("verdict-{}", requirement.id);
+                    @let remark = format!("remark-{}", requirement.id);
+                    fieldset.field {
+                        legend { (requirement_line(data, requirement.id)) }
+                        select id=(verdict) name=(verdict) aria-label="Verdict" {
+                            option value="" { "Not judged" }
+                            @for v in [Verdict::Met, Verdict::PartlyMet, Verdict::NotMet] {
+                                option value=(v.as_str()) { (verdict_label(v)) }
+                            }
+                        }
+                        input type="text" id=(remark) name=(remark) maxlength="2000"
+                            placeholder="Remark (optional)" aria-label="Remark";
+                    }
+                }
+                p.hint { "Your note is confirmed when you save it. It becomes the current evaluation." }
+                div.row { button.btn data-variant="primary" type="submit" { "Save evaluation" } }
             }
         }
     }
