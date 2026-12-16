@@ -1,6 +1,8 @@
 //! Markup of the ideas pages (see `ideas.rs`). Every value is escaped by maud;
 //! the free text of an idea goes through the Markdown renderer.
 
+use aurora_store::idea_planning::{Proposal, Size};
+use aurora_store::idea_replanning::{Change, Difference};
 use aurora_store::idea_tracing::{Progress, TaskState};
 use aurora_store::ideas::{
     AuthorKind, Idea, IdeaLink, LinkKind, Requirement, RequirementKind, RequirementStatus, Stage,
@@ -116,12 +118,7 @@ fn covering_tasks(data: &IdeaData, requirement_id: i64) -> Markup {
                 @for task in tasks {
                     li data-task=(task.issue) {
                         a href={ "/p/" (key) "/" (task.number) } { (task.issue) " " (task.title) }
-                        " \u{2013} " (task.column) ", "
-                        @match task.state {
-                            TaskState::Open => "not finished",
-                            TaskState::Finished => "finished",
-                            TaskState::OutOfPlan => "no longer in the plan",
-                        }
+                        " \u{2013} " (task.column) ", " (task_state(task.state))
                     }
                 }
             }
@@ -374,6 +371,9 @@ pub fn idea_page(data: &IdeaData) -> Markup {
                 }
                 (text_section(data))
                 (question_section(data))
+                (proposal_section(data))
+                (difference_section(data))
+                (open_tasks_section(data))
                 (requirement_section(data))
                 (link_section(data))
                 (decision_section(data))
@@ -494,6 +494,8 @@ fn text_section(data: &IdeaData) -> Markup {
 }
 
 fn question_section(data: &IdeaData) -> Markup {
+    let key = &data.project.key;
+    let number = data.idea.idea.number;
     let questions: Vec<&Requirement> = open_questions(&data.idea).collect();
     html! {
         section.surface-card #open-questions aria-labelledby="questions-h" {
@@ -501,10 +503,337 @@ fn question_section(data: &IdeaData) -> Markup {
             @if questions.is_empty() {
                 p.empty { "No open questions." }
             } @else {
-                ul {
+                @if !data.may_edit {
+                    p.hint { "Only a person can answer the questions of an idea past proposed." }
+                }
+                ol.rule-list.question-list {
                     @for question in questions {
-                        li { a.requirement-text href={ "#req-" (question.id) } { (question.text) } }
+                        li.rule-card.surface-list data-question=(question.id) {
+                            p.requirement-text { (question.text) }
+                            @if data.may_edit {
+                                @let draft = match &data.draft {
+                                    Some(Draft::Answer { id, text }) if *id == question.id => text.as_str(),
+                                    _ => "",
+                                };
+                                form.agent-form method="post"
+                                    action={ "/p/" (key) "/ideas/" (number) "/requirements/" (question.id) "/answer" }
+                                    data-busy="Saving\u{2026}" {
+                                    (request_field())
+                                    div.field {
+                                        label for={ "answer-" (question.id) } { (label_text("Answer", false)) }
+                                        textarea id={ "answer-" (question.id) } name="answer" rows="3"
+                                            maxlength="20000" { "\n" (draft) }
+                                        p.hint {
+                                            "The answer is added below the question, which is marked answered. "
+                                            "Leave it empty to only mark it answered."
+                                        }
+                                    }
+                                    div.row { button.btn data-variant="primary" type="submit" { "Answer question" } }
+                                }
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+fn size_label(size: Size) -> &'static str {
+    match size {
+        Size::Small => "Small",
+        Size::Medium => "Medium",
+        Size::Large => "Large",
+    }
+}
+
+/// A requirement of the idea by id, as a short line; a removed one by its id.
+fn requirement_line(data: &IdeaData, id: i64) -> Markup {
+    match data.idea.requirements.iter().find(|r| r.id == id) {
+        Some(r) => {
+            html! { span.chip { (kind_label(r.kind)) } " " span.requirement-text { (r.text) } }
+        }
+        None => html! { "Requirement " (id) " (removed)" },
+    }
+}
+
+/// A card of the project, `KEY-n`, as a link.
+fn card_link(key: &str, number: i64) -> Markup {
+    html! { a href={ "/p/" (key) "/" (number) } { (key) "-" (number) } }
+}
+
+/// The planner's newest proposal while it is not accepted: its tasks with their
+/// dependencies, done-when and the requirements they cover, what it changes on
+/// existing cards, what the check found, and accept and refuse.
+fn proposal_section(data: &IdeaData) -> Markup {
+    let Some(proposal) = data.proposal.as_ref().filter(|p| p.accepted.is_none()) else {
+        return html! {};
+    };
+    let idea = &data.idea.idea;
+    let key = &data.project.key;
+    let waiting = idea.stage == Stage::BreakdownProposed;
+    let breakdown = &proposal.breakdown;
+    let proposer = data
+        .names
+        .get(&proposal.created_by)
+        .map_or("", String::as_str);
+    let title_of = |task_key: &str| {
+        breakdown
+            .tasks
+            .iter()
+            .find(|t| t.key == task_key)
+            .map_or(task_key.to_string(), |t| t.title.clone())
+    };
+    // Coverage that names existing cards (`KEY-n`) rather than new tasks.
+    let existing: Vec<(&str, i64)> = breakdown
+        .coverage
+        .iter()
+        .flat_map(|c| c.tasks.iter().map(move |t| (t.as_str(), c.requirement_id)))
+        .filter(|(t, _)| !breakdown.tasks.iter().any(|task| task.key == *t))
+        .collect();
+    html! {
+        section.surface-card #proposal aria-labelledby="proposal-h" data-proposal=(proposal.id) {
+            h2 #proposal-h {
+                @if waiting { "Proposed breakdown" } @else { "Last proposal, sent back" }
+            }
+            p.rule-meta {
+                "Made from version " (proposal.idea_version) " by " (proposer)
+                @if proposal.idea_version != idea.version {
+                    " \u{00b7} the idea is at version " (idea.version) " now"
+                }
+            }
+            @if !proposal.problems.is_empty() {
+                div.notice.proposal-problems {
+                    p { strong { "What is wrong with it:" } }
+                    ul { @for problem in &proposal.problems { li.requirement-text { (problem) } } }
+                }
+            }
+            @if breakdown.tasks.is_empty() {
+                p.empty { "No new tasks." }
+            } @else {
+                h3 { "New tasks (" (breakdown.tasks.len()) ")" }
+                ol.rule-list.proposal-tasks {
+                    @for task in &breakdown.tasks {
+                        li.rule-card.surface-list data-task-key=(task.key) {
+                            p {
+                                strong { (task.title) } " "
+                                span.chip { (size_label(task.size)) }
+                            }
+                            dl.proposal-task {
+                                dt { "Goal" } dd.requirement-text { (task.goal) }
+                                dt { "Done when" } dd.requirement-text { (task.done_when) }
+                                dt { "Depends on" }
+                                dd {
+                                    @if task.depends_on.is_empty() { "Nothing" }
+                                    @for (i, dep) in task.depends_on.iter().enumerate() {
+                                        @if i > 0 { ", " }
+                                        (title_of(dep))
+                                    }
+                                }
+                                dt { "Covers" }
+                                dd {
+                                    @let covers: Vec<i64> = breakdown.coverage.iter()
+                                        .filter(|c| c.tasks.contains(&task.key))
+                                        .map(|c| c.requirement_id).collect();
+                                    @if covers.is_empty() { "No requirement" }
+                                    ul { @for id in covers { li { (requirement_line(data, id)) } } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            @if !existing.is_empty() {
+                h3 { "Existing cards it counts on" }
+                ul {
+                    @for (card, requirement) in &existing {
+                        li { (card) " covers " (requirement_line(data, *requirement)) }
+                    }
+                }
+            }
+            @if !breakdown.changes.is_empty() {
+                h3 { "Changes to existing cards" }
+                ul.rule-list {
+                    @for change in &breakdown.changes {
+                        li.rule-card.surface-list data-change=(change.card) {
+                            p {
+                                (card_link(key, change.card))
+                                @if let Some(title) = &change.title { " new title: " strong { (title) } }
+                            }
+                            dl.proposal-task {
+                                dt { "Goal" } dd.requirement-text { (change.goal) }
+                                dt { "Done when" } dd.requirement-text { (change.done_when) }
+                            }
+                        }
+                    }
+                }
+            }
+            @if !breakdown.removals.is_empty() {
+                h3 { "Cards it no longer needs" }
+                ul {
+                    @for removal in &breakdown.removals {
+                        li data-removal=(removal.card) {
+                            (card_link(key, removal.card)) ": " span.requirement-text { (removal.reason) }
+                        }
+                    }
+                }
+                p.hint { "Accepting asks for each of these to be removed; none is removed by it." }
+            }
+            @if waiting {
+                (proposal_decision(data, proposal))
+            }
+        }
+    }
+}
+
+fn proposal_decision(data: &IdeaData, proposal: &Proposal) -> Markup {
+    let base = format!(
+        "/p/{}/ideas/{}/proposal",
+        data.project.key, data.idea.idea.number
+    );
+    let new = proposal.breakdown.tasks.len();
+    let reason = match &data.draft {
+        Some(Draft::Refusal { reason }) => Some(reason.as_str()),
+        _ => None,
+    };
+    html! {
+        @if !data.may_approve {
+            p.hint { "Only the owner or an approver of this project can accept or refuse the proposal." }
+        } @else {
+            p {
+                "Accepting makes " (listing::count(new, "card", "cards"))
+                " under one initiative named after the idea and approves version "
+                (proposal.idea_version) "."
+            }
+            form.agent-form method="post" action={ (base) "/accept" } data-busy="Working\u{2026}" {
+                (request_field())
+                input type="hidden" name="proposal_id" value=(proposal.id);
+                div.row { button.btn data-variant="primary" type="submit" { "Accept proposal" } }
+            }
+            details open[reason.is_some()] {
+                summary { "Refuse with a reason" }
+                form.agent-form method="post" action={ (base) "/refuse" } data-busy="Working\u{2026}" {
+                    (request_field())
+                    input type="hidden" name="proposal_id" value=(proposal.id);
+                    div.field {
+                        label for="refuse-reason" { (label_text("Reason", true)) }
+                        textarea #refuse-reason name="reason" rows="3" required maxlength="20000" {
+                            "\n" (reason.unwrap_or_default())
+                        }
+                        p.hint { "The idea goes back to the planner with this reason." }
+                    }
+                    div.row { button.btn data-variant="destructive" type="submit" { "Refuse proposal" } }
+                }
+            }
+        }
+    }
+}
+
+fn change_label(change: Change) -> &'static str {
+    match change {
+        Change::Added => "Added",
+        Change::Changed => "Changed",
+        Change::Removed => "Removed",
+    }
+}
+
+fn task_state(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Open => "not finished",
+        TaskState::Finished => "finished",
+        TaskState::OutOfPlan => "no longer in the plan",
+    }
+}
+
+/// How the idea differs from the version its cards were planned from.
+fn difference_section(data: &IdeaData) -> Markup {
+    let Some(diff): Option<&Difference> = data.idea.tracing.difference.as_ref() else {
+        return html! {};
+    };
+    let key = &data.project.key;
+    html! {
+        section.surface-card #difference aria-labelledby="difference-h" {
+            h2 #difference-h { "Changed since the planned version" }
+            p {
+                "The cards were planned from version " (diff.from_version)
+                "; the idea is at version " (diff.to_version) " now."
+            }
+            @if diff.text_changed {
+                p { "The title or the text changed." }
+            }
+            @if !diff.requirements.is_empty() {
+                ul.rule-list.difference-list {
+                    @for change in &diff.requirements {
+                        li.rule-card.surface-list data-change=(change.requirement_id) {
+                            p { strong { (change_label(change.change)) } " " span.chip { (kind_label(change.kind)) } }
+                            @if let (Some(kind), Some(text)) = (change.was_kind, &change.was_text) {
+                                p { "Was " span.chip { (kind_label(kind)) } }
+                                p.requirement-text.was { del { (text) } }
+                                p { "Now" }
+                                p.requirement-text { ins { (change.text) } }
+                            } @else if change.change == Change::Removed {
+                                p.requirement-text { del { (change.text) } }
+                            } @else {
+                                p.requirement-text { (change.text) }
+                            }
+                        }
+                    }
+                }
+            }
+            @if !diff.affected.is_empty() {
+                h3 { "Cards that cover a changed or removed requirement" }
+                ul {
+                    @for card in &diff.affected {
+                        li data-affected=(card.issue) {
+                            (card_link(key, card.number)) " " (card.title) " \u{2013} " (task_state(card.state))
+                        }
+                    }
+                }
+            }
+            p.hint { "The planner answers this with a further proposal, which shows above once it is made." }
+        }
+    }
+}
+
+/// What happens to the unfinished cards of a dropped idea.
+fn open_tasks_section(data: &IdeaData) -> Markup {
+    let open = &data.idea.tracing.open_tasks;
+    if data.idea.idea.stage != Stage::Dropped || open.is_empty() {
+        return html! {};
+    }
+    let key = &data.project.key;
+    let number = data.idea.idea.number;
+    html! {
+        section.surface-card #open-tasks aria-labelledby="open-tasks-h" {
+            h2 #open-tasks-h { "Open cards of the dropped idea" }
+            p { "These cards are not finished, and nobody has said yet what happens to them." }
+            @if !data.may_approve {
+                ul {
+                    @for card in open {
+                        li { (card_link(key, card.number)) " " (card.title) " \u{2013} " (card.column) }
+                    }
+                }
+                p.hint { "Only the owner or an approver of this project can decide on them." }
+            } @else {
+                form.agent-form method="post" action={ "/p/" (key) "/ideas/" (number) "/open-tasks" }
+                    data-busy="Working\u{2026}" {
+                    (request_field())
+                    fieldset {
+                        legend { "Cards" }
+                        @for card in open {
+                            label.open-task {
+                                input.input type="checkbox" name="tasks" value=(card.number) checked;
+                                (key) "-" (card.number) " " (card.title) " \u{2013} " (card.column)
+                            }
+                        }
+                    }
+                    fieldset {
+                        legend { "What happens to the ticked cards" }
+                        label { input.input type="radio" name="choice" value="keep" required; "Keep them as they are" }
+                        label { input.input type="radio" name="choice" value="park" required; "Park them in a backlog column" }
+                        label { input.input type="radio" name="choice" value="remove" required; "Ask for them to be removed" }
+                    }
+                    div.row { button.btn data-variant="primary" type="submit" { "Apply to the ticked cards" } }
                 }
             }
         }

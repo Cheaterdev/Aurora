@@ -689,11 +689,10 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
 
 **Idea planning**
 
-- The idea pages show the stage, who acts next, the requirements, open
-  questions and the progress of the cards, but no proposal, no difference after
-  an edit and no question about a dropped idea's open cards, and they have no
-  form to propose, ask, accept, refuse or answer that question. These are in the
-  API and MCP only.
+- The idea page shows the proposal with accept and refuse, the difference after
+  an edit, the open questions with an answer form and the question about a
+  dropped idea's open cards (see [Ideas](api.md#ideas)). Proposing and asking
+  have no form there; they are in the API and MCP only.
 - A planner run that fails, is interrupted or ends without asking or proposing
   is not started again, and nothing says so on the idea. An owner or approver
   can propose or ask instead, over the API or MCP.

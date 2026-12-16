@@ -707,3 +707,370 @@ async fn an_assistants_additions_show_their_author() {
     assert!(page.contains("by owner"));
     server.shutdown().await;
 }
+
+/// Idea 1 with the must requirement 1, approved at version 2, and the project
+/// type "Task" that its cards get.
+async fn approved(server: &Server) {
+    server
+        .done("/p/WEB/ideas", &[("title", "Export"), ("body", "")])
+        .await;
+    server
+        .done(
+            "/p/WEB/ideas/1/requirements",
+            &[("text", "Writes a CSV file"), ("kind", "must")],
+        )
+        .await;
+    server
+        .done(
+            "/p/WEB/ideas/1/decide",
+            &[("stage", "approved"), ("version", "2")],
+        )
+        .await;
+    server
+        .api("/projects/WEB/issue-types", json!({"name": "Task"}))
+        .await;
+}
+
+/// A two-task proposal of idea 1 at `version`, made over the API: its id.
+async fn propose(server: &Server, version: i64) -> i64 {
+    let proposal = server
+        .api(
+            "/projects/WEB/ideas/1/proposal",
+            json!({
+                "version": version,
+                "tasks": [
+                    {"key": "fmt", "title": "Choose the columns", "goal": "Columns are fixed",
+                     "done_when": "The column list is written down", "size": "small"},
+                    {"key": "csv", "title": "Write the file", "goal": "A file is written",
+                     "done_when": "A CSV opens in a spreadsheet", "size": "medium",
+                     "depends_on": ["fmt"]}
+                ],
+                "coverage": [{"requirement_id": 1, "tasks": ["fmt", "csv"]}]
+            }),
+        )
+        .await;
+    assert!(
+        proposal["problems"].as_array().unwrap().is_empty(),
+        "{proposal}"
+    );
+    proposal["id"].as_i64().unwrap()
+}
+
+async fn api_get(server: &Server, path: &str) -> Value {
+    let resp = server.page(&format!("/api/v1{path}")).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    serde_json::from_str(&resp.body).unwrap()
+}
+
+#[tokio::test]
+async fn a_proposal_shows_its_tasks_and_is_accepted_from_the_page() {
+    let server = Server::start().await;
+    approved(&server).await;
+    let at = "/p/WEB/ideas/1";
+    assert!(!server.page(at).await.body.contains("id=\"proposal\""));
+    let id = propose(&server, 2).await;
+
+    let page = server.page(at).await.body;
+    assert!(page.contains("Proposed breakdown"), "{page}");
+    assert!(page.contains("Made from version 2 by owner"));
+    assert!(order(&page, "Choose the columns", "Write the file"));
+    assert!(page.contains("A CSV opens in a spreadsheet"));
+    assert!(page.contains("Medium"));
+    // The dependency reads as the other task's title.
+    assert!(page.contains("<dd>Choose the columns</dd>"), "{page}");
+    assert!(page.contains("Writes a CSV file"));
+    assert!(page.contains("Accept proposal"));
+    assert!(page.contains("Refuse with a reason"));
+
+    let accept = format!("{at}/proposal/accept");
+    let id_text = id.to_string();
+    let form = [
+        ("proposal_id", id_text.as_str()),
+        ("request_id", "accept-1"),
+    ];
+    for _ in 0..2 {
+        let to = server.done(&accept, &form).await;
+        assert_eq!(to, "/p/WEB/ideas/1?done=accepted");
+    }
+    // The same result as the API: accepted, two cards, the idea in delivery.
+    let planned = api_get(&server, "/projects/WEB/ideas/1/proposal").await;
+    assert_eq!(planned["proposal"]["accepted_by"], 1);
+    assert_eq!(planned["cards"].as_array().unwrap().len(), 2);
+    assert_eq!(server.state(1).await, ("in_delivery".into(), 2, Some(2)));
+    let page = server.page(&format!("{at}?done=accepted")).await.body;
+    assert!(page.contains("The proposal was accepted"));
+    assert!(!page.contains("id=\"proposal\""));
+    assert!(page.contains("Covering tasks:"));
+
+    // A proposal that is not the current one is refused with the API's reason.
+    let stale = server.post(&accept, &[("proposal_id", "99")]).await;
+    assert_eq!(stale.status, 409);
+    assert!(stale.body.contains("this is not the current proposal"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_proposal_is_refused_with_a_reason_from_the_page() {
+    let server = Server::start().await;
+    approved(&server).await;
+    let id = propose(&server, 2).await.to_string();
+    let refuse = "/p/WEB/ideas/1/proposal/refuse";
+
+    let blank = server
+        .post(refuse, &[("proposal_id", &id), ("reason", "  ")])
+        .await;
+    assert_eq!(blank.status, 422, "{}", blank.body);
+    assert!(blank.body.contains("a reason must be"));
+    assert_eq!(server.state(1).await.0, "breakdown_proposed");
+
+    let reason = [
+        ("proposal_id", id.as_str()),
+        ("reason", "One task is enough"),
+    ];
+    let to = server.done(refuse, &reason).await;
+    assert_eq!(to, "/p/WEB/ideas/1?done=refused");
+    assert_eq!(server.state(1).await.0, "planning");
+    let planned = api_get(&server, "/projects/WEB/ideas/1/proposal").await;
+    assert_eq!(
+        planned["proposal"]["problems"],
+        json!(["One task is enough"])
+    );
+    let page = server.page("/p/WEB/ideas/1").await.body;
+    assert!(page.contains("Last proposal, sent back"), "{page}");
+    assert!(page.contains("One task is enough"));
+    assert!(!page.contains("Accept proposal"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn open_questions_are_answered_from_the_page() {
+    let server = Server::start().await;
+    approved(&server).await;
+    server
+        .api(
+            "/projects/WEB/ideas/1/questions",
+            json!({"version": 2, "questions": ["Which separator?", HOSTILE]}),
+        )
+        .await;
+    assert_eq!(server.state(1).await.0, "needs_answers");
+    let at = "/p/WEB/ideas/1";
+    let page = server.page(at).await.body;
+    assert!(page.contains("Open questions (2)"));
+    assert_eq!(page.matches("Answer question").count(), 2);
+    assert!(page.contains(ESCAPED));
+    assert!(!page.contains("<script>"));
+
+    let to = server
+        .done(
+            &format!("{at}/requirements/2/answer"),
+            &[("answer", "A semicolon")],
+        )
+        .await;
+    assert_eq!(to, "/p/WEB/ideas/1?done=answered#open-questions");
+    let idea = api_get(&server, "/projects/WEB/ideas/1").await;
+    assert_eq!(idea["requirements"][1]["status"], "answered");
+    assert_eq!(
+        idea["requirements"][1]["text"],
+        "Which separator?\n\nAnswer: A semicolon"
+    );
+    assert_eq!(idea["stage"], "needs_answers");
+    let again = server
+        .post(&format!("{at}/requirements/2/answer"), &[("answer", "x")])
+        .await;
+    assert_eq!(again.status, 409);
+
+    // Without an answer the question is only marked answered; the last one
+    // sends the idea back to the planner, as the API does.
+    server
+        .done(&format!("{at}/requirements/3/answer"), &[("answer", "")])
+        .await;
+    let idea = api_get(&server, "/projects/WEB/ideas/1").await;
+    assert_eq!(idea["requirements"][2]["text"], HOSTILE);
+    assert_eq!(idea["stage"], "planning");
+    assert!(server.page(at).await.body.contains("Open questions (0)"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_difference_to_the_planned_version_shows_after_an_edit() {
+    let server = Server::start().await;
+    approved(&server).await;
+    let id = propose(&server, 2).await.to_string();
+    server
+        .done("/p/WEB/ideas/1/proposal/accept", &[("proposal_id", &id)])
+        .await;
+    let at = "/p/WEB/ideas/1";
+    assert!(!server.page(at).await.body.contains("id=\"difference\""));
+
+    let reword = [
+        ("text", "Writes a TSV file"),
+        ("kind", "must"),
+        ("status", "open"),
+    ];
+    server
+        .done(&format!("{at}/requirements/1/save"), &reword)
+        .await;
+    server
+        .done(
+            &format!("{at}/requirements"),
+            &[("text", "Opens in a spreadsheet"), ("kind", "should")],
+        )
+        .await;
+    let idea = api_get(&server, "/projects/WEB/ideas/1").await;
+    assert_eq!(idea["stage"], "planning");
+    let difference = &idea["difference"];
+    let page = server.page(at).await.body;
+    assert!(page.contains("Changed since the planned version"), "{page}");
+    assert!(page.contains(&format!(
+        "The cards were planned from version {}; the idea is at version {} now.",
+        difference["from_version"], difference["to_version"]
+    )));
+    assert!(page.contains("<del>Writes a CSV file</del>"));
+    assert!(page.contains("<ins>Writes a TSV file</ins>"));
+    assert!(page.contains("Added"));
+    assert!(page.contains("Opens in a spreadsheet"));
+    for card in difference["affected"].as_array().unwrap() {
+        let issue = card["issue"].as_str().unwrap();
+        assert!(
+            page.contains(&format!("data-affected=\"{issue}\"")),
+            "{issue}"
+        );
+    }
+    assert_eq!(difference["affected"].as_array().unwrap().len(), 2);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dropped_ideas_open_cards_are_decided_from_the_page() {
+    let server = Server::start().await;
+    approved(&server).await;
+    let id = propose(&server, 2).await.to_string();
+    server
+        .done("/p/WEB/ideas/1/proposal/accept", &[("proposal_id", &id)])
+        .await;
+    let at = "/p/WEB/ideas/1";
+    server
+        .done(
+            &format!("{at}/decide"),
+            &[("stage", "dropped"), ("version", "2")],
+        )
+        .await;
+    let page = server.page(at).await.body;
+    assert!(page.contains("Open cards of the dropped idea"), "{page}");
+    assert_eq!(page.matches("name=\"tasks\"").count(), 2);
+    let open = api_get(&server, "/projects/WEB/ideas/1").await["open_tasks"].clone();
+    let first = open[0]["number"].as_i64().unwrap().to_string();
+
+    let decide = format!("{at}/open-tasks");
+    let unchosen = server.post(&decide, &[("tasks", &first)]).await;
+    assert_eq!(unchosen.status, 422);
+    assert!(unchosen.body.contains("choose keep, park or remove"));
+    let none = server.post(&decide, &[("choice", "keep")]).await;
+    assert_eq!(none.status, 422);
+    assert!(none.body.contains("tick at least one card"));
+
+    let to = server
+        .done(&decide, &[("tasks", &first), ("choice", "keep")])
+        .await;
+    assert_eq!(to, "/p/WEB/ideas/1?done=open-tasks");
+    let open = api_get(&server, "/projects/WEB/ideas/1").await["open_tasks"].clone();
+    assert_eq!(open.as_array().unwrap().len(), 1);
+    assert_ne!(open[0]["number"].as_i64().unwrap().to_string(), first);
+    assert_eq!(
+        server.page(at).await.body.matches("name=\"tasks\"").count(),
+        1
+    );
+
+    let second = open[0]["number"].as_i64().unwrap().to_string();
+    server
+        .done(&decide, &[("tasks", &second), ("choice", "keep")])
+        .await;
+    let idea = api_get(&server, "/projects/WEB/ideas/1").await;
+    assert!(idea.get("open_tasks").is_none(), "{idea}");
+    assert!(!server.page(at).await.body.contains("id=\"open-tasks\""));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_and_members_cannot_accept_refuse_or_decide_from_the_page() {
+    let server = Server::start().await;
+    approved(&server).await;
+    let id = propose(&server, 2).await.to_string();
+    let at = "/p/WEB/ideas/1";
+
+    // A signed-in agent reaches the forms, and the store refuses it.
+    let token = server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (name, kind, role) VALUES ('planner-bot', 'agent', 'agent')",
+                [],
+            )?;
+            let id = tx.last_insert_rowid();
+            let session = aurora_store::auth::open_session(tx, aurora_store::now_millis(), id)?;
+            Ok(session.token)
+        })
+        .await
+        .unwrap();
+    let (cookie_name, _) = server.cookie.split_once('=').unwrap();
+    let agent_cookie = format!("{cookie_name}={token}");
+    let (_, member_cookie) = server.member("mia").await;
+    let accept = encode(&[("proposal_id", &id)]);
+    let refuse = encode(&[("proposal_id", &id), ("reason", "No")]);
+    let cases = [
+        (&agent_cookie, "an agent can never"),
+        (&member_cookie, "approver"),
+    ];
+    for (cookie, why) in cases {
+        let headers = [
+            ("Cookie", cookie.as_str()),
+            ("Origin", "http://localhost"),
+            FORM,
+        ];
+        let page = send(server.addr, "GET", at, &headers[..1], "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            page.body
+                .contains("Only the owner or an approver of this project can accept")
+        );
+        assert!(!page.body.contains("Accept proposal"));
+        for (path, body) in [("accept", &accept), ("refuse", &refuse)] {
+            let path = format!("{at}/proposal/{path}");
+            let refused = send(server.addr, "POST", &path, &headers, body).await;
+            assert_eq!(refused.status, 403, "{path}: {}", refused.body);
+            assert!(refused.body.contains(why), "{path}: {}", refused.body);
+        }
+    }
+    assert_eq!(server.state(1).await.0, "breakdown_proposed");
+    let planned = api_get(&server, "/projects/WEB/ideas/1/proposal").await;
+    assert!(planned["proposal"]["accepted"].is_null());
+    assert!(
+        planned["proposal"]["problems"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // An agent's key is refused by the API the same way.
+    let user = server.api("/users", json!({"name": "helper-bot"})).await;
+    let key = server
+        .api(
+            "/keys",
+            json!({"name": "bot", "scope": "write", "user_id": user["id"]}),
+        )
+        .await;
+    let bearer = format!("Bearer {}", key["key"].as_str().unwrap());
+    let refused = send(
+        server.addr,
+        "POST",
+        "/api/v1/projects/WEB/ideas/1/proposal/accept",
+        &[
+            ("Authorization", &bearer),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({"proposal_id": id.parse::<i64>().unwrap()}).to_string(),
+    )
+    .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.shutdown().await;
+}

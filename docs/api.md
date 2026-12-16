@@ -1487,6 +1487,17 @@ reviewed. The cards enter like any new card of whoever accepted (the proposer,
 when accepted automatically), so the intake gate routes and holds them as usual.
 The idea moves to `in_delivery`.
 
+The idea's page (`/p/{key}/ideas/{number}`) does the same through forms that call
+the same store functions, with the same permissions: it shows the newest proposal
+that is not accepted (its tasks with goal, done-when, dependencies and the
+requirements they cover, its changes and removals of existing cards, and its
+problems) with accept and refuse for the owner and approvers; the `difference`;
+each open question with an answer field; and, for a dropped idea, its
+`open_tasks` with a choice of `keep`, `park` or `remove` for the ticked cards.
+Answering a question adds `Answer: ` and the answer below its text and marks it
+`answered` in one change, as one `PATCH` of the requirement with `text` and
+`status` would; an empty answer only marks it answered.
+
 ### `GET /api/v1/projects/{key}/ideas`
 
 Array of ideas, ordered by number.

@@ -1,6 +1,7 @@
 //! The ideas pages of a project: the list (`/p/{key}/ideas`) and one idea
-//! (`/p/{key}/ideas/{number}`) with its text, requirements, open questions and
-//! links.
+//! (`/p/{key}/ideas/{number}`) with its text, open questions, the planner's
+//! proposal, what changed since the planned version, requirements, links and
+//! the question about a dropped idea's open cards.
 //!
 //! The forms are plain HTML posts that go through the same store functions as
 //! the REST API (so the same permission checks and events) and answer with a
@@ -11,15 +12,17 @@
 use std::collections::HashMap;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::idea_planning::{self, Proposal};
+use aurora_store::idea_replanning::{self, OpenChoice, OpenTasks};
 use aurora_store::idea_tracing::Progress;
 use aurora_store::ideas::{
     self, Idea, IdeaDetail, IdeaPatch, LinkKind, NewIdea, NewRequirement, Requirement,
     RequirementKind, RequirementPatch, RequirementStatus, Stage, StageMove,
 };
-use aurora_store::projects::{self, Project};
+use aurora_store::projects::{self, Project, Rejection};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::rusqlite::{Connection, Transaction};
-use aurora_store::{Store, StoreError, now_millis};
+use aurora_store::{Store, StoreError, idea_delivery, now_millis};
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
@@ -41,6 +44,10 @@ pub enum Draft {
         kind: RequirementKind,
         status: RequirementStatus,
     },
+    /// The answer to an open question.
+    Answer { id: i64, text: String },
+    /// The reason for refusing the proposal.
+    Refusal { reason: String },
 }
 
 pub struct Row {
@@ -63,6 +70,8 @@ pub struct IdeaData {
     pub user: User,
     pub project: Project,
     pub idea: IdeaDetail,
+    /// The newest proposal of the planner, accepted or not.
+    pub proposal: Option<Proposal>,
     /// Every idea of the project, for the titles of links and the link form.
     pub all: Vec<Idea>,
     /// User names by id.
@@ -123,6 +132,10 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "approved" => "The idea was approved.",
         "dropped" => "The idea was dropped.",
         "confirmed" => "The idea was confirmed done.",
+        "answered" => "The question was answered.",
+        "accepted" => "The proposal was accepted and its cards were made.",
+        "refused" => "The proposal was refused; the idea is back with the planner.",
+        "open-tasks" => "The choice for the open cards was recorded.",
         _ => return None,
     })
 }
@@ -176,6 +189,7 @@ fn load_idea(
         may_approve: ideas::may_approve(conn, principal, idea.idea.project_id)?,
         all: ideas::list_ideas(conn, key)?,
         names: names(conn)?,
+        proposal: idea_planning::current_proposal(conn, key, number)?,
         idea,
         notice: notice_text(done),
         error: None,
@@ -680,6 +694,201 @@ pub(super) async fn remove_link(
             "#links",
             None,
             move |tx, by, key, number| ideas::remove_link(tx, now_millis(), by, key, number, id),
+        )
+        .await
+}
+
+/// The text a question keeps once it is answered: the answer follows it, so
+/// the planner reads both.
+fn answered_text(question: &str, answer: &str) -> String {
+    format!("{}\n\nAnswer: {answer}", question.trim_end())
+}
+
+#[derive(Deserialize)]
+pub(super) struct AnswerForm {
+    #[serde(default)]
+    answer: String,
+    request_id: Option<String>,
+}
+
+/// Answers an open question: the answer is added to its text and it is marked
+/// answered, in one change, as a `PATCH` of the requirement would. Without an
+/// answer it is only marked answered.
+pub(super) async fn answer(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number, id)): Path<(String, i64, i64)>,
+    Form(form): Form<AnswerForm>,
+) -> Result<Response, ApiError> {
+    let answer = normalize(&form.answer).trim().to_string();
+    let fingerprint = serde_json::json!(["answer", id, answer]);
+    let draft = Draft::Answer {
+        id,
+        text: answer.clone(),
+    };
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id: form.request_id,
+    };
+    change
+        .run(
+            fingerprint,
+            "answered",
+            "#open-questions",
+            Some(draft),
+            move |tx, by, key, number| {
+                let detail = ideas::get_idea(tx, key, number)?;
+                let question = detail
+                    .requirements
+                    .iter()
+                    .find(|r| r.id == id && r.kind == RequirementKind::Question)
+                    .ok_or_else(|| StoreError::from(Rejection::NotFound("question".into())))?;
+                if question.status != RequirementStatus::Open {
+                    return Err(
+                        Rejection::Conflict("the question is answered already".into()).into(),
+                    );
+                }
+                let patch = RequirementPatch {
+                    text: (!answer.is_empty()).then(|| answered_text(&question.text, &answer)),
+                    status: Some(RequirementStatus::Answered),
+                    ..RequirementPatch::default()
+                };
+                ideas::update_requirement(tx, now_millis(), by, key, number, id, patch).map(|_| ())
+            },
+        )
+        .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct AcceptForm {
+    proposal_id: i64,
+    request_id: Option<String>,
+}
+
+pub(super) async fn accept(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<AcceptForm>,
+) -> Result<Response, ApiError> {
+    let proposal = form.proposal_id;
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id: form.request_id,
+    };
+    change
+        .run(
+            serde_json::json!(["accept", proposal]),
+            "accepted",
+            "",
+            None,
+            move |tx, by, key, number| {
+                idea_delivery::accept(tx, now_millis(), by, key, number, proposal).map(|_| ())
+            },
+        )
+        .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct RefuseForm {
+    proposal_id: i64,
+    reason: String,
+    request_id: Option<String>,
+}
+
+pub(super) async fn refuse(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<RefuseForm>,
+) -> Result<Response, ApiError> {
+    let proposal = form.proposal_id;
+    let reason = normalize(&form.reason);
+    let fingerprint = serde_json::json!(["refuse", proposal, reason]);
+    let draft = Draft::Refusal {
+        reason: reason.clone(),
+    };
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id: form.request_id,
+    };
+    change
+        .run(
+            fingerprint,
+            "refused",
+            "",
+            Some(draft),
+            move |tx, by, key, number| {
+                let now = now_millis();
+                idea_planning::refuse(tx, now, by, key, number, proposal, &reason).map(|_| ())
+            },
+        )
+        .await
+}
+
+/// The ticked cards come as one `tasks` field each, so the form is read as
+/// pairs.
+pub(super) async fn open_tasks(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Result<Response, ApiError> {
+    let field = |name: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let choice = match field("choice") {
+        Some("keep") => Some(OpenChoice::Keep),
+        Some("park") => Some(OpenChoice::Park),
+        Some("remove") => Some(OpenChoice::Remove),
+        _ => None,
+    };
+    let tasks: Vec<i64> = pairs
+        .iter()
+        .filter(|(k, _)| k == "tasks")
+        .filter_map(|(_, v)| v.parse().ok())
+        .collect();
+    let request_id = field("request_id").map(str::to_string);
+    let fingerprint = serde_json::json!(["open-tasks", field("choice"), tasks]);
+    let change = Change {
+        store,
+        principal,
+        key,
+        number,
+        request_id,
+    };
+    change
+        .run(
+            fingerprint,
+            "open-tasks",
+            "",
+            None,
+            move |tx, by, key, number| {
+                let choice = choice.ok_or_else(|| {
+                    StoreError::from(Rejection::Invalid("choose keep, park or remove".into()))
+                })?;
+                if tasks.is_empty() {
+                    return Err(Rejection::Invalid("tick at least one card".into()).into());
+                }
+                let wanted = OpenTasks {
+                    choice,
+                    tasks: Some(tasks),
+                };
+                idea_replanning::decide_open_tasks(tx, now_millis(), by, key, number, wanted)
+                    .map(|_| ())
+            },
         )
         .await
 }
