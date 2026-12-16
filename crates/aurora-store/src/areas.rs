@@ -55,7 +55,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::gates::{self, Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
-use crate::projects::{conflict, emit, emit_as, get_project, invalid, not_found};
+use crate::projects::{Rejection, conflict, emit, emit_as, get_project, invalid, not_found};
 use crate::runs::{self, RunStatus};
 
 /// An issue declares at most this many areas.
@@ -617,6 +617,9 @@ pub struct AreaHold;
 /// The name of [`AreaHold`] in decision events.
 pub const AREA_HOLD_GATE: &str = "areas";
 
+/// The reason a release records: the name of the act.
+const RUN_ANYWAY: &str = "Run anyway";
+
 impl Gate for AreaHold {
     fn name(&self) -> &'static str {
         AREA_HOLD_GATE
@@ -624,6 +627,15 @@ impl Gate for AreaHold {
 
     fn guards(&self, operation: Operation) -> bool {
         operation == Operation::StartRun
+    }
+
+    /// The other run ends, or the areas change.
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &[
+            "run.finished",
+            "issue.areas_changed",
+            "project.areas_changed",
+        ]
     }
 
     fn check(
@@ -662,8 +674,9 @@ impl Gate for AreaHold {
 /// A person releases a held run: it is never held again. Only a queued run
 /// can be released; releasing one that is not held changes nothing but is not
 /// an error (the person's intent is satisfied). Errors: unknown run (not
-/// found), a run that is not queued (conflict). A release that changes
-/// something records the run's new gate decision, caused by the release.
+/// found), a run that is not queued (conflict), an agent (forbidden). A
+/// release that changes something records the override on the card and the
+/// run's new gate decision, both caused by the release.
 pub fn override_hold(
     tx: &Transaction<'_>,
     now: i64,
@@ -694,6 +707,9 @@ pub fn override_hold(
     if status != RunStatus::Queued {
         return Err(conflict("only a queued run can be released from a hold"));
     }
+    if !gates::may_lift(tx, actor, &Lift::Person)? {
+        return Err(Rejection::Forbidden("agents cannot release a held run".into()).into());
+    }
     if !already {
         tx.execute("UPDATE run SET area_override = 1 WHERE id = ?1", [run_id])?;
         emit_as(
@@ -706,8 +722,21 @@ pub fn override_hold(
             "run.hold_overridden",
             &json!({ "issue": format!("{key}-{number}") }),
         )?;
-        let released = tx.last_insert_rowid();
+        let released = crate::events::latest_event_id(tx)?;
         let subject = Subject::Run { project_id, run_id };
+        gates::record_override(
+            tx,
+            now,
+            actor,
+            &gates::Override {
+                operation: Operation::StartRun,
+                subject,
+                gate: AREA_HOLD_GATE,
+                lift: Lift::Person,
+                reason: RUN_ANYWAY,
+                cause: Some(released),
+            },
+        )?;
         let decision = gates::evaluate(tx, Operation::StartRun, subject)?;
         gates::record(tx, now, Some(actor.user_id), &decision, Some(released))?;
     }

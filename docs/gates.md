@@ -148,7 +148,8 @@ repeated delivery of the same event, or a re-evaluation that finds nothing new,
 writes nothing. `cause_event_id` is the event that led to the evaluation,
 when there is one.
 
-The event is not yet in the extension catalogue.
+Extensions and webhooks can subscribe to it: see [Gate events for
+extensions](#gate-events-for-extensions).
 
 ## The area hold
 
@@ -274,3 +275,170 @@ be told now; it writes nothing. On a card it asks about:
 On a run it asks about starting it while it is queued; a run that started has
 nothing listed. Rules that are not gates yet (see the inventory) are not in
 the list.
+
+## Overrides
+
+An override lets an operation go ahead although a gate blocks it. Who may
+override a gate is the `lift` of its block, and the same check
+(`gates::may_lift`) applies everywhere:
+
+| `lift` | Who may |
+|---|---|
+| `nobody` | nobody; the cause itself must change |
+| `person` | any signed-in person; never an agent |
+| `person_or_agent_with` a right | a person, or an agent whose settings hold that right (`manage_workflows`, `manage_automations`, `manage_contexts`) |
+
+The overrides there are:
+
+| Gate | Override | Who | Reason recorded |
+|---|---|---|---|
+| `areas` | "Run anyway" on the run (`POST /api/v1/runs/{id}/override-hold`) | a person | `Run anyway` |
+| `workflow_limits` | Dismiss on the "Waiting for a person" marker | a person | `Dismiss: the card goes on without the workflow` |
+| `intake_readiness` | a move with a `skip_reason` | a person | the skip reason |
+
+`workflow_pause` is lifted by resuming the workflow, `confirmation` by a
+person confirming, and `creation_caps` by raising the cap; those change the
+cause, so they are not overrides. A block whose `lift` is `nobody` has none.
+
+Every override goes through `gates::record_override`, which refuses anyone
+the block's `lift` does not allow (`403`) and writes a `gate.overridden` event
+**on the card**, in the same transaction as the act, so it is in the card's
+activity with the person and the reason ("lifted the areas gate", "Reason:
+Run anyway"):
+
+```json
+{"operation":"start_run","gate":"areas","about":{"kind":"run","id":12},
+ "reason":"Run anyway","lift":{"by":"person"},"cause_event_id":815}
+```
+
+`about` is the subject the block was on (`run`, `workflow_firing` or
+`issue`); `cause_event_id` is the act's own event (`run.hold_overridden`,
+`workflow.dismissed`, `issue.readiness_skipped`), which is written as before.
+For `areas` and `workflow_limits` the act also records the `allowed` decision
+described above. An act that changes nothing (a second "Run anyway") writes
+no override.
+
+## Re-evaluation
+
+A recorded block may lift (or begin) because of something that happens
+elsewhere: the other run ends, a person raises a limit. The consumer
+`gate-recheck` (`gate_recheck` in the store, a background task of the server)
+reads the event log and, for each event whose kind a registered gate lists in
+`Gate::rechecked_on`, asks every gate again about the open subjects of the
+operations that gate guards and records each decision with `gates::record`,
+with that event as `cause_event_id` and no actor:
+
+| Gate | Re-checked on | Subjects asked again |
+|---|---|---|
+| `areas` | `run.finished`, `issue.areas_changed`, `project.areas_changed` | every queued run (`start_run`) |
+| `workflow_limits`, `creation_caps` | `workflow.updated` | every firing of the event's project whose last recorded decision is a block (`follow_link`) |
+
+Moves are never recorded, so nothing of theirs is asked again; the pause
+records nothing on its firings either.
+
+Re-evaluation only records. A queued run is still started by the scheduler,
+which keeps recording the holds it sees on each pass; whichever of the two
+notices a change first writes it, and the other finds nothing new. A firing
+that stopped at a limit stays stopped: raising the limit records the
+`allowed` decision on it, and the next matching event on the card follows the
+link again.
+
+The decisions and the cursor move are one transaction. Because recording is
+safe to repeat, an event delivered again (after a crash before the commit, or
+a cursor moved back) writes nothing new. The failpoint
+`gate_recheck_mid_step` kills the process after the decisions are written and
+before the commit; the test that uses it checks that nothing of the killed
+pass is kept and that, after the restart, each decision is written once.
+
+## Writing a gate
+
+A later module adds a rule by writing a gate in its own file and registering
+it; nothing else in the core changes. As a worked example, a gate that keeps
+an agent from starting a run while the agent's usage limit has not reset
+(today `limit_hit` and `limit_reset_at` are only stored on the run, see the
+inventory):
+
+```rust
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::StoreError;
+use crate::gates::{Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
+
+pub const USAGE_LIMIT_GATE: &str = "usage_limit";
+
+pub struct UsageLimit;
+
+impl Gate for UsageLimit {
+    fn name(&self) -> &'static str {
+        USAGE_LIMIT_GATE
+    }
+
+    fn guards(&self, operation: Operation) -> bool {
+        operation == Operation::StartRun
+    }
+
+    fn check(&self, conn: &Connection, _: Operation, subject: &Subject)
+        -> Result<Verdict, StoreError> {
+        let Subject::Run { run_id, .. } = *subject else {
+            return Ok(Verdict::Allow);
+        };
+        // The newest reset time of a limit the run's agent hit, if still ahead.
+        let reset: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(o.limit_reset_at) FROM run r JOIN run o ON o.agent_id = r.agent_id
+                 WHERE r.id = ?1 AND o.limit_hit <> 0",
+                [run_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(match reset.filter(|at| *at > crate::now_millis()) {
+            None => Verdict::Allow,
+            Some(at) => Verdict::Block(Block {
+                reason: format!("the agent hit its usage limit; it resets at {at}"),
+                owner: Owner::Agent,
+                lasting: Lasting::Temporary,
+                lift: Lift::Person,
+            }),
+        })
+    }
+
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &["run.limit_hit", "agent.updated"]
+    }
+}
+```
+
+Then:
+
+1. Add `&crate::usage_limit::UsageLimit` to `gates::REGISTRY`. The order of
+   the list is the order its blocks are reported in.
+2. Every place that already asks `gates::evaluate` for the operation now asks
+   the new gate too: for `start_run`, run creation, the scheduler and the
+   queue view. Remove the rule's old direct check at the same time, so it is
+   decided in one place.
+3. The "why is this blocked" view, the API and MCP list its block with no
+   further work; its decisions are recorded where the operation records
+   them, and re-checked after the events in `rechecked_on`.
+4. If a person can let the operation go ahead anyway, the act calls
+   `gates::record_override` with the gate's name, its `lift` and the reason,
+   then records the new decision with `gates::record`.
+5. A gate only reads. Its reason is one plain sentence; its `owner`,
+   `lasting` and `lift` say where to look, whether it clears by itself and who
+   may lift it.
+6. Test it like the others: the block's words and kind, a decision written
+   once however often it is asked, and the override's rights.
+
+## Gate events for extensions
+
+Both gate events are in the extension catalogue and can be sent by webhooks.
+They need `events.read` and `issues.read` (they are about a card's work);
+subscribe to `gate.decided`, `gate.overridden` or the family `gate.*`.
+
+| Kind | Subject | Actor | Payload |
+|---|---|---|---|
+| `gate.decided` | the run, workflow firing or card the decision is about (`run`, `workflow_firing`, `issue`) | the person whose act caused it, or `null` (the scheduler, the engine, the re-check) | `operation`, `outcome` (`blocked` or `allowed`), `blocks` (each `gate`, `reason`, `owner`, `lasting`, `lift`), `cause_event_id` |
+| `gate.overridden` | the card | the person (or agent with the right) | `operation`, `gate`, `about` `{kind, id}`, `reason`, `lift`, `cause_event_id` |
+
+A consumer must tolerate repeats like any other: a decision is written only
+when it changes, but the same event may be delivered more than once.

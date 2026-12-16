@@ -1367,8 +1367,9 @@ with a single context.
 Owner or member (an agent's key gets `403`). Releases a run that is `queued`
 because it touches the same code as an active run: it is never held again and
 starts when the limits allow (`area_override` is true on the run; event
-`run.hold_overridden` `{issue}`, followed by the run's `gate.decided` event,
-`allowed`, caused by it; see `docs/gates.md`). `409` for a run that is not queued, `404`.
+`run.hold_overridden` `{issue}`, followed by a `gate.overridden` event on the
+card with the person and the reason `Run anyway`, and the run's `gate.decided`
+event, `allowed`, both caused by it; see `docs/gates.md`). `409` for a run that is not queued, `404`.
 It takes a request id. Two working copies can still conflict when merged; the
 hold lowers the chance, it does not remove it, and Aurora never merges working
 copies itself: the issue page shows merging a kept working copy as the next step
@@ -2612,9 +2613,10 @@ A person takes down the marker of a link
 `stopped_limit` and is not retried. `200` with `{id, workflow, link, issue,
 action, state, reason}`; `403` for an agent or an extension, `404` for a firing
 that is not this project's, `409` when it has no open marker. It takes a request
-id. `workflow.dismissed` is followed by the firing's `gate.decided` event (the
-[limit gate's override](gates.md#workflow-limits-budgets-and-pauses)) when its
-stop was recorded as a decision.
+id. `workflow.dismissed` is followed by a `gate.overridden` event on the card
+(the [limit gate's override](gates.md#overrides), with the person and the
+reason) and by the firing's `gate.decided` event when its stop was recorded as
+a decision.
 
 ## Webhooks
 

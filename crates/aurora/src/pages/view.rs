@@ -4017,6 +4017,14 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
                 .unwrap_or_default();
             ("updated the issue".to_string(), lines)
         }
+        "gate.overridden" => {
+            let gate = payload["gate"].as_str().unwrap_or("a").replace('_', " ");
+            let reason = payload["reason"].as_str().unwrap_or_default();
+            (
+                format!("lifted the {gate} gate"),
+                vec![format!("Reason: {reason}")],
+            )
+        }
         other => (event_words(other), Vec::new()),
     }
 }

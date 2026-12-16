@@ -885,7 +885,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "issue.areas_changed"
         | "project.areas_changed"
         | "run.hold_overridden"
-        | "gate.decided" => {}
+        | "gate.decided"
+        | "gate.overridden" => {}
         // Ideas are not modelled here.
         "idea.created"
         | "idea.updated"

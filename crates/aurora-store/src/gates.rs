@@ -20,7 +20,11 @@
 //!
 //! # Adding a gate
 //!
-//! Write a type that implements [`Gate`] and add one line to [`REGISTRY`]:
+//! Write a type that implements [`Gate`] and add one line to [`REGISTRY`]. If
+//! its block clears when something happens, list those event kinds in
+//! [`Gate::rechecked_on`] so recorded decisions are asked again then; a person
+//! who lifts its block goes through [`record_override`]. `docs/gates.md` has a
+//! worked example.
 //!
 //! ```ignore
 //! struct WorkflowPaused;
@@ -38,6 +42,7 @@
 //!             lift: Lift::Person,
 //!         }))
 //!     }
+//!     fn rechecked_on(&self) -> &'static [&'static str] { &["workflow.resumed"] }
 //! }
 //!
 //! pub static REGISTRY: &[&dyn Gate] = &[&WorkflowPaused];
@@ -49,10 +54,14 @@ use serde_json::{Value, json};
 
 use crate::StoreError;
 use crate::auth::{Principal, Role};
-use crate::projects::emit_as;
+use crate::projects::{Rejection, emit_as};
 
 /// The kind of the decision event.
 pub const DECIDED_EVENT: &str = "gate.decided";
+
+/// The kind of the event that records a person (or an agent with the right)
+/// letting an operation go ahead despite a gate.
+pub const OVERRIDDEN_EVENT: &str = "gate.overridden";
 
 /// Every gate Aurora asks, in the order their blocks are reported.
 pub static REGISTRY: &[&dyn Gate] = &[
@@ -220,6 +229,12 @@ pub trait Gate: Sync {
         operation: Operation,
         subject: &Subject,
     ) -> Result<Verdict, StoreError>;
+    /// The event kinds after which a block of this gate may have lifted (or
+    /// begun), so that the recorded decisions are asked again: see
+    /// [`crate::gate_recheck`]. None by default.
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// A block and the gate that gave it.
@@ -357,4 +372,105 @@ pub fn record(
         }),
     )?;
     Ok(true)
+}
+
+/// Whether `actor` may let an operation go ahead despite a block with `lift`.
+/// A person is any signed-in user who is not an agent; an agent qualifies
+/// only for [`Lift::PersonOrAgentWith`] and only while it holds that right.
+pub fn may_lift(conn: &Connection, actor: &Principal, lift: &Lift) -> Result<bool, StoreError> {
+    let agent = actor.role == Role::Agent;
+    let right = match lift {
+        Lift::Nobody => return Ok(false),
+        Lift::Person => return Ok(!agent),
+        Lift::PersonOrAgentWith(_) if !agent => return Ok(true),
+        Lift::PersonOrAgentWith(right) => right,
+    };
+    // A fixed list: the right names a column of the agent's settings.
+    let column = match right.as_str() {
+        "manage_workflows" => "manage_workflows",
+        "manage_automations" => "manage_automations",
+        "manage_contexts" => "manage_contexts",
+        _ => return Ok(false),
+    };
+    let held: Option<bool> = conn
+        .query_row(
+            &format!("SELECT {column} <> 0 FROM agent WHERE user_id = ?1"),
+            [actor.user_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(held.unwrap_or(false))
+}
+
+/// A person (or an agent with the right) letting an operation go ahead
+/// despite a gate, as [`record_override`] writes it down.
+#[derive(Debug, Clone)]
+pub struct Override<'a> {
+    pub operation: Operation,
+    pub subject: Subject,
+    /// The name of the gate whose block is lifted.
+    pub gate: &'static str,
+    /// Who may lift that gate's block: the `lift` of the block.
+    pub lift: Lift,
+    /// Why, in the words of the person, or the name of the act ("Run anyway").
+    pub reason: &'a str,
+    /// The event of the act itself (`run.hold_overridden`, ...), if any.
+    pub cause: Option<i64>,
+}
+
+/// The card a subject is about, for the activity.
+fn card_of(conn: &Connection, subject: &Subject) -> Result<i64, StoreError> {
+    let (sql, id) = match *subject {
+        Subject::Issue { issue_id, .. } | Subject::Move { issue_id, .. } => return Ok(issue_id),
+        Subject::Run { run_id, .. } => ("SELECT issue_id FROM run WHERE id = ?1", run_id),
+        Subject::Firing { firing_id, .. } => (
+            "SELECT issue_id FROM workflow_firing WHERE id = ?1",
+            firing_id,
+        ),
+    };
+    conn.query_row(sql, [id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| Rejection::NotFound(subject.entity().0.replace('_', " ")).into())
+}
+
+/// Checks that `actor` may lift the block and writes a `gate.overridden` event
+/// on the subject's card, in the caller's transaction, so it is in the card's
+/// activity with the person and the reason. Every override of a gate goes
+/// through here; the caller does the act itself and records the gate's new
+/// decision. Errors: an actor who may not lift it (forbidden).
+pub fn record_override(
+    conn: &Connection,
+    now: i64,
+    actor: &Principal,
+    act: &Override<'_>,
+) -> Result<(), StoreError> {
+    if !may_lift(conn, actor, &act.lift)? {
+        let who = match &act.lift {
+            Lift::Nobody => "nobody".to_string(),
+            Lift::Person => "only a person".to_string(),
+            Lift::PersonOrAgentWith(right) => {
+                format!("only a person, or an agent with {right},")
+            }
+        };
+        return Err(Rejection::Forbidden(format!("{who} may lift the {} gate", act.gate)).into());
+    }
+    let card = card_of(conn, &act.subject)?;
+    let (kind, id) = act.subject.entity();
+    emit_as(
+        conn,
+        now,
+        Some(actor.user_id),
+        Some(act.subject.project_id()),
+        "issue",
+        card,
+        OVERRIDDEN_EVENT,
+        &json!({
+            "operation": act.operation.as_str(),
+            "gate": act.gate,
+            "about": { "kind": kind, "id": id },
+            "reason": act.reason,
+            "lift": act.lift,
+            "cause_event_id": act.cause,
+        }),
+    )
 }

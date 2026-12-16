@@ -429,3 +429,160 @@ async fn the_workflow_gates_say_nothing_about_other_subjects_or_run_starts() {
         assert_eq!(verdict, Verdict::Allow, "{}", gate.name());
     }
 }
+
+/// Stops firing of a round limit of 2, as in the test above; returns its id.
+async fn stopped_at_round_limit(store: &Store) -> i64 {
+    rebuild(
+        store,
+        json!({"max_runs_per_day": 50}),
+        again("run.finished"),
+    )
+    .await;
+    retitle(store, "two").await;
+    run_engine(store, 100).await;
+    for round in 1..=3 {
+        finish(store, 1, round * 100 + 1).await;
+        run_engine(store, (round + 1) * 100).await;
+    }
+    let id = number(store, STOPPED_FIRING).await;
+    assert!(id > 0, "not stopped");
+    id
+}
+
+/// Re-checks every event after `after`, as the re-check consumer does; returns
+/// how many decisions were written.
+async fn recheck_after(store: &Store, after: i64) -> usize {
+    store
+        .write(move |tx| {
+            let batch = crate::events::read_events(
+                tx,
+                after,
+                Some(500),
+                &crate::events::EventFilter::default(),
+            )?;
+            let mut written = 0;
+            for event in &batch {
+                written += crate::gate_recheck::recheck(tx, 950, event)?;
+            }
+            Ok(written)
+        })
+        .await
+        .unwrap()
+}
+
+const LATEST_EVENT: &str = "SELECT MAX(id) FROM event";
+
+#[tokio::test]
+async fn raising_a_round_limit_lifts_the_recorded_block_once() {
+    let (_dir, store) = world(0).await;
+    let id = stopped_at_round_limit(&store).await;
+    let before = number(&store, LATEST_EVENT).await;
+    let raised = json!({"key": "again", "from": "build", "on": "run.finished",
+                        "settle_seconds": 0, "round_limit": 10,
+                        "action": {"kind": "start_node"}, "to": "build"});
+    rebuild(&store, json!({"max_runs_per_day": 50}), raised).await;
+    let updated = number(
+        &store,
+        "SELECT MAX(id) FROM event WHERE kind = 'workflow.updated'",
+    )
+    .await;
+    assert!(updated > before);
+
+    assert_eq!(recheck_after(&store, before).await, 1);
+    let decisions = recorded(&store, id).await;
+    assert_eq!(decisions.len(), 2, "{decisions:?}");
+    let (actor, payload) = &decisions[1];
+    assert_eq!(*actor, None, "nobody lifted it: the limit was raised");
+    assert_eq!(payload["outcome"], "allowed");
+    assert_eq!(payload["cause_event_id"], updated);
+    // The same events delivered again write nothing; the firing stays stopped.
+    assert_eq!(recheck_after(&store, before).await, 0);
+    assert_eq!(recorded(&store, id).await.len(), 2);
+    assert_eq!(number(&store, STOPPED_FIRING).await, id);
+}
+
+#[tokio::test]
+async fn a_change_that_keeps_the_limit_leaves_the_block_as_recorded() {
+    let (_dir, store) = world(0).await;
+    let id = stopped_at_round_limit(&store).await;
+    let before = number(&store, LATEST_EVENT).await;
+    rebuild(
+        &store,
+        json!({"max_runs_per_day": 40}),
+        again("run.finished"),
+    )
+    .await;
+    assert_eq!(recheck_after(&store, before).await, 0);
+    assert_eq!(recorded(&store, id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn dismiss_is_written_on_the_card_with_the_person_and_the_reason() {
+    let (_dir, store) = world(0).await;
+    let id = stopped_at_round_limit(&store).await;
+    let dismissed = dismiss(&store, id).await;
+    let overrides = store
+        .read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT entity_kind, entity_id, actor_id, payload_json FROM event
+                 WHERE kind = 'gate.overridden'",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(overrides.len(), 1, "{overrides:?}");
+    let (kind, card, actor, payload) = &overrides[0];
+    let card_of_firing = store
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT issue_id FROM workflow_firing WHERE id = ?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!((kind.as_str(), *card), ("issue", card_of_firing));
+    assert_eq!(*actor, Some(1));
+    let payload: Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(payload["operation"], "follow_link");
+    assert_eq!(payload["gate"], "workflow_limits");
+    assert_eq!(
+        payload["about"],
+        json!({"kind": "workflow_firing", "id": id})
+    );
+    assert_eq!(
+        payload["reason"],
+        "Dismiss: the card goes on without the workflow"
+    );
+    assert_eq!(payload["lift"], json!({"by": "person"}));
+    assert_eq!(payload["cause_event_id"], dismissed);
+
+    // An agent may not: nothing more is written.
+    let bot = Principal {
+        user_id: 3,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    let refused = store
+        .write(move |tx| engine::dismiss(tx, 902, &bot, "TRK", id))
+        .await;
+    assert!(refused.is_err());
+    // Raising the limit after the dismissal has nothing left to lift.
+    let before = number(&store, LATEST_EVENT).await;
+    let raised = json!({"key": "again", "from": "build", "on": "run.finished",
+                        "settle_seconds": 0, "round_limit": 10,
+                        "action": {"kind": "start_node"}, "to": "build"});
+    rebuild(&store, json!({"max_runs_per_day": 50}), raised).await;
+    assert_eq!(recheck_after(&store, before).await, 0);
+    assert_eq!(recorded(&store, id).await.len(), 2);
+}

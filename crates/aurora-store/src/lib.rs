@@ -26,6 +26,7 @@ pub mod events;
 pub mod extensions;
 pub mod failpoints;
 pub mod fsio;
+pub mod gate_recheck;
 pub mod gates;
 pub mod graph;
 pub mod idea_delivery;

@@ -13,6 +13,7 @@ pub mod config;
 pub mod contexts;
 pub mod dashboards;
 pub mod extensions;
+pub mod gate_recheck;
 pub mod gitwork;
 pub mod housekeeping;
 mod ideas;

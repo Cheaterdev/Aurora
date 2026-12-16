@@ -109,7 +109,10 @@ pub fn is_permission(name: &str) -> bool {
 pub fn kind_permission(kind: &str) -> Option<&'static str> {
     let family = kind.split_once('.')?.0;
     match family {
-        "issue" | "project" | "column" | "issue_type" | "label" | "link" => Some("issues.read"),
+        // Gate events are about a card's work: its runs, firings and moves.
+        "issue" | "project" | "column" | "issue_type" | "label" | "link" | "gate" => {
+            Some("issues.read")
+        }
         "comment" => Some("comments.read"),
         "document" => Some("documents.read"),
         "run" => Some("runs.read"),
@@ -399,6 +402,8 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "run.started",
     "run.finished",
     "run.limit_hit",
+    "gate.decided",
+    "gate.overridden",
 ];
 
 // ---- reading ----

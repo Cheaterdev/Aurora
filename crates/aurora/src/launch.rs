@@ -143,6 +143,13 @@ pub async fn run(
     } else {
         None
     };
+    let recheck = match crate::gate_recheck::spawn(store.clone()).await {
+        Ok(task) => Some(task),
+        Err(err) => {
+            store.close().await;
+            return Err(err).context("starting the gate re-check");
+        }
+    };
     let stuck = Some(crate::notifications::spawn_stuck(store.clone()));
     let timers: Vec<_> = [
         schedule,
@@ -151,6 +158,7 @@ pub async fn run(
         automations,
         webhooks,
         engine,
+        recheck,
         stuck,
     ]
     .into_iter()

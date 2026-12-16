@@ -283,3 +283,123 @@ async fn the_replay_accepts_decision_events() {
     let from_tables = store.read(replay::table_snapshot).await.unwrap();
     assert_eq!(replay::diff(&replayed, &from_tables), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn who_may_lift_follows_the_block_and_an_agent_needs_the_named_right() {
+    use crate::agents::{NewAgent, create_agent};
+    use crate::auth::{Principal, Role, Scope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let person = |role| Principal {
+        user_id: 1,
+        role,
+        scope: Scope::Write,
+    };
+    let agent = |user_id| Principal {
+        user_id,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    store
+        .write(move |tx| {
+            tx.execute_batch(
+                "INSERT INTO user (id, name, kind, role) VALUES
+                     (1, 'owner', 'human', 'owner'),
+                     (3, 'keeper', 'agent', 'agent'),
+                     (4, 'plain', 'agent', 'agent');",
+            )?;
+            projects::create_project(tx, 1, "GAT", "Gates", None)?;
+            for (user_id, right) in [(3, true), (4, false)] {
+                create_agent(
+                    tx,
+                    2,
+                    &person(Role::Owner),
+                    NewAgent {
+                        user_id: Some(user_id),
+                        command: "agent".into(),
+                        projects: vec!["GAT".into()],
+                        manage_workflows: Some(right),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let right = Lift::PersonOrAgentWith("manage_workflows".into());
+    let unknown = Lift::PersonOrAgentWith("manage_everything".into());
+    let cases = [
+        (person(Role::Owner), Lift::Nobody, false),
+        (person(Role::Member), Lift::Nobody, false),
+        (person(Role::Owner), Lift::Person, true),
+        (person(Role::Member), Lift::Person, true),
+        (agent(3), Lift::Person, false),
+        (person(Role::Member), right.clone(), true),
+        (agent(3), right.clone(), true),
+        (agent(4), right.clone(), false),
+        (agent(3), unknown.clone(), false),
+        (person(Role::Member), unknown, true),
+    ];
+    for (actor, lift, want) in cases {
+        let may = store
+            .read({
+                let lift = lift.clone();
+                move |c| gates::may_lift(c, &actor, &lift)
+            })
+            .await
+            .unwrap();
+        assert_eq!(may, want, "{actor:?} lifting {lift:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_override_by_someone_who_may_not_lift_writes_nothing() {
+    use crate::auth::{Principal, Role, Scope};
+
+    let (_dir, store, subject) = world().await;
+    let agent = Principal {
+        user_id: 2,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    let err = store
+        .write(move |tx| {
+            gates::record_override(
+                tx,
+                10,
+                &agent,
+                &gates::Override {
+                    operation: Operation::MoveCard,
+                    subject,
+                    gate: "busy",
+                    lift: Lift::Person,
+                    reason: "because",
+                    cause: None,
+                },
+            )
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "only a person may lift the busy gate");
+    let written = store
+        .read(|c| read_events(c, 0, Some(500), &EventFilter::default()))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == gates::OVERRIDDEN_EVENT)
+        .count();
+    assert_eq!(written, 0);
+}
+
+#[test]
+fn gate_events_are_offered_to_extensions_with_issues_read() {
+    for kind in [DECIDED_EVENT, gates::OVERRIDDEN_EVENT] {
+        assert_eq!(
+            crate::extensions::kind_permission(kind),
+            Some("issues.read")
+        );
+    }
+}

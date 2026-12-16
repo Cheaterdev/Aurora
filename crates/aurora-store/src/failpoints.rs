@@ -28,6 +28,7 @@
 //! | `workflow_mid_fire`            | the workflow engine decided a due firing: run row, markers, firing state and event written, `COMMIT` not yet issued | the firing is still `pending`, no run; after the restart it is decided once |
 //! | `workflow_mid_answer`          | confirming or rejecting a waiting firing: its state and event written, `COMMIT` not yet issued | the firing is still `waiting`; a retry with the same request id applies once |
 //! | `idea_planner_mid_attention`   | the workflow engine read a planner run's end: the idea's attention row and its event written, cursor not yet moved, `COMMIT` not yet issued | no attention row and no event; after the restart the run's end is read again and recorded once |
+//! | `gate_recheck_mid_step`        | the gate re-check read a batch of events: the new decisions written, cursor moved, `COMMIT` not yet issued | no new decision and the cursor where it was; after the restart each decision is written once |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -75,10 +76,11 @@ pub enum Point {
     WorkflowMidFire,
     WorkflowMidAnswer,
     IdeaPlannerMidAttention,
+    GateRecheckMidStep,
 }
 
 impl Point {
-    pub const ALL: [Point; 23] = [
+    pub const ALL: [Point; 24] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -102,6 +104,7 @@ impl Point {
         Point::WorkflowMidFire,
         Point::WorkflowMidAnswer,
         Point::IdeaPlannerMidAttention,
+        Point::GateRecheckMidStep,
     ];
 
     pub fn name(self) -> &'static str {
@@ -129,6 +132,7 @@ impl Point {
             Point::WorkflowMidFire => "workflow_mid_fire",
             Point::WorkflowMidAnswer => "workflow_mid_answer",
             Point::IdeaPlannerMidAttention => "idea_planner_mid_attention",
+            Point::GateRecheckMidStep => "gate_recheck_mid_step",
         }
     }
 

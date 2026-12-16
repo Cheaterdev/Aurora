@@ -408,3 +408,66 @@ async fn why_blocked_lists_the_assigned_agents_blocked_moves_and_nothing_for_a_p
     b.assign(number, owner.user_id).await;
     assert!(b.blocks(number).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_persons_skip_is_written_on_the_card_as_the_readiness_override() {
+    let b = board().await;
+    let (agent, owner) = (b.agent, b.owner);
+    let (id, number) = b.create("nothing yet").await;
+    // An agent cannot skip, so nothing is overridden.
+    assert!(
+        b.shift(&agent, number, b.todo, Some("trust me"))
+            .await
+            .is_err()
+    );
+    b.shift(&owner, number, b.todo, Some("the owner asked for it"))
+        .await
+        .unwrap();
+    assert_eq!(b.column_of(number).await, b.todo);
+    let found = b
+        .store
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT entity_kind, entity_id, actor_id, payload_json FROM event
+                 WHERE kind = 'gate.overridden' ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (kind, card, actor, payload) = &found[0];
+    assert_eq!((kind.as_str(), *card), ("issue", id));
+    assert_eq!(*actor, Some(owner.user_id));
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+    let skipped: i64 = b
+        .store
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT id FROM event WHERE kind = 'issue.readiness_skipped'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        payload,
+        json!({
+            "operation": "move_card",
+            "gate": "intake_readiness",
+            "about": {"kind": "issue", "id": id},
+            "reason": "the owner asked for it",
+            "lift": {"by": "person"},
+            "cause_event_id": skipped,
+        })
+    );
+}

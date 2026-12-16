@@ -22,6 +22,10 @@ pub const PAUSE_GATE: &str = "workflow_pause";
 pub const LIMITS_GATE: &str = "workflow_limits";
 pub const CAPS_GATE: &str = "creation_caps";
 
+/// The event of a saved definition, which is where limits, budgets and caps
+/// are raised.
+const WORKFLOW_CHANGED: &str = "workflow.updated";
+
 /// The agent setting that lets an agent end an agent's pause.
 const MANAGE_WORKFLOWS: &str = "manage_workflows";
 
@@ -106,6 +110,11 @@ impl Gate for WorkflowLimit {
         operation == Operation::FollowLink
     }
 
+    /// A person raised the limit or the budget.
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &[WORKFLOW_CHANGED]
+    }
+
     fn check(
         &self,
         conn: &Connection,
@@ -158,6 +167,11 @@ impl Gate for CreationCap {
 
     fn guards(&self, operation: Operation) -> bool {
         operation == Operation::FollowLink
+    }
+
+    /// A person raised the cap.
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &[WORKFLOW_CHANGED]
     }
 
     fn check(

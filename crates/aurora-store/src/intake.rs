@@ -1150,7 +1150,28 @@ pub(crate) fn record(
     }
     emit(
         conn, now, actor, project_id, "issue", issue_id, kind, &payload,
-    )
+    )?;
+    // A skip is this gate's override; `judge` already refused an agent's.
+    if let Gate::Skipped { reason, .. } = gate {
+        let skipped = crate::events::latest_event_id(conn)?;
+        gates::record_override(
+            conn,
+            now,
+            actor,
+            &gates::Override {
+                operation: Operation::MoveCard,
+                subject: Subject::Issue {
+                    project_id,
+                    issue_id,
+                },
+                gate: READINESS_GATE,
+                lift: Lift::Person,
+                reason,
+                cause: Some(skipped),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// The wanted column when a new card of this creator belongs there.

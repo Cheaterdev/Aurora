@@ -414,3 +414,47 @@ async fn a_held_run_is_explained_on_its_page_its_card_the_api_and_mcp() {
         assert!(!page.contains("id=\"why-blocked\""), "{path}: {page}");
     }
 }
+
+#[tokio::test]
+async fn run_anyway_is_in_the_card_activity_with_the_reason() {
+    let server = Server::start().await;
+    let (ant, _, _) = server.world().await;
+    server
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE project SET repo_path = 'shared-repo'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for key in ["AA", "BB"] {
+        let (status, text) = server
+            .request(
+                "PUT",
+                &format!("/api/v1/projects/{key}/issues/1/areas"),
+                Some(&server.owner),
+                &json!({"areas": ["crates/a"]}).to_string(),
+            )
+            .await;
+        assert_eq!(status, 200, "{text}");
+    }
+    server.run(1, ant, 1, "running").await;
+    server.run(2, ant, 2, "queued").await;
+    let (status, text) = server
+        .request(
+            "POST",
+            "/api/v1/runs/2/override-hold",
+            Some(&server.owner),
+            "",
+        )
+        .await;
+    assert_eq!(status, 200, "{text}");
+    let page = server.page("/p/BB/1").await;
+    for text in [
+        "data-kind=\"gate.overridden\"",
+        "lifted the areas gate",
+        "Reason: Run anyway",
+    ] {
+        assert!(page.contains(text), "misses {text:?}: {page}");
+    }
+}

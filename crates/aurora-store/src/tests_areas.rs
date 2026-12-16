@@ -1095,3 +1095,279 @@ async fn why_blocked_lists_a_held_run_on_its_card_and_its_run_and_nothing_once_i
     ));
     invariants_hold(&w).await;
 }
+
+/// The `gate.overridden` events: card, actor and payload, oldest first.
+async fn override_events(w: &World) -> Vec<(i64, Option<i64>, serde_json::Value)> {
+    w.store
+        .read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT entity_id, actor_id, payload_json FROM event
+                 WHERE entity_kind = 'issue' AND kind = 'gate.overridden' ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .map(|(card, actor, text)| (card, actor, serde_json::from_str(&text).unwrap()))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+async fn latest_event(w: &World) -> i64 {
+    w.store.read(crate::events::latest_event_id).await.unwrap()
+}
+
+/// Re-checks every event after `after`; returns the decisions written.
+async fn recheck_after(w: &World, now: i64, after: i64) -> usize {
+    w.store
+        .write(move |tx| {
+            let batch = crate::events::read_events(
+                tx,
+                after,
+                Some(500),
+                &crate::events::EventFilter::default(),
+            )?;
+            let mut written = 0;
+            for event in &batch {
+                written += crate::gate_recheck::recheck(tx, now, event)?;
+            }
+            Ok(written)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn run_anyway_is_written_on_the_card_with_the_person_and_an_agent_may_not() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    let agent = Principal {
+        user_id: crate::tests_support::TEST_USER_ID,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    let refused = w
+        .store
+        .write(move |tx| areas::override_hold(tx, 12, &agent, held.id))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, StoreError::Rejected(Rejection::Forbidden(_))),
+        "{refused:?}"
+    );
+    assert!(override_events(&w).await.is_empty());
+
+    w.store
+        .write(move |tx| areas::override_hold(tx, 13, &owner(), held.id))
+        .await
+        .unwrap();
+    // Releasing a released run again changes nothing and writes nothing.
+    w.store
+        .write(move |tx| areas::override_hold(tx, 14, &owner(), held.id))
+        .await
+        .unwrap();
+    let released: i64 = w
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM event WHERE kind = 'run.hold_overridden'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let (_, issue_id) = ids_of(&w, held.id).await;
+    let found = override_events(&w).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (card, actor, payload) = &found[0];
+    assert_eq!(*card, issue_id);
+    assert_eq!(*actor, Some(owner().user_id));
+    assert_eq!(
+        *payload,
+        serde_json::json!({
+            "operation": "start_run",
+            "gate": "areas",
+            "about": {"kind": "run", "id": held.id},
+            "reason": "Run anyway",
+            "lift": {"by": "person"},
+            "cause_event_id": released,
+        })
+    );
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn the_end_of_the_other_run_lifts_the_recorded_hold_once_caused_by_that_event() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    assert_eq!(gate_events(&w, held.id).await.len(), 1);
+
+    let before = latest_event(&w).await;
+    finish(&w, 12, first.id, None).await;
+    let finished: i64 = w
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT MAX(id) FROM event WHERE kind = 'run.finished'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(recheck_after(&w, 13, before).await, 1);
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    let (actor, payload) = &events[1];
+    assert_eq!(*actor, None);
+    assert_eq!(payload["outcome"], "allowed");
+    assert_eq!(payload["cause_event_id"], finished);
+    // Delivered again, and the scheduler's own pass after it: nothing new.
+    assert_eq!(recheck_after(&w, 14, before).await, 0);
+    pass(&w, 15).await;
+    assert_eq!(gate_events(&w, held.id).await.len(), 2);
+    // Only re-checked, not started: the scheduler starts it.
+    assert_eq!(status(&w, held.id).await, RunStatus::Starting);
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn declaring_overlapping_areas_records_the_new_hold_on_a_queued_run() {
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    declare(&w, "TRK", 3, &["docs"]).await;
+    start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    // Card 2 moves away from card 1's code: the hold ends with the change.
+    let before = latest_event(&w).await;
+    declare(&w, "TRK", 2, &["docs/api.md"]).await;
+    assert_eq!(recheck_after(&w, 12, before).await, 1);
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[1].1["outcome"], "allowed");
+    // And back: the hold starts again, written once.
+    let before = latest_event(&w).await;
+    declare(&w, "TRK", 2, &["crates/a/src"]).await;
+    assert_eq!(recheck_after(&w, 13, before).await, 1);
+    assert_eq!(recheck_after(&w, 14, before).await, 0);
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[2].1["outcome"], "blocked");
+}
+
+const KILL_DB: &str = "AURORA_RECHECK_KILL_DB";
+const KILL_HELPER: &str = "tests_areas::kill_helper_aborts_mid_recheck";
+
+/// Runs only as the child of `a_kill_mid_recheck_loses_nothing_and_writes_each_decision_once`.
+#[tokio::test]
+async fn kill_helper_aborts_mid_recheck() {
+    let Ok(path) = std::env::var(KILL_DB) else {
+        return;
+    };
+    let store = Store::open(path).unwrap();
+    let _ = store.write(|tx| crate::gate_recheck::step(tx, 50)).await;
+    // Reaching this line means the failpoint did not fire.
+}
+
+#[tokio::test]
+async fn a_kill_mid_recheck_loses_nothing_and_writes_each_decision_once() {
+    use crate::gate_recheck;
+
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    w.store
+        .write(|tx| gate_recheck::register_consumer(tx, 12))
+        .await
+        .unwrap();
+    let cursor = |store: Store| async move {
+        store
+            .read(|c| crate::events::get_cursor(c, gate_recheck::CONSUMER))
+            .await
+            .unwrap()
+            .last_event_id
+    };
+    let start_at = cursor(w.store.clone()).await;
+    finish(&w, 13, first.id, None).await;
+    let World {
+        _dir: dir,
+        store,
+        builder,
+        coordinator,
+    } = w;
+    store.close().await;
+    let path = dir.path().join("test.db");
+
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([KILL_HELPER, "--exact", "--test-threads=1", "--nocapture"])
+        .env(KILL_DB, &path)
+        .env("AURORA_TEST_FAILPOINT", "gate_recheck_mid_step")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "child must die abnormally, got {status}");
+
+    let w = World {
+        store: Store::open(&path).unwrap(),
+        _dir: dir,
+        builder,
+        coordinator,
+    };
+    // Nothing of the killed pass: no decision, the cursor where it was.
+    assert_eq!(gate_events(&w, held.id).await.len(), 1);
+    assert_eq!(cursor(w.store.clone()).await, start_at);
+
+    // After the restart the pass runs again and writes the lift once.
+    while w
+        .store
+        .write(|tx| gate_recheck::step(tx, 60))
+        .await
+        .unwrap()
+    {}
+    assert!(cursor(w.store.clone()).await > start_at);
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[1].1["outcome"], "allowed");
+    // The same events delivered once more change nothing.
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE consumer_cursor SET last_event_id = ?1 WHERE name = ?2",
+                rusqlite::params![start_at, gate_recheck::CONSUMER],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    while w
+        .store
+        .write(|tx| gate_recheck::step(tx, 70))
+        .await
+        .unwrap()
+    {}
+    assert_eq!(gate_events(&w, held.id).await.len(), 2);
+    invariants_hold(&w).await;
+}

@@ -74,7 +74,7 @@ available to extensions in version 1).
 | permission | allows |
 |------------|--------|
 | `events.read` | its own feed: `GET /extensions/self/events` and `POST /extensions/self/ack`. Which events arrive also depends on the read permissions below |
-| `issues.read` | read projects, columns, issue types, labels, issues, an issue's history and links. Delivers issue, project, column, issue type, label and link events |
+| `issues.read` | read projects, columns, issue types, labels, issues, an issue's history and links. Delivers issue, project, column, issue type, label, link and gate events |
 | `issues.write` | create, edit, move, archive and unarchive issues |
 | `comments.read` | read comments. Delivers comment events |
 | `comments.write` | add comments; edit and delete the extension's own |
@@ -137,7 +137,8 @@ The first answers:
   and may gain fields; read what you need and ignore the rest.
 * Only events the extension may read and has subscribed to are listed. The
   kinds an extension can ever receive are those of `issue.*`, `project.*`,
-  `column.*`, `issue_type.*`, `label.*`, `link.*` (with `issues.read`),
+  `column.*`, `issue_type.*`, `label.*`, `link.*`, `gate.*` (with
+  `issues.read`; see `docs/gates.md` for the gate events),
   `comment.*` (`comments.read`), `document.*` (`documents.read`) and `run.*`
   (`runs.read`). Events about users, keys, agents, backups and extensions are
   never delivered.

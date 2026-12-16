@@ -202,7 +202,8 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
         }
     }
     // The card's latest workflow run, unless a person has acted on the card
-    // since it was created.
+    // since it was created. A gate override is not acting on the card: it lets
+    // the path go on, so it must not start it afresh.
     let latest: Option<i64> = conn
         .query_row(
             "SELECT r.id FROM run r
@@ -210,7 +211,7 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
                AND r.workflow_link IS NOT '' AND NOT EXISTS (
                  SELECT 1 FROM event e JOIN user u ON u.id = e.actor_id
                  WHERE u.kind = 'human' AND e.entity_kind = 'issue' AND e.entity_id = ?1
-                   AND e.id <= ?2
+                   AND e.id <= ?2 AND e.kind NOT LIKE 'gate.%'
                    AND e.id > COALESCE((SELECT MIN(c.id) FROM event c
                         WHERE c.entity_kind = 'run' AND c.entity_id = r.id), 0))
              ORDER BY r.id DESC LIMIT 1",
@@ -352,7 +353,8 @@ fn origin_of(conn: &Connection, event: &Event, issue_id: i64) -> Result<Origin, 
                      AND NOT EXISTS (
                          SELECT 1 FROM event h JOIN user u ON u.id = h.actor_id
                          WHERE u.kind = 'human' AND h.entity_kind = 'issue'
-                           AND h.entity_id = ?1 AND h.id > e.id AND h.id <= ?2)
+                           AND h.entity_id = ?1 AND h.id > e.id AND h.id <= ?2
+                           AND h.kind NOT LIKE 'gate.%')
                    ORDER BY e.id DESC LIMIT 1)",
             params![issue_id, event.id],
         )?
@@ -1993,7 +1995,7 @@ pub fn dismiss(
     project_key: &str,
     firing_id: i64,
 ) -> Result<Firing, StoreError> {
-    if actor.role == Role::Agent {
+    if !gates::may_lift(tx, actor, &gates::Lift::Person)? {
         return Err(Rejection::Forbidden(
             "only a person can dismiss a workflow limit marker".into(),
         )
@@ -2033,12 +2035,26 @@ pub fn dismiss(
     // The dismissal is the limit gate's override: the person lets the card go
     // on without the workflow. Written only over a recorded stop.
     let dismissed = events::latest_event_id(tx)?;
+    let subject = Subject::Firing {
+        project_id,
+        firing_id,
+    };
+    gates::record_override(
+        tx,
+        now,
+        actor,
+        &gates::Override {
+            operation: Operation::FollowLink,
+            subject,
+            gate: LIMITS_GATE,
+            lift: gates::Lift::Person,
+            reason: "Dismiss: the card goes on without the workflow",
+            cause: Some(dismissed),
+        },
+    )?;
     let lifted = Decision {
         operation: Operation::FollowLink,
-        subject: Subject::Firing {
-            project_id,
-            firing_id,
-        },
+        subject,
         blocks: Vec::new(),
     };
     gates::record(tx, now, Some(actor.user_id), &lifted, Some(dismissed))?;
