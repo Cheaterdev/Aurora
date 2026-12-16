@@ -120,14 +120,18 @@ async fn decide(
 }
 
 #[tokio::test]
-async fn nothing_is_registered_yet_so_every_operation_is_allowed() {
+async fn the_registry_holds_the_area_hold_and_a_card_without_areas_is_allowed() {
     let (_dir, store, subject) = world().await;
-    assert!(gates::REGISTRY.is_empty());
-    let decision = store
-        .read(move |conn| gates::evaluate(conn, Operation::StartRun, subject))
-        .await
-        .unwrap();
-    assert!(decision.allowed());
+    let names: Vec<&str> = gates::REGISTRY.iter().map(|g| g.name()).collect();
+    assert_eq!(names, ["areas"]);
+    for operation in [Operation::StartRun, Operation::FollowLink] {
+        let decision = store
+            .read(move |conn| gates::evaluate(conn, operation, subject))
+            .await
+            .unwrap();
+        assert!(decision.allowed());
+        assert_eq!(decision.reason(), None);
+    }
 }
 
 #[tokio::test]

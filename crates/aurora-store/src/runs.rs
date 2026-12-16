@@ -138,6 +138,7 @@ use crate::areas;
 use crate::auth::{self, Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::contexts;
+use crate::gates;
 use crate::issues::{self, MoveTarget};
 use crate::notifications;
 use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
@@ -1035,6 +1036,7 @@ pub fn create_run_choosing(
     let context_id = choice.context;
     let mut queued = false;
     let mut hold: Option<String> = None;
+    let mut gate_blocks: Vec<gates::Blocked> = Vec::new();
     if new.failed.is_none() {
         let context_busy = match context_id {
             Some(id) => context_is_busy(tx, id)?,
@@ -1044,13 +1046,15 @@ pub fn create_run_choosing(
             Some(limits) => !has_capacity(tx, agent.id, agent.max_concurrent, limits)?,
             None => false,
         };
-        // Like the limits, the hold only applies when the caller runs a queue.
-        let holders = match new.limits {
-            Some(_) => areas::hold_for(tx, project_id, issue_id, None)?,
-            None => Vec::new(),
-        };
-        if !holders.is_empty() {
-            hold = Some(areas::hold_text(tx, issue_id, &holders)?);
+        // Like the limits, the gates only apply when the caller runs a queue.
+        if new.limits.is_some() {
+            let subject = gates::Subject::Issue {
+                project_id,
+                issue_id,
+            };
+            let decision = gates::evaluate(tx, gates::Operation::StartRun, subject)?;
+            hold = decision.reason();
+            gate_blocks = decision.blocks;
         }
         if context_busy || full || hold.is_some() {
             if let Some(limits) = &new.limits {
@@ -1179,6 +1183,18 @@ pub fn create_run_choosing(
             "context_id": selected.id.or(context_id),
         }),
     )?;
+    if !gate_blocks.is_empty() {
+        // The card was asked before the run existed; the decision is the run's.
+        let decision = gates::Decision {
+            operation: gates::Operation::StartRun,
+            subject: gates::Subject::Run {
+                project_id,
+                run_id: id,
+            },
+            blocks: gate_blocks,
+        };
+        gates::record(tx, now, actor, &decision, trigger)?;
+    }
     if let Some(error) = &error {
         // This run never goes through `finish_run`.
         let reason = "the run could not be started";
@@ -1300,11 +1316,25 @@ fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for id in ids {
-        if areas::queued_hold(conn, id)?.is_none() {
+        if start_gates(conn, id)?.allowed() {
             return Ok(Some(id));
         }
     }
     Ok(None)
+}
+
+/// What the execution gates say about starting the run now.
+fn start_gates(conn: &Connection, run_id: i64) -> Result<gates::Decision, StoreError> {
+    let project_id: i64 = conn.query_row(
+        "SELECT project_id FROM run WHERE id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    gates::evaluate(
+        conn,
+        gates::Operation::StartRun,
+        gates::Subject::Run { project_id, run_id },
+    )
 }
 
 /// A condition on a queued run `q`: its context (if any) has no run starting or
@@ -1506,7 +1536,7 @@ pub fn schedule(
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
-    for (id, queued_at) in waiting {
+    for &(id, queued_at) in &waiting {
         let why = if limits.max_queue_wait_ms > 0
             && now - queued_at >= limits.max_queue_wait_ms
             && !held_back(tx, id)?
@@ -1520,6 +1550,18 @@ pub fn schedule(
             if finish_run(tx, now, None, id, outcome)? {
                 out.canceled.push((id, why));
             }
+        }
+    }
+    // After the cancellations, which can lift holds: a hold that started or
+    // ended since the last pass is written down; an unchanged one writes nothing.
+    for (id, _) in waiting {
+        let still: bool = tx.query_row(
+            "SELECT status = 'queued' FROM run WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if still {
+            gates::record(tx, now, None, &start_gates(tx, id)?, None)?;
         }
     }
     // `while start` would never change `start`; the loop ends by `break`.
@@ -1697,7 +1739,7 @@ pub fn queue_view(
     for (index, row) in rows.enumerate() {
         let (run_id, agent, name, project, number, queued_at, agent_full, context_busy) = row?;
         if visible(&project, agent) {
-            let hold = areas::queued_hold(conn, run_id)?;
+            let hold = start_gates(conn, run_id)?.reason();
             queued.push(QueueEntry {
                 run_id,
                 agent_id: agent,

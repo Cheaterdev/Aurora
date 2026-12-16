@@ -28,6 +28,9 @@
 //! as the limits allow. The hold reduces conflicts, it does not remove them: two
 //! working copies can still collide when merged.
 //!
+//! The hold is the execution gate [`AreaHold`]; the run queue asks it through
+//! [`crate::gates`] and records its decisions as `gate.decided` events.
+//!
 //! # Declared versus actual
 //!
 //! A finished run that kept changes records the files it changed
@@ -51,6 +54,7 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::Principal;
+use crate::gates::{self, Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::projects::{conflict, emit, emit_as, get_project, invalid, not_found};
 use crate::runs::{self, RunStatus};
 
@@ -604,10 +608,62 @@ pub fn queued_hold(conn: &Connection, run_id: i64) -> Result<Option<String>, Sto
     Ok(Some(hold_text(conn, issue_id, &holders)?))
 }
 
+/// The hold as an execution gate, guarding the start of a run. For a card
+/// (a run about to be created) every active run of another card counts; for a
+/// queued run only the runs that go ahead of it count, and an overridden run is
+/// never held. A person lifts it with "Run anyway" ([`override_hold`]).
+pub struct AreaHold;
+
+/// The name of [`AreaHold`] in decision events.
+pub const AREA_HOLD_GATE: &str = "areas";
+
+impl Gate for AreaHold {
+    fn name(&self) -> &'static str {
+        AREA_HOLD_GATE
+    }
+
+    fn guards(&self, operation: Operation) -> bool {
+        operation == Operation::StartRun
+    }
+
+    fn check(
+        &self,
+        conn: &Connection,
+        _: Operation,
+        subject: &Subject,
+    ) -> Result<Verdict, StoreError> {
+        let reason = match *subject {
+            Subject::Issue {
+                project_id,
+                issue_id,
+            } => {
+                let holders = hold_for(conn, project_id, issue_id, None)?;
+                if holders.is_empty() {
+                    None
+                } else {
+                    Some(hold_text(conn, issue_id, &holders)?)
+                }
+            }
+            Subject::Run { run_id, .. } => queued_hold(conn, run_id)?,
+            Subject::Firing { .. } => None,
+        };
+        Ok(match reason {
+            None => Verdict::Allow,
+            Some(reason) => Verdict::Block(Block {
+                reason,
+                owner: Owner::Areas,
+                lasting: Lasting::Temporary,
+                lift: Lift::Person,
+            }),
+        })
+    }
+}
+
 /// A person releases a held run: it is never held again. Only a queued run
 /// can be released; releasing one that is not held changes nothing but is not
 /// an error (the person's intent is satisfied). Errors: unknown run (not
-/// found), a run that is not queued (conflict).
+/// found), a run that is not queued (conflict). A release that changes
+/// something records the run's new gate decision, caused by the release.
 pub fn override_hold(
     tx: &Transaction<'_>,
     now: i64,
@@ -650,6 +706,10 @@ pub fn override_hold(
             "run.hold_overridden",
             &json!({ "issue": format!("{key}-{number}") }),
         )?;
+        let released = tx.last_insert_rowid();
+        let subject = Subject::Run { project_id, run_id };
+        let decision = gates::evaluate(tx, Operation::StartRun, subject)?;
+        gates::record(tx, now, Some(actor.user_id), &decision, Some(released))?;
     }
     runs::get_run(tx, run_id)
 }

@@ -834,3 +834,192 @@ async fn named_areas_hold_runs_through_the_map_and_an_unknown_name_holds_with_a_
     assert!(waiting.reason.contains("TRK-1"), "{}", waiting.reason);
     invariants_hold(&w).await;
 }
+
+/// The `gate.decided` events of a run, oldest first: actor and payload.
+async fn gate_events(w: &World, run_id: i64) -> Vec<(Option<i64>, serde_json::Value)> {
+    w.store
+        .read(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT actor_id, payload_json FROM event
+                 WHERE entity_kind = 'run' AND entity_id = ?1 AND kind = 'gate.decided'
+                 ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([run_id], |r| {
+                    Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .map(|(actor, text)| (actor, serde_json::from_str(&text).unwrap()))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// A run's project and issue ids.
+async fn ids_of(w: &World, run_id: i64) -> (i64, i64) {
+    w.store
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT project_id, issue_id FROM run WHERE id = ?1",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_area_gate_reports_the_hold_with_its_owner_and_kind_and_records_it_once() {
+    use crate::gates::{self, Lasting, Lift, Operation, Owner, Subject};
+
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a/src/x.rs"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+
+    let (project_id, issue_id) = ids_of(&w, held.id).await;
+    let (by_card, by_run) = w
+        .store
+        .read(move |c| {
+            let card = Subject::Issue {
+                project_id,
+                issue_id,
+            };
+            let run = Subject::Run {
+                project_id,
+                run_id: held.id,
+            };
+            Ok((
+                gates::evaluate(c, Operation::StartRun, card)?,
+                gates::evaluate(c, Operation::StartRun, run)?,
+            ))
+        })
+        .await
+        .unwrap();
+    for decision in [&by_card, &by_run] {
+        assert_eq!(decision.blocks.len(), 1);
+        let blocked = &decision.blocks[0];
+        assert_eq!(blocked.gate, areas::AREA_HOLD_GATE);
+        assert_eq!(blocked.block.reason, "touches the same code as TRK-1");
+        assert_eq!(blocked.block.owner, Owner::Areas);
+        assert_eq!(blocked.block.lasting, Lasting::Temporary);
+        assert_eq!(blocked.block.lift, Lift::Person, "a person: Run anyway");
+    }
+    // A workflow link is not this gate's business.
+    let link = w
+        .store
+        .read(move |c| {
+            gates::evaluate(
+                c,
+                Operation::FollowLink,
+                Subject::Issue {
+                    project_id,
+                    issue_id,
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(link.allowed());
+
+    // The block is written once, with the run; passes that find it unchanged
+    // write nothing.
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 1);
+    let payload = &events[0].1;
+    assert_eq!(payload["operation"], "start_run");
+    assert_eq!(payload["outcome"], "blocked");
+    assert_eq!(payload["blocks"][0]["gate"], "areas");
+    assert_eq!(payload["blocks"][0]["owner"], "areas");
+    assert_eq!(payload["blocks"][0]["lasting"], "temporary");
+    assert_eq!(payload["blocks"][0]["lift"]["by"], "person");
+    assert_eq!(
+        payload["blocks"][0]["reason"],
+        "touches the same code as TRK-1"
+    );
+    pass(&w, 12).await;
+    pass(&w, 13).await;
+    assert_eq!(gate_events(&w, held.id).await.len(), 1);
+    assert!(
+        gate_events(&w, first.id).await.is_empty(),
+        "a run that was never held has no decision"
+    );
+
+    // The other run ends: the lift is written once, and the run starts.
+    finish(&w, 14, first.id, None).await;
+    assert_eq!(pass(&w, 15).await.promoted.len(), 1);
+    pass(&w, 16).await;
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].1["outcome"], "allowed");
+    assert_eq!(events[1].1["blocks"], serde_json::json!([]));
+    assert_eq!(events[1].0, None, "the scheduler lifted it");
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn run_anyway_is_recorded_as_a_gate_decision_caused_by_the_release() {
+    use crate::gates::{self, Operation, Subject};
+
+    let w = world().await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    start(&w, 10, "TRK", 1).await;
+    let held = start(&w, 11, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+
+    w.store
+        .write(move |tx| areas::override_hold(tx, 12, &owner(), held.id))
+        .await
+        .unwrap();
+    w.store
+        .write(move |tx| areas::override_hold(tx, 13, &owner(), held.id))
+        .await
+        .unwrap();
+    let released: i64 = w
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM event WHERE kind = 'run.hold_overridden'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+
+    let events = gate_events(&w, held.id).await;
+    assert_eq!(events.len(), 2, "the block, then the release; once");
+    assert_eq!(events[0].1["outcome"], "blocked");
+    let (actor, payload) = &events[1];
+    assert_eq!(payload["outcome"], "allowed");
+    assert_eq!(payload["cause_event_id"], released);
+    assert_eq!(*actor, Some(owner().user_id));
+
+    // The gate no longer holds the overridden run, though the other still runs.
+    let (project_id, _) = ids_of(&w, held.id).await;
+    let now = w
+        .store
+        .read(move |c| {
+            gates::evaluate(
+                c,
+                Operation::StartRun,
+                Subject::Run {
+                    project_id,
+                    run_id: held.id,
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(now.allowed());
+    assert_eq!(pass(&w, 14).await.promoted.len(), 1);
+    assert_eq!(gate_events(&w, held.id).await.len(), 2);
+    invariants_hold(&w).await;
+}

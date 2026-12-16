@@ -53,7 +53,7 @@ use crate::projects::emit_as;
 pub const DECIDED_EVENT: &str = "gate.decided";
 
 /// Every gate Aurora asks, in the order their blocks are reported.
-pub static REGISTRY: &[&dyn Gate] = &[];
+pub static REGISTRY: &[&dyn Gate] = &[&crate::areas::AreaHold];
 
 /// What is about to happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -194,6 +194,19 @@ pub struct Decision {
 impl Decision {
     pub fn allowed(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// The reasons of all blocks as one text for people; `None` when allowed.
+    pub fn reason(&self) -> Option<String> {
+        if self.allowed() {
+            return None;
+        }
+        let reasons: Vec<&str> = self
+            .blocks
+            .iter()
+            .map(|b| b.block.reason.as_str())
+            .collect();
+        Some(reasons.join("; "))
     }
 }
 

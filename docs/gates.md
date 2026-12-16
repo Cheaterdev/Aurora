@@ -4,9 +4,11 @@ Several separate rules decide today whether a run may start or a workflow link
 may act. This document lists them all, with the code that applies each one,
 and describes the gate interface they will be moved behind, one at a time.
 
-Nothing has moved yet: the registry of gates is empty, and every rule below
-still runs where it always has. The interface and the decision event exist so
-that each rule can be moved without changing what it does.
+One rule has moved so far: the area hold (a run that touches the same code as
+another waits) is the gate `areas`, and "Run anyway" lifts it (see [The area
+hold](#the-area-hold)). Every other rule below still runs where it always has.
+The interface and the decision event exist so that each rule can be moved
+without changing what it does.
 
 ## The operations
 
@@ -45,7 +47,7 @@ anyway.
 | Older startable run waits | `runs::has_capacity` | Queued (it goes first) | runner | temporary | nobody |
 | Queue full (`max_queued_per_agent`) | `runs::create_run_choosing` | Refused (`409`, "queue full") | runner | temporary | nobody |
 | Queue wait exceeded (`max_queue_wait_ms`) | `runs::schedule` | The queued run is canceled | runner | permanent | nobody |
-| Area hold: a run that touches the same code goes ahead | `areas::hold_for`, `areas::queued_hold`, used by `runs::create_run_choosing` and `runs::next_startable` | Queued with the hold text | areas | temporary (the other run ends) | a person: "Run anyway" (`areas::override_hold`, `run.hold_overridden`) |
+| Area hold: a run that touches the same code goes ahead | gate `areas` (`areas::AreaHold`, over `areas::hold_for` and `areas::queued_hold`), asked through `gates::evaluate` by `runs::create_run_choosing`, `runs::next_startable` and the queue view | Queued with the hold text | areas | temporary (the other run ends) | a person: "Run anyway" (`areas::override_hold`, `run.hold_overridden`) |
 | The run's workflow is paused, or the card carries the workflow's `hold_label` | `runs::next_startable`, `runs::held_back` | The queued run stays queued | workflow | temporary | whoever may resume the pause, or edit the card's labels |
 | Server stopping | `runs::schedule` (`start` false) | Nothing is promoted | runner | temporary | nobody |
 | Agent trigger off (`on_assign`, `on_mention`) or card outside the agent's projects | `agents::triggers_for_event` | No run is created | agent | permanent | a person editing the agent |
@@ -135,5 +137,29 @@ repeated delivery of the same event, or a re-evaluation that finds nothing new,
 writes nothing. `cause_event_id` is the event that led to the evaluation,
 when there is one.
 
-The event is not yet in the extension catalogue: it becomes readable by
-extensions when the first rule is moved behind a gate.
+The event is not yet in the extension catalogue.
+
+## The area hold
+
+The gate `areas` guards `start_run`. It blocks when the card declares areas
+that overlap an active run of another card in the same repository; for a run
+already queued only the runs that go ahead of it count, and a run a person
+released is never held. Its block says:
+
+- `reason`: the hold text the queue shows, "touches the same code as DEMO-1",
+  with the warning about names missing from the area map when there are any;
+- `owner`: `areas`; `lasting`: `temporary` (it clears when the other run
+  ends); `lift`: `person`, which is "Run anyway" (`POST /api/v1/runs/{id}/override-hold`
+  in the API, `areas::override_hold` in the store).
+
+The gate applies only where the caller runs a queue, as before. A held run
+still waits with `waiting_on` `area` and the same reason, and the API answers
+did not change. What is new is the record:
+
+- a run created held gets a `blocked` decision, with the run's trigger event
+  as cause;
+- every scheduler pass records, for each queued run, a hold that started or
+  ended since the last pass (an unchanged one writes nothing), so the lift
+  when the other run ends is an `allowed` decision with no actor;
+- "Run anyway" records an `allowed` decision by the person, whose
+  `cause_event_id` is the `run.hold_overridden` event.

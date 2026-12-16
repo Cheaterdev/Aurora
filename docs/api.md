@@ -1339,7 +1339,8 @@ with a single context.
 Owner or member (an agent's key gets `403`). Releases a run that is `queued`
 because it touches the same code as an active run: it is never held again and
 starts when the limits allow (`area_override` is true on the run; event
-`run.hold_overridden` `{issue}`). `409` for a run that is not queued, `404`.
+`run.hold_overridden` `{issue}`, followed by the run's `gate.decided` event,
+`allowed`, caused by it; see `docs/gates.md`). `409` for a run that is not queued, `404`.
 It takes a request id. Two working copies can still conflict when merged; the
 hold lowers the chance, it does not remove it, and Aurora never merges working
 copies itself: the issue page shows merging a kept working copy as the next step
