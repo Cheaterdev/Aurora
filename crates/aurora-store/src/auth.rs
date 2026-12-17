@@ -149,6 +149,46 @@ impl FromSql for Scope {
     }
 }
 
+/// What a key is for. A `Worker` key is made only by pairing a worker
+/// (`crate::workers::pair`), belongs to that worker's own user and is accepted
+/// only on the worker routes; see [`Authenticated::worker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyKind {
+    User,
+    Worker,
+}
+
+impl KeyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KeyKind::User => "user",
+            KeyKind::Worker => "worker",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<KeyKind> {
+        Some(match text {
+            "user" => KeyKind::User,
+            "worker" => KeyKind::Worker,
+            _ => return None,
+        })
+    }
+}
+
+impl ToSql for KeyKind {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        self.as_str().to_sql()
+    }
+}
+
+impl FromSql for KeyKind {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = value.as_str()?;
+        KeyKind::parse(text).ok_or_else(|| FromSqlError::Other(format!("key kind {text}").into()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct User {
     pub id: i64,
@@ -195,6 +235,9 @@ pub struct Authenticated {
     pub principal: Principal,
     /// `Some` when `last_used` / `last_seen` is older than [`TOUCH_INTERVAL_MS`].
     pub touch: Option<Touch>,
+    /// The worker a [`KeyKind::Worker`] key is bound to. Such a request may
+    /// use the worker routes and nothing else; the HTTP layer enforces it.
+    pub worker: Option<i64>,
 }
 
 // ---- secrets ----
@@ -342,6 +385,7 @@ pub fn list_key_holders(conn: &Connection) -> Result<Vec<User>, StoreError> {
     let mut stmt = conn.prepare(&format!(
         "{USER_SELECT} WHERE id NOT IN (SELECT user_id FROM extension)
            AND id NOT IN (SELECT user_id FROM automation_actor)
+           AND id NOT IN (SELECT user_id FROM workers)
          ORDER BY id"
     ))?;
     let rows = stmt.query_map([], user_row)?;
@@ -677,11 +721,13 @@ pub fn authenticate_session(
             scope: Scope::Write,
         },
         touch: due(Some(last_seen), now).then_some(Touch::Session(id)),
+        worker: None,
     }))
 }
 
 /// Who an API key belongs to. Read-only. Revoked keys and keys of disabled
-/// users find nothing.
+/// users find nothing, and so does a worker key whose worker is revoked or
+/// missing. A worker key comes back with [`Authenticated::worker`] set.
 pub fn authenticate_key(
     conn: &Connection,
     now: i64,
@@ -692,8 +738,10 @@ pub fn authenticate_key(
     }
     let found = conn
         .query_row(
-            "SELECT k.id, k.user_id, u.role, k.scope, k.last_used
+            "SELECT k.id, k.user_id, u.role, k.scope, k.last_used, k.kind, w.id
              FROM api_key k JOIN user u ON u.id = k.user_id
+             LEFT JOIN workers w ON w.key_id = k.id AND w.user_id = k.user_id
+                                 AND w.revoked IS NULL
              WHERE k.key_hash = ?1 AND k.revoked IS NULL AND u.disabled = 0",
             [sha256_hex(key)],
             |row| {
@@ -703,20 +751,30 @@ pub fn authenticate_key(
                     row.get::<_, Role>(2)?,
                     row.get::<_, Scope>(3)?,
                     row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, KeyKind>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
                 ))
             },
         )
         .optional()?;
-    Ok(
-        found.map(|(id, user_id, role, scope, last_used)| Authenticated {
-            principal: Principal {
-                user_id,
-                role,
-                scope,
-            },
-            touch: due(last_used, now).then_some(Touch::Key(id)),
-        }),
-    )
+    let Some((id, user_id, role, scope, last_used, kind, worker)) = found else {
+        return Ok(None);
+    };
+    let worker = match (kind, worker) {
+        (KeyKind::Worker, Some(worker)) => Some(worker),
+        (KeyKind::Worker, None) => return Ok(None),
+        // An ordinary key never speaks for a worker, even one on its user.
+        (KeyKind::User, _) => None,
+    };
+    Ok(Some(Authenticated {
+        principal: Principal {
+            user_id,
+            role,
+            scope,
+        },
+        touch: due(last_used, now).then_some(Touch::Key(id)),
+        worker,
+    }))
 }
 
 /// Records that a credential was used and, for a session, slides its expiry.
@@ -828,6 +886,48 @@ pub fn create_key(
     scope: Scope,
 ) -> Result<NewKey, StoreError> {
     may_manage(actor, user_id)?;
+    let is_worker: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workers WHERE user_id = ?1)",
+        [user_id],
+        |row| row.get(0),
+    )?;
+    if is_worker {
+        return Err(forbidden(
+            "a worker's key is made by pairing the worker, not here",
+        ));
+    }
+    insert_key(
+        tx,
+        now,
+        Some(actor.user_id),
+        user_id,
+        name,
+        scope,
+        KeyKind::User,
+    )
+}
+
+/// Makes the key of a worker's own user; the caller (`crate::workers`) has
+/// checked who may pair. The secret is returned once.
+pub(crate) fn create_worker_key(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    user_id: i64,
+    name: &str,
+) -> Result<NewKey, StoreError> {
+    insert_key(tx, now, actor, user_id, name, Scope::Write, KeyKind::Worker)
+}
+
+fn insert_key(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    user_id: i64,
+    name: &str,
+    scope: Scope,
+    kind: KeyKind,
+) -> Result<NewKey, StoreError> {
     let name = clean_name("key", name)?;
     let target = get_user(tx, user_id)?;
     if target.disabled {
@@ -836,20 +936,25 @@ pub fn create_key(
     let key = new_key_secret()?;
     let prefix = listed_prefix(&key);
     tx.execute(
-        "INSERT INTO api_key (user_id, name, prefix, key_hash, scope, created)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![user_id, name, prefix, sha256_hex(&key), scope, now],
+        "INSERT INTO api_key (user_id, name, prefix, key_hash, scope, created, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![user_id, name, prefix, sha256_hex(&key), scope, now, kind],
     )?;
     let info = get_key(tx, tx.last_insert_rowid())?;
+    let mut payload =
+        json!({ "user_id": user_id, "name": info.name, "prefix": info.prefix, "scope": scope });
+    if kind != KeyKind::User {
+        payload["kind"] = json!(kind);
+    }
     emit_as(
         tx,
         now,
-        Some(actor.user_id),
+        actor,
         None,
         "api_key",
         info.id,
         "key.created",
-        &json!({ "user_id": user_id, "name": info.name, "prefix": info.prefix, "scope": scope }),
+        &payload,
     )?;
     Ok(NewKey { info, key })
 }
@@ -899,6 +1004,27 @@ pub fn revoke_key(
 ) -> Result<ApiKey, StoreError> {
     let key = get_key(tx, id)?;
     may_manage(actor, key.user_id)?;
+    revoke_unchecked(tx, now, Some(actor.user_id), key)
+}
+
+/// [`revoke_key`] once the caller has checked that `actor` may.
+pub(crate) fn revoke_key_as(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    id: i64,
+) -> Result<ApiKey, StoreError> {
+    let key = get_key(tx, id)?;
+    revoke_unchecked(tx, now, actor, key)
+}
+
+fn revoke_unchecked(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    key: ApiKey,
+) -> Result<ApiKey, StoreError> {
+    let id = key.id;
     if key.revoked.is_some() {
         return Ok(key);
     }
@@ -909,7 +1035,7 @@ pub fn revoke_key(
     emit_as(
         tx,
         now,
-        Some(actor.user_id),
+        actor,
         None,
         "api_key",
         id,

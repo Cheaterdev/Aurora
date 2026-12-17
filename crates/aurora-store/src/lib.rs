@@ -68,6 +68,7 @@ pub mod search;
 pub mod snapshot;
 pub mod webhooks;
 pub mod why_blocked;
+pub mod workers;
 pub mod workflow_auto_pause;
 pub(crate) mod workflow_check;
 pub mod workflow_engine;
@@ -1165,6 +1166,8 @@ mod tests_search;
 mod tests_triage;
 #[cfg(test)]
 mod tests_webhooks;
+#[cfg(test)]
+mod tests_workers;
 #[cfg(test)]
 mod tests_workflow_engine;
 #[cfg(test)]

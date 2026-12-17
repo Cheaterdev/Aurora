@@ -50,13 +50,21 @@
 //! answers `403` naming it when the extension lacks it. Routes no permission
 //! covers are refused. A disabled extension's user is disabled, so its key
 //! finds nothing (401).
+//!
+//! # Workers
+//!
+//! A worker key ([`Access::Worker`], made by pairing a remote worker) may call
+//! the `/worker/...` routes and nothing else: every other route answers
+//! `403 {"error": "a worker key can only call the worker routes"}`, and so do
+//! MCP and the pages, which authenticate through [`authenticate`]. A revoked
+//! worker's key finds nothing (401).
 
 use std::sync::Arc;
 
 use aurora_store::auth::{self, ApiKey, Principal, Role, Scope, User};
 use aurora_store::extensions::{self, Grant};
 use aurora_store::workflow_limits::{self, RunLimits};
-use aurora_store::{Rejection, Store, StoreError, agents, now_millis};
+use aurora_store::{Rejection, Store, StoreError, agents, now_millis, workers};
 use axum::Json;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, OriginalUri, Path, Request, State};
@@ -149,6 +157,8 @@ pub enum Access {
     /// An extension's key: every project, but only what its permissions cover
     /// (see `crate::extensions`).
     Extension(Arc<Grant>),
+    /// A worker's key (the worker's id): the worker routes and nothing else.
+    Worker(i64),
 }
 
 impl Access {
@@ -156,7 +166,7 @@ impl Access {
         match self {
             Access::Open | Access::Extension(_) => true,
             Access::Agent(keys) => keys.iter().any(|allowed| allowed == key),
-            Access::Disabled => false,
+            Access::Disabled | Access::Worker(_) => false,
         }
     }
 
@@ -176,6 +186,7 @@ impl Access {
     pub fn allowed(&self) -> Option<&[String]> {
         match self {
             Access::Agent(keys) => Some(keys),
+            Access::Worker(_) => Some(&[]),
             Access::Open | Access::Disabled | Access::Extension(_) => None,
         }
     }
@@ -185,7 +196,14 @@ impl Access {
     }
 }
 
-async fn access_of(store: &Store, principal: &Principal) -> Result<Access, StoreError> {
+async fn access_of(
+    store: &Store,
+    principal: &Principal,
+    worker: Option<i64>,
+) -> Result<Access, StoreError> {
+    if let Some(worker) = worker {
+        return Ok(Access::Worker(worker));
+    }
     if principal.role != Role::Agent {
         return Ok(Access::Open);
     }
@@ -193,18 +211,28 @@ async fn access_of(store: &Store, principal: &Principal) -> Result<Access, Store
     let found = store
         .read(move |c| {
             Ok((
+                workers::worker_of_user(c, user_id)?,
                 extensions::grant_of(c, user_id)?,
                 agents::agent_access(c, user_id)?,
             ))
         })
         .await?;
     Ok(match found {
+        // A worker's user acts only through its worker key, which is handled
+        // above; any other way in gets the same narrow access.
+        (Some(worker), _, _) => Access::Worker(worker),
+        (None, grant, agent) => access_of_agent(grant, agent),
+    })
+}
+
+fn access_of_agent(grant: Option<Grant>, agent: Option<agents::AgentAccess>) -> Access {
+    match (grant, agent) {
         (Some(grant), _) if !grant.enabled => Access::Disabled,
         (Some(grant), _) => Access::Extension(Arc::new(grant)),
         (None, None) => Access::Open,
         (None, Some(agent)) if !agent.enabled => Access::Disabled,
         (None, Some(agent)) => Access::Agent(agent.projects.into()),
-    })
+    }
 }
 
 /// What a path under `/api/v1` (or `/events/stream`) addresses.
@@ -265,8 +293,25 @@ fn is_me(path: &str) -> bool {
     path == "/api/v1/auth/me" || path == "/auth/me"
 }
 
+/// `true` for the routes a worker key may call: `/worker/...`, with or
+/// without the `/api/v1` prefix.
+fn is_worker_route(path: &str) -> bool {
+    let mut segments = path.split('/').skip(1).map(percent_decode);
+    let mut first = segments.next().unwrap_or_default();
+    if first == "api" && segments.next().as_deref() == Some("v1") {
+        first = segments.next().unwrap_or_default();
+    }
+    first == "worker"
+}
+
+fn worker_only() -> ApiError {
+    forbidden("a worker key can only call the worker routes")
+}
+
 fn check_access(access: &Access, method: &Method, path: &str) -> Result<(), ApiError> {
     match access {
+        Access::Worker(_) if is_worker_route(path) => Ok(()),
+        Access::Worker(_) => Err(worker_only()),
         Access::Open => Ok(()),
         Access::Disabled if *method == Method::GET && is_me(path) => Ok(()),
         Access::Disabled => Err(forbidden("agent is disabled")),
@@ -287,8 +332,24 @@ fn too_many_requests(wait: Throttled) -> ApiError {
 
 /// Checks the credentials and counts the call against the rate limits: a key
 /// (or the user of a session) has its own allowance, a request without valid
-/// credentials is counted against the client address.
+/// credentials is counted against the client address. A worker key is
+/// refused: it may only call the worker routes, which [`require_auth`]
+/// guards with its path check.
 pub(crate) async fn authenticate(
+    store: &Store,
+    guard: &Guard,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<(Principal, Via, Access), ApiError> {
+    let found = authenticate_any(store, guard, method, headers).await?;
+    if matches!(found.2, Access::Worker(_)) {
+        return Err(worker_only());
+    }
+    Ok(found)
+}
+
+/// [`authenticate`], worker keys included.
+async fn authenticate_any(
     store: &Store,
     guard: &Guard,
     method: &Method,
@@ -360,7 +421,7 @@ pub(crate) async fn authenticate(
             tracing::warn!(error = %err, "could not record that a credential was used");
         }
     }
-    let access = access_of(store, &principal).await?;
+    let access = access_of(store, &principal, found.worker).await?;
     Ok((principal, via, access))
 }
 
@@ -447,7 +508,7 @@ pub async fn require_auth(State(store): State<Store>, mut req: Request, next: Ne
         .get::<OriginalUri>()
         .map_or_else(|| req.uri().path(), |original| original.0.path())
         .to_string();
-    match authenticate(&store, &guard, &method, &headers).await {
+    match authenticate_any(&store, &guard, &method, &headers).await {
         Ok((principal, via, mut access)) => {
             let mut hide = false;
             let mut limited = None;
@@ -750,4 +811,45 @@ pub async fn revoke_key(
         auth::revoke_key(tx, now_millis(), &principal, id).map(drop)
     })
     .await
+}
+
+#[cfg(test)]
+mod worker_access_tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_key_passes_only_on_worker_routes() {
+        let worker = Access::Worker(1);
+        for path in [
+            "/api/v1/worker/poll",
+            "/api/v1/worker/runs/7/output",
+            "/worker/poll",
+            "/api/v1/%77orker/poll",
+        ] {
+            assert!(check_access(&worker, &Method::POST, path).is_ok(), "{path}");
+        }
+        for path in [
+            "/api/v1/workers",
+            "/api/v1/projects",
+            "/api/v1/auth/me",
+            "/api/v1/projects/worker",
+            "/mcp",
+            "/events/stream",
+            "/",
+            "/api/worker/poll",
+            "/api/v2/worker/poll",
+            "",
+        ] {
+            assert!(check_access(&worker, &Method::GET, path).is_err(), "{path}");
+        }
+        assert!(!worker.allows("TRK"));
+        assert_eq!(worker.allowed(), Some(&[][..]));
+        assert!(!worker.is_open());
+    }
+
+    #[test]
+    fn other_keys_are_not_limited_to_the_worker_routes() {
+        assert!(check_access(&Access::Open, &Method::GET, "/api/v1/projects").is_ok());
+        assert!(check_access(&Access::Open, &Method::POST, "/api/v1/worker/poll").is_ok());
+    }
 }

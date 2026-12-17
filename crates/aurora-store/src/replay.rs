@@ -29,6 +29,7 @@
 //! agent's command, arguments, model, instructions, working directory and
 //! description (the log never holds them: they may be secrets), users, API
 //! keys and sessions (`user.*` and `key.*` events are accepted and ignored),
+//! remote workers and their settings (`worker.*`, likewise),
 //! and the request log. Document bodies are covered by the revision chain
 //! check instead.
 //!
@@ -270,6 +271,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         | "key.created"
         | "key.rotated"
         | "key.revoked" => {}
+        // Workers, their keys and settings are not modelled here, like users.
+        "worker.paired" | "worker.revoked" | "worker.settings_changed" => {}
         // Backup outcomes (see `snapshot::record_event`) change no modelled state.
         "backup.failed" | "backup.drill_passed" | "backup.drill_failed" => {}
         "agent.created" => {
