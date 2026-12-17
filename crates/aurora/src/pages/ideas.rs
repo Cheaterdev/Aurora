@@ -765,27 +765,36 @@ pub(super) async fn answer(
             "answered",
             "#open-questions",
             Some(draft),
-            move |tx, by, key, number| {
-                let detail = ideas::get_idea(tx, key, number)?;
-                let question = detail
-                    .requirements
-                    .iter()
-                    .find(|r| r.id == id && r.kind == RequirementKind::Question)
-                    .ok_or_else(|| StoreError::from(Rejection::NotFound("question".into())))?;
-                if question.status != RequirementStatus::Open {
-                    return Err(
-                        Rejection::Conflict("the question is answered already".into()).into(),
-                    );
-                }
-                let patch = RequirementPatch {
-                    text: (!answer.is_empty()).then(|| answered_text(&question.text, &answer)),
-                    status: Some(RequirementStatus::Answered),
-                    ..RequirementPatch::default()
-                };
-                ideas::update_requirement(tx, now_millis(), by, key, number, id, patch).map(|_| ())
-            },
+            move |tx, by, key, number| answer_question(tx, by, key, number, id, &answer),
         )
         .await
+}
+
+/// The change behind [`answer`], also used by the inbox. `answer` is already
+/// normalized and trimmed.
+pub(super) fn answer_question(
+    tx: &Transaction<'_>,
+    by: &Principal,
+    key: &str,
+    number: i64,
+    id: i64,
+    answer: &str,
+) -> Result<(), StoreError> {
+    let detail = ideas::get_idea(tx, key, number)?;
+    let question = detail
+        .requirements
+        .iter()
+        .find(|r| r.id == id && r.kind == RequirementKind::Question)
+        .ok_or_else(|| StoreError::from(Rejection::NotFound("question".into())))?;
+    if question.status != RequirementStatus::Open {
+        return Err(Rejection::Conflict("the question is answered already".into()).into());
+    }
+    let patch = RequirementPatch {
+        text: (!answer.is_empty()).then(|| answered_text(&question.text, answer)),
+        status: Some(RequirementStatus::Answered),
+        ..RequirementPatch::default()
+    };
+    ideas::update_requirement(tx, now_millis(), by, key, number, id, patch).map(|_| ())
 }
 
 #[derive(Deserialize)]

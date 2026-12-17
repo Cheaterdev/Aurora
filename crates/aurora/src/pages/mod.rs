@@ -31,6 +31,7 @@ mod ideas;
 mod ideas_graph;
 mod ideas_view;
 mod inbox;
+mod inbox_actions;
 mod keys;
 mod keys_view;
 mod listing;
@@ -149,6 +150,9 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/appearance", post(appearance::save))
         .route("/mcp-setup/install", post(mcp_setup::install::install))
         .route("/notifications", post(notifications::mark_read))
+        .route("/inbox/act", post(inbox_actions::act))
+        .route("/inbox/assign", post(inbox_actions::assign))
+        .route("/inbox/defer", post(inbox_actions::defer))
         .route("/keys", post(keys::create))
         .route("/keys/agents", post(keys::create_agent))
         .route("/keys/{id}/rotate", post(keys::rotate))
@@ -518,7 +522,7 @@ async fn in_their_frame(
         });
     // Pages are for people, who may read every project.
     let waiting = store
-        .read(aurora_store::inbox::count)
+        .read(|c| aurora_store::inbox::count(c, aurora_store::now_millis()))
         .await
         .unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the inbox could not be counted");

@@ -39,6 +39,7 @@ pub mod idea_tracing;
 pub mod ideas;
 pub mod import;
 pub mod inbox;
+pub mod inbox_triage;
 pub mod initiatives;
 pub mod intake;
 mod integrity;

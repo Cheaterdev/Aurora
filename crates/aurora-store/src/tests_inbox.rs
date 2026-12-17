@@ -25,6 +25,8 @@ use crate::workflow_engine as engine;
 use crate::workflows::{self, Draft};
 use crate::{Store, StoreError};
 
+mod triage;
+
 const KEY: &str = "DEMO";
 
 fn principal(user_id: i64, role: Role) -> Principal {
@@ -709,7 +711,7 @@ async fn ranking_puts_the_most_blocked_work_first_then_age_and_count_matches() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ranked().await, vec![(3, 2), (2, 1), (1, 0)]);
-    let count = w.store.read(inbox::count).await.unwrap();
+    let count = w.store.read(|c| inbox::count(c, 1_000)).await.unwrap();
     assert_eq!(count, 3, "card 3's two signals count once");
 
     // A finished card ends the chain: card 5 no longer waits on card 3.

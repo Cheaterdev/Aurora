@@ -1,10 +1,12 @@
 # Attention inbox
 
 The inbox is one list of every open decision that waits for a person. It is
-derived from the state that already records each decision; nothing is copied
-or stored, so an item goes away by whatever route resolves its cause and there
+derived from the state that already records each decision; nothing of an item
+is copied, so an item goes away by whatever route resolves its cause and there
 is nothing of the inbox's own to clear. The store query is `inbox::items`
-(crate `aurora-store`); the API comes later.
+(crate `aurora-store`); the API comes later. The only data the inbox stores is
+who an item is given to, until which day it is put aside, and a history of
+what was done from it (`inbox_triage`, see below).
 
 ## The page
 
@@ -26,7 +28,61 @@ script. A kind filter matches an item that has that signal among any of its
 signals, and lists it under that kind.
 
 The sidebar and the phone menu show an Inbox entry with the number of items
-waiting in every project (`inbox::count`), on every page.
+waiting in every project (`inbox::count`), on every page. Items put aside are
+not counted until their day.
+
+## Acting from the inbox
+
+Each item carries the actions that settle its signals. They are plain forms
+posted to `/inbox/act` (so they work without the script), and each calls the
+same store function as the card page, the idea page or the API, with the same
+permission checks:
+
+| Kind | Actions | Same change as |
+|---|---|---|
+| `confirmation` | Confirm, Send back (with a reason) | `confirmation::confirm`, `confirmation::send_back` (the confirmation endpoints) |
+| `needs_person` | Answer: a comment on the card | `comments::add_comment` (a comment on the card) |
+| `link_confirmation` | Confirm link, Reject link | `workflow_engine::confirm`, `workflow_engine::reject` (the card's workflow confirmations) |
+| `workflow_limit` | Dismiss marker | `workflow_engine::dismiss` |
+| `held` | none: remove the hold label on the card | |
+| `idea_questions` | Answer each open question | the idea page's answer form |
+| `idea_breakdown` | Accept, Refuse (with a reason); only for the owner or an approver | `idea_delivery::accept`, `idea_planning::refuse` |
+
+An action is refused with a conflict when the item no longer waits, or no
+longer waits for that (a link of another card, a proposal that was replaced);
+the page then says so. Every form carries a request id, so a repeated post
+applies once. The action, its own event and the inbox's history entry are one
+transaction. After the post the page comes back with the same filters and a
+notice.
+
+"Run anyway" belongs to a queued run held by another run's areas, which is not
+an inbox kind; it stays on the run and card pages.
+
+## Assignment, deferral and history
+
+"Assign or put aside" on each item gives it to a person (any enabled person)
+or to nobody, and puts it aside until a later day (`YYYY-MM-DD`, from the start
+of that day, UTC) or brings it back now. A put-aside item leaves the list and
+the count and is shown under "Put aside" until its day. Both are only labels
+on the item: the card or idea, and the agents waiting on it, are not changed.
+
+A choice belongs to the item it was made for: it applies while the item has
+been waiting since before the choice was made. When the item is resolved and
+the same card or idea later needs a person again, the new item starts
+unassigned and not put aside.
+
+"Recently done from the inbox" lists the last 20 entries: who did what to
+which item, and when, with the reason or answer. It records what was done from
+the inbox (actions, assignments, deferrals); a decision taken on the card or
+idea page resolves the item without an entry.
+
+The store module is `inbox_triage`: `assign`, `defer`, `record` (an action's
+entry, written in the action's transaction), `triaged` (the ranked items with
+their choices) and `history`. Each assignment or deferral is one transaction
+with its history entry and its event, `inbox.assigned` or `inbox.deferred`
+(entity `inbox_item`, payload: subject, number, label, kind and `assignee_id`
+or `until`). A choice that changes nothing writes nothing. The tables are
+`inbox_triage` (one row per card or idea) and `inbox_history`.
 
 ## Item kinds
 

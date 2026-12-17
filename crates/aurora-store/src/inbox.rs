@@ -25,7 +25,8 @@
 //! [`ranked`] adds the inbox page's order and [`count`] the navigation's
 //! number.
 //!
-//! Only reads.
+//! Only reads. Assignment, deferral and the history of what was done from the
+//! inbox are [`crate::inbox_triage`].
 
 use std::collections::BTreeMap;
 
@@ -99,6 +100,23 @@ impl Kind {
 pub enum SubjectKind {
     Card,
     Idea,
+}
+
+impl SubjectKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubjectKind::Card => "card",
+            SubjectKind::Idea => "idea",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<SubjectKind> {
+        match text {
+            "card" => Some(SubjectKind::Card),
+            "idea" => Some(SubjectKind::Idea),
+            _ => None,
+        }
+    }
 }
 
 /// One cause of an item.
@@ -369,14 +387,21 @@ pub fn items(
     Ok(items)
 }
 
-/// How many items wait in every project: what [`items`] would list, counted
+/// How many items wait in every project: what [`items`] would list, less the
+/// ones put aside until a later day (see [`crate::inbox_triage`]), counted
 /// without building them.
-pub fn count(conn: &Connection) -> Result<i64, StoreError> {
+pub fn count(conn: &Connection, now: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         &format!(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT project, subject, number FROM ({SIGNALS}))"
+            "SELECT COUNT(*)
+             FROM (SELECT project, subject, number, MIN(since) AS since
+                   FROM ({SIGNALS}) GROUP BY project, subject, number) s
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM inbox_triage t JOIN project p ON p.id = t.project_id
+                 WHERE p.key = s.project AND t.subject = s.subject AND t.number = s.number
+                   AND t.deferred_until > ?1 AND t.deferred >= s.since)"
         ),
-        [],
+        [now],
         |r| r.get(0),
     )?)
 }

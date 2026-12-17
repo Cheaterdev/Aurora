@@ -5955,6 +5955,95 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   }
 }
 
+/* An item's actions: one-click buttons in a row, then the ones that need
+   words, folded; assignment and deferral last. */
+.inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.inbox-actions:empty {
+  display: none;
+}
+
+.inbox-actions > .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.inbox-act {
+  display: inline-flex;
+}
+
+.inbox-more {
+  flex-basis: 100%;
+  font-size: 0.8125rem;
+}
+
+/* The site hides the native marker; this one shows that the line opens. */
+.inbox-more > summary {
+  cursor: pointer;
+  min-height: var(--target);
+  line-height: var(--target);
+  width: fit-content;
+  font-weight: 500;
+}
+
+.inbox-more > summary::before {
+  content: "\25B8" / "";
+  display: inline-block;
+  width: 1.25em;
+  color: var(--muted-foreground);
+}
+
+.inbox-more[open] > summary::before {
+  content: "\25BE" / "";
+}
+
+.inbox-more[open] > summary {
+  margin-bottom: var(--space-2);
+}
+
+.inbox-more > .inline-form + .inline-form {
+  margin-top: var(--space-3);
+}
+
+.inbox-triage {
+  margin-top: var(--space-1);
+}
+
+.inbox-deferred,
+.inbox-history {
+  margin-top: var(--space-6);
+}
+
+.inbox-deferred > h2,
+.inbox-history > h2 {
+  margin: 0 0 var(--space-2);
+  font-size: 1rem;
+}
+
+.inbox-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.inbox-history .meta {
+  margin-right: 4px;
+}
+
+.inbox-detail {
+  color: var(--muted-foreground);
+}
+
 .unread-dot {
   display: inline-block;
   flex: none;

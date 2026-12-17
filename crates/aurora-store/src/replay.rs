@@ -920,6 +920,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.auto_accept_changed"
         | "idea.approver_added"
         | "idea.approver_removed" => {}
+        // The inbox's assignment and deferral are not modelled here.
+        "inbox.assigned" | "inbox.deferred" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())
