@@ -65,6 +65,90 @@ two jobs to keep the PC usable.
 
 Example: `.\scripts\build-linux.ps1 -Commit v0.2.0 -OutDir E:\releases`.
 
+## Running the tests on the NAS
+
+The Linux parts of Aurora (process containment, finding leftover agent
+processes through `/proc`, working copies, stopping on a signal, the database
+location check) only run on Linux. `scripts/build-linux-tests.ps1` builds the
+whole test suite for Linux on the PC, as a folder that runs on the NAS without
+a compiler, the source or git.
+
+### Building the bundle
+
+It needs the same tools as [Building for Linux](#building-for-linux). From the
+repository folder in PowerShell:
+
+```powershell
+.\scripts\build-linux-tests.ps1
+```
+
+It exports the commit, builds every test program of the workspace, the server
+program and the examples the tests start, and writes the folder
+`D:\aurora-build\out\aurora-tests-<short sha>`:
+
+| Name            | What it is                                                    |
+|-----------------|---------------------------------------------------------------|
+| `run-tests.sh`  | Runs the tests and writes the report.                         |
+| `tests.txt`     | The test programs, one per line.                              |
+| `needs-git.txt` | The tests that need `git`; skipped when git is not installed. |
+| `commit.txt`    | The commit the bundle was built from.                         |
+| `tests/`        | The test programs.                                            |
+| `tree/`         | The server program, the examples and the files tests read.    |
+
+The tests were compiled with Windows paths in them. The script rewrites those
+to `/tmp/aurora-tests/...`, and `run-tests.sh` makes `/tmp/aurora-tests` a link
+to the bundle's `tree` folder, so the bundle can sit in any folder. Two bundles
+cannot run at the same time.
+
+The options are those of `build-linux.ps1` (`-Commit`, `-BuildDir`, `-OutDir`,
+`-ZigDir`); the default build folder is `D:\aurora-build\linux-tests`, and its
+full path must be at least 17 characters of plain ASCII. The build takes much
+longer than the program alone, and the bundle is large (a few gigabytes): every
+test program carries the whole server.
+
+### Copying and running it
+
+Put the bundle on the pool, not under `/mnt/user` and not on the flash drive
+(`/boot` cannot run programs). The tests write their databases and files under
+the bundle's `work` folder, so they test the same disk the server uses, and
+never touch `/mnt/cache/appdata/aurora`. From PowerShell on the PC (`tower` and
+`61a563a` as in [Install on the NAS](#install-on-the-nas)):
+
+```powershell
+scp -r D:\aurora-build\out\aurora-tests-61a563a root@tower:/mnt/cache/appdata/
+```
+
+Then in an SSH session on the NAS:
+
+```bash
+cd /mnt/cache/appdata/aurora-tests-61a563a
+sh run-tests.sh --list
+sh run-tests.sh
+```
+
+`--list` runs nothing; it prints every test program and its tests, which shows
+that the programs start on this machine. Without it, every program runs in turn,
+one line each on screen (`ok` or `FAILED`), and the whole output goes into
+`report-<UTC time>.txt` in the bundle folder. The report starts with the
+machine, the user, the file system and the git version, and ends with a summary
+of the failed programs and of the tests skipped for want of git. The exit code
+is 0 when everything passed, 1 when something failed, 2 when the bundle could
+not start.
+
+* `sh run-tests.sh aurora.containment aurora.graceful_stop` runs only those
+  programs (names as in `tests.txt`).
+* `sh run-tests.sh --report /path/file.txt` writes the report elsewhere.
+* A program that runs longer than 30 minutes is stopped and counts as failed.
+* After a clean run the `work` folder is deleted; after a failure it is kept,
+  with the databases and logs of the failed tests, until the next run.
+
+Unraid's SSH session is `root`, so the tests run as `root`; the container runs
+the server as uid 99. The report's `user:` line shows who ran it.
+
+Send the report file back; each failure becomes its own piece of work. Delete
+the bundle folder afterwards (`rm -rf /mnt/cache/appdata/aurora-tests-61a563a`)
+and the link (`rm /tmp/aurora-tests`).
+
 ## The container image
 
 `deploy/Dockerfile` packs the finished Linux program into a small Alpine
