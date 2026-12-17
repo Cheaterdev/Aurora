@@ -378,3 +378,85 @@ the newest backup that still verifies, without picking one, use
 
 To move to a new NAS, install the container there as above with an empty
 `/data`, copy a backup folder into its backup share, and restore it.
+
+## Updating with one command
+
+Once the container runs (Install on the NAS, steps 1 to 4), later versions go
+on with one PowerShell command from the repository folder on the PC:
+
+```powershell
+.\scripts\deploy-nas.ps1 -NasHost tower -User root -DryRun
+.\scripts\deploy-nas.ps1 -NasHost tower -User root
+```
+
+### Before the first run
+
+1. Set up an SSH key, so `ssh root@tower` logs in without a password (Unraid:
+   paste the public key under Users, root, SSH authorized keys). The script
+   stores no password; without a key ssh asks for it at every step, about ten
+   times per update.
+2. Copy `deploy\nas.config.example.json` to `deploy\nas.config.json` (git
+   ignores that file) and edit it so it describes your container:
+
+   | Setting | Meaning |
+   |---|---|
+   | `containerName` | the container's name, `aurora` |
+   | `image` | the image name, `localhost/aurora` |
+   | `buildDir` | where the program and the Dockerfile are copied on the NAS |
+   | `dataDir` | the host folder mounted as `/data`; never under `/mnt/user` |
+   | `backupDir` | the host folder mounted as `/backups`; may be empty for none |
+   | `hostPort` | the NAS port mapped to the container's 8787 |
+   | `env` | the `AURORA_*` variables of the container |
+
+   The new container is created from these settings, not copied from the old
+   one, so anything set on the old container by hand must be in this file
+   too. Values must not contain quotes, backslashes or line breaks.
+
+### What it does
+
+1. Refuses to run when `dataDir` is under `/mnt/user`.
+2. Builds the program with `build-linux.ps1` (or uses `-Binary <file>`, which
+   needs its `.sha256` beside it). The new image tag is the program's short
+   commit, `localhost/aurora:<short sha>`.
+3. Checks that the container runs, that its `/data` is `dataDir` (and not
+   under `/mnt/user`), and that no `<name>-previous` container is left over.
+4. Copies the program, its checksum and the Dockerfile to `buildDir`, checks
+   the checksum there and builds the image.
+5. Runs `aurora backup` inside the running container and requires the
+   "verified" message.
+6. Stops the container (60 seconds to finish), renames it to
+   `<name>-previous` and starts a new one from the new image with the same
+   `/data`.
+7. Polls `/health` on the NAS for up to 60 seconds. It must answer
+   `status: ok` with the version from `Cargo.toml` at that commit (or
+   `-Version`), and the container must run the new image.
+8. On success it tags the new image `latest`, removes `<name>-previous` and
+   deletes all but the newest three image tags.
+
+If anything fails before step 6, the running container is untouched. If step 6
+or 7 fails, the script prints the new container's last log lines, removes it,
+renames `<name>-previous` back, starts it, says which version runs again and
+exits with 1. The new image stays on the NAS to look at. If even the rollback
+fails, it prints the two commands that bring the previous container back.
+
+`/health` reports the version number, not the commit, so two builds of the
+same version look the same there; the image check in step 7 tells them apart.
+
+`-DryRun` prints every command, on the PC and on the NAS, and runs none. The
+rollback commands are printed too, after the health check.
+
+A container made with the Unraid template is replaced by one made with
+`docker run`. It keeps running and shows in the Docker tab, but the template
+no longer edits it; change `nas.config.json` instead.
+
+### Testing the script without a NAS
+
+```powershell
+.\scripts\deploy-nas-test.ps1
+```
+
+runs the script against a temporary folder with stand-ins for `ssh` and `scp`
+(`scripts\fake-nas`) and checks the order of the steps, the rollback when
+`/health` fails or reports another version, the stop before any change when
+the backup is not verified or the checksum is wrong, the `/mnt/user` refusals
+and the dry run.

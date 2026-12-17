@@ -1,0 +1,14 @@
+{
+  "containerName": "aurora",
+  "image": "localhost/aurora",
+  "buildDir": "/mnt/cache/appdata/aurora-image",
+  "dataDir": "/mnt/cache/appdata/aurora",
+  "backupDir": "/mnt/user/backups/aurora",
+  "hostPort": 8787,
+  "env": {
+    "AURORA_BACKUP_DIR": "/backups",
+    "AURORA_BACKUP_EVERY_HOURS": "24",
+    "AURORA_MAX_RUNS": "4",
+    "AURORA_PUBLIC_URL": "http://tower:8787"
+  }
+}

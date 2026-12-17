@@ -6,3 +6,4 @@
 *.db.running
 *.temp
 .env
+deploy/nas.config.json
