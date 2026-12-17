@@ -130,9 +130,10 @@ impl Filter {
         self.project
             .as_ref()
             .is_none_or(|p| *p == item.item.project)
-            && self.kind.as_ref().is_none_or(|k| {
-                Kind::parse(k).is_some_and(|k| item.item.signals.iter().any(|s| s.kind == k))
-            })
+            && self
+                .kind
+                .as_ref()
+                .is_none_or(|k| Kind::parse(k).is_some_and(|k| item.item.has_signal(k)))
     }
 }
 

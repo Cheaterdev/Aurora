@@ -19,6 +19,7 @@ pub mod housekeeping;
 mod ideas;
 pub mod idem;
 pub mod import;
+mod inbox;
 pub mod launch;
 pub mod markdown;
 pub mod mcp;

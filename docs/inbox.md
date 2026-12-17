@@ -4,7 +4,8 @@ The inbox is one list of every open decision that waits for a person. It is
 derived from the state that already records each decision; nothing of an item
 is copied, so an item goes away by whatever route resolves its cause and there
 is nothing of the inbox's own to clear. The store query is `inbox::items`
-(crate `aurora-store`); the API comes later. The only data the inbox stores is
+(crate `aurora-store`); it is read over `GET /api/v1/inbox` and the MCP tool
+`get_inbox` (see below). The only data the inbox stores is
 who an item is given to, until which day it is put aside, and a history of
 what was done from it (`inbox_triage`, see below).
 
@@ -83,6 +84,17 @@ with its history entry and its event, `inbox.assigned` or `inbox.deferred`
 (entity `inbox_item`, payload: subject, number, label, kind and `assignee_id`
 or `until`). A choice that changes nothing writes nothing. The tables are
 `inbox_triage` (one row per card or idea) and `inbox_history`.
+
+## Reading over the API and MCP
+
+`GET /api/v1/inbox` ([api.md](api.md#get-apiv1inbox)) and the MCP tool
+`get_inbox` ([mcp.md](mcp.md#get_inbox)) give the page's items with the same
+filters (`project`, `kind`) and order, the waiting items and the put-aside ones
+apart, with each item's assignee and deferral, and the caller's count. Agents
+and other keys only read: there is no endpoint or tool for the actions,
+assignment or deferral, which stay with people on the page. A restricted
+agent's key sees only its allowed projects, and asking for another project is
+refused.
 
 ## Item kinds
 

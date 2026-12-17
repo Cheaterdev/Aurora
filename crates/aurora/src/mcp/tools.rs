@@ -667,6 +667,20 @@ fn build_specs() -> Vec<Spec> {
             ),
         ),
         read_spec(
+            "get_inbox",
+            "The attention inbox: every open decision that waits for a person (cards to confirm, runs that need a person, workflow links to confirm, workflow limit markers, held cards, ideas with open questions or a proposed breakdown), in the projects you may use. The item holding up the most open cards comes first, then the oldest. Each item has kind, project, subject, number, label, title, link, since, age_ms, reason, blocks, signals, blocked_cards, assignee and deferred_until. `items` wait now, `deferred` are put aside until a later day. Read only: the actions are for people, on the inbox page.",
+            object(
+                vec![
+                    ("project", string("Only items of this project")),
+                    (
+                        "kind",
+                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "link_confirmation", "workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
+                    ),
+                ],
+                &[],
+            ),
+        ),
+        read_spec(
             "get_area_map",
             "The project's named areas: each name (@store) and the path prefixes it stands for. Names an issue declares are expanded through this map when runs are compared.",
             object(vec![project()], &["project"]),
@@ -2396,6 +2410,7 @@ async fn run(
         "unlink_issues" => unlink_issues(store, p, args, key).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
+        "get_inbox" => get_inbox(store, access, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
         "get_area_map" => get_area_map(store, args).await,
         "list_project_contexts" => list_project_contexts(store, args).await,
@@ -3401,6 +3416,37 @@ async fn get_blocks(store: &Store, access: &Access, mut args: Args) -> Outcome {
         )
     };
     let data = serde_json::to_value(&list).map_err(|err| err.to_string())?;
+    done(summary, data)
+}
+
+async fn get_inbox(store: &Store, access: &Access, mut args: Args) -> Outcome {
+    let filter = crate::inbox::Filter {
+        project: args.opt_str("project")?,
+        kind: args.opt_str("kind")?,
+    };
+    args.finish()?;
+    let inbox = crate::inbox::read(store, access, filter)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    let lines: Vec<String> = inbox
+        .items
+        .iter()
+        .map(|t| format!("{}: {}", t.ranked.item.label, t.ranked.item.reason))
+        .collect();
+    let summary = if lines.is_empty() {
+        format!(
+            "Nothing waits for a person ({} put aside)",
+            inbox.deferred.len()
+        )
+    } else {
+        format!(
+            "{} item(s) wait, {} put aside: {}",
+            inbox.items.len(),
+            inbox.deferred.len(),
+            lines.join("; ")
+        )
+    };
+    let data = serde_json::to_value(&inbox).map_err(|err| err.to_string())?;
     done(summary, data)
 }
 

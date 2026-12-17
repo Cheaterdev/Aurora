@@ -159,7 +159,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 80 tools. The table lists every one with all its arguments; required
+There are 81 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -187,6 +187,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
 | `get_issue_areas` | ISSUE | yes | - |
 | `get_blocks` | ISSUE, or **run** | yes | - |
+| `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
 | `get_area_map` | **project** | yes | - |
 | `set_area_map` | **project**, **areas**, request_id | no | - |
@@ -459,6 +460,23 @@ summary lists the reasons, or says nothing blocks it.
 
 ```json
 {"name": "get_blocks", "arguments": {"issue": "DEMO-12"}}
+```
+
+### `get_inbox`
+
+Optional `project` (a key) and `kind` (one of the inbox kinds), the filters of
+the `/inbox` page. Read only. The attention inbox as `GET /api/v1/inbox`
+answers it: `count` (items waiting now in every project the caller may use,
+before the filters), `items` (waiting now, in the inbox's order) and
+`deferred` (put aside), each item with its kind, label, link, reason, signals,
+`blocked_cards`, `assignee` and `deferred_until`. The summary lists each
+waiting item's label and reason. A restricted key sees only its allowed
+projects, and another `project` is refused. There is no tool to act on an
+item: confirming, answering, assigning and putting aside are for people, on
+the page.
+
+```json
+{"name": "get_inbox", "arguments": {"project": "DEMO", "kind": "confirmation"}}
 ```
 
 ### `get_area_map`

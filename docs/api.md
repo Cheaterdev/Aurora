@@ -463,6 +463,14 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/dashboard` | Any | - |
 | GET | `/admin/housekeeping` | Owner | - |
 
+### Inbox
+
+[Inbox](#inbox)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/inbox` | Any (an agent: its projects) | - |
+
 ### Extensions
 
 [Extensions](#extensions)
@@ -3270,6 +3278,43 @@ accounts for; `name` is relative to the data folder (`worktrees/<name>`), `kind`
 `created` or `kept`, with whether `worktrees/<run id>` exists. Nothing is ever
 deleted, killed or restarted by this endpoint or by start-up; the same lists are
 shown in the "Housekeeping" panel of the Agents page (owner only).
+
+## Inbox
+
+The attention inbox (see [inbox.md](inbox.md)): every open decision that waits
+for a person. Reading only; the actions, assignment and deferral are on the
+`/inbox` page, for people.
+
+### `GET /api/v1/inbox`
+
+Read scope. The items of the `/inbox` page, with its filters as query
+parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
+`link_confirmation`, `workflow_limit`, `held`, `idea_questions`,
+`idea_breakdown`; an item matches when any of its signals has that kind). An
+empty value is no filter. The answer is `{"count", "items", "deferred"}`:
+
+- `count`: the items waiting now in every project the caller may use, before
+  the filters (the number the navigation shows).
+- `items`: the items the filters keep that wait now, in the inbox's order (the
+  one holding up the most open cards first, then the oldest).
+- `deferred`: the items the filters keep that are put aside, in the same order.
+
+Each item is `{kind, project, subject, number, label, title, link, since,
+age_ms, reason, blocks, signals, blocked_cards, assignee, deferred_until}`.
+`kind`, `reason` and `blocks` are those of the most pressing signal; `subject`
+is `card` or `idea`; `label` is `KEY-n` or `KEY idea n`; `link` is the page of
+the card or idea; `since` (milliseconds) is the oldest signal's start and
+`age_ms` the time since. `signals` lists every cause, most pressing first, each
+`{kind, since, reason, blocks, run_id, firing_id}` (`run_id` for
+`needs_person`, `firing_id` for the two workflow kinds, else `null`).
+`blocked_cards` is how many open cards wait on the card through `blocks` links
+(0 for an idea). `assignee` is `null` or `{id, name}`; `deferred_until` is
+`null` or the instant (milliseconds, start of a UTC day) the item comes back.
+
+A registered agent's key sees only its allowed projects: `count` and the lists
+cover those, and `project` naming any other key, known or not, is `403`. `422`
+for an unknown `kind` or an unknown query parameter; `401` without a key. The
+same answer is the MCP tool `get_inbox`.
 
 ## Search
 

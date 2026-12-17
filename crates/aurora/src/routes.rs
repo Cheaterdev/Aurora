@@ -34,8 +34,8 @@ use crate::completion::{self, Checks};
 use crate::gitwork::Git;
 use crate::ideas;
 use crate::{
-    agents, areas, auth, automations, contexts, dashboards, extensions, idem, markdown, notes,
-    prompts, runs, webhooks, why_blocked, workflows,
+    agents, areas, auth, automations, contexts, dashboards, extensions, idem, inbox, markdown,
+    notes, prompts, runs, webhooks, why_blocked, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -210,6 +210,7 @@ fn api_tables() -> (Table, Table) {
         .route("/queue", &["GET"], get(runs::get_queue))
         .route("/usage", &["GET"], get(runs::get_usage))
         .route("/dashboard", &["GET"], get(runs::get_dashboard))
+        .route("/inbox", &["GET"], get(inbox::get_inbox))
         .route(
             "/dashboards",
             &["GET", "POST"],

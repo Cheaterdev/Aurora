@@ -162,6 +162,14 @@ pub struct Item {
     pub signals: Vec<Signal>,
 }
 
+impl Item {
+    /// Whether any of its signals is of this kind: what the inbox's kind
+    /// filter matches.
+    pub fn has_signal(&self, kind: Kind) -> bool {
+        self.signals.iter().any(|s| s.kind == kind)
+    }
+}
+
 /// A card that still needs anything: not archived, not finished.
 macro_rules! open_card {
     () => {

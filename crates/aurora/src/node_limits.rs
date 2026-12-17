@@ -130,7 +130,7 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
         ["projects", _, "webhooks", ..] => return None,
         ["projects", key, ..] if read => Call::new("read", Some(key), Reach::Wide),
         [
-            "search" | "events" | "runs" | "queue" | "usage" | "agents",
+            "search" | "events" | "runs" | "queue" | "usage" | "agents" | "inbox",
             ..,
         ] if read => Call::new("read", None, Reach::Wide),
         ["contexts", ..] if read => Call::new("read", None, Reach::Wide),
@@ -206,6 +206,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "get_context_rules"
         | "get_issue_areas"
         | "get_blocks"
+        | "get_inbox"
         | "get_area_map"
         | "get_coordinator_notes" => Call::new("read", project, Reach::Wide),
         "create_issue" => create_card(project, args),
