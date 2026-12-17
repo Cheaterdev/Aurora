@@ -685,6 +685,42 @@ async fn signals_about_one_card_collapse_into_one_item() {
 }
 
 #[tokio::test]
+async fn ranking_puts_the_most_blocked_work_first_then_age_and_count_matches() {
+    let w = world(5).await;
+    w.ask_person(1, 20).await;
+    w.ask_person(2, 30).await;
+    w.ask_person(3, 40).await;
+    w.make_ready(3).await;
+    // 3 blocks 4, which blocks 5; 2 blocks 5.
+    w.write(|tx, owner, _| {
+        for (from, to) in [(3, 4), (4, 5), (2, 5)] {
+            crate::links::add_link(tx, 9, owner, KEY, from, to, crate::links::LinkKind::Blocks)?;
+        }
+        Ok(())
+    })
+    .await;
+    let ranked = || async {
+        w.store
+            .read(|conn| inbox::ranked(conn, 1_000, None))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.item.number, r.blocked_cards))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranked().await, vec![(3, 2), (2, 1), (1, 0)]);
+    let count = w.store.read(inbox::count).await.unwrap();
+    assert_eq!(count, 3, "card 3's two signals count once");
+
+    // A finished card ends the chain: card 5 no longer waits on card 3.
+    w.move_to(4, w.done).await;
+    // Then the oldest: card 3's age is its confirmation's, the oldest of all.
+    assert_eq!(ranked().await, vec![(2, 1), (3, 0), (1, 0)]);
+    w.move_to(5, w.done).await;
+    assert_eq!(ranked().await, vec![(3, 0), (1, 0), (2, 0)]);
+}
+
+#[tokio::test]
 async fn only_allowed_projects_are_listed() {
     let w = world(1).await;
     w.make_ready(1).await;

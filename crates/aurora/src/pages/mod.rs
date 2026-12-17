@@ -30,6 +30,7 @@ mod graph;
 mod ideas;
 mod ideas_graph;
 mod ideas_view;
+mod inbox;
 mod keys;
 mod keys_view;
 mod listing;
@@ -84,6 +85,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/keys", get(keys::page))
         .route("/mcp-setup", get(mcp_setup::page))
         .route("/notifications", get(notifications::page))
+        .route("/inbox", get(inbox::page))
         .route("/dashboard", get(dashboard_page))
         .route("/dashboard/live", get(dashboard_fragment))
         .route("/runs", get(run_list_page))
@@ -492,7 +494,7 @@ fn unreadable(response: &Response) -> bool {
             .is_some_and(|value| value.starts_with("text/plain"))
 }
 
-/// Builds a page with the person's look and unread count at hand, and draws a
+/// Builds a page with the person's look, unread count and inbox count at hand, and draws a
 /// "Not found" answer again inside their shell.
 async fn in_their_frame(
     store: &Store,
@@ -514,11 +516,19 @@ async fn in_their_frame(
             tracing::warn!(error = %err, "notifications could not be counted");
             0
         });
+    // Pages are for people, who may read every project.
+    let waiting = store
+        .read(aurora_store::inbox::count)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "the inbox could not be counted");
+            0
+        });
     let page = async {
         let response = page.await;
         in_their_shell(store, user_id, response).await
     };
-    notifications::with(unread, theme::with(chosen, page)).await
+    notifications::with(unread, inbox::with(waiting, theme::with(chosen, page))).await
 }
 
 /// Every address no route matches. The API and MCP keep the bare answer; a

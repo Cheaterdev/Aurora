@@ -4,7 +4,29 @@ The inbox is one list of every open decision that waits for a person. It is
 derived from the state that already records each decision; nothing is copied
 or stored, so an item goes away by whatever route resolves its cause and there
 is nothing of the inbox's own to clear. The store query is `inbox::items`
-(crate `aurora-store`); the page, the navigation count and the API come later.
+(crate `aurora-store`); the API comes later.
+
+## The page
+
+`/inbox` lists the items grouped by project (in key order), then by kind (in
+the order of the table below). Within a group the order is:
+
+1. the item that holds up the most open cards first: the open cards that wait
+   on its card through `blocks` links, directly or through other open cards
+   (a finished card ends the chain; an idea holds up none);
+2. then the oldest;
+3. then by project, card or idea, and number.
+
+This is `inbox::ranked`. Each item links to its card or idea; an item with a
+run, or with several signals, lists each signal with a link to its evidence
+(the run, else the card or idea).
+
+The filters (project, kind) are a plain `GET` form, so they work without the
+script. A kind filter matches an item that has that signal among any of its
+signals, and lists it under that kind.
+
+The sidebar and the phone menu show an Inbox entry with the number of items
+waiting in every project (`inbox::count`), on every page.
 
 ## Item kinds
 

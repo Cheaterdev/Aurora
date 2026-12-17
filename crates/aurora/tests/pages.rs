@@ -2788,6 +2788,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
     seed(&server, &cookie).await;
 
     for path in [
+        "/inbox",
         "/?list=1",
         "/dashboard",
         "/runs",
@@ -2860,6 +2861,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
 
     let global = [
         "/",
+        "/inbox",
         "/?list=1",
         "/dashboard",
         "/runs",

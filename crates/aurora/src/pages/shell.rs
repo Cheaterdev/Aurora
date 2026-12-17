@@ -6,7 +6,7 @@ use aurora_store::preferences::Theme;
 use maud::{Markup, html};
 
 use super::view::Frame;
-use super::{listing, notifications};
+use super::{inbox, listing, notifications};
 
 /// One entry of the sidebar.
 struct Entry {
@@ -19,7 +19,13 @@ struct Entry {
     pages: &'static [&'static str],
 }
 
-const GLOBAL: [Entry; 9] = [
+const GLOBAL: [Entry; 10] = [
+    Entry {
+        name: "Inbox",
+        path: "/inbox",
+        icon: listing::ICON_INBOX,
+        pages: &["inbox"],
+    },
     Entry {
         name: "Dashboard",
         path: "/dashboard",
@@ -164,22 +170,31 @@ fn link(frame: &Frame<'_>, entry: &Entry, href: &str) -> Markup {
     }
 }
 
-fn notifications_link(frame: &Frame<'_>, entry: &Entry) -> Markup {
-    let unread = notifications::unread();
+/// The number an entry carries and the word after it: unread notifications,
+/// items waiting in the inbox.
+fn counted(entry: &Entry) -> Option<(i64, &'static str)> {
+    match entry.path {
+        "/notifications" => Some((notifications::unread(), "unread")),
+        "/inbox" => Some((inbox::waiting(), "waiting")),
+        _ => None,
+    }
+}
+
+fn counted_link(frame: &Frame<'_>, entry: &Entry, count: i64, word: &str) -> Markup {
     html! {
-        a.rail-link.notifications-link href=(entry.path)
+        a.rail-link.counted-link href=(entry.path)
             aria-current=[is_current(frame, entry).then_some("page")] {
             (icon(entry.icon))
             span.rail-name {
                 (entry.name)
-                @if unread > 0 {
-                    " " span.chip.unread-count { (unread) " unread" }
+                @if count > 0 {
+                    " " span.chip.unread-count { (count) " " (word) }
                 }
             }
             // The number on the icon; the name above already says it.
-            @if unread > 0 {
+            @if count > 0 {
                 span.rail-badge aria-hidden="true" {
-                    @if unread > 99 { "99+" } @else { (unread) }
+                    @if count > 99 { "99+" } @else { (count) }
                 }
             }
         }
@@ -215,8 +230,8 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
                 @if let Some(user) = frame.user {
                     nav.main-nav aria-label="Main" data-nav-user=(user.id) {
                         @for entry in &GLOBAL {
-                            @if entry.path == "/notifications" {
-                                (notifications_link(frame, entry))
+                            @if let Some((count, word)) = counted(entry) {
+                                (counted_link(frame, entry, count, word))
                             } @else {
                                 (link(frame, entry, entry.path))
                             }
@@ -229,17 +244,13 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
 }
 
 fn menu_link(frame: &Frame<'_>, entry: &Entry, href: &str) -> Markup {
-    let unread = if entry.path == "/notifications" {
-        notifications::unread()
-    } else {
-        0
-    };
+    let (count, word) = counted(entry).unwrap_or((0, ""));
     html! {
         a.btn.menu-link data-variant="ghost" href=(href)
             aria-current=[is_current(frame, entry).then_some("page")] {
             (icon(entry.icon))
             (entry.name)
-            @if unread > 0 { " (" (unread) " unread)" }
+            @if count > 0 { " (" (count) " " (word) ")" }
         }
     }
 }

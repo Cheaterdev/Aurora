@@ -5875,6 +5875,86 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   justify-content: flex-end;
 }
 
+/* Inbox: projects, then kinds, then the items; each item's evidence below it. */
+.inbox-project + .inbox-project {
+  margin-top: var(--space-5);
+}
+
+.inbox-project > h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 0 var(--space-3);
+  font-size: 1rem;
+}
+
+.inbox-kind + .inbox-kind {
+  margin-top: var(--space-4);
+}
+
+.inbox-kind > h3 {
+  margin: 0 0 var(--space-2);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.list-page .inbox-item h4 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.list-page .inbox-item h4 a {
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+/* The reason is the point of the row, so it is never cut short. */
+.list-page .inbox-item p {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  -webkit-line-clamp: unset;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.inbox-evidence {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.inbox-item > aside {
+  justify-content: flex-end;
+}
+
+@media (max-width: 480px) {
+  .list-page .inbox-item {
+    flex-wrap: wrap;
+  }
+
+  .list-page .inbox-item > aside {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .inbox-item > aside .meta {
+    white-space: normal;
+  }
+}
+
 .unread-dot {
   display: inline-block;
   flex: none;

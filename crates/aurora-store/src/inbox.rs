@@ -22,6 +22,8 @@
 //!
 //! Each source is one short index scan (see the migration `inbox`), so the
 //! cost grows with the number of open decisions, not with the number of cards.
+//! [`ranked`] adds the inbox page's order and [`count`] the navigation's
+//! number.
 //!
 //! Only reads.
 
@@ -54,6 +56,17 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind, most pressing first.
+    pub const ALL: [Kind; 7] = [
+        Kind::Confirmation,
+        Kind::NeedsPerson,
+        Kind::LinkConfirmation,
+        Kind::WorkflowLimit,
+        Kind::Held,
+        Kind::IdeaQuestions,
+        Kind::IdeaBreakdown,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Confirmation => "confirmation",
@@ -66,7 +79,7 @@ impl Kind {
         }
     }
 
-    fn parse(text: &str) -> Option<Kind> {
+    pub fn parse(text: &str) -> Option<Kind> {
         Some(match text {
             "confirmation" => Kind::Confirmation,
             "needs_person" => Kind::NeedsPerson,
@@ -354,4 +367,79 @@ pub fn items(
     // sort keeps that as the tie-break.
     items.sort_by_key(|item| item.since);
     Ok(items)
+}
+
+/// How many items wait in every project: what [`items`] would list, counted
+/// without building them.
+pub fn count(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT project, subject, number FROM ({SIGNALS}))"
+        ),
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// The open cards that wait on a card through `blocks` links, directly or
+/// through other open cards. A finished card ends the chain: what waits on it
+/// waits on it, not on the card before it.
+const BLOCKED_WORK: &str = concat!(
+    "WITH RECURSIVE waiting(id) AS (
+         SELECT l.to_issue_id
+         FROM issue_link l
+         JOIN issue i ON i.id = l.to_issue_id
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE l.kind = 'blocks' AND ",
+    open_card!(),
+    "
+           AND l.from_issue_id = (SELECT f.id FROM issue f JOIN project p ON p.id = f.project_id
+                                  WHERE p.key = ?1 AND f.number = ?2)
+         UNION
+         SELECT l.to_issue_id
+         FROM waiting w
+         JOIN issue_link l ON l.from_issue_id = w.id AND l.kind = 'blocks'
+         JOIN issue i ON i.id = l.to_issue_id
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE ",
+    open_card!(),
+    "
+     )
+     SELECT COUNT(*) FROM waiting"
+);
+
+/// An item and the number of open cards that wait on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ranked {
+    #[serde(flatten)]
+    pub item: Item,
+    /// Open cards that wait on the item's card through `blocks` links,
+    /// directly or not. Always 0 for an idea.
+    pub blocked_cards: i64,
+}
+
+/// [`items`] in the inbox's order: the item that holds up the most open cards
+/// first, then the oldest; equal ones by project, subject and number.
+pub fn ranked(
+    conn: &Connection,
+    now: i64,
+    allowed: Option<&[String]>,
+) -> Result<Vec<Ranked>, StoreError> {
+    let mut stmt = conn.prepare_cached(BLOCKED_WORK)?;
+    let mut ranked = Vec::new();
+    for item in items(conn, now, allowed)? {
+        let blocked_cards = match item.subject {
+            SubjectKind::Card => {
+                stmt.query_row(rusqlite::params![item.project, item.number], |r| r.get(0))?
+            }
+            SubjectKind::Idea => 0,
+        };
+        ranked.push(Ranked {
+            item,
+            blocked_cards,
+        });
+    }
+    // Stable: `items` is already oldest first with the tie-break above.
+    ranked.sort_by_key(|r| std::cmp::Reverse(r.blocked_cards));
+    Ok(ranked)
 }
