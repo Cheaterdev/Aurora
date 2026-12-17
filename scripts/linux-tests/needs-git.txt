@@ -1,4 +1,4 @@
-aurora.lib gitwork::tests::
+aurora-exec.lib git::tests::
 aurora.containment housekeeping_reports_unknown_kept_and_missing_copies_and_deletes_nothing
 aurora.runner_crash a_crash_after_the_worktree_is_made_keeps_it_and_interrupts_the_run_on_restart
 aurora.transcript_api the_key_and_the_repository_path_are_scrubbed_from_the_file

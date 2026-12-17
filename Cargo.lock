@@ -79,6 +79,7 @@ name = "aurora"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-exec",
  "aurora-store",
  "axum",
  "bytes",
@@ -101,6 +102,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aurora-exec"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 

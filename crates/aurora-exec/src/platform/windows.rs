@@ -2,7 +2,7 @@
 //! object per run that dies with the server, tree kill.
 //!
 //! The only place with `unsafe`: Win32 calls through `windows-sys`, each in a
-//! small block with a safety note, behind the safe API the runner uses
+//! small block with a safety note, behind the safe API callers use
 //! ([`spawn`], [`Contained`], [`inspect`], [`kill_tree`]).
 
 use std::ffi::OsString;
@@ -105,6 +105,29 @@ pub fn resolve_command(
     ))
 }
 
+/// Flushes a folder by opening it with backup semantics and flushing the
+/// handle. Some volumes refuse a folder handle with write access (and NTFS
+/// journals the rename itself), so that refusal is not an error.
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const SHARE_ALL: u32 = 0x7;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(GENERIC_WRITE)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir);
+    match opened {
+        Ok(handle) => match handle.sync_all() {
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+            other => other,
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// No console window; the child is not attached to the server's console.
 pub fn prepare(command: &mut tokio::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW);
@@ -137,7 +160,7 @@ impl Job {
         // The environment hook of the tests: pretend job objects are not
         // available, to exercise the taskkill fallback. Compiled out of a
         // release build.
-        if aurora_store::failpoints::compiled_in()
+        if cfg!(any(test, feature = "test-hooks"))
             && std::env::var_os("AURORA_TEST_NO_JOB").is_some_and(|v| v == "1")
         {
             return Err(std::io::Error::other(

@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
+aurora-exec = { version = "0.1.0", path = "../aurora-exec" }
 aurora-store = { version = "0.1.0", path = "../aurora-store" }
 axum = "0.8.9"
 bytes = "1"
@@ -32,14 +33,14 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [target.'cfg(windows)'.dependencies]
-# Job objects, process times and thread resume for the runner's containment
-# (src/runner/platform/windows.rs, the only place with `unsafe`). Already a
-# dependency of aurora-store, so nothing new is built.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Services", "Win32_System_Threading"] }
+# The Windows service, console and signal handling. Process containment lives in
+# aurora-exec. Already a dependency of aurora-store, so nothing new is built.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Services", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Feature unification: `cargo test` builds the server binary with the failpoints
 # compiled in; `cargo build` does not.
+aurora-exec = { version = "0.1.0", path = "../aurora-exec", features = ["test-hooks"] }
 aurora-store = { version = "0.1.0", path = "../aurora-store", features = ["failpoints"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring"] }
 tempfile = "3.27.0"

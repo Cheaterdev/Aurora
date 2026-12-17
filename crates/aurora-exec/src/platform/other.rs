@@ -34,6 +34,11 @@ pub fn resolve_command(
         })
 }
 
+/// Makes a rename inside `dir` durable.
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
 /// The agent leads its own process group, so the group can be killed whole.
 pub fn prepare(command: &mut tokio::process::Command) {
     command.process_group(0);
@@ -43,7 +48,7 @@ pub fn prepare(command: &mut tokio::process::Command) {
 /// by [`prepare`]) and the group is killed whole. Unlike a Windows job this
 /// does not die with the server (no `PR_SET_PDEATHSIG`, no cgroup) and a
 /// descendant that calls `setsid` or double-forks leaves the group. That is
-/// what start-up reconciliation (`runner::reap`) is for, on a best-effort
+/// what start-up reconciliation in the server is for, on a best-effort
 /// basis. **Not run on the machine this was written on (Windows).**
 pub struct Contained;
 
@@ -75,7 +80,7 @@ pub fn inspect(pid: u32) -> Inspect {
         return Inspect::Unreadable;
     }
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(text) => match super::reap::parse_proc_stat(&text) {
+        Ok(text) => match crate::parse_proc_stat(&text) {
             Some(('Z' | 'X', _)) => Inspect::Gone,
             Some((_, start)) => i64::try_from(start).map_or(Inspect::Unreadable, Inspect::Alive),
             None => Inspect::Unreadable,

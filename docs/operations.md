@@ -471,7 +471,7 @@ rules are in `docs/api.md` (Runs); this is what runs where.
   host) still works. If a job cannot be made or the process cannot be assigned,
   a warning is logged and that run falls back to `taskkill /T /F` (it then does
   **not** die with the server). The code is the only `unsafe` in the server:
-  `crates/aurora/src/runner/platform/windows.rs`, using `windows-sys`.
+  `crates/aurora-exec/src/platform/windows.rs`, using `windows-sys`.
   *Elsewhere (best effort, written but **not run** on the machine that made
   it):* the agent leads its own process group; cancel/timeout/shutdown send
   `SIGTERM`, wait 300 ms and send `SIGKILL` to the group with the `kill`

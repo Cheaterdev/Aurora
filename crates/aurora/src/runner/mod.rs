@@ -61,9 +61,6 @@
 
 mod capture;
 pub(crate) mod limit;
-#[cfg_attr(windows, path = "platform/windows.rs")]
-#[cfg_attr(not(windows), path = "platform/other.rs")]
-mod platform;
 pub mod provider;
 pub mod reap;
 mod spawn;
@@ -81,6 +78,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use aurora_exec::platform;
 use aurora_store::agents::{self, Trigger, TriggerReason};
 use aurora_store::contexts;
 use aurora_store::events::{self, EventFilter, Start};
@@ -96,7 +94,7 @@ use aurora_store::{Store, StoreError, now_millis};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use crate::gitwork::Git;
+use crate::gitwork::{Evidence, Git};
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 pub(crate) use capture::{SharedTail, Sink, Tail, pump};
 
@@ -113,25 +111,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(7);
 /// How long a scheduler that panicked waits before it starts again.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
-/// A command file found by [`platform::resolve_command`].
-pub struct Resolved {
-    pub path: PathBuf,
-    /// A `.cmd` / `.bat` file, run through `cmd.exe`.
-    pub shim: bool,
-}
-
-/// What the system says is at a pid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inspect {
-    /// No such process (or it has exited).
-    Gone,
-    /// A running process and when it was created: Windows, the 100 ns FILETIME;
-    /// Linux, clock ticks since boot. Only ever compared with a value taken the
-    /// same way.
-    Alive(i64),
-    /// The system would not say (no permission, or no way to ask).
-    Unreadable,
-}
+pub use aurora_exec::{Inspect, Resolved};
 
 /// The identity of a running process: its creation time as recorded in
 /// `run.pid_started_at`. `None` when the process is gone or the system does

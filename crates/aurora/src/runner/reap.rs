@@ -101,20 +101,7 @@ pub async fn reap(pid: Option<i64>, recorded_start: Option<i64>) -> Reaped {
     }
 }
 
-/// `/proc/<pid>/stat` to the process state letter and its start time (field
-/// 22, clock ticks since boot). The command name is in parentheses and may
-/// contain spaces and parentheses itself, so fields are counted after the
-/// *last* closing one. Pure, so it is tested on every platform even though
-/// only Linux reads such a file.
-#[cfg_attr(windows, allow(dead_code))]
-pub fn parse_proc_stat(text: &str) -> Option<(char, u64)> {
-    let after = &text[text.rfind(')')? + 1..];
-    let mut fields = after.split_whitespace();
-    let state = fields.next()?.chars().next()?;
-    // `after` starts at field 3 (state); starttime is field 22.
-    let start = fields.nth(22 - 3 - 1)?.parse().ok()?;
-    Some((state, start))
-}
+pub use aurora_exec::parse_proc_stat;
 
 #[cfg(test)]
 mod tests {

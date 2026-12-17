@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 const AURORA_TOOLS: &str = "mcp__aurora";
 
 /// Replaced by the runner with the run's working copy.
-pub const WORKDIR: &str = "{workdir}";
+pub const WORKDIR: &str = aurora_exec::spawn::WORKDIR;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

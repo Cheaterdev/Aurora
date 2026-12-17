@@ -1,0 +1,26 @@
+[package]
+name = "aurora-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Lets a test switch job objects off with AURORA_TEST_NO_JOB=1 to exercise the
+# taskkill fallback. Off in every normal build; `aurora` enables it for its tests.
+test-hooks = []
+
+[dependencies]
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt", "macros", "process", "io-util", "time", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+# Warnings when a job object cannot be used.
+tracing = "0.1.44"
+# Job objects, process times and thread resume for containment
+# (src/platform/windows.rs, the only place with `unsafe`).
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
