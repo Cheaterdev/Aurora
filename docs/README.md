@@ -43,7 +43,7 @@ extension system.
 | [import.md](import.md) | `aurora import-plan` and `aurora import`: moving a project in from It's a Plan or a bundle file |
 | [git-extension.md](git-extension.md) | The git integration extension |
 | [security.md](security.md) | Threat model, secrets, TLS, limits |
-| [nas.md](nas.md) | Running on a Linux NAS: building the Linux program on a Windows PC |
+| [nas.md](nas.md) | Running on a Linux NAS: building the Linux program on a Windows PC, the container image, Unraid, backups and restore |
 
 ## State of this documentation
 

@@ -1,7 +1,9 @@
 # Running Aurora on a NAS
 
 Aurora runs on a Linux NAS as a single static program. This page covers
-building that program on a Windows PC.
+building that program on a Windows PC, packing it into a container image on
+the NAS and running it there. The examples use Unraid; any Docker host works
+the same way with its own paths.
 
 ## Building for Linux
 
@@ -62,3 +64,233 @@ two jobs to keep the PC usable.
 | `-ZigDir`   | `D:\tools\zig`          | Folder holding `zig.exe`, directly or in one subfolder.  |
 
 Example: `.\scripts\build-linux.ps1 -Commit v0.2.0 -OutDir E:\releases`.
+
+## The container image
+
+`deploy/Dockerfile` packs the finished Linux program into a small Alpine
+image. It compiles nothing: the program must already be built with
+`scripts/build-linux.ps1`. The image is built on the NAS itself, from a folder
+that holds only the Dockerfile and the program renamed to `aurora`.
+
+What the image does:
+
+* The program is `/usr/local/bin/aurora` and runs as the user `aurora`
+  (uid 99, group `users`, gid 100), not as root. These are the ids Unraid
+  gives its shares (`nobody:users`), so the files Aurora writes look like any
+  other appdata.
+* `/data` is the data folder (a volume) and port `8787` is exposed.
+* It starts `aurora --db /data/aurora.db --host 0.0.0.0 --port 8787`. Every
+  other setting comes from `AURORA_*` environment variables, exactly as in
+  [configuration.md](configuration.md). The database, host and port are given
+  as flags, and a flag wins over a variable, so `AURORA_DB`, `AURORA_HOST` and
+  `AURORA_PORT` have no effect in the container; change the port with the
+  host side of the port mapping instead.
+* The entrypoint is `aurora` and the flags above are the default command, so
+  `docker run ... localhost/aurora:latest backup --db /data/aurora.db` (or
+  `restore`, `recover`, `check`, `reset-password`) runs a subcommand with the
+  same image.
+* Docker's health check calls `/health` every 30 seconds; the Docker tab and
+  `docker ps` show the container as `healthy` once the server answers.
+* `docker stop` sends SIGTERM; the server finishes what it is doing and closes
+  the database. The commands below give it 60 seconds for that.
+
+**Agents do not run in this image.** It holds Aurora and nothing else: no
+`git` and no agent programs (Claude Code, Codex and so on). The server, the
+pages, the API, MCP, automations, webhooks and backups all work, but an agent
+run started here fails because its program is not found. Run agents on a PC
+that reaches this server over the API or MCP. If agents are to run on the NAS
+some day, that needs its own image with `git` and the agent programs in it.
+
+The image name is `localhost/aurora`. The `localhost/` part keeps Docker and
+Unraid from ever pulling a stranger's image of the same name from Docker Hub:
+the image only exists where you built it.
+
+## Where the data lives on Unraid
+
+**The database goes on a pool disk: `/mnt/cache/appdata/aurora`, never a path
+under `/mnt/user`.** `/mnt/user` is Unraid's merged view of all disks (the
+`shfs` FUSE file system). SQLite needs working file locks, shared memory for
+its write-ahead log and an `fsync` that really reaches the disk; through the
+FUSE layer those are slower and not reliable enough, and the mover can move
+files underneath a running database. Aurora cannot detect `/mnt/user` itself
+(on Linux it does not test for network or FUSE file systems), so nothing stops
+you: use the pool path. If your pool is not called `cache`, use
+`/mnt/<pool name>/appdata/aurora`, and set the `appdata` share to stay on that
+pool (Unraid 6.12+: primary storage the pool, secondary storage none).
+
+**Backups go to a second folder, on the array: `/mnt/user/backups/aurora`.**
+It is mapped into the container as `/backups`, and `AURORA_BACKUP_DIR=/backups`
+makes Aurora write its scheduled backups and the copies taken before a
+migration there. A backup is written once into a new folder and then only
+read, so the array is fine for it, and a failed pool disk does not take the
+backups with it. `AURORA_BACKUP_EVERY_HOURS=24` takes one a day; 14 are kept
+(`AURORA_BACKUP_KEEP`). The array is still the same machine: copy the backup
+share somewhere else as well.
+
+## Install on the NAS
+
+The commands use `tower` for the NAS (Unraid's default host name) and
+`61a563a` for the short commit of the program; use your own. SSH must be on
+in Unraid (Settings, Management Access); Windows 10 and later have `ssh` and
+`scp`.
+
+### 1. Build the program on the PC
+
+```powershell
+.\scripts\build-linux.ps1
+```
+
+It prints the path, for example
+`D:\aurora-build\out\aurora-61a563a-linux-x86_64`.
+
+### 2. Copy it, the Dockerfile and the template to the NAS
+
+From the repository folder in PowerShell:
+
+```powershell
+$sha = "61a563a"
+ssh root@tower "mkdir -p /mnt/cache/appdata/aurora-image"
+scp "D:\aurora-build\out\aurora-$sha-linux-x86_64" "D:\aurora-build\out\aurora-$sha-linux-x86_64.sha256" deploy\Dockerfile deploy\unraid-aurora.xml root@tower:/mnt/cache/appdata/aurora-image/
+```
+
+`/mnt/cache/appdata/aurora-image` is only the build folder of the image; the
+data folder is `/mnt/cache/appdata/aurora`.
+
+### 3. Build the image on the NAS
+
+In an SSH session on the NAS (`ssh root@tower`):
+
+```bash
+cd /mnt/cache/appdata/aurora-image
+sha256sum -c aurora-61a563a-linux-x86_64.sha256
+cp aurora-61a563a-linux-x86_64 aurora
+docker build -t localhost/aurora:61a563a -t localhost/aurora:latest .
+```
+
+`sha256sum -c` must print `OK`; if not, copy the file again. The build only
+downloads the Alpine base the first time and takes a few seconds.
+
+### 4. Create the folders and the container
+
+```bash
+mkdir -p /mnt/cache/appdata/aurora /mnt/user/backups/aurora
+chown 99:100 /mnt/cache/appdata/aurora /mnt/user/backups/aurora
+docker run -d --name aurora \
+  --restart unless-stopped --stop-timeout 60 \
+  -p 8787:8787 \
+  -v /mnt/cache/appdata/aurora:/data \
+  -v /mnt/user/backups/aurora:/backups \
+  -e AURORA_BACKUP_DIR=/backups \
+  -e AURORA_BACKUP_EVERY_HOURS=24 \
+  -e AURORA_MAX_RUNS=4 \
+  -e AURORA_PUBLIC_URL=http://tower:8787 \
+  localhost/aurora:latest
+```
+
+Check it:
+
+```bash
+docker logs aurora
+docker ps --filter name=aurora
+curl -s http://127.0.0.1:8787/health
+```
+
+The log shows the server listening, and one warning that it listens on a
+non-loopback address without TLS; that is expected until a reverse proxy is in
+front (see below). After a minute `docker ps` shows `(healthy)`, and `/health` answers
+`{"status":"ok",...}`.
+
+### Or: the Unraid template
+
+Instead of step 4's `docker run`, the container can be made from the Docker
+tab, which also makes it editable there:
+
+```bash
+cp /mnt/cache/appdata/aurora-image/unraid-aurora.xml /boot/config/plugins/dockerMan/templates-user/my-aurora.xml
+```
+
+Then Docker tab, **Add Container**, pick **aurora** under
+*Template*, check the paths and variables, **Apply**. The image must already
+be built (step 3) and the folders made (the `mkdir` and `chown` of step 4).
+The template sets the port, `/data` to `/mnt/cache/appdata/aurora`, `/backups`
+to `/mnt/user/backups/aurora`, `AURORA_BACKUP_DIR`, `AURORA_PUBLIC_URL`,
+`AURORA_BACKUP_EVERY_HOURS` and `AURORA_MAX_RUNS`. Other settings from
+[configuration.md](configuration.md) are added with **Add another Path, Port,
+Variable**. Use either the template or `docker run`, not both: two containers
+must never open the same `/data`.
+
+## First start and the owner
+
+A new database has no user, and every page redirects to `/setup` until an
+owner exists. Anyone who reaches the port can do that step, so do it right
+after the first start: open `http://tower:8787/setup`, enter a name and a
+password, press **Create owner**. The rest is as in
+[install.md](install.md#create-the-first-owner): API keys under **API keys**,
+people and agent users added by the owner.
+
+If the owner password is lost, stop the container and set a new one with the
+same image:
+
+```bash
+docker stop aurora
+docker run --rm -it -v /mnt/cache/appdata/aurora:/data localhost/aurora:latest reset-password <user> --db /data/aurora.db
+docker start aurora
+```
+
+## Reverse proxy and TLS
+
+Inside the home network plain `http://tower:8787` works. Before Aurora is
+reachable from anywhere else, put it behind HTTPS:
+
+* Use the reverse proxy you already run on Unraid (Nginx Proxy Manager, SWAG,
+  Traefik, Caddy). Forward a host name such as `aurora.example.com` to
+  `http://<NAS address>:8787` and let the proxy get and renew the certificate.
+* Set `AURORA_PUBLIC_URL` to the `https://` address people use. With it the
+  session cookie is marked `Secure` and agent runs are given the right address.
+  People sign in again once after the change.
+* If every request comes through the proxy, set `AURORA_TRUST_PROXY=1`, so
+  sign-in and API rate limits see the real client address. Only then: with it
+  on, a client that reaches port 8787 directly can choose its own address. To
+  make the proxy the only way in, put both containers on one custom Docker
+  network and drop the `-p 8787:8787` mapping.
+* Serving TLS from Aurora itself (`AURORA_TLS_CERT`, `AURORA_TLS_KEY`) also
+  works, with the files in `/data`, but the health check calls plain
+  `http://` and then reports the container unhealthy, and a renewed
+  certificate needs a restart. The proxy is the simpler choice on a NAS.
+
+See [security.md](security.md) and
+[operations.md](operations.md#secure-defaults-tls-cookies-rate-limits).
+
+## Backups and restore
+
+Besides the scheduled backups, take one by hand while the server runs:
+
+```bash
+docker exec aurora aurora backup --db /data/aurora.db
+```
+
+It goes to `/backups` (the container has `AURORA_BACKUP_DIR` set) and shows
+up as `/mnt/user/backups/aurora/aurora-backup-<UTC time>/`.
+
+To restore, stop the container and run the restore with the same image and
+the same two folders:
+
+```bash
+docker stop aurora
+ls /mnt/user/backups/aurora
+docker run --rm \
+  -v /mnt/cache/appdata/aurora:/data \
+  -v /mnt/user/backups/aurora:/backups \
+  localhost/aurora:latest restore /backups/aurora-backup-<UTC time> --db /data/aurora.db --force
+docker start aurora
+```
+
+`--force` moves the current database and its files aside to `replaced-<time>`
+instead of refusing; delete that once the restored state is confirmed. To take
+the newest backup that still verifies, without picking one, use
+`recover --db /data/aurora.db --from /backups --force` in place of
+`restore ...`; it says how old the restored state is. Details are in
+[operations.md](operations.md#aurora-backup-aurora-restore-and-aurora-recover).
+
+To move to a new NAS, install the container there as above with an empty
+`/data`, copy a backup folder into its backup share, and restore it.

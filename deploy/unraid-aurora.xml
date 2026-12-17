@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>aurora</Name>
+  <Repository>localhost/aurora:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>Aurora: an issue tracker and workspace for people and AI agents. One program, one SQLite database in /data. The image is built locally on this server from deploy/Dockerfile; see docs/nas.md.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8787]/</WebUI>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--stop-timeout=60</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Build the localhost/aurora:latest image first (docs/nas.md). Keep /data on a pool (cache) disk, never under /mnt/user.</Requires>
+  <Config Name="Web UI port" Target="8787" Default="8787" Mode="tcp" Description="Port of the web pages, the REST API and the MCP endpoint." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/cache/appdata/aurora" Mode="rw" Description="The database and everything next to it. Must be on a pool disk path such as /mnt/cache/appdata/aurora, never /mnt/user/..." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/aurora</Config>
+  <Config Name="Backups" Target="/backups" Default="/mnt/user/backups/aurora" Mode="rw" Description="Where backups are written. A folder on the array, so a lost pool disk does not take the backups with it." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/backups/aurora</Config>
+  <Config Name="AURORA_BACKUP_DIR" Target="AURORA_BACKUP_DIR" Default="/backups" Mode="" Description="Backup folder inside the container. Leave at /backups so backups land in the Backups path above." Type="Variable" Display="advanced" Required="true" Mask="false">/backups</Config>
+  <Config Name="AURORA_PUBLIC_URL" Target="AURORA_PUBLIC_URL" Default="" Mode="" Description="The http(s):// address people use to reach Aurora, for example https://aurora.example.lan. With https:// the session cookie is marked Secure." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="AURORA_BACKUP_EVERY_HOURS" Target="AURORA_BACKUP_EVERY_HOURS" Default="24" Mode="" Description="Take a full verified backup this often while the server runs (1 to 8760 hours)." Type="Variable" Display="always" Required="false" Mask="false">24</Config>
+  <Config Name="AURORA_MAX_RUNS" Target="AURORA_MAX_RUNS" Default="4" Mode="" Description="How many agent runs go at once, all agents together (1 to 64)." Type="Variable" Display="always" Required="false" Mask="false">4</Config>
+</Container>
