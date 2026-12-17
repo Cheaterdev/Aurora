@@ -177,6 +177,37 @@ pub(crate) fn request_key() -> Option<RequestKey> {
         .ok()
 }
 
+/// The request id of a request to a public route, which the layer does not
+/// see: read from `headers` and fingerprinted like the layer does. Public
+/// requests share one principal (0), so the id must be random enough not to
+/// meet another client's; the fingerprint keeps two different requests apart.
+pub(crate) fn public_request_key(
+    headers: &axum::http::HeaderMap,
+    method: &Method,
+    target: &str,
+    body: &[u8],
+) -> ApiResult<Option<RequestKey>> {
+    let Some(value) = headers.get(HEADER) else {
+        return Ok(None);
+    };
+    let Ok(id) = value.to_str() else {
+        return Err(invalid(
+            "a request id must be 8 to 128 characters of A-Z a-z 0-9 . _ : -".into(),
+        ));
+    };
+    let canonical = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| serde_json::to_vec(&value).ok())
+        .unwrap_or_else(|| body.to_vec());
+    RequestKey::new(
+        0,
+        id,
+        &[method.as_str().as_bytes(), target.as_bytes(), &canonical],
+    )
+    .map(Some)
+    .map_err(|rejection| StoreError::from(rejection).into())
+}
+
 /// The response for the outcome of such a write.
 pub(crate) fn respond(run: Run) -> Response {
     match run {
@@ -196,7 +227,16 @@ async fn run(
     if let Some(context) = &context {
         context.used.store(true, Ordering::SeqCst);
     }
-    let key = context.map(|context| context.key);
+    run_keyed(store, context.map(|context| context.key), change).await
+}
+
+/// [`run`] with the request id given by the caller, for a public route the
+/// layer does not see.
+async fn run_keyed(
+    store: &Store,
+    key: Option<RequestKey>,
+    change: impl FnOnce(&Transaction<'_>) -> Result<Reply, StoreError> + Send + 'static,
+) -> ApiResult<Response> {
     let now = now_millis();
     let retention = store.request_retention();
     let outcome = store
@@ -271,28 +311,45 @@ where
     T: Serialize,
     F: FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
 {
-    run(store, move |tx| {
-        let full = serde_json::to_value(change(tx)?)?;
-        let mut redacted = full.clone();
-        scrub(&mut redacted);
-        if let Some(object) = redacted.as_object_mut() {
-            // A key (API keys) or a secret (webhooks): whichever this answer carries.
-            for field in ["key", "secret"] {
-                if object.contains_key(field) || field == "key" {
-                    object.insert(field.into(), Value::Null);
-                }
+    run(store, move |tx| secret_reply(status, change(tx)?)).await
+}
+
+/// [`secret`] for a public route: `key` is the request id the handler read
+/// itself, if the request carried one.
+pub(crate) async fn secret_keyed<T, F>(
+    store: &Store,
+    key: Option<RequestKey>,
+    status: StatusCode,
+    change: F,
+) -> ApiResult<Response>
+where
+    T: Serialize,
+    F: FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
+{
+    run_keyed(store, key, move |tx| secret_reply(status, change(tx)?)).await
+}
+
+fn secret_reply<T: Serialize>(status: StatusCode, value: T) -> Result<Reply, StoreError> {
+    let full = serde_json::to_value(value)?;
+    let mut redacted = full.clone();
+    scrub(&mut redacted);
+    if let Some(object) = redacted.as_object_mut() {
+        // A key (API keys), a secret (webhooks) or a pairing code: whichever
+        // this answer carries.
+        for field in ["key", "secret", "code"] {
+            if object.contains_key(field) || field == "key" {
+                object.insert(field.into(), Value::Null);
             }
-            object.insert("key_replayed".into(), Value::Bool(true));
-            object.insert("message".into(), Value::String(KEY_NOTE.into()));
         }
-        Ok(Reply {
-            status: status.as_u16(),
-            body: full.to_string(),
-            stored_body: Some(redacted.to_string()),
-            keep: false,
-        })
+        object.insert("key_replayed".into(), Value::Bool(true));
+        object.insert("message".into(), Value::String(KEY_NOTE.into()));
+    }
+    Ok(Reply {
+        status: status.as_u16(),
+        body: full.to_string(),
+        stored_body: Some(redacted.to_string()),
+        keep: false,
     })
-    .await
 }
 
 /// Deletes expired request ids now and then until the store closes: once at

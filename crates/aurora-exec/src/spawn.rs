@@ -4,7 +4,7 @@
 //! parts (finding the executable, the console window, killing a tree) live in
 //! `platform`.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -68,6 +68,16 @@ fn substitute(arg: &str, spec: &Spec<'_>, mcp: Option<&Path>, workdir: &Path) ->
         out = out.replace("{mcp_config}", &path.display().to_string());
     }
     out
+}
+
+/// Whether a variable of this process's environment is handed on to an
+/// agent. Every `AURORA_*` variable (in any case) is dropped: the server's own
+/// settings and a remote worker's `AURORA_WORKER_KEY` and
+/// `AURORA_WORKER_SERVER` never reach an agent, which gets only the run's own
+/// `AURORA_*` values set by [`prepare`].
+pub fn passes_to_agent(name: &OsStr) -> bool {
+    let upper: OsString = name.to_ascii_uppercase();
+    !upper.to_string_lossy().starts_with("AURORA_")
 }
 
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
@@ -168,8 +178,7 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
     command.args(&args).current_dir(&cwd);
     command.env_clear();
     for (name, value) in std::env::vars_os() {
-        let upper: OsString = name.to_ascii_uppercase();
-        if !upper.to_string_lossy().starts_with("AURORA_") {
+        if passes_to_agent(&name) {
             command.env(name, value);
         }
     }
@@ -199,6 +208,22 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_aurora_variable_of_the_parent_reaches_an_agent() {
+        for dropped in [
+            "AURORA_WORKER_KEY",
+            "aurora_worker_key",
+            "Aurora_Worker_Server",
+            "AURORA_API_KEY",
+            "AURORA_DATA",
+        ] {
+            assert!(!passes_to_agent(OsStr::new(dropped)), "{dropped}");
+        }
+        for kept in ["PATH", "USERPROFILE", "MY_AURORA_THING", "AURORA"] {
+            assert!(passes_to_agent(OsStr::new(kept)), "{kept}");
+        }
+    }
 
     #[test]
     fn the_working_copy_replaces_only_an_argument_that_is_its_placeholder() {

@@ -149,6 +149,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-worker"
+version = "0.1.0"
+dependencies = [
+ "aurora",
+ "aurora-exec",
+ "aurora-store",
+ "bytes",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls-pki-types",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "toml_edit",
+ "webpki-roots",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

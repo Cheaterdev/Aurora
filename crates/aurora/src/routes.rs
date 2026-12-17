@@ -35,7 +35,7 @@ use crate::gitwork::Git;
 use crate::ideas;
 use crate::{
     agents, areas, auth, automations, contexts, dashboards, extensions, idem, inbox, markdown,
-    notes, prompts, runs, webhooks, why_blocked, workflows,
+    notes, prompts, runs, webhooks, why_blocked, workers, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -89,7 +89,8 @@ impl Table {
 fn api_tables() -> (Table, Table) {
     let public = Table::new(true)
         .route("/setup", &["POST"], post(auth::setup))
-        .route("/auth/sign-in", &["POST"], post(auth::sign_in));
+        .route("/auth/sign-in", &["POST"], post(auth::sign_in))
+        .route("/worker/pair", &["POST"], post(workers::pair));
     let protected = Table::new(false)
         .route("/", &["GET"], get(api_index))
         .route("/auth/sign-out", &["POST"], post(auth::sign_out))
@@ -101,6 +102,13 @@ fn api_tables() -> (Table, Table) {
         )
         .route("/keys/{id}", &["DELETE"], delete(auth::revoke_key))
         .route("/keys/{id}/rotate", &["POST"], post(auth::rotate_key))
+        .route("/workers", &["GET"], get(workers::list))
+        .route(
+            "/workers/pairing-codes",
+            &["POST"],
+            post(workers::create_pairing_code),
+        )
+        .route("/workers/{id}/revoke", &["POST"], post(workers::revoke))
         .route(
             "/users",
             &["GET", "POST"],

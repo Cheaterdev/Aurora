@@ -139,6 +139,8 @@ applying it twice.
   (the listed `prefix` is omitted too; no text that looks like a key is kept).
   If the first response was lost, rotate the key (or create another) with a new
   id.
+  `POST /workers/pairing-codes` and `POST /worker/pair` work the same way with
+  their one-time `"code"` and `"key"`.
 * **Not covered.** `POST /setup` and `POST /auth/sign-in` (public, no id),
   `POST /auth/sign-out`, `POST /projects/{key}/documents/preview` and
   `POST /agents/{id}/prompt-preview` and `POST /extensions/self/ack` (nothing to repeat): the header is ignored
@@ -279,6 +281,17 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/keys/{id}/rotate` | Writer (your own key; any key: Owner) | - |
 | GET | `/users` | Owner | - |
 | POST | `/users` | Owner | - |
+
+### Workers
+
+[Workers](#workers)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| POST | `/worker/pair` | Public; the pairing code is the credential | - |
+| GET | `/workers` | Owner | - |
+| POST | `/workers/pairing-codes` | Owner | - |
+| POST | `/workers/{id}/revoke` | Owner | - |
 
 ### Projects, columns, issue types and labels
 
@@ -628,6 +641,44 @@ Owner only (`403` otherwise). Array of users, by id.
 
 Owner only. Body `{"name"}`. Creates an agent user (no password; it acts
 through its keys). `201` with the user. `409` if the name is taken.
+
+## Workers
+
+A worker is another machine that runs agents for this server, through the
+`aurora-worker` program. The owner makes a pairing code; the program sends it
+back once and receives a key of its own. A worker key is accepted only on the
+routes under `/api/v1/worker/`; everywhere else, MCP and the pages included, it
+gets `403`.
+
+### `GET /api/v1/workers`
+
+Owner only. Array of workers `{id, name, user_id, key_prefix, version,
+paired_by, created, revoked, last_seen, last_address}`, revoked ones included.
+
+### `POST /api/v1/workers/pairing-codes`
+
+Owner only. `201` with `{"code": "ABCD-EFGH", "expires"}`: the code is shown
+once (only its hash is kept), is valid for 10 minutes and pairs one worker. On
+the worker: `aurora-worker pair <server address> <code>`. A replay with the
+same request id answers `"code": null`.
+
+### `POST /api/v1/workers/{id}/revoke`
+
+Owner only. The worker's key stops working at once and its name is free for a
+new pairing; writes `worker.revoked`. Revoking a revoked worker changes nothing.
+`204`. `404` for an unknown worker.
+
+### `POST /api/v1/worker/pair`
+
+Public. Body `{"code", "name", "version"?}`: the pairing code, the machine
+name and the worker program's version. In one transaction the code is used,
+the worker, its user and its key are created and `worker.paired` is written.
+`201` with `{"worker", "key", "settings"}`; `"key"` is shown this once. `401`
+for a code that is unknown, used or expired (one answer for all three); `409`
+when a worker that is not revoked already has the name. Wrong codes count like
+failed sign-ins of the calling address (5 in 15 minutes, then `429`). The
+`Idempotency-Key` header is honoured: a repeat answers the same body with
+`"key": null`; pair again with a new code if the first answer was lost.
 
 ## Projects
 

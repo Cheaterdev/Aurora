@@ -298,6 +298,8 @@ struct World {
     template_delete: i64,
     key_rotate: i64,
     key_revoke: i64,
+    /// A paired worker, for the revoke sample.
+    worker_revoke: i64,
     agent_runs: i64,
     /// An active run with no process behind it, for the cancel sample.
     run_cancel: i64,
@@ -876,7 +878,20 @@ async fn build_world(s: &Server) -> World {
     ];
     let waiting = waiting_idea(s).await;
     let delivered = delivered_idea(s, "Delivered").await;
+    let code = s.ok("POST", "/api/v1/workers/pairing-codes", None).await;
+    let paired = s
+        .send(
+            "",
+            "POST",
+            "/api/v1/worker/pair",
+            Some(&json!({"code": code["code"], "name": "SAMPLE-PC"})),
+            None,
+        )
+        .await;
+    assert_eq!(paired.status, 201, "{}", paired.body);
+    let worker_revoke = paired.json()["worker"]["id"].as_i64().unwrap();
     World {
+        worker_revoke,
         waiting,
         delivered,
         dropped,
@@ -1199,6 +1214,19 @@ fn samples(w: &World) -> Vec<Sample> {
             200,
         )
         .secret(),
+        sample(
+            "POST",
+            "/workers/pairing-codes",
+            "/workers/pairing-codes",
+            201,
+        )
+        .secret(),
+        sample(
+            "POST",
+            "/workers/{id}/revoke",
+            &format!("/workers/{}/revoke", w.worker_revoke),
+            204,
+        ),
         sample("POST", "/extensions", "/extensions", 201)
             .body(
                 json!({"name": "ext-new", "version": "1.0.0", "api_version": 1, "permissions": []}),
@@ -2103,6 +2131,7 @@ fn strip_secret(value: &mut Value) {
             for field in [
                 "key",
                 "secret",
+                "code",
                 "key_replayed",
                 "key_prefix",
                 "message",
@@ -2163,15 +2192,19 @@ async fn every_mutating_endpoint_applies_a_repeated_request_id_once() {
         if x.secret {
             let mut original = first.json();
             let mut replay = second.json();
-            // API keys answer in "key", webhooks in "secret".
+            // API keys answer in "key", webhooks in "secret", pairing codes
+            // in "code".
             let field = if original.get("secret").is_some() {
                 "secret"
+            } else if original.get("code").is_some() {
+                "code"
             } else {
                 "key"
             };
             let secret = original[field].as_str().unwrap_or_default().to_string();
+            let pairing_code = field == "code" && secret.len() == 9 && secret.contains('-');
             assert!(
-                secret.starts_with("aur_") || secret.starts_with("whsec_"),
+                secret.starts_with("aur_") || secret.starts_with("whsec_") || pairing_code,
                 "{what}: {original}"
             );
             assert_eq!(replay[field], Value::Null, "{what}");

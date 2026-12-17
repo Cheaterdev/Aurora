@@ -5,7 +5,7 @@
 //! here knows about the store, runs or events.
 
 pub mod capture;
-mod fsio;
+pub mod fsio;
 pub mod git;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]

@@ -22,16 +22,33 @@ fn temp_sibling(path: &Path) -> PathBuf {
 /// Replaces the file at `path` with `bytes`, all or nothing. On any error the
 /// temporary file is removed and `path` is untouched.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, bytes, |_| Ok(()))
+}
+
+/// [`write_atomic`] that calls `prepare` with the temporary file's path after
+/// creating it empty and before writing `bytes`, for example to narrow who
+/// may read it before a secret goes in. The rename keeps what it set.
+pub fn write_atomic_with(
+    path: &Path,
+    bytes: &[u8],
+    prepare: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let tmp = temp_sibling(path);
-    let result = write_and_rename(&tmp, path, bytes);
+    let result = write_and_rename(&tmp, path, bytes, prepare);
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
 }
 
-fn write_and_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_and_rename(
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+    prepare: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut file = std::fs::File::create(tmp)?;
+    prepare(tmp)?;
     file.write_all(bytes)?;
     file.flush()?;
     file.sync_all()?;

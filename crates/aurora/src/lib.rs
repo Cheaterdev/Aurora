@@ -46,6 +46,7 @@ pub mod tls;
 pub mod transcript;
 pub mod webhooks;
 mod why_blocked;
+mod workers;
 pub mod workflow_engine;
 pub mod workflows;
 
