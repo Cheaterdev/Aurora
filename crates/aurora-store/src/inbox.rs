@@ -1,0 +1,357 @@
+//! The attention inbox: every open decision that waits for a person, derived
+//! from the state that already records it. Nothing is copied or stored, so an
+//! item goes away by whatever route resolves its cause; there is nothing of
+//! the inbox's own to clear.
+//!
+//! The sources, and what takes each item away:
+//!
+//! | Kind | Open while | Resolved by |
+//! |---|---|---|
+//! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
+//! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
+//! | `link_confirmation` | a workflow link waits for confirmation on the card | Confirm or Reject |
+//! | `workflow_limit` | a "Waiting for a person" marker is open on the card | Dismiss, or a person changing the workflow |
+//! | `held` | the card carries the hold label of an enabled workflow | removing the label, disabling the workflow, unsetting its hold label |
+//! | `idea_questions` | the idea is at `needs_answers` | answering the questions, or dropping the idea |
+//! | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, or dropping the idea |
+//!
+//! Every card kind also ends when the card is archived or enters a completed
+//! or canceled column. Several signals about the same card or idea collapse
+//! into one item; the item shows the most pressing one (the order of [`Kind`])
+//! and keeps the others in `signals`. Its age is that of its oldest signal.
+//!
+//! Each source is one short index scan (see the migration `inbox`), so the
+//! cost grows with the number of open decisions, not with the number of cards.
+//!
+//! Only reads.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, params_from_iter, types::Value};
+use serde::Serialize;
+
+use crate::StoreError;
+
+/// What kind of decision waits. The order is the order of urgency an item
+/// shows: the first of its signals in this order is the item's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// An agent finished a card that a person must confirm.
+    Confirmation,
+    /// A run ended asking a question or after being refused an action.
+    NeedsPerson,
+    /// A workflow link waits for a person to confirm or reject it.
+    LinkConfirmation,
+    /// A workflow stopped at a limit and left a "Waiting for a person" marker.
+    WorkflowLimit,
+    /// The card carries a workflow's hold label.
+    Held,
+    /// Planning asked questions about an idea.
+    IdeaQuestions,
+    /// Planning proposed a breakdown of an idea into tasks.
+    IdeaBreakdown,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Confirmation => "confirmation",
+            Kind::NeedsPerson => "needs_person",
+            Kind::LinkConfirmation => "link_confirmation",
+            Kind::WorkflowLimit => "workflow_limit",
+            Kind::Held => "held",
+            Kind::IdeaQuestions => "idea_questions",
+            Kind::IdeaBreakdown => "idea_breakdown",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Kind> {
+        Some(match text {
+            "confirmation" => Kind::Confirmation,
+            "needs_person" => Kind::NeedsPerson,
+            "link_confirmation" => Kind::LinkConfirmation,
+            "workflow_limit" => Kind::WorkflowLimit,
+            "held" => Kind::Held,
+            "idea_questions" => Kind::IdeaQuestions,
+            "idea_breakdown" => Kind::IdeaBreakdown,
+            _ => return None,
+        })
+    }
+}
+
+/// What an item is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    Card,
+    Idea,
+}
+
+/// One cause of an item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Signal {
+    pub kind: Kind,
+    /// Since when it waits, in milliseconds.
+    pub since: i64,
+    /// One plain sentence: why a person is needed.
+    pub reason: String,
+    /// What does not go on until a person acts.
+    pub blocks: String,
+    /// The run of `needs_person`.
+    pub run_id: Option<i64>,
+    /// The workflow firing of `link_confirmation` and `workflow_limit`.
+    pub firing_id: Option<i64>,
+}
+
+/// One card or idea that waits for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Item {
+    /// The kind of the most pressing signal.
+    pub kind: Kind,
+    /// The project's key.
+    pub project: String,
+    pub subject: SubjectKind,
+    /// The card's or the idea's number in its project.
+    pub number: i64,
+    /// `KEY-n` for a card, `KEY idea n` for an idea.
+    pub label: String,
+    pub title: String,
+    /// The page of the card or the idea.
+    pub link: String,
+    /// The oldest signal's start, in milliseconds.
+    pub since: i64,
+    /// `now - since`, never below 0.
+    pub age_ms: i64,
+    /// The most pressing signal's reason.
+    pub reason: String,
+    /// The most pressing signal's `blocks`.
+    pub blocks: String,
+    /// Every signal, most pressing first, then oldest first.
+    pub signals: Vec<Signal>,
+}
+
+/// A card that still needs anything: not archived, not finished.
+macro_rules! open_card {
+    () => {
+        "i.archived = 0 AND c.state_type NOT IN ('completed', 'canceled')"
+    };
+}
+
+/// Every open signal: kind, project key, subject, number, title, since, reason,
+/// blocks, run, firing. Each branch starts from an index on its own state.
+const SIGNALS: &str = concat!(
+    "SELECT 'confirmation' AS kind, p.key AS project, 'card' AS subject, i.number, i.title,
+            ic.changed AS since,
+            CASE WHEN ic.note = '' THEN 'an agent finished the card; a person must confirm it'
+                 ELSE 'ready for confirmation: ' || ic.note END AS reason,
+            'the card is not completed until a person confirms it' AS blocks,
+            NULL AS run_id, NULL AS firing_id
+     FROM issue_confirmation ic
+     JOIN issue i ON i.id = ic.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE ic.state = 'ready' AND ",
+    open_card!(),
+    "
+     UNION ALL
+     SELECT 'needs_person', p.key, 'card', i.number, i.title,
+            COALESCE(r.finished, r.created),
+            'the run of ' || u.name || ' ended needing a person'
+                || CASE WHEN COALESCE(r.outcome_reason, '') = '' THEN ''
+                        ELSE ': ' || r.outcome_reason END,
+            'the agent does not go on with the card until someone answers',
+            r.id, NULL
+     FROM run r
+     JOIN issue i ON i.id = r.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     JOIN agent a ON a.id = r.agent_id
+     JOIN user u ON u.id = a.user_id
+     WHERE r.outcome = 'needs_person' AND ",
+    open_card!(),
+    "
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id)
+       AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
+                       WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
+                         AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
+     UNION ALL
+     SELECT 'link_confirmation', p.key, 'card', i.number, i.title,
+            COALESCE(f.decided, f.due, f.created),
+            'workflow \"' || f.workflow_name || '\", link \"' || f.link_key
+                || '\" waits for confirmation',
+            'the link does not act until a person confirms or rejects it',
+            NULL, f.id
+     FROM workflow_firing f
+     JOIN issue i ON i.id = f.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE f.state = 'waiting' AND ",
+    open_card!(),
+    "
+     UNION ALL
+     SELECT 'workflow_limit', p.key, 'card', i.number, i.title,
+            COALESCE(f.decided, f.due, f.created),
+            'workflow \"' || f.workflow_name || '\" is waiting for a person: ' || f.reason,
+            'workflow \"' || f.workflow_name || '\" does not follow link \"' || f.link_key
+                || '\" on the card until a person dismisses the marker or changes the workflow',
+            NULL, f.id
+     FROM workflow_firing f
+     JOIN issue i ON i.id = f.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE f.marker = 'open' AND ",
+    open_card!(),
+    "
+     UNION ALL
+     SELECT 'held', p.key, 'card', i.number, i.title,
+            COALESCE((SELECT MAX(e.time) FROM event e
+                      WHERE e.entity_kind = 'issue' AND e.entity_id = i.id
+                        AND (e.kind = 'issue.created'
+                             OR json_extract(e.payload_json, '$.changes.labels') IS NOT NULL)),
+                     i.updated),
+            'the card carries the label \"' || l.name || '\", which holds it',
+            'workflow \"' || w.name || '\" ignores the card until the label is removed',
+            NULL, NULL
+     FROM workflow w
+     JOIN label l ON l.id = w.hold_label
+     JOIN issue_label il ON il.label_id = w.hold_label
+     JOIN issue i ON i.id = il.issue_id AND i.project_id = w.project_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE w.enabled = 1 AND w.hold_label IS NOT NULL AND ",
+    open_card!(),
+    "
+     UNION ALL
+     SELECT 'idea_questions', p.key, 'idea', d.number, d.title,
+            COALESCE((SELECT MAX(q.created) FROM idea_requirement q
+                      WHERE q.idea_id = d.id AND q.kind = 'question' AND q.status = 'open'),
+                     d.updated),
+            (SELECT COUNT(*) FROM idea_requirement q
+             WHERE q.idea_id = d.id AND q.kind = 'question' AND q.status = 'open')
+                || ' open question(s) about the idea',
+            'planning of the idea does not go on until the questions are answered',
+            NULL, NULL
+     FROM idea d
+     JOIN project p ON p.id = d.project_id
+     WHERE d.stage = 'needs_answers'
+     UNION ALL
+     SELECT 'idea_breakdown', p.key, 'idea', d.number, d.title,
+            COALESCE((SELECT MAX(o.created) FROM idea_proposal o WHERE o.idea_id = d.id),
+                     d.updated),
+            'a breakdown of the idea into tasks is proposed',
+            'no cards are made for the idea until the breakdown is accepted or refused',
+            NULL, NULL
+     FROM idea d
+     JOIN project p ON p.id = d.project_id
+     WHERE d.stage = 'breakdown_proposed'"
+);
+
+/// The union of every source, for the query-plan test.
+#[cfg(test)]
+pub(crate) fn signals_sql() -> &'static str {
+    SIGNALS
+}
+
+struct Row {
+    kind: Kind,
+    project: String,
+    subject: SubjectKind,
+    number: i64,
+    title: String,
+    signal: Signal,
+}
+
+/// Every open decision, one item per card or idea, oldest first. `allowed`
+/// limits them to those project keys (`None`: every project, an empty list:
+/// none).
+pub fn items(
+    conn: &Connection,
+    now: i64,
+    allowed: Option<&[String]>,
+) -> Result<Vec<Item>, StoreError> {
+    let (filter, values): (String, Vec<Value>) = match allowed {
+        None => (String::new(), Vec::new()),
+        Some([]) => return Ok(Vec::new()),
+        Some(keys) => (
+            format!(" WHERE s.project IN ({})", vec!["?"; keys.len()].join(", ")),
+            keys.iter().map(|key| key.clone().into()).collect(),
+        ),
+    };
+    let mut stmt = conn.prepare(&format!("SELECT * FROM ({SIGNALS}) s{filter}"))?;
+    let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+        let kind_text: String = r.get(0)?;
+        let subject_text: String = r.get(2)?;
+        let kind = Kind::parse(&kind_text).ok_or_else(|| {
+            rusqlite::Error::InvalidColumnType(0, kind_text, rusqlite::types::Type::Text)
+        })?;
+        let subject = if subject_text == "idea" {
+            SubjectKind::Idea
+        } else {
+            SubjectKind::Card
+        };
+        Ok(Row {
+            kind,
+            project: r.get(1)?,
+            subject,
+            number: r.get(3)?,
+            title: r.get(4)?,
+            signal: Signal {
+                kind,
+                since: r.get(5)?,
+                reason: r.get(6)?,
+                blocks: r.get(7)?,
+                run_id: r.get(8)?,
+                firing_id: r.get(9)?,
+            },
+        })
+    })?;
+
+    let mut grouped: BTreeMap<(String, SubjectKind, i64), (String, Vec<Signal>)> = BTreeMap::new();
+    for row in rows {
+        let row = row?;
+        debug_assert_eq!(row.kind, row.signal.kind);
+        grouped
+            .entry((row.project, row.subject, row.number))
+            .or_insert_with(|| (row.title, Vec::new()))
+            .1
+            .push(row.signal);
+    }
+
+    let mut items: Vec<Item> = Vec::with_capacity(grouped.len());
+    for ((project, subject, number), (title, mut signals)) in grouped {
+        signals.sort_by_key(|s| (s.kind, s.since, s.run_id, s.firing_id));
+        let Some(first) = signals.first() else {
+            continue;
+        };
+        let since = signals.iter().map(|s| s.since).min().unwrap_or(first.since);
+        let (label, link) = match subject {
+            SubjectKind::Card => (
+                format!("{project}-{number}"),
+                format!("/p/{project}/{number}"),
+            ),
+            SubjectKind::Idea => (
+                format!("{project} idea {number}"),
+                format!("/p/{project}/ideas/{number}"),
+            ),
+        };
+        items.push(Item {
+            kind: first.kind,
+            reason: first.reason.clone(),
+            blocks: first.blocks.clone(),
+            project,
+            subject,
+            number,
+            label,
+            title,
+            link,
+            since,
+            age_ms: now.saturating_sub(since).max(0),
+            signals,
+        });
+    }
+    // The BTreeMap already orders by project, subject and number, so a stable
+    // sort keeps that as the tie-break.
+    items.sort_by_key(|item| item.since);
+    Ok(items)
+}

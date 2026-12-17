@@ -39,6 +39,7 @@ extension system.
 | [workflows.md](workflows.md) | Agent workflows: the stored definition and what is refused |
 | [dashboards.md](dashboards.md) | Declarative dashboards |
 | [gates.md](gates.md) | Execution gates: every rule that stops a run or a workflow link, and the gate interface |
+| [inbox.md](inbox.md) | The attention inbox: the kinds of open decision and how each one is resolved |
 | [import.md](import.md) | `aurora import-plan` and `aurora import`: moving a project in from It's a Plan or a bundle file |
 | [git-extension.md](git-extension.md) | The git integration extension |
 | [security.md](security.md) | Threat model, secrets, TLS, limits |

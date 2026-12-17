@@ -38,6 +38,7 @@ pub mod idea_replanning;
 pub mod idea_tracing;
 pub mod ideas;
 pub mod import;
+pub mod inbox;
 pub mod initiatives;
 pub mod intake;
 mod integrity;
@@ -1127,6 +1128,8 @@ mod tests_idea_tracing;
 mod tests_ideas;
 #[cfg(test)]
 mod tests_import;
+#[cfg(test)]
+mod tests_inbox;
 #[cfg(test)]
 mod tests_initiatives;
 #[cfg(test)]
