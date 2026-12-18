@@ -17,7 +17,7 @@
 //! | `run_after_worktree`           | runner, working copy made and recorded, process not spawned               | the run is `interrupted`, working copy `kept` and still on disk |
 //! | `run_after_spawn`              | runner, process spawned, run not yet marked `running`                     | same; the stray process is reaped at the next start             |
 //! | `run_before_finish`            | runner, process exited, the finish not yet committed                      | same                                                            |
-//! | `run_after_transcript_write`   | runner, a batch of output appended to the transcript, process still running | same; the transcript file is readable up to its last complete line |
+//! | `run_after_transcript_write`   | runner, a batch of output appended to the transcript, process still running; or a worker's batch appended, not yet recorded | same; the transcript file is readable up to its last complete line; a worker's batch is cut off and appended once when resent |
 //! | `run_after_queue`              | runner, a run committed as `queued` (limits reached), nothing else done   | the run is still `queued`, no key, no process; it is promoted once, never twice |
 //! | `run_after_promote`            | scheduler, a queued run committed as `starting` (key, plan), not spawned  | the run is `interrupted` (it was active), key revoked; nothing starts twice |
 //! | `reconcile_after_kill`         | start-up, a leftover process was killed, the database not yet updated    | the next start finds it gone ("process already gone"); the run ends `interrupted` once, one comment, one card move |

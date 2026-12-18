@@ -11,6 +11,10 @@
 //!   [`runs::finish_run`].
 //! * [`request_cancel`] asks the worker to stop a run (`run.cancel_requested`);
 //!   the run ends when the worker reports it, or when the lease runs out.
+//!   [`request_stop`] does the same for one of the server's own limits (the
+//!   reported cost, the transcript size cap) and keeps the reason for the end.
+//! * [`output_at`] and [`record_output`] track how much of the output the
+//!   worker streams is in the run's transcript (the HTTP layer appends it).
 //! * [`requeue`] returns a run that was claimed but never started to the
 //!   queue (`run.requeued`), at its old place.
 //! * [`expire_leases`] ends every run whose lease ran out: `interrupted`
@@ -83,6 +87,7 @@ struct Remote {
     lease_until: Option<i64>,
     cancel_requested: Option<i64>,
     cancel_requested_by: Option<i64>,
+    stop: Option<ServerStop>,
 }
 
 fn remote(conn: &Connection, run_id: i64) -> Result<Remote, StoreError> {
@@ -92,10 +97,25 @@ fn remote(conn: &Connection, run_id: i64) -> Result<Remote, StoreError> {
 fn remote_if_exists(conn: &Connection, run_id: i64) -> Result<Option<Remote>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT status, worker_id, lease_id, lease_until, cancel_requested, cancel_requested_by
+            "SELECT status, worker_id, lease_id, lease_until, cancel_requested, cancel_requested_by,
+                    stop_limit, stop_max, stop_observed
          FROM run WHERE id = ?1",
             [run_id],
             |row| {
+                let limit: Option<String> = row.get(6)?;
+                let stop = match limit.as_deref() {
+                    Some("cost") => Some(StopLimit::Cost),
+                    Some("transcript") => Some(StopLimit::Transcript),
+                    _ => None,
+                }
+                .map(|limit| -> rusqlite::Result<ServerStop> {
+                    Ok(ServerStop {
+                        limit,
+                        max: row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
+                        observed: row.get::<_, Option<i64>>(8)?.unwrap_or_default(),
+                    })
+                })
+                .transpose()?;
                 Ok(Remote {
                     status: row.get(0)?,
                     worker_id: row.get(1)?,
@@ -103,10 +123,72 @@ fn remote_if_exists(conn: &Connection, run_id: i64) -> Result<Option<Remote>, St
                     lease_until: row.get(3)?,
                     cancel_requested: row.get(4)?,
                     cancel_requested_by: row.get(5)?,
+                    stop,
                 })
             },
         )
         .optional()?)
+}
+
+/// Which limit made the server ask a worker to stop a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopLimit {
+    /// The cost the agent reported passed its `max_cost_micros`.
+    Cost,
+    /// The output the worker streamed passed the transcript size cap.
+    Transcript,
+}
+
+impl StopLimit {
+    fn as_str(self) -> &'static str {
+        match self {
+            StopLimit::Cost => "cost",
+            StopLimit::Transcript => "transcript",
+        }
+    }
+}
+
+/// The server's own reason to stop a remote run. `max` and `observed` are
+/// millionths of a dollar for `Cost`, bytes for `Transcript`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerStop {
+    pub limit: StopLimit,
+    pub max: i64,
+    pub observed: i64,
+}
+
+impl ServerStop {
+    /// What the run's error and the transcript's end marker say.
+    pub fn text(&self) -> String {
+        match self.limit {
+            StopLimit::Cost => format!(
+                "stopped by budget limit: reported cost ${:.4} is above the limit of ${:.4}",
+                self.observed as f64 / 1e6,
+                self.max as f64 / 1e6
+            ),
+            StopLimit::Transcript => format!(
+                "stopped by the server: the output passed the transcript size cap of {} bytes",
+                self.max
+            ),
+        }
+    }
+
+    /// The run ended canceled because of this stop: a cost stop is recorded
+    /// as a budget stop, like a local run's, and both say why.
+    fn apply(&self, outcome: &mut Outcome) {
+        if self.limit == StopLimit::Cost {
+            outcome.budget_stop = Some(runs::BudgetStop {
+                limit: runs::BudgetLimit::Cost,
+                max: self.max,
+                observed: self.observed,
+            });
+        }
+        outcome.error = Some(match outcome.error.take() {
+            Some(error) => format!("{}; {error}", self.text()),
+            None => self.text(),
+        });
+    }
 }
 
 impl Remote {
@@ -415,12 +497,161 @@ pub fn finish(
         return Ok(false);
     }
     let run = holding(tx, now, worker_id, run_id, lease_id)?;
+    let mut outcome = outcome;
     let actor = if outcome.status == RunStatus::Canceled {
+        if let Some(stop) = &run.stop {
+            stop.apply(&mut outcome);
+        }
         run.cancel_requested_by
     } else {
         None
     };
     runs::finish_run(tx, now, actor, run_id, outcome)
+}
+
+/// Where a remote run's streamed output stands, for the worker that holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputAt {
+    /// Bytes of the worker's output already appended to the transcript.
+    pub offset: i64,
+    /// The transcript file's length right after they were (0: no output yet).
+    pub file_bytes: i64,
+    /// When the process started (`run.started`), milliseconds.
+    pub started: Option<i64>,
+    pub agent_id: i64,
+}
+
+fn output_of(conn: &Connection, run_id: i64) -> Result<OutputAt, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(output_offset, 0), COALESCE(output_file_bytes, 0), started, agent_id
+         FROM run WHERE id = ?1",
+        [run_id],
+        |row| {
+            Ok(OutputAt {
+                offset: row.get(0)?,
+                file_bytes: row.get(1)?,
+                started: row.get(2)?,
+                agent_id: row.get(3)?,
+            })
+        },
+    )?)
+}
+
+/// Checks that the worker may stream output for the run now: it holds the
+/// lease and the run is `running` (output comes after `started`). `Conflict`
+/// otherwise, and for a revoked worker; a run whose lease already ran out is
+/// ended first, like [`started`] does.
+pub fn output_at(
+    tx: &Transaction<'_>,
+    now: i64,
+    worker_id: i64,
+    run_id: i64,
+    lease_id: &str,
+) -> Result<OutputAt, StoreError> {
+    live_worker(tx, worker_id)?;
+    let run = holding(tx, now, worker_id, run_id, lease_id)?;
+    match run.status {
+        RunStatus::Running => output_of(tx, run_id),
+        RunStatus::Starting => Err(conflict(
+            "the run has not started; report started before its output",
+        )),
+        _ => Err(conflict("the run has ended")),
+    }
+}
+
+/// Whether the worker holds the active run under `lease_id`, as far as a read
+/// can tell (a lease that ran out is not ended here).
+pub fn holds(
+    conn: &Connection,
+    now: i64,
+    worker_id: i64,
+    run_id: i64,
+    lease_id: &str,
+) -> Result<bool, StoreError> {
+    Ok(remote_if_exists(conn, run_id)?.is_some_and(|run| {
+        run.status.is_active() && run.held_by(worker_id, lease_id) && !run.expired(now)
+    }))
+}
+
+/// Where the transcript of a run that streamed output stands, whoever holds
+/// it: `None` when no output was ever recorded.
+pub fn recorded_output(conn: &Connection, run_id: i64) -> Result<Option<OutputAt>, StoreError> {
+    let streamed: bool = conn.query_row(
+        "SELECT output_offset IS NOT NULL FROM run WHERE id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    if !streamed {
+        return Ok(None);
+    }
+    output_of(conn, run_id).map(Some)
+}
+
+/// Records that the worker's output up to `offset` is in the transcript,
+/// whose file is `file_bytes` long now (synced before this is called). An
+/// offset never goes back: a smaller one changes nothing (`false`).
+/// Bookkeeping, like a lease renewal: no event. Same checks as
+/// [`output_at`].
+pub fn record_output(
+    tx: &Transaction<'_>,
+    now: i64,
+    worker_id: i64,
+    run_id: i64,
+    lease_id: &str,
+    offset: i64,
+    file_bytes: i64,
+) -> Result<bool, StoreError> {
+    output_at(tx, now, worker_id, run_id, lease_id)?;
+    if offset < 0 || file_bytes < 0 {
+        return Err(invalid("an output offset is never negative"));
+    }
+    let changed = tx.execute(
+        "UPDATE run SET output_offset = ?1, output_file_bytes = ?2
+         WHERE id = ?3 AND COALESCE(output_offset, -1) < ?1",
+        params![offset, file_bytes, run_id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// The server asks the worker holding the run to stop it because of one of
+/// its own limits: `cancel_requested` with no person, and the reason, which
+/// the end of the run then reports. `false`, changing nothing, when a stop
+/// was asked already (by a person or the server) or the run has ended.
+pub fn request_stop(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    stop: ServerStop,
+) -> Result<bool, StoreError> {
+    let run = remote(tx, run_id)?;
+    if !run.status.is_active() || run.cancel_requested.is_some() {
+        return Ok(false);
+    }
+    let Some(worker_id) = run.worker_id else {
+        return Err(conflict("the run is not on a worker"));
+    };
+    tx.execute(
+        "UPDATE run SET cancel_requested = ?1, cancel_requested_by = NULL, stop_limit = ?2,
+                        stop_max = ?3, stop_observed = ?4
+         WHERE id = ?5",
+        params![now, stop.limit.as_str(), stop.max, stop.observed, run_id],
+    )?;
+    emit_as(
+        tx,
+        now,
+        None,
+        Some(project_of(tx, run_id)?),
+        "run",
+        run_id,
+        "run.cancel_requested",
+        &json!({
+            "worker_id": worker_id,
+            "limit": stop.limit,
+            "max": stop.max,
+            "observed": stop.observed,
+        }),
+    )?;
+    Ok(true)
 }
 
 /// Asks the worker holding the run to stop it (`run.cancel_requested`); the
@@ -544,8 +775,11 @@ fn expire_one(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, Store
         return Ok(false);
     }
     if run.cancel_requested.is_some() {
-        let outcome = Outcome::new(RunStatus::Canceled)
+        let mut outcome = Outcome::new(RunStatus::Canceled)
             .error("canceled; the worker did not confirm before its lease ran out");
+        if let Some(stop) = &run.stop {
+            stop.apply(&mut outcome);
+        }
         return runs::finish_run(tx, now, run.cancel_requested_by, run_id, outcome);
     }
     let name = worker_name(tx, run.worker_id)?;

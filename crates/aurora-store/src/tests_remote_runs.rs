@@ -913,7 +913,7 @@ async fn the_previous_schema_migrates_and_every_agent_stays_on_the_server() {
     .unwrap();
     old.close().await;
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 74);
+    assert_eq!(store.schema_version(), crate::migrations::latest_version());
     let (placement, tool): (String, Option<String>) = store
         .read(|c| {
             Ok(c.query_row("SELECT placement, tool FROM agent", [], |r| {

@@ -212,7 +212,7 @@ pub const INVARIANTS: &[Invariant] = &[
     },
     Invariant {
         name: "runs.remote",
-        proves: "a run a remote worker claimed has its lease id and lease end, and a run no worker holds has neither; a queued run has no worker; a cancel request belongs to a claimed run and names who asked only with a time; an active run is never held by a revoked worker",
+        proves: "a run a remote worker claimed has its lease id and lease end, and a run no worker holds has neither; a queued run has no worker; a cancel request belongs to a claimed run and names who asked only with a time; the server's own stop reason comes with a stop request nobody else made; streamed output belongs to a claimed run and its offsets are not negative; an active run is never held by a revoked worker",
         needs_current_schema: true,
         run: runs_remote,
     },
@@ -753,6 +753,18 @@ fn runs_remote(conn: &Connection) -> Result<Finding, StoreError> {
          UNION ALL
          SELECT 'run ' || id || ' names who asked to stop it without a time' FROM run
          WHERE cancel_requested_by IS NOT NULL AND cancel_requested IS NULL
+         UNION ALL
+         SELECT 'run ' || id || ' has a stop reason but no stop request' FROM run
+         WHERE stop_limit IS NOT NULL AND cancel_requested IS NULL
+         UNION ALL
+         SELECT 'run ' || id || ' was stopped by the server and by a person' FROM run
+         WHERE stop_limit IS NOT NULL AND cancel_requested_by IS NOT NULL
+         UNION ALL
+         SELECT 'run ' || id || ' has streamed output but no worker' FROM run
+         WHERE (output_offset IS NOT NULL OR output_file_bytes IS NOT NULL) AND worker_id IS NULL
+         UNION ALL
+         SELECT 'run ' || id || ' has a negative output offset' FROM run
+         WHERE output_offset < 0 OR output_file_bytes < 0
          UNION ALL
          SELECT 'run ' || r.id || ' is ' || r.status || ' on revoked worker ' || w.id
          FROM run r JOIN workers w ON w.id = r.worker_id

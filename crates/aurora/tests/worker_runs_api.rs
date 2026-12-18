@@ -1,7 +1,9 @@
 //! Remote runs over HTTP, in process with a runner: placement and tool in the
 //! agent API, the worker routes (wrong key kind, foreign worker, repeats),
 //! the long poll (answers and timeouts), a cancel through the poll, the lease
-//! reaper, start-up with a leased run and the queue's `worker` reason.
+//! reaper, start-up with a leased run and the queue's `worker` reason; the
+//! output a worker streams (placed by offset, shown live, capped, and read
+//! for the reported cost).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -57,6 +59,16 @@ fn open(db: &std::path::Path, public_url: Option<&str>) -> Store {
 
 impl Server {
     async fn start(db: &std::path::Path, public_url: Option<&str>, fresh: bool) -> Server {
+        Server::start_capped(db, public_url, fresh, None).await
+    }
+
+    /// `cap`: the transcript size cap, when not the default.
+    async fn start_capped(
+        db: &std::path::Path,
+        public_url: Option<&str>,
+        fresh: bool,
+        cap: Option<u64>,
+    ) -> Server {
         let store = open(db, public_url);
         let owner = if fresh {
             common::owner_key(&store).await
@@ -70,7 +82,10 @@ impl Server {
             schedule_every: Duration::from_millis(100),
             ..RunnerOptions::default()
         };
-        let config = RunnerConfig::for_server(&store, addr, options);
+        let mut config = RunnerConfig::for_server(&store, addr, options);
+        if let Some(cap) = cap {
+            config.transcript_max_bytes = cap;
+        }
         let runner = aurora::Runner::start(store.clone(), config).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let done = tokio::spawn(aurora::serve_with(
@@ -967,4 +982,269 @@ async fn a_server_without_a_public_url_hands_out_nothing() {
         "{answer}"
     );
     assert_eq!(server.run(run).await["status"], "queued");
+}
+
+/// A run of `agent` on issue `number` that the worker with `key` claimed
+/// and started; returns (run id, lease id).
+async fn running(server: &Server, agent: i64, number: i64, key: &str) -> (i64, String) {
+    let run = server.start_run(agent, number).await;
+    let answer = server
+        .poll(key, json!({"runs": [], "tools": tools()}), None)
+        .await
+        .json();
+    assert_eq!(answer["offer"]["run_id"], run, "{answer}");
+    let lease = answer["offer"]["lease_id"].as_str().unwrap().to_string();
+    let started = server
+        .call(
+            "POST",
+            &format!("/worker/runs/{run}/started"),
+            key,
+            Some(json!({"lease_id": lease, "pid": 4242})),
+            None,
+        )
+        .await;
+    assert_eq!(started.status, 200, "{}", started.body);
+    (run, lease)
+}
+
+async fn send_output(
+    server: &Server,
+    key: &str,
+    run: i64,
+    lease: &str,
+    offset: usize,
+    data: &str,
+) -> Reply {
+    server
+        .call(
+            "POST",
+            &format!("/worker/runs/{run}/output"),
+            key,
+            Some(json!({"lease_id": lease, "offset": offset, "stream": "o", "data": data})),
+            None,
+        )
+        .await
+}
+
+async fn assert_checks(server: &Server) {
+    let report = server
+        .store
+        .read(|c| Ok(aurora_store::invariants::check(c)))
+        .await
+        .unwrap();
+    assert!(report.ok(), "failed checks: {:#?}", report.failed());
+}
+
+/// What the live view shows: the output text of the transcript so far.
+async fn live_text(server: &Server, run: i64) -> String {
+    let page = server
+        .owner("GET", &format!("/runs/{run}/transcript"), None)
+        .await;
+    page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["s"] != "x")
+        .map(|e| e["d"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn output_is_placed_by_offset_and_shown_live() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    let (_, key) = server.worker("OFFICE-PC").await;
+    let (_, other) = server.worker("NAS").await;
+    let (run, lease) = running(&server, agent, 1, &key).await;
+
+    // In order.
+    let first = send_output(&server, &key, run, &lease, 0, "one\n").await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(first.json()["offset"], 4);
+    assert_eq!(first.json()["accepted"], 4);
+    assert_eq!(first.json()["cancel_requested"], false);
+    let second = send_output(&server, &key, run, &lease, 4, "two\n").await;
+    assert_eq!(second.json()["offset"], 8, "{}", second.body);
+    // The live view shows the remote output while the run goes on.
+    assert_eq!(live_text(&server, run).await, "one\ntwo\n");
+    let page = server
+        .owner("GET", &format!("/runs/{run}/transcript"), None)
+        .await;
+    assert_eq!(page["done"], false);
+    assert_eq!(page["status"], "running");
+
+    // Repeated: accepted, nothing written again.
+    let repeat = send_output(&server, &key, run, &lease, 4, "two\n").await;
+    assert_eq!(repeat.status, 200, "{}", repeat.body);
+    assert_eq!(repeat.json()["offset"], 8);
+    assert_eq!(repeat.json()["accepted"], 0);
+    // Overlapping: only the new part is appended.
+    let overlap = send_output(&server, &key, run, &lease, 4, "two\nthree\n").await;
+    assert_eq!(overlap.status, 200, "{}", overlap.body);
+    assert_eq!(overlap.json()["offset"], 14);
+    assert_eq!(overlap.json()["accepted"], 6);
+    assert_eq!(live_text(&server, run).await, "one\ntwo\nthree\n");
+
+    // A gap: refused with the offset to resend from.
+    let gap = send_output(&server, &key, run, &lease, 20, "six\n").await;
+    assert_eq!(gap.status, 409, "{}", gap.body);
+    assert_eq!(gap.json()["expected_offset"], 14);
+    // An overlap that would cut a character in two is refused.
+    let split = send_output(&server, &key, run, &lease, 13, "\u{e9}x").await;
+    assert_eq!(split.status, 422, "{}", split.body);
+
+    // Another worker, a wrong lease and a non-worker key are refused.
+    let foreign = send_output(&server, &other, run, &lease, 14, "evil\n").await;
+    assert_eq!(foreign.status, 409, "{}", foreign.body);
+    let wrong = send_output(&server, &key, run, "not-the-lease", 14, "evil\n").await;
+    assert_eq!(wrong.status, 409, "{}", wrong.body);
+    let person = send_output(&server, &server.owner, run, &lease, 14, "evil\n").await;
+    assert_eq!(person.status, 403, "{}", person.body);
+    assert_eq!(live_text(&server, run).await, "one\ntwo\nthree\n");
+
+    // The finish closes the transcript at what was recorded.
+    let finish = server
+        .call(
+            "POST",
+            &format!("/worker/runs/{run}/finish"),
+            &key,
+            Some(json!({"lease_id": lease, "end": "exited", "exit_code": 0})),
+            None,
+        )
+        .await;
+    assert_eq!(finish.status, 200, "{}", finish.body);
+    let detail = server.run(run).await;
+    let path = db
+        .parent()
+        .unwrap()
+        .join("transcripts")
+        .join(format!("{run}.log"));
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(detail["transcript_bytes"], size, "{detail}");
+    let page = server
+        .owner("GET", &format!("/runs/{run}/transcript"), None)
+        .await;
+    assert_eq!(page["done"], true);
+    // Output after the end is refused.
+    let late = send_output(&server, &key, run, &lease, 14, "late\n").await;
+    assert_eq!(late.status, 409, "{}", late.body);
+    assert_checks(&server).await;
+}
+
+#[tokio::test]
+async fn a_revoked_worker_cannot_stream_output() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    let (worker, key) = server.worker("OFFICE-PC").await;
+    let (run, lease) = running(&server, agent, 1, &key).await;
+    assert_eq!(
+        send_output(&server, &key, run, &lease, 0, "before\n")
+            .await
+            .status,
+        200
+    );
+    let revoke = server
+        .call(
+            "POST",
+            &format!("/workers/{worker}/revoke"),
+            &server.owner,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(revoke.status, 204, "{}", revoke.body);
+    let after = send_output(&server, &key, run, &lease, 7, "after\n").await;
+    assert!(
+        after.status == 401 || after.status == 403 || after.status == 409,
+        "{} {}",
+        after.status,
+        after.body
+    );
+    assert_eq!(live_text(&server, run).await, "before\n");
+}
+
+#[tokio::test]
+async fn the_size_cap_asks_the_worker_to_stop() {
+    let (_dir, db) = db();
+    let server = Server::start_capped(&db, Some(PUBLIC_URL), true, Some(2048)).await;
+    let (agent, _) = server.world().await;
+    let (_, key) = server.worker("OFFICE-PC").await;
+    let (run, lease) = running(&server, agent, 1, &key).await;
+    let line = format!("{}\n", "x".repeat(999));
+    let first = send_output(&server, &key, run, &lease, 0, &line).await;
+    assert_eq!(first.json()["cancel_requested"], false, "{}", first.body);
+    let mut offset = line.len();
+    let mut last = Value::Null;
+    for _ in 0..2 {
+        let reply = send_output(&server, &key, run, &lease, offset, &line).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        last = reply.json();
+        offset += line.len();
+    }
+    assert_eq!(last["cancel_requested"], true, "{last}");
+    // The next poll says to stop it.
+    let answer = server.poll(&key, held(run, &lease), None).await.json();
+    assert_eq!(answer["cancel"], json!([run]), "{answer}");
+    let finish = server
+        .call(
+            "POST",
+            &format!("/worker/runs/{run}/finish"),
+            &key,
+            Some(json!({"lease_id": lease, "end": "canceled"})),
+            None,
+        )
+        .await;
+    assert_eq!(finish.status, 200, "{}", finish.body);
+    let detail = server.run(run).await;
+    assert_eq!(detail["status"], "canceled");
+    assert!(
+        detail["error"]
+            .as_str()
+            .unwrap()
+            .contains("transcript size cap"),
+        "{detail}"
+    );
+    assert_checks(&server).await;
+}
+
+#[tokio::test]
+async fn a_reported_cost_over_the_budget_asks_the_worker_to_stop() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_cost_micros": 10_000})),
+        )
+        .await;
+    let (_, key) = server.worker("OFFICE-PC").await;
+    let (run, lease) = running(&server, agent, 1, &key).await;
+    let cheap = "{\"type\":\"result\",\"total_cost_usd\":0.005}\n";
+    let reply = send_output(&server, &key, run, &lease, 0, cheap).await;
+    assert_eq!(reply.json()["cancel_requested"], false, "{}", reply.body);
+    let dear = "{\"type\":\"result\",\"total_cost_usd\":0.05}\n";
+    let reply = send_output(&server, &key, run, &lease, cheap.len(), dear).await;
+    assert_eq!(reply.json()["cancel_requested"], true, "{}", reply.body);
+    let answer = server.poll(&key, held(run, &lease), None).await.json();
+    assert_eq!(answer["cancel"], json!([run]), "{answer}");
+    let finish = server
+        .call(
+            "POST",
+            &format!("/worker/runs/{run}/finish"),
+            &key,
+            Some(json!({"lease_id": lease, "end": "canceled"})),
+            None,
+        )
+        .await;
+    assert_eq!(finish.status, 200, "{}", finish.body);
+    let detail = server.run(run).await;
+    assert_eq!(detail["status"], "canceled");
+    assert!(
+        detail["error"].as_str().unwrap().contains("budget limit"),
+        "{detail}"
+    );
 }

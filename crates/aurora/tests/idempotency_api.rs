@@ -1368,6 +1368,20 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"lease_id": w.remote_started.1, "pid": 4343}),
         )
         .by_worker(&w.worker_key),
+        // After the started sample: only a running run takes output.
+        sample(
+            "POST",
+            "/worker/runs/{id}/output",
+            &format!("/worker/runs/{}/output", w.remote_started.0),
+            200,
+        )
+        .body(
+            json!({"lease_id": w.remote_started.1, "offset": 0, "stream": "o",
+                   "data": "hello\n"}),
+            json!({"lease_id": w.remote_started.1, "offset": 0, "stream": "o",
+                   "data": "other\n"}),
+        )
+        .by_worker(&w.worker_key),
         sample(
             "POST",
             "/worker/runs/{id}/finish",

@@ -295,6 +295,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/worker/poll` | Worker key only | - |
 | POST | `/worker/runs/{id}/started` | Worker key only | - |
 | POST | `/worker/runs/{id}/finish` | Worker key only | - |
+| POST | `/worker/runs/{id}/output` | Worker key only | - |
 
 ### Projects, columns, issue types and labels
 
@@ -752,7 +753,37 @@ actor). The run's key is revoked in the same transaction (`run.finished`).
 `200` with `{"run", "changed"}`. A run that already ended (a repeat, or its
 lease ran out first) answers `"changed": false` with the run as it is: an ended
 run is never taken back. `409` for a run of another worker, or one active under
-another lease; `404` for an unknown run.
+another lease; `404` for an unknown run. When the run streamed output, its
+transcript is closed with exactly the output the server recorded, and its size
+is the run's `transcript_bytes`.
+
+When the server itself asked for the stop (see `output` below), the run ends
+`canceled` with no person as the actor and an error that names the limit; a
+cost stop is recorded as a budget stop, as for a local run.
+
+### `POST /api/v1/worker/runs/{id}/output`
+
+Body `{"lease_id", "offset", "stream": "o|e", "data"}`. A batch of the run's
+output: `data` is text (the worker sends whole characters), `stream` says
+whether it came from standard output or standard error, and `offset` is where
+`data` starts in the worker's output, counted in UTF-8 bytes from 0 across
+both streams. The server appends it to the run's transcript, so the live
+Output panel shows it at once. Only a `running` run takes output.
+
+Batches are placed by their offset. A batch that the server already has is
+accepted and nothing is written again. A batch that overlaps has the part the
+server already has skipped. A batch that starts past what the server has is
+refused with `409` `{"error", "expected_offset"}`; resend from that offset.
+`200` with `{"offset", "accepted", "cancel_requested"}`: `offset` is where the
+next batch starts and `accepted` how many bytes of this one were new.
+
+The server reads the reported cost from standard output. When it passes the
+agent's `max_cost_micros`, or the output passes the transcript size cap
+(`AURORA_TRANSCRIPT_MAX_BYTES`, 8 MiB by default), the server asks the worker
+to stop the run. The worker learns this from `cancel_requested` here and from
+`cancel` in its next poll. A batch is at most 1 MiB (`422` otherwise). The
+answer is `409` when the worker does not hold the run under that lease, when
+the run has not started or has ended, and for a revoked worker.
 
 ## Projects
 

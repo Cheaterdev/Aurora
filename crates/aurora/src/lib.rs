@@ -46,6 +46,7 @@ pub mod tls;
 pub mod transcript;
 pub mod webhooks;
 mod why_blocked;
+mod worker_output;
 mod worker_runs;
 mod workers;
 pub mod workflow_engine;
@@ -131,6 +132,11 @@ fn app_routes_with(
     webhook_policy: Arc<aurora_store::webhooks::UrlPolicy>,
 ) -> Router<Store> {
     let hsts = shield.settings().hsts;
+    let outputs = worker_output::Outputs::new(
+        runner
+            .as_ref()
+            .map_or(transcript::DEFAULT_MAX_BYTES, Runner::transcript_max_bytes),
+    );
     let router = Router::new()
         .route("/health", get(health))
         .nest("/api/v1", routes::api_router(store.clone()))
@@ -139,6 +145,7 @@ fn app_routes_with(
         .layer(axum::Extension(runner))
         .layer(axum::Extension(checks))
         .layer(axum::Extension(polls))
+        .layer(axum::Extension(outputs))
         .layer(axum::Extension(webhook_policy));
     let router = if hsts {
         router.layer(middleware::from_fn(strict_transport_security))

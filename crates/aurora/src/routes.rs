@@ -121,6 +121,11 @@ fn api_tables() -> (Table, Table) {
             post(worker_runs::finish),
         )
         .route(
+            "/worker/runs/{id}/output",
+            &["POST"],
+            post(crate::worker_output::output),
+        )
+        .route(
             "/users",
             &["GET", "POST"],
             get(auth::list_users).post(auth::create_user),

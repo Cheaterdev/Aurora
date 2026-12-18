@@ -70,7 +70,7 @@ pub(crate) mod limit;
 pub mod provider;
 pub mod reap;
 pub(crate) mod spawn;
-mod usage;
+pub(crate) mod usage;
 
 // What the completion checks reuse to start a contained process.
 pub(crate) use platform::{prepare as prepare_command, resolve_command, spawn as spawn_contained};
@@ -2091,6 +2091,11 @@ impl Runner {
     /// the database but live here still has output to come (its end marker).
     pub fn is_live(&self, run_id: i64) -> bool {
         lock(&self.inner.active).contains_key(&run_id)
+    }
+
+    /// The size cap of one run's transcript file.
+    pub fn transcript_max_bytes(&self) -> u64 {
+        self.inner.config.transcript_max_bytes
     }
 }
 

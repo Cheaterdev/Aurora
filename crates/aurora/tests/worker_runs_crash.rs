@@ -1,7 +1,9 @@
 //! Remote runs across a server crash, against the real binary: a hard kill
 //! while a worker holds a run leaves the run to its worker (it reports after
 //! the restart), and a worker that never comes back loses the run when the
-//! lease runs out. The checks stay green throughout.
+//! lease runs out. A batch of output the server wrote but never recorded is
+//! cut off at the restart and appended once when the worker resends it. The
+//! checks stay green throughout.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -260,4 +262,94 @@ fn a_lease_runs_out_when_the_worker_never_comes_back() {
     assert_eq!(beat["abandon"], json!([run]), "{beat}");
     server.kill();
     assert_checks_green(&db, "after the lease ran out");
+}
+
+/// The output text of a run's transcript file, as the live view shows it.
+fn transcript_text(db: &Path, run: i64) -> String {
+    let path = db
+        .parent()
+        .expect("a folder")
+        .join("transcripts")
+        .join(format!("{run}.log"));
+    aurora::transcript::read_text(&path)
+        .expect("readable")
+        .unwrap_or_default()
+}
+
+fn output(addr: &str, key: &str, run: i64, lease: &str, offset: usize, data: &str) -> Value {
+    ok(
+        addr,
+        key,
+        "POST",
+        &format!("/api/v1/worker/runs/{run}/output"),
+        Some(&json!({"lease_id": lease, "offset": offset, "stream": "o", "data": data})),
+    )
+}
+
+#[test]
+fn a_batch_cut_by_a_crash_is_appended_once_when_resent() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let mut server = Server::spawn_with(&db, None, ENV);
+    server.wait_ready(READY).expect("ready");
+    let (key, _, run, lease) = remote_run(&server.addr, &owner);
+    let first = output(&server.addr, &key, run, &lease, 0, "one\n");
+    assert_eq!(first["offset"], 4, "{first}");
+    server.kill();
+
+    // The second batch reaches the file, then the server dies before the
+    // store records it.
+    let mut server = Server::spawn_with(&db, Some("run_after_transcript_write"), ENV);
+    server.wait_ready(READY).expect("ready with the failpoint");
+    let cut = request(
+        &server.addr,
+        &key,
+        "POST",
+        &format!("/api/v1/worker/runs/{run}/output"),
+        Some(&json!({"lease_id": lease, "offset": 4, "stream": "o", "data": "two\n"})),
+        None,
+    );
+    assert!(!cut.is_ok_and(|r| r.is_success()));
+    assert!(
+        server.wait_exit(Duration::from_secs(30)).is_some(),
+        "the failpoint ends the server:\n{}",
+        server.log_text()
+    );
+    assert_eq!(
+        transcript_text(&db, run),
+        "one\ntwo\n",
+        "the batch hit the file"
+    );
+    assert_checks_green(&db, "after the crash mid-batch");
+
+    // The worker resends from what the server recorded: once, not twice.
+    let mut server = Server::spawn_with(&db, None, ENV);
+    server.wait_ready(READY).expect("ready after the crash");
+    let addr = server.addr.clone();
+    let gap = request(
+        &addr,
+        &key,
+        "POST",
+        &format!("/api/v1/worker/runs/{run}/output"),
+        Some(&json!({"lease_id": lease, "offset": 8, "stream": "o", "data": "three\n"})),
+        None,
+    )
+    .expect("answered");
+    assert_eq!(gap.status, 409, "{}", gap.body);
+    assert_eq!(gap.json()["expected_offset"], 4);
+    let again = output(&addr, &key, run, &lease, 4, "two\nthree\n");
+    assert_eq!(again["offset"], 14, "{again}");
+    assert_eq!(transcript_text(&db, run), "one\ntwo\nthree\n");
+
+    let done = ok(
+        &addr,
+        &key,
+        "POST",
+        &format!("/api/v1/worker/runs/{run}/finish"),
+        Some(&json!({"lease_id": lease, "end": "exited", "exit_code": 0})),
+    );
+    assert_eq!(done["run"]["status"], "succeeded", "{done}");
+    server.kill();
+    assert_checks_green(&db, "after the streamed run finished");
 }

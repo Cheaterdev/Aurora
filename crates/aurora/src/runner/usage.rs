@@ -415,6 +415,11 @@ impl Feed {
         }
     }
 
+    /// The cost reported so far, in millionths of a dollar.
+    pub fn cost(&self) -> Option<i64> {
+        *self.cost.borrow()
+    }
+
     /// Resolves with the reported cost once it is above `max`; never
     /// resolves when it never is.
     pub async fn cost_above(&self, max: i64) -> i64 {

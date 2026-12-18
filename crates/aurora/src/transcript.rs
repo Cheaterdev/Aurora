@@ -525,6 +525,63 @@ impl TranscriptWriter {
         })
     }
 
+    /// Continues the file of a run whose output arrives from elsewhere (a
+    /// worker): the file is cut back to `keep` bytes first when it is longer
+    /// (what was written after the last recorded batch, before a crash), and
+    /// frame times count from `elapsed` before now. A file shorter than `keep`
+    /// (a trim a crash interrupted) is continued as it is.
+    pub fn resume(
+        path: &Path,
+        cap: u64,
+        scrub: Scrubber,
+        keep: u64,
+        elapsed: Duration,
+    ) -> std::io::Result<TranscriptWriter> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let written = {
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)?;
+            let len = file.metadata()?.len();
+            if len > keep {
+                file.set_len(keep)?;
+                file.sync_data()?;
+            }
+            len.min(keep)
+        };
+        let writer = TranscriptWriter::create(path, cap, scrub)?;
+        {
+            let mut state = lock(&writer.state);
+            state.written = written;
+            state.started = Instant::now().checked_sub(elapsed).unwrap_or(state.started);
+        }
+        Ok(writer)
+    }
+
+    /// Writes everything pushed so far, unfinished lines included, syncs the
+    /// file and returns its length, for a caller that records how far the file
+    /// is durable. An error when the transcript stopped (a write failed).
+    pub fn sync(&self) -> std::io::Result<u64> {
+        let mut state = lock(&self.state);
+        state.flush_partial(true);
+        state.write_pending(true);
+        let Some(file) = state.file.as_ref() else {
+            return Err(std::io::Error::other("the transcript stopped"));
+        };
+        file.sync_data()?;
+        Ok(std::fs::metadata(&state.path)?.len())
+    }
+
+    /// The cap was reached and part of the middle was dropped.
+    pub fn truncated(&self) -> bool {
+        lock(&self.state).truncated
+    }
+
     /// Adds a chunk of output (any bytes) from one pipe.
     pub fn push(&self, stream: Stream, chunk: &[u8]) {
         let mut state = lock(&self.state);
@@ -664,6 +721,23 @@ pub fn read_page(path: &Path, after: u64, limit: usize) -> std::io::Result<Optio
         at_end,
         truncated,
     }))
+}
+
+/// Whether the file holds a truncation marker. `false` without a file.
+pub fn has_truncation(path: &Path) -> std::io::Result<bool> {
+    let mut at = 0;
+    loop {
+        let Some(page) = read_page(path, at, MAX_PAGE_BYTES)? else {
+            return Ok(false);
+        };
+        if page.truncated {
+            return Ok(true);
+        }
+        if page.at_end || page.next == at {
+            return Ok(false);
+        }
+        at = page.next;
+    }
 }
 
 /// The whole transcript as text for people: the output of both streams in

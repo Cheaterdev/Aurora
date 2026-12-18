@@ -39,6 +39,7 @@ use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
 use crate::runner::{provider, render_first_message, settle_context, spawn};
 use crate::shield::Guard;
+use crate::worker_output::Outputs;
 
 /// The longest a poll is held.
 pub const MAX_WAIT: Duration = Duration::from_secs(25);
@@ -478,11 +479,15 @@ fn outcome_of(body: &FinishBody) -> Outcome {
 pub(crate) async fn finish(
     State(store): State<Store>,
     Extension(access): Extension<Access>,
+    Extension(outputs): Extension<Outputs>,
     Path(run_id): Path<i64>,
     ApiJson(body): ApiJson<FinishBody>,
 ) -> ApiResult<Response> {
     let worker_id = worker_of(&access)?;
-    let outcome = outcome_of(&body);
+    let mut outcome = outcome_of(&body);
+    outcome.transcript = outputs
+        .close(&store, worker_id, run_id, &body.lease_id)
+        .await?;
     idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
         let changed = remote_runs::finish(tx, now, worker_id, run_id, &body.lease_id, outcome)?;

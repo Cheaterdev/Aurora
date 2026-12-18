@@ -771,8 +771,20 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                 ));
             }
         }
-        // Asking a worker to stop changes nothing until the run ends.
+        // Asking a worker to stop changes nothing until the run ends. The
+        // server's own stop names the limit.
         "run.cancel_requested" => {
+            if let Some(limit) = p.get("limit") {
+                let limit = text(limit)?;
+                if !matches!(limit.as_str(), "cost" | "transcript") {
+                    return Err(format!(
+                        "run {} was asked to stop for an unknown limit {limit}",
+                        e.entity_id
+                    ));
+                }
+                int(&p["max"])?;
+                int(&p["observed"])?;
+            }
             entry(&mut s.runs, e.entity_id, "run")?;
             if !s.run_workers.contains_key(&e.entity_id) {
                 return Err(format!(
