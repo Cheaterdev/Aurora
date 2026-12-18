@@ -78,7 +78,9 @@ a key later with `POST /api/v1/keys` and `user_id`.)
 | `model`, `description`, `instructions` | Text for people; `instructions` replaces the built-in first message (see below). | empty |
 | `context_mode` | `multi` (named contexts) or `single` (one lasting context). | `multi` |
 | `manage_contexts`, `manage_automations`, `manage_workflows` | Let the agent's own key change its contexts, or the automation rules or [agent workflows](workflows.md) of its projects. | off |
-| `role` | `worker` or `coordinator`. Set by the owner; it grants nothing the other settings do not. | `worker` |
+| `role` | `worker` or `coordinator`. Set by the owner; it grants nothing the other settings do not. (A `worker` role has nothing to do with remote workers.) | `worker` |
+| `placement` | `server` (this server starts the runs) or `worker` (a remote worker claims them; see below). | `server` |
+| `tool` | The tool the agent's program is: `claude`, `codex` or a custom tool's name (1 to 40 characters of `A-Z a-z 0-9 . _ -`). Required with `placement: worker`. It also chooses how the output is read. | none |
 
 A project can pin one of its documents as its **coordinator notes** (`PUT
 /projects/{key}/notes`, owners only; see [api.md](api.md)). Archiving that
@@ -184,6 +186,42 @@ There is no setting that skips all permission checks.
 Not run on the reference machine: it needs the `claude` program and a model
 account, and a run costs money. Check the arguments against the program's own
 `--help` for your version.
+
+### Running an agent on a worker
+
+An agent can run on another machine, a **worker** (for example your PC while
+the server is on a NAS). Setting up the worker program is described in
+[workers.md](workers.md). To place an agent there (owner only; the agent form
+does not show these fields yet):
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"placement": "worker", "tool": "claude"}' $AURORA/agents/1
+```
+
+* This server's runner then never starts the agent's runs: they wait `queued`
+  until a worker that is online, accepts the agent and the project, reported
+  the tool as found and has a free slot claims one. The global `--max-runs`
+  limit does not count them; `max_concurrent`, contexts and area holds still
+  apply. The Workers page says why a run waits.
+* On the worker the program is the worker's own path for the tool (set on the
+  Workers page, or found by its tool check), else `command` as written.
+  `args`, the first message, the time limits and the MCP config come from
+  here, as for a run on the server. A `work_dir` is a folder on the worker.
+* The run's working copy is made on the worker from the project's clone
+  address (`repo_url`, set with `PATCH /projects/{key}`, or the worker's own
+  override), not from `repo_path`.
+* `placement: server` with a `tool` runs on the server as before; the tool
+  only chooses how the output is read. Without a tool, a command named
+  `claude` is read as Claude Code's, as before.
+
+**Output and tools.** How cost, tokens, sessions, progress, the final report
+and limit hits are read depends on the agent's tool, and is the same wherever
+the run ran. Only `claude` has this support. Any other tool, `codex` included,
+runs with its output as plain text: no cost, no resumed sessions, and an MCP
+config file only when its arguments name `{mcp_config}`. The plain-text
+signals (the `NEEDS_PERSON` line, a verdict, item marks, a limit line) are read
+for every tool.
 
 ## What starts a run
 

@@ -44,6 +44,8 @@ extension system.
 | [git-extension.md](git-extension.md) | The git integration extension |
 | [security.md](security.md) | Threat model, secrets, TLS, limits |
 | [nas.md](nas.md) | Running on a Linux NAS: building the Linux program on a Windows PC, the container image, Unraid, backups and restore, one-command updates with rollback |
+| [workers.md](workers.md) | Remote workers: running agents on another machine (a Windows PC) for the server, pairing, the Workers page, start with Windows, troubleshooting, security |
+| [remote-workers-design.md](remote-workers-design.md) | The design of remote workers, with which parts are built |
 
 ## State of this documentation
 
@@ -110,3 +112,5 @@ all re-run in this pass; the ones that are listed below were.
 | install.md | build on Linux and macOS (bash commands) | not run | Linux, macOS | not run on the reference machine: only Windows is available |
 | install.md | `aurora service install` | not run | Windows, systemd | not run on the reference machine: it needs an administrator prompt and changes the machine |
 | install.md | browser `/setup` page | not run | any | needs a person to look at it |
+| workers.md | `aurora-worker --help` and `--version` | 2026-12-18 | Windows 11 | as written |
+| workers.md | pairing, `run`, `install`, `status`, `uninstall`, a run on a worker | not run | Windows | not run for this document: needs a paired PC and a person; the commands and texts were checked against the source |

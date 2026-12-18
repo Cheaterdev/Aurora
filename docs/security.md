@@ -17,6 +17,7 @@ Aurora**; it does not sandbox the program (see "What agents can and cannot do").
 | **Member** | Password and keys | A person who is not the owner: reads and changes projects, cards, comments, documents; starts and cancels runs; confirms cards; reads webhooks and transcripts. Cannot manage users, agents, extensions, webhooks or settings. The current release creates no members; a data file from an older one may hold them. |
 | **Agent** | A key | A user of kind `agent`. Without a registry entry it has the rights of a member's key. A **registered** agent is limited to its allowed projects and loses the rights listed below. |
 | **Extension** | A key | A user of kind `extension`. Only what its permissions grant, in every project. |
+| **Worker** | A worker key, made by pairing | A remote machine running the `aurora-worker` program. Only the routes under `/api/v1/worker/`, for its own runs; `403` everywhere else (see "Remote workers" below). |
 | **Anyone else** | Nothing | Only `GET /health`, `POST /setup` (until an owner exists) and `POST /auth/sign-in`. Every other route answers `401`. |
 
 A key acts as its own user and cannot act as another. A key has a scope: `read`
@@ -39,7 +40,9 @@ has read scope and cannot change anything"); an extension without
 | Session | The cookie holds a random token; the database holds its SHA-256. A session ends 30 days after its last use, and on sign-out or `reset-password`. | The cookie only. |
 | Webhook secret (`whsec_...`) | **Plain text**, in its own table: it signs every delivery, so it cannot be hashed. | Once, when created or rotated. |
 | Context `session_ref` | Plain text. An agent program's session reference may contain secrets. | To the owner and members only; never to an agent's key, an event or a log. |
-| Run key | A key like any other, made for one run and revoked in the transaction that ends it. It is also written, in plain text, to `runs/<id>/mcp.json` for a command named `claude` (or when `{mcp_config}` is used). The file stays after the run, with a dead key. | The agent process. |
+| Run key | A key like any other, made for one run and revoked in the transaction that ends it. It is also written, in plain text, to `runs/<id>/mcp.json` for a command named `claude` (or when `{mcp_config}` is used). The file stays after the run, with a dead key. On a remote worker the file is deleted when the run ends. | The agent process. |
+| Worker key (`aur_...`) | On the server: SHA-256 hash and prefix, like any key. On the worker: plain text in `worker.toml`, readable only by the account that paired (see "Remote workers"). | Once, in the answer to `aurora-worker pair`. |
+| Pairing code | SHA-256 hash; valid 10 minutes, one use. | Once, on the Workers page. |
 
 Passwords, session tokens and keys are never written to the log, to an event or
 to a stored response. A test (`crates/aurora/tests/secure_defaults.rs`) checks
@@ -166,6 +169,37 @@ limits above (allowed
 projects, no user or key management, policy and confirmation on completion, a
 budget per run) are what keeps a misled agent small.
 
+## Remote workers
+
+A worker runs agents on another machine for this server; setup is in
+[workers.md](workers.md).
+
+* **The worker key** is a key of the kind `worker`, bound to one worker. It is
+  accepted only on the routes under `/api/v1/worker/` (the poll and the
+  reports on runs the worker holds under their lease); every other route, MCP
+  and the pages get `403`. Every other key, the owner's included, gets `403` on
+  those routes. A stolen worker key can claim the queued runs that worker may
+  take, and so read their first messages and use their run keys until each run
+  ends; it cannot read cards or transcripts, change settings, pair, create keys
+  or report on another worker's runs. **Revoke** on the Workers page stops it
+  at once and ends the worker's active runs `interrupted`.
+* **The key file.** `aurora-worker pair` writes the address and key to
+  `worker.toml` (on Windows in `%LOCALAPPDATA%\Aurora\worker`) under a
+  temporary name whose access list allows only the current account and SYSTEM,
+  then renames it into place; on Linux and macOS the file is readable only by
+  its owner. It is not encrypted otherwise. If it may have been copied, revoke
+  the worker and pair again.
+* **Plain HTTP.** The worker refuses a plain `http://` server address that is
+  not this machine unless `--allow-http` is given, and saves that permission
+  for that one address. Use an `https://` address (a reverse proxy with a
+  certificate from a public authority) on any network you do not fully trust.
+* **Agents on the worker** run as the account the worker runs as, with the
+  same limits as on the server ("What agents can and cannot do"). The worker
+  key never reaches them: every `AURORA_*` variable of the worker is dropped
+  from the agent's environment, and the run key is removed from the output the
+  worker sends. Git credentials stay on the worker; a project's clone address
+  that contains a password or token is refused.
+
 ## Extensions
 
 An extension is a separate program with its own key and fixed permissions (see
@@ -197,6 +231,7 @@ webhook secrets and run `aurora reset-password` for the owner.
 | Event | What to do |
 |---|---|
 | A key leaked | `DELETE /api/v1/keys/{id}` or `POST /api/v1/keys/{id}/rotate`; for an extension `POST /extensions/{id}/rotate-key`. The old key stops at once. |
+| A worker key or `worker.toml` leaked | Revoke the worker on the Workers page (or `POST /api/v1/workers/{id}/revoke`), then pair the machine again with a new code. |
 | A webhook secret leaked | `POST /projects/{key}/webhooks/{id}/rotate-secret`, then update the receiver. |
 | The owner password is lost | Stop the server, run `aurora reset-password <name> --db <file>`. Sessions end; API keys stay. |
 | The data file or a backup was copied by someone else | Treat every secret in it as leaked: rotate all keys and webhook secrets, reset passwords. |

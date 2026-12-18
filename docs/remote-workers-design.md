@@ -1,6 +1,26 @@
 # Remote workers: design
 
-Status: **proposal, waiting for the owner's decision.** Nothing here is built.
+Status: **built, except the parts listed as not built below.** This is the
+design as it was proposed, kept for its reasoning; where the code differs, the
+code and [workers.md](workers.md) (the user guide) are right.
+
+* **Built:** design (a), the polling worker with leases and long polls; agent
+  `placement` and `tool`; pairing codes, worker keys and revoking; claim,
+  lease, heartbeat and the lease reaper; output streaming by offset; working
+  copies from the worker's own clone (project `repo_url` and per-worker clone
+  addresses); the `aurora-worker` program (`pair`, `run`); tool detection and
+  matching with "why runs wait"; output adapters with the Claude adapter; the
+  Workers page; `install`, `uninstall` and `status` on Windows.
+* **Not built:** the Codex adapter (item 10 of the list at the end; a `codex` tool runs with plain-text
+  output); signed-in checks (always "unknown"); `install --service`; running the
+  completion-policy check on the worker; returning a lost claim to the queue;
+  encrypting the key file with DPAPI; `placement` and `tool` on the agent form.
+* **Different from this text:** the default lease is 300 seconds, a per-worker
+  setting (30 s to 24 h); unsent output is kept in the run's `output.log` on
+  disk rather than in a memory buffer, so none is dropped; plain HTTP needs
+  `--allow-http`; run branches are never pushed; a context's runs wait for the
+  worker that holds its session; a run whose claim answer was lost ends
+  `interrupted`.
 
 The server is moving to the NAS. The agents (Claude Code, Codex, builds and
 tests) must keep running on the owner's Windows PC, and perhaps later on the NAS

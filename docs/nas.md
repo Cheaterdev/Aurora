@@ -345,6 +345,31 @@ reachable from anywhere else, put it behind HTTPS:
 See [security.md](security.md) and
 [operations.md](operations.md#secure-defaults-tls-cookies-rate-limits).
 
+## Agents on the PC: a remote worker
+
+Agents started by the container run inside it, on the NAS, without your tools,
+sign-ins or Windows builds. To run them on your Windows PC instead while the
+server stays on the NAS, use a **worker**: the `aurora-worker` program on the
+PC asks the server for runs and runs them there. The full guide is
+[workers.md](workers.md); in short:
+
+1. Give the server the address the PC reaches it at, in `AURORA_PUBLIC_URL`.
+   The agents on the PC call the server's MCP endpoint at that address, and a
+   server without it hands no runs to workers. Preferably the `https://`
+   address of the reverse proxy above, with a certificate from a public
+   authority.
+2. On the PC, build the worker (`cargo build --release -p aurora-worker`), open
+   **Workers** on the server, **Add worker**, and run the `aurora-worker pair`
+   command it shows.
+3. `aurora-worker install` on the PC starts the worker whenever you sign in.
+4. Place agents on the worker (`"placement": "worker"` and a `tool`) and give
+   their projects a clone address (`repo_url`) the PC can reach.
+
+With the plain `http://tower:8787` address of the home network, pairing needs
+`--allow-http`: the worker key and the run keys then cross the network
+unencrypted. Agents not placed on a worker keep running in the container, so
+`AURORA_MAX_RUNS` still limits those.
+
 ## Backups and restore
 
 Besides the scheduled backups, take one by hand while the server runs:
