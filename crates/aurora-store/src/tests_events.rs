@@ -568,6 +568,8 @@ async fn read_state(store: &Store) -> Snapshot {
                         max_concurrent: a.max_concurrent,
                         timeout_seconds: a.timeout_seconds,
                         projects: a.projects,
+                        placement: a.placement,
+                        tool: a.tool,
                     },
                 );
             }

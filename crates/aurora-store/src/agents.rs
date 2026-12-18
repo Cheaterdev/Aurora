@@ -41,12 +41,12 @@
 //! owner as actor, written in the transaction of the change:
 //!
 //! * `agent.created` `{name, user_id, on_assign, on_mention, enabled,
-//!   max_concurrent, timeout_seconds, projects: [key], max_cost_micros?,
-//!   max_run_seconds?}`
+//!   max_concurrent, timeout_seconds, projects: [key], placement, tool,
+//!   max_cost_micros?, max_run_seconds?}`
 //! * `agent.updated` `{changes: {field: {from, to}}}` for `on_assign`,
 //!   `on_mention`, `enabled`, `max_concurrent`, `timeout_seconds`,
-//!   `max_cost_micros`, `max_run_seconds` (null is no limit) and
-//!   `projects`; `{"changed": true}` for `description`, `command`, `args`,
+//!   `max_cost_micros`, `max_run_seconds` (null is no limit), `placement`,
+//!   `tool` and `projects`; `{"changed": true}` for `description`, `command`, `args`,
 //!   `model`, `instructions` and `work_dir`
 //!   (`context_mode`, `manage_contexts`: see [`crate::contexts`])
 //! * `agent.deleted` `{name, user_id}`; the user and its keys stay, the agent's
@@ -129,6 +129,12 @@ pub struct Agent {
     /// run (a coordinator also gets its project's notes); it grants nothing
     /// the registry does not.
     pub role: String,
+    /// `server` (the server's runner starts its runs) or `worker` (a remote
+    /// worker that has [`Agent::tool`] claims them).
+    pub placement: String,
+    /// The tool a worker must have to run this agent (`claude`, `codex`, a
+    /// custom tool's name). Required when the placement is `worker`.
+    pub tool: Option<String>,
     pub created: i64,
     pub updated: i64,
     /// `None` unless the reader is the owner; then flattened into the object.
@@ -162,6 +168,8 @@ pub struct NewAgent {
     pub manage_automations: Option<bool>,
     pub manage_workflows: Option<bool>,
     pub role: Option<String>,
+    pub placement: Option<String>,
+    pub tool: Option<String>,
     /// Project keys. Empty or absent: no project is allowed.
     #[serde(default)]
     pub projects: Vec<String>,
@@ -194,6 +202,9 @@ pub struct AgentPatch {
     pub manage_automations: Option<bool>,
     pub manage_workflows: Option<bool>,
     pub role: Option<String>,
+    pub placement: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub tool: Option<Option<String>>,
     pub projects: Option<Vec<String>>,
 }
 
@@ -313,6 +324,44 @@ fn clean_role(role: &str) -> Result<String, StoreError> {
     }
 }
 
+pub const PLACEMENT_SERVER: &str = "server";
+pub const PLACEMENT_WORKER: &str = "worker";
+const MAX_TOOL_CHARS: usize = 40;
+
+fn clean_placement(placement: &str) -> Result<String, StoreError> {
+    match placement {
+        PLACEMENT_SERVER | PLACEMENT_WORKER => Ok(placement.to_string()),
+        _ => Err(invalid("placement must be server or worker")),
+    }
+}
+
+/// The same rule as a worker's tool names, so the two can be compared.
+fn clean_tool(tool: Option<&str>) -> Result<Option<String>, StoreError> {
+    let Some(tool) = tool.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let ok = tool.len() <= MAX_TOOL_CHARS
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if ok {
+        Ok(Some(tool.to_string()))
+    } else {
+        Err(invalid(format!(
+            "tool must be 1-{MAX_TOOL_CHARS} characters of A-Z a-z 0-9 . _ -"
+        )))
+    }
+}
+
+fn check_placement(placement: &str, tool: Option<&str>) -> Result<(), StoreError> {
+    if placement == PLACEMENT_WORKER && tool.is_none() {
+        return Err(invalid(
+            "an agent placed on a worker needs a tool, the one the worker must have",
+        ));
+    }
+    Ok(())
+}
+
 fn in_range(what: &str, value: i64, (min, max): (i64, i64)) -> Result<i64, StoreError> {
     if (min..=max).contains(&value) {
         Ok(value)
@@ -345,7 +394,7 @@ const AGENT_SELECT: &str = "SELECT a.id, a.user_id, u.name, a.description, a.com
         a.model, a.instructions, a.work_dir, a.max_concurrent, a.timeout_seconds,
         a.on_assign, a.on_mention, a.enabled, a.created, a.updated,
         a.max_cost_micros, a.max_run_seconds, a.context_mode, a.manage_contexts,
-        a.manage_automations, a.role, a.manage_workflows
+        a.manage_automations, a.role, a.manage_workflows, a.placement, a.tool
      FROM agent a JOIN user u ON u.id = a.user_id";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
@@ -370,6 +419,8 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         manage_automations: row.get(20)?,
         manage_workflows: row.get(22)?,
         role: row.get(21)?,
+        placement: row.get(23)?,
+        tool: row.get(24)?,
         created: row.get(14)?,
         updated: row.get(15)?,
         private: Some(AgentPrivate {
@@ -513,6 +564,9 @@ pub fn create_agent(
     let manage_automations = new.manage_automations.unwrap_or(false);
     let manage_workflows = new.manage_workflows.unwrap_or(false);
     let role = clean_role(new.role.as_deref().unwrap_or("worker"))?;
+    let placement = clean_placement(new.placement.as_deref().unwrap_or(PLACEMENT_SERVER))?;
+    let tool = clean_tool(new.tool.as_deref())?;
+    check_placement(&placement, tool.as_deref())?;
     let projects = resolve_projects(tx, &new.projects)?;
 
     let user = match (new.user_id, new.name.as_deref()) {
@@ -535,9 +589,9 @@ pub fn create_agent(
                             max_concurrent, timeout_seconds, on_assign, on_mention, enabled,
                             created, updated, max_cost_micros, max_run_seconds,
                             context_mode, manage_contexts, manage_automations, role,
-                            manage_workflows)
+                            manage_workflows, placement, tool)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20)",
+                 ?18, ?19, ?20, ?21, ?22)",
         params![
             user.id,
             description,
@@ -558,7 +612,9 @@ pub fn create_agent(
             manage_contexts,
             manage_automations,
             role,
-            manage_workflows
+            manage_workflows,
+            placement,
+            tool
         ],
     )
     .map_err(|err| {
@@ -587,6 +643,8 @@ pub fn create_agent(
         "manage_automations": manage_automations,
         "manage_workflows": manage_workflows,
         "role": role,
+        "placement": placement,
+        "tool": tool,
     });
     if let Some(map) = created.as_object_mut() {
         if let Some(cost) = max_cost_micros {
@@ -800,6 +858,24 @@ pub fn update_agent(
             from_to(&mut changes, "role", json!(current.role), json!(next.role));
         }
     }
+    if let Some(value) = &patch.placement {
+        next.placement = clean_placement(value)?;
+        if next.placement != current.placement {
+            from_to(
+                &mut changes,
+                "placement",
+                json!(current.placement),
+                json!(next.placement),
+            );
+        }
+    }
+    if let Some(value) = &patch.tool {
+        next.tool = clean_tool(value.as_deref())?;
+        if next.tool != current.tool {
+            from_to(&mut changes, "tool", json!(current.tool), json!(next.tool));
+        }
+    }
+    check_placement(&next.placement, next.tool.as_deref())?;
     let new_projects = match &patch.projects {
         Some(keys) => Some(resolve_projects(tx, keys)?),
         None => None,
@@ -826,7 +902,8 @@ pub fn update_agent(
                           timeout_seconds = ?8, on_assign = ?9, on_mention = ?10,
                           enabled = ?11, updated = ?12, max_cost_micros = ?14,
                           max_run_seconds = ?15, context_mode = ?16, manage_contexts = ?17,
-                          manage_automations = ?18, role = ?19, manage_workflows = ?20
+                          manage_automations = ?18, role = ?19, manage_workflows = ?20,
+                          placement = ?21, tool = ?22
          WHERE id = ?13",
         params![
             next.description,
@@ -848,7 +925,9 @@ pub fn update_agent(
             next.manage_contexts,
             next.manage_automations,
             next.role,
-            next.manage_workflows
+            next.manage_workflows,
+            next.placement,
+            next.tool
         ],
     )?;
     if let Some(list) = &new_projects {

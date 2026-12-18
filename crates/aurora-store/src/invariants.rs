@@ -210,6 +210,12 @@ pub const INVARIANTS: &[Invariant] = &[
         needs_current_schema: true,
         run: runs_reconciled,
     },
+    Invariant {
+        name: "runs.remote",
+        proves: "a run a remote worker claimed has its lease id and lease end, and a run no worker holds has neither; a queued run has no worker; a cancel request belongs to a claimed run and names who asked only with a time; an active run is never held by a revoked worker",
+        needs_current_schema: true,
+        run: runs_remote,
+    },
 ];
 
 /// Runs every invariant on `conn`, which is not changed. The checks see one
@@ -717,11 +723,47 @@ fn runs_queue(conn: &Connection) -> Result<Finding, StoreError> {
          WHERE r.status = 'queued'
            AND EXISTS (SELECT 1 FROM event e
                        WHERE e.entity_kind = 'run' AND e.entity_id = r.id
-                         AND e.kind IN ('run.promoted', 'run.started', 'run.finished'))",
+                         AND e.kind IN ('run.promoted', 'run.started', 'run.finished')
+                         -- A claimed run that never started goes back to the queue.
+                         AND NOT EXISTS (SELECT 1 FROM event b
+                                         WHERE b.entity_kind = 'run' AND b.entity_id = r.id
+                                           AND b.kind = 'run.requeued' AND b.id > e.id))",
         |r| r.get(0),
     )?;
     let queued = count(conn, "SELECT COUNT(*) FROM run WHERE status = 'queued'")?;
     Finding::of(format!("{queued} queued"), violations)
+}
+
+/// Remote runs (see `remote_runs.rs`). The lease columns stay on a finished
+/// run, so the history says where it ran.
+fn runs_remote(conn: &Connection) -> Result<Finding, StoreError> {
+    let violations = lines(
+        conn,
+        "SELECT 'run ' || id || ' has a worker but no lease' FROM run
+         WHERE worker_id IS NOT NULL AND (lease_id IS NULL OR lease_until IS NULL)
+         UNION ALL
+         SELECT 'run ' || id || ' has a lease but no worker' FROM run
+         WHERE worker_id IS NULL AND (lease_id IS NOT NULL OR lease_until IS NOT NULL)
+         UNION ALL
+         SELECT 'run ' || id || ' is queued but held by worker ' || worker_id FROM run
+         WHERE status = 'queued' AND worker_id IS NOT NULL
+         UNION ALL
+         SELECT 'run ' || id || ' has a cancel request but no worker' FROM run
+         WHERE cancel_requested IS NOT NULL AND worker_id IS NULL
+         UNION ALL
+         SELECT 'run ' || id || ' names who asked to stop it without a time' FROM run
+         WHERE cancel_requested_by IS NOT NULL AND cancel_requested IS NULL
+         UNION ALL
+         SELECT 'run ' || r.id || ' is ' || r.status || ' on revoked worker ' || w.id
+         FROM run r JOIN workers w ON w.id = r.worker_id
+         WHERE r.status IN ('starting', 'running') AND w.revoked IS NOT NULL",
+        |r| r.get(0),
+    )?;
+    let remote = count(
+        conn,
+        "SELECT COUNT(*) FROM run WHERE worker_id IS NOT NULL AND status IN ('starting', 'running')",
+    )?;
+    Finding::of(format!("{remote} remote runs active"), violations)
 }
 
 fn runs_outcomes(conn: &Connection) -> Result<Finding, StoreError> {

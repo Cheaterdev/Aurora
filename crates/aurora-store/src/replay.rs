@@ -10,14 +10,17 @@
 //! archived), initiatives (name, status, target date), links, comments (issue,
 //! parent, author, mentions, edited, deleted; only the ones a reader sees),
 //! documents (parent, title, archived, revision, body length), document links
-//! registered agents (name, user, triggers, limits, allowed projects),
+//! registered agents (name, user, triggers, limits, allowed projects, placement
+//! and tool),
 //! registered extensions (name, version, enabled, permissions),
 //! webhooks (project, name, enabled),
 //! dashboards (name, title),
 //! the length of each project's rules text, the prompt template overrides
 //! of each agent (project, issue type, text length), whether a project has a
 //! repository path and a base branch (never their values), and each run's
-//! agent, issue, status and the branch of its working copy. A working copy's
+//! agent, issue, status, the branch of its working copy and the remote worker
+//! that claimed it (leases and cancel requests are operational and checked by
+//! `runs.remote` instead). A working copy's
 //! state is operational (the disk is the authority and a cancel settles it
 //! after the run's last event), so it is checked by `runs.worktrees` instead.
 //!
@@ -85,6 +88,8 @@ pub struct Snapshot {
     pub runs: BTreeMap<i64, (i64, i64, i64, String, Option<String>)>,
     /// run id -> how it ended; only finished runs
     pub run_outcomes: BTreeMap<i64, String>,
+    /// run id -> the remote worker that claimed it; only claimed runs
+    pub run_workers: BTreeMap<i64, i64>,
     /// project id -> (has a repository path, has a base branch); only projects
     /// that have either. The values themselves are never in the log.
     pub repos: BTreeMap<i64, (bool, bool)>,
@@ -119,6 +124,8 @@ pub struct AgentSnap {
     pub max_concurrent: i64,
     pub timeout_seconds: i64,
     pub projects: Vec<String>,
+    pub placement: String,
+    pub tool: Option<String>,
 }
 
 /// What the log can say about a document: where it is, its title, its
@@ -287,6 +294,9 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     max_concurrent: int(&p["max_concurrent"])?,
                     timeout_seconds: int(&p["timeout_seconds"])?,
                     projects: strings(&p["projects"])?,
+                    // Events from before remote workers carry neither.
+                    placement: p["placement"].as_str().unwrap_or("server").to_string(),
+                    tool: p["tool"].as_str().map(str::to_string),
                 },
             );
         }
@@ -306,6 +316,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     "context_mode" | "manage_contexts" | "manage_automations"
                     | "manage_workflows" | "role" => {}
                     "projects" => agent.projects = strings(to)?,
+                    "placement" => agent.placement = text(to)?,
+                    "tool" => agent.tool = to.as_str().map(str::to_string),
                     // Text that may hold a secret: the log only says it changed.
                     "description" | "command" | "args" | "model" | "instructions" | "work_dir" => {
                         if change != &serde_json::json!({ "changed": true }) {
@@ -739,6 +751,35 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             }
             run.3 = "starting".into();
             run.4 = p["branch"].as_str().map(str::to_string);
+            // A claim by a remote worker names it.
+            if let Some(worker) = p["worker_id"].as_i64() {
+                s.run_workers.insert(e.entity_id, worker);
+            }
+        }
+        // A remote run claimed but never started goes back to the queue.
+        "run.requeued" => {
+            let run = entry(&mut s.runs, e.entity_id, "run")?;
+            if run.3 != "starting" {
+                return Err(format!("run {} was requeued from {}", e.entity_id, run.3));
+            }
+            run.3 = "queued".into();
+            run.4 = None;
+            if s.run_workers.remove(&e.entity_id).is_none() {
+                return Err(format!(
+                    "run {} was requeued but no worker held it",
+                    e.entity_id
+                ));
+            }
+        }
+        // Asking a worker to stop changes nothing until the run ends.
+        "run.cancel_requested" => {
+            entry(&mut s.runs, e.entity_id, "run")?;
+            if !s.run_workers.contains_key(&e.entity_id) {
+                return Err(format!(
+                    "run {} was asked to stop but no worker holds it",
+                    e.entity_id
+                ));
+            }
         }
         // A refused call changes nothing about the run.
         "run.access_refused" => {
@@ -1105,7 +1146,7 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
 
     let mut stmt = conn.prepare(
         "SELECT a.id, u.name, a.user_id, a.on_assign, a.on_mention, a.enabled, a.max_concurrent,
-                a.timeout_seconds
+                a.timeout_seconds, a.placement, a.tool
          FROM agent a JOIN user u ON u.id = a.user_id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1120,6 +1161,8 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
                 max_concurrent: r.get(6)?,
                 timeout_seconds: r.get(7)?,
                 projects: Vec::new(),
+                placement: r.get(8)?,
+                tool: r.get(9)?,
             },
         ))
     })?;
@@ -1188,6 +1231,12 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
     for row in rows {
         let (id, outcome) = row?;
         s.run_outcomes.insert(id, outcome);
+    }
+    let mut stmt = conn.prepare("SELECT id, worker_id FROM run WHERE worker_id IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (id, worker) = row?;
+        s.run_workers.insert(id, worker);
     }
     let mut stmt =
         conn.prepare("SELECT id, agent_id, name, status, instructions_version FROM agent_context")?;
@@ -1366,6 +1415,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "run outcome",
         &from_log.run_outcomes,
         &from_tables.run_outcomes,
+        &mut out,
+    );
+    diff_map(
+        "run worker",
+        &from_log.run_workers,
+        &from_tables.run_workers,
         &mut out,
     );
     diff_map(

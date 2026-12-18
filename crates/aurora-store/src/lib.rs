@@ -58,6 +58,7 @@ pub mod preferences;
 pub mod project_contexts;
 pub mod projects;
 pub mod prompt;
+pub mod remote_runs;
 pub mod removal;
 pub mod replay;
 pub mod request_log;
@@ -1150,6 +1151,8 @@ mod tests_notes;
 mod tests_preferences;
 #[cfg(test)]
 mod tests_prompt;
+#[cfg(test)]
+mod tests_remote_runs;
 #[cfg(test)]
 mod tests_removal;
 #[cfg(test)]

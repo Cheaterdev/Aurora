@@ -516,6 +516,13 @@ pub struct Run {
     pub progress: Progress,
     /// The workflow link that started the run; `None` for every other run.
     pub workflow_step: Option<RunStep>,
+    /// The remote worker that claimed the run; `None` for a run of the
+    /// server's own runner (see [`crate::remote_runs`]).
+    pub worker_id: Option<i64>,
+    /// Until when the worker's lease holds, milliseconds.
+    pub lease_until: Option<i64>,
+    /// When a person asked the worker to stop the run, milliseconds.
+    pub cancel_requested: Option<i64>,
 }
 
 /// A step of the plan an agent keeps while it works.
@@ -655,7 +662,8 @@ const RUN_SELECT: &str = concat!(
         r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence,
         r.plan_json, r.lines_added, r.lines_removed, r.files_edited, r.activity, ",
     step_columns!(),
-    ", r.project_context_id, r.project_context_revision, r.context_model, r.context_effort
+    ", r.project_context_id, r.project_context_revision, r.context_model, r.context_effort,
+        r.worker_id, r.lease_until, r.cancel_requested
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -746,6 +754,9 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             project_context_revision: row.get(68)?,
             context_model: row.get(69)?,
             context_effort: row.get(70)?,
+            worker_id: row.get(71)?,
+            lease_until: row.get(72)?,
+            cancel_requested: row.get(73)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -890,7 +901,7 @@ impl std::fmt::Debug for Created {
     }
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
@@ -1056,7 +1067,10 @@ pub fn create_run_choosing(
             hold = decision.reason();
             gate_blocks = decision.blocks;
         }
-        if context_busy || full || hold.is_some() {
+        // A run of an agent placed on a worker always waits for a worker to
+        // claim it (see `crate::remote_runs`).
+        let remote = agent.placement == agents::PLACEMENT_WORKER;
+        if context_busy || full || hold.is_some() || remote {
             if let Some(limits) = &new.limits {
                 let waiting: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM run WHERE agent_id = ?1 AND status = 'queued'",
@@ -1276,12 +1290,7 @@ fn has_capacity(
     max_concurrent: i64,
     limits: &Limits,
 ) -> Result<bool, StoreError> {
-    let running: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM run WHERE status IN ('starting', 'running')",
-        [],
-        |row| row.get(0),
-    )?;
-    if running >= limits.max_runs {
+    if local_running(conn)? >= limits.max_runs {
         return Ok(false);
     }
     let mine: i64 = conn.query_row(
@@ -1295,13 +1304,19 @@ fn has_capacity(
     Ok(next_startable(conn)?.is_none())
 }
 
-/// The oldest queued run that could start now: its agent and context have
-/// room and no area hold stops it. (The global limit is the caller's.)
-fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
-         WHERE q.status = 'queued' AND {CONTEXT_FREE}
-           AND NOT EXISTS (SELECT 1 FROM workflow w
+/// Runs starting or running on the server itself: the global limit counts
+/// these only, a remote worker has limits of its own.
+fn local_running(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM run WHERE status IN ('starting', 'running') AND worker_id IS NULL",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// A condition on a queued run `q` with its agent `a`: no paused workflow or
+/// workflow hold keeps it back, and its agent is below `max_concurrent`.
+pub(crate) const NOT_HELD_AND_AGENT_FREE: &str = "NOT EXISTS (SELECT 1 FROM workflow w
                            WHERE w.id = q.workflow_id
                              AND (w.paused_at IS NOT NULL
                                   OR EXISTS (SELECT 1 FROM issue_label il
@@ -1309,7 +1324,16 @@ fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
                                                AND il.label_id = w.hold_label)))
            AND (SELECT COUNT(*) FROM run x
                 WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
-               < a.max_concurrent
+               < a.max_concurrent";
+
+/// The oldest queued run that could start now on the server: its agent is
+/// placed on the server, its agent and context have room and no area hold
+/// stops it. (The global limit is the caller's.)
+fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
+         WHERE q.status = 'queued' AND a.placement = 'server' AND {CONTEXT_FREE}
+           AND {NOT_HELD_AND_AGENT_FREE}
          ORDER BY q.queued_at, q.id"
     ))?;
     let ids = stmt
@@ -1324,7 +1348,7 @@ fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
 }
 
 /// What the execution gates say about starting the run now.
-fn start_gates(conn: &Connection, run_id: i64) -> Result<gates::Decision, StoreError> {
+pub(crate) fn start_gates(conn: &Connection, run_id: i64) -> Result<gates::Decision, StoreError> {
     let project_id: i64 = conn.query_row(
         "SELECT project_id FROM run WHERE id = ?1",
         [run_id],
@@ -1339,7 +1363,7 @@ fn start_gates(conn: &Connection, run_id: i64) -> Result<gates::Decision, StoreE
 
 /// A condition on a queued run `q`: its context (if any) has no run starting or
 /// running. A run waiting only for its context does not hold the others back.
-const CONTEXT_FREE: &str = "(q.context_id IS NULL OR NOT EXISTS (
+pub(crate) const CONTEXT_FREE: &str = "(q.context_id IS NULL OR NOT EXISTS (
         SELECT 1 FROM run cx WHERE cx.context_id = q.context_id
           AND cx.status IN ('starting', 'running')))";
 
@@ -1469,7 +1493,7 @@ fn held_back(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
 }
 
 /// Why a queued run may no longer start, if so.
-fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<String>, StoreError> {
+pub(crate) fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<String>, StoreError> {
     let (agent_id, project, issue_id): (i64, String, i64) = tx.query_row(
         "SELECT r.agent_id, p.key, r.issue_id FROM run r JOIN project p ON p.id = r.project_id
          WHERE r.id = ?1",
@@ -1569,29 +1593,34 @@ pub fn schedule(
         if !start {
             break;
         }
-        let running: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM run WHERE status IN ('starting', 'running')",
-            [],
-            |row| row.get(0),
-        )?;
-        if running >= limits.max_runs {
+        if local_running(tx)? >= limits.max_runs {
             break;
         }
         let Some(id) = next_startable(tx)? else {
             break;
         };
         out.promoted
-            .push(promote(tx, now, id, boot_id, worktree_root)?);
+            .push(promote(tx, now, id, boot_id, worktree_root, None)?);
     }
     Ok(out)
 }
 
-fn promote(
+/// The worker and lease a remote run is promoted under.
+pub(crate) struct Lease<'a> {
+    pub worker_id: i64,
+    pub lease_id: &'a str,
+    pub lease_until: i64,
+}
+
+/// `queued` to `starting`: the key is minted and the working copy planned
+/// (none for a remote run: the worker makes its own), with `run.promoted`.
+pub(crate) fn promote(
     tx: &Transaction<'_>,
     now: i64,
     id: i64,
     boot_id: &str,
     worktree_root: Option<&str>,
+    remote: Option<&Lease<'_>>,
 ) -> Result<Promotion, StoreError> {
     #[allow(clippy::type_complexity)]
     let (agent_id, project_id, project, number, comment_id, actor, base_branch): (
@@ -1627,6 +1656,14 @@ fn promote(
     if changed == 0 {
         return Err(conflict("the run is not queued"));
     }
+    let mut payload = json!({});
+    if let Some(lease) = remote {
+        tx.execute(
+            "UPDATE run SET worker_id = ?1, lease_id = ?2, lease_until = ?3 WHERE id = ?4",
+            params![lease.worker_id, lease.lease_id, lease.lease_until, id],
+        )?;
+        payload = json!({ "worker_id": lease.worker_id, "lease_until": lease.lease_until });
+    }
     let agent = agents::agent_config(tx, agent_id)?;
     let armed = arm_run(
         tx,
@@ -1635,9 +1672,17 @@ fn promote(
         id,
         project_id,
         (&project, number),
-        worktree_root,
+        if remote.is_some() {
+            None
+        } else {
+            worktree_root
+        },
         base_branch.as_deref(),
     )?;
+    if let Some(map) = payload.as_object_mut() {
+        map.insert("branch".into(), json!(armed.branch));
+        map.insert("worktree_state".into(), json!(armed.worktree_state));
+    }
     emit_as(
         tx,
         now,
@@ -1646,7 +1691,7 @@ fn promote(
         "run",
         id,
         "run.promoted",
-        &json!({ "branch": armed.branch, "worktree_state": armed.worktree_state }),
+        &payload,
     )?;
     Ok(Promotion {
         created: Created {
@@ -1683,10 +1728,12 @@ pub struct QueueEntry {
     /// `context`: another run of the same agent context is going (the one run
     /// at a time per context rule); `agent`: its agent is at its own limit;
     /// `global`: the overall limit (or an older run that goes first) holds it
-    /// back.
+    /// back; `worker`: its agent is placed on a worker and none may take it
+    /// now.
     pub waiting_on: &'static str,
     /// The same in words: `context busy`, `touches the same code as TRK-n`
-    /// (waiting on `area`), `agent at its limit` or `waiting for a free slot`.
+    /// (waiting on `area`), `agent at its limit`, `waiting for a free slot`, or
+    /// for `worker` why no worker takes it (`no online worker with codex`).
     pub reason: String,
 }
 
@@ -1715,7 +1762,8 @@ pub fn queue_view(
                     >= a.max_concurrent,
                 r.context_id IS NOT NULL AND EXISTS (
                     SELECT 1 FROM run cx WHERE cx.context_id = r.context_id
-                      AND cx.status IN ('starting', 'running'))
+                      AND cx.status IN ('starting', 'running')),
+                a.placement = 'worker'
          FROM run r
          JOIN agent a ON a.id = r.agent_id
          JOIN user u ON u.id = a.user_id
@@ -1733,13 +1781,30 @@ pub fn queue_view(
             row.get::<_, i64>(5)?,
             row.get::<_, bool>(6)?,
             row.get::<_, bool>(7)?,
+            row.get::<_, bool>(8)?,
         ))
     })?;
+    let now = crate::now_millis();
     let mut queued = Vec::new();
     for (index, row) in rows.enumerate() {
-        let (run_id, agent, name, project, number, queued_at, agent_full, context_busy) = row?;
+        let (run_id, agent, name, project, number, queued_at, agent_full, context_busy, remote) =
+            row?;
         if visible(&project, agent) {
             let hold = start_gates(conn, run_id)?.reason();
+            let (waiting_on, reason) = if context_busy {
+                ("context", CONTEXT_BUSY.to_string())
+            } else if let Some(hold) = hold {
+                ("area", hold)
+            } else if agent_full {
+                ("agent", "agent at its limit".to_string())
+            } else if remote {
+                (
+                    "worker",
+                    crate::remote_runs::wait_reason(conn, now, run_id)?,
+                )
+            } else {
+                ("global", "waiting for a free slot".to_string())
+            };
             queued.push(QueueEntry {
                 run_id,
                 agent_id: agent,
@@ -1748,24 +1813,8 @@ pub fn queue_view(
                 project,
                 queued_at,
                 position: i64::try_from(index).unwrap_or(i64::MAX - 1) + 1,
-                waiting_on: if context_busy {
-                    "context"
-                } else if hold.is_some() {
-                    "area"
-                } else if agent_full {
-                    "agent"
-                } else {
-                    "global"
-                },
-                reason: if context_busy {
-                    CONTEXT_BUSY.to_string()
-                } else if let Some(hold) = hold {
-                    hold
-                } else if agent_full {
-                    "agent at its limit".to_string()
-                } else {
-                    "waiting for a free slot".to_string()
-                },
+                waiting_on,
+                reason,
             });
         }
     }
@@ -2883,12 +2932,15 @@ pub struct Leftover {
     pub pid_started_at: Option<i64>,
 }
 
-/// Every `starting` or `running` run that does not belong to `boot_id`, oldest
-/// first.
+/// Every `starting` or `running` run of the server's own runner that does not
+/// belong to `boot_id`, oldest first. A remote run is not the server's child:
+/// its worker keeps it going, and its lease decides (see
+/// [`crate::remote_runs`]).
 pub fn leftover_runs(conn: &Connection, boot_id: &str) -> Result<Vec<Leftover>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT id, pid, pid_started_at FROM run
-         WHERE status IN ('starting', 'running') AND boot_id <> ?1 ORDER BY id",
+         WHERE status IN ('starting', 'running') AND boot_id <> ?1 AND worker_id IS NULL
+         ORDER BY id",
     )?;
     let rows = stmt.query_map([boot_id], |row| {
         Ok(Leftover {
@@ -2931,6 +2983,11 @@ pub fn reconcile_startup(
 /// nothing to do and adds no second comment or move. Returns the ids. The
 /// processes themselves are the runner's business (`runner::reap`): this
 /// function never touches one.
+///
+/// A run a remote worker holds is left alone: its process is not the
+/// server's and may still be going. Its lease is extended to at least a full
+/// lease from now ([`crate::remote_runs::extend_after_restart`]), so a worker
+/// that could not reach the server while it was down has time to report.
 pub fn reconcile_startup_with(
     tx: &Transaction<'_>,
     now: i64,
@@ -2939,7 +2996,8 @@ pub fn reconcile_startup_with(
 ) -> Result<Vec<i64>, StoreError> {
     let ids = ids_of(
         tx,
-        "SELECT id FROM run WHERE status IN ('starting', 'running') AND boot_id <> ?1 ORDER BY id",
+        "SELECT id FROM run WHERE status IN ('starting', 'running') AND boot_id <> ?1
+                              AND worker_id IS NULL ORDER BY id",
         boot_id,
     )?;
     let mut done = Vec::new();
@@ -2953,9 +3011,16 @@ pub fn reconcile_startup_with(
             "UPDATE run SET reaped = ?1 WHERE id = ?2",
             params![clip(note, MAX_REAPED_CHARS), id],
         )?;
-        explain_interruption(tx, now, id, note)?;
+        explain_interruption(
+            tx,
+            now,
+            id,
+            "the server restarted",
+            &format!("Process: {note}."),
+        )?;
         done.push(id);
     }
+    crate::remote_runs::extend_after_restart(tx, now)?;
     // A working copy still `created` under another boot was never looked at
     // (a crash, or a cancel whose process was still being stopped). Without
     // touching the disk, the safe reading is "may have changes".
@@ -2971,12 +3036,14 @@ pub fn reconcile_startup_with(
 const MAX_REAPED_CHARS: usize = 200;
 
 /// The comment and the card move of [`reconcile_startup_with`] for one run
-/// that was just interrupted, written as its agent's user.
-fn explain_interruption(
+/// that was just interrupted, written as its agent's user: "Run n was
+/// interrupted because `cause`. `detail`".
+pub(crate) fn explain_interruption(
     tx: &Transaction<'_>,
     now: i64,
     run_id: i64,
-    note: &str,
+    cause: &str,
+    detail: &str,
 ) -> Result<(), StoreError> {
     type Found = (
         i64,
@@ -3013,9 +3080,7 @@ fn explain_interruption(
         role: Role::Agent,
         scope: Scope::Write,
     };
-    let mut body = format!(
-        "[Aurora] Run {run_id} was interrupted because the server restarted. Process: {note}."
-    );
+    let mut body = format!("[Aurora] Run {run_id} was interrupted because {cause}. {detail}");
     if let (WorktreeState::Kept, Some(branch)) = (worktree, branch) {
         body.push_str(&format!(" Working copy: kept on branch {branch}."));
     }
@@ -3078,9 +3143,11 @@ pub fn interrupt_boot(
     now: i64,
     boot_id: &str,
 ) -> Result<Vec<i64>, StoreError> {
+    // A remote run goes on without this server; its lease decides.
     let ids = ids_of(
         tx,
-        "SELECT id FROM run WHERE status IN ('starting', 'running') AND boot_id = ?1 ORDER BY id",
+        "SELECT id FROM run WHERE status IN ('starting', 'running') AND boot_id = ?1
+                              AND worker_id IS NULL ORDER BY id",
         boot_id,
     )?;
     let done = interrupt(tx, now, ids, "server stopped")?;
@@ -3093,12 +3160,13 @@ pub fn interrupt_boot(
     Ok(done)
 }
 
-/// Active runs that do not belong to `boot_id`: when a live server checks
-/// itself after [`reconcile_startup`] there are none.
+/// Active runs of the server's own runner that do not belong to `boot_id`:
+/// when a live server checks itself after [`reconcile_startup`] there are
+/// none. A remote run may outlive the boot that saw it claimed.
 pub fn foreign_active_runs(conn: &Connection, boot_id: &str) -> Result<Vec<String>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT 'run ' || id || ' is ' || status || ' under boot ' || boot_id || ', not the current ' || ?1
-         FROM run WHERE status IN ('starting', 'running') AND boot_id <> ?1",
+         FROM run WHERE status IN ('starting', 'running') AND boot_id <> ?1 AND worker_id IS NULL",
     )?;
     let rows = stmt.query_map([boot_id], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<Result<_, _>>()?)

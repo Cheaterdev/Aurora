@@ -152,7 +152,7 @@ fn count(store: &Store, sql: &'static str) -> impl Future<Output = i64> {
 async fn the_previous_schema_migrates_and_old_keys_stay_ordinary() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");
-    let before = MIGRATIONS.len() - 1;
+    let before = MIGRATIONS.iter().position(|m| m.version == 73).unwrap();
     let old =
         Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..before]).unwrap();
     assert_eq!(old.schema_version(), 72);
@@ -174,7 +174,7 @@ async fn the_previous_schema_migrates_and_old_keys_stay_ordinary() {
     old.close().await;
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 73);
+    assert_eq!(store.schema_version(), crate::migrations::latest_version());
     assert!(
         store.open_report().backup.is_some(),
         "a backup before migrating"

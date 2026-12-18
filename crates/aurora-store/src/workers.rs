@@ -6,7 +6,8 @@
 //! [`KeyKind::Worker`](crate::auth::KeyKind) bound to it and the first
 //! version of its settings. That key reaches only the worker routes (the HTTP
 //! layer checks [`Authenticated::worker`](crate::auth::Authenticated)).
-//! [`revoke`] stops the key and the user for good.
+//! [`revoke`] stops the key and the user for good and ends the leases of the
+//! worker's active runs (`interrupted`, see [`crate::remote_runs`]).
 //!
 //! Settings are kept on the server, one row per change with a growing version
 //! number, so the worker can tell a change from a repeat and the history is
@@ -695,8 +696,9 @@ pub fn pair(
     })
 }
 
-/// Revokes the worker: its key stops working, its user is switched off and
-/// its name is freed for a new pairing. Owner only. Revoking a revoked
+/// Revokes the worker: its key stops working, its user is switched off, its
+/// active runs end `interrupted` with their keys revoked, and its name is
+/// freed for a new pairing. Owner only. Revoking a revoked
 /// worker changes nothing and writes no event.
 pub fn revoke(
     tx: &Transaction<'_>,
@@ -724,6 +726,7 @@ pub fn revoke(
         worker.user_id,
         &format!("worker {} (revoked worker {})", worker.name, worker.id),
     )?;
+    let interrupted = crate::remote_runs::end_worker_leases(tx, now, worker_id)?;
     emit_as(
         tx,
         now,
@@ -732,7 +735,10 @@ pub fn revoke(
         "worker",
         worker_id,
         "worker.revoked",
-        &json!({ "name": worker.name, "key_prefix": worker.key_prefix }),
+        &json!({
+            "name": worker.name, "key_prefix": worker.key_prefix,
+            "interrupted_runs": interrupted,
+        }),
     )?;
     failpoints::hit(Point::WorkerMidChange);
     get_worker(tx, worker_id)
