@@ -156,12 +156,16 @@ async fn the_previous_schema_migrates_and_old_keys_stay_ordinary() {
     let old =
         Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..before]).unwrap();
     assert_eq!(old.schema_version(), 72);
-    seed(&old).await;
-    // Today's `create_key` needs the new table, so the old key is written as
-    // the old code did.
+    // Today's `create_key` (and `create_project`) need newer columns, so the
+    // users and the old key are written as the old code did.
     let key = format!("{}{}", auth::KEY_PREFIX, "ab".repeat(32));
     let hash = crate::auth::sha256_hex(&key);
     old.write(move |tx| {
+        tx.execute_batch(
+            "INSERT INTO user (id, name, kind, role) VALUES
+                 (1, 'owner', 'human', 'owner'),
+                 (2, 'member', 'human', 'member');",
+        )?;
         tx.execute(
             "INSERT INTO api_key (user_id, name, prefix, key_hash, scope, created)
              VALUES (2, 'ci', 'aur_abab', ?1, 'write', 1)",

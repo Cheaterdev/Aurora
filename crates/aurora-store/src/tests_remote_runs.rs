@@ -172,7 +172,7 @@ async fn started(
 ) -> Result<bool, StoreError> {
     let lease = lease.to_string();
     store
-        .write(move |tx| remote_runs::started(tx, now, worker, run, &lease, 77))
+        .write(move |tx| remote_runs::started(tx, now, worker, run, &lease, 77, None))
         .await
 }
 

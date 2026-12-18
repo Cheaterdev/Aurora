@@ -388,6 +388,97 @@ impl Git {
         }
     }
 
+    // ---- a worker's own clone ----
+
+    /// Brings the worker's clone of `url` at `dest` up to date: cloned when
+    /// it is not there yet, fetched otherwise. One at a time per clone.
+    ///
+    /// The clone has no files checked out, its HEAD is detached and it has
+    /// no local branches: the remote's branches live only under
+    /// `refs/remotes/origin/`, so a fetch always moves them (a local `main`
+    /// from clone time would go stale) and `--prune` can never touch a run's
+    /// branch, which is local. (Not a bare clone: git refuses `-C` on one
+    /// where `safe.bareRepository` is `explicit`.) A clone is made under a
+    /// temporary name and renamed into place, so a failed one leaves nothing
+    /// behind that looks like a clone. Git's own credentials apply (the
+    /// account's credential manager or SSH keys); nothing here passes one.
+    pub async fn sync_clone(&self, url: &str, dest: &Path) -> Result<(), String> {
+        if url.starts_with('-') || url.chars().any(char::is_control) {
+            return Err("the clone address is not valid".to_string());
+        }
+        let _turn = lock_repo(dest).await;
+        if dest.exists() {
+            self.ok(argv!["-C", dest, "remote", "set-url", "origin", url])
+                .await?;
+            self.ok(argv!["-C", dest, "fetch", "--prune", "--quiet", "origin"])
+                .await?;
+            // Only for finding the default branch; a server without one is fine.
+            let _ = self
+                .run(argv!["-C", dest, "remote", "set-head", "origin", "--auto"])
+                .await;
+            return Ok(());
+        }
+        let parent = dest
+            .parent()
+            .ok_or_else(|| format!("{} has no parent folder", dest.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+        let name = dest
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let partial = parent.join(format!("{name}.partial"));
+        if partial.exists() {
+            delete_folder(&partial)
+                .await
+                .map_err(|err| format!("could not delete {}: {err}", partial.display()))?;
+        }
+        let made = async {
+            self.ok(argv![
+                "clone",
+                "--no-checkout",
+                "--quiet",
+                "--",
+                url,
+                &partial
+            ])
+            .await?;
+            let head = self
+                .commit_of(&partial, "HEAD")
+                .await?
+                .ok_or_else(|| "the repository has no commits yet".to_string())?;
+            self.ok(argv![
+                "-C",
+                &partial,
+                "update-ref",
+                "--no-deref",
+                "HEAD",
+                head
+            ])
+            .await?;
+            let heads = self
+                .ok(argv![
+                    "-C",
+                    &partial,
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/heads/"
+                ])
+                .await?;
+            for refname in heads.text().lines().filter(|line| !line.is_empty()) {
+                self.ok(argv!["-C", &partial, "update-ref", "-d", refname])
+                    .await?;
+            }
+            std::fs::rename(&partial, dest)
+                .map_err(|err| format!("could not move the clone into place: {err}"))
+        };
+        let result: Result<(), String> = made.await;
+        if result.is_err() && partial.exists() {
+            let _ = delete_folder(&partial).await;
+        }
+        result
+    }
+
     // ---- making a worktree ----
 
     async fn commit_of(&self, repo: &Path, refname: &str) -> Result<Option<String>, String> {

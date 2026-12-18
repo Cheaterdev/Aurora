@@ -387,6 +387,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "remote_output",
         sql: include_str!("../migrations/0075_remote_output.sql"),
     },
+    Migration {
+        version: 76,
+        name: "remote_copies",
+        sql: include_str!("../migrations/0076_remote_copies.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

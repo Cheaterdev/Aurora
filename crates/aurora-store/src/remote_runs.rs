@@ -352,10 +352,13 @@ pub fn claim(
         }
         let lease_id = new_lease_id()?;
         let lease_until = now.saturating_add(lease_ms(&settings));
+        let clone_url = clone_address(tx, &settings, &project)?;
         let lease = Lease {
             worker_id,
             lease_id: &lease_id,
             lease_until,
+            clone_url: clone_url.as_deref(),
+            work_dir: settings.work_dir.as_deref(),
         };
         let promotion = runs::promote(tx, now, run_id, boot_id, None, Some(&lease))?;
         return Ok(Some(Claimed {
@@ -365,6 +368,62 @@ pub fn claim(
         }));
     }
     Ok(None)
+}
+
+/// Where this worker clones the project from: its own override, else the
+/// project's `repo_url`. `None`: runs of the project get no working copy.
+pub fn clone_address(
+    conn: &Connection,
+    settings: &Settings,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    if let Some(url) = settings.clone_urls.get(project) {
+        return Ok(Some(url.clone()));
+    }
+    Ok(conn
+        .query_row(
+            "SELECT repo_url FROM project WHERE key = ?1",
+            [project],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Where a remote run's working copy is: the worker's name and the folder on
+/// its machine. For people only (agents never learn folders).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemoteCopy {
+    pub worker: String,
+    pub folder: Option<String>,
+}
+
+/// The remote copy of a run that ran on a worker and has a working copy;
+/// `None` for the server's own runs and runs without one.
+pub fn remote_copy(conn: &Connection, run_id: i64) -> Result<Option<RemoteCopy>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT w.name, r.worktree_path FROM run r JOIN workers w ON w.id = r.worker_id
+             WHERE r.id = ?1 AND r.worktree_state <> 'none'",
+            [run_id],
+            |row| {
+                Ok(RemoteCopy {
+                    worker: row.get(0)?,
+                    folder: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// The working copy a worker made for a run it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeCopy {
+    /// The folder on the worker's machine.
+    pub path: String,
+    /// The branch it started from and that branch's commit.
+    pub base_ref: String,
+    pub base_commit: String,
 }
 
 /// The worker polled: `last_seen` (and the address, when given) is updated,
@@ -421,6 +480,34 @@ pub fn heartbeat(
     Ok(beat)
 }
 
+/// The longest folder a worker may report.
+const MAX_COPY_PATH_CHARS: usize = 1000;
+
+fn check_copy(copy: &MadeCopy) -> Result<(), StoreError> {
+    let one_line = |text: &str, max: usize| {
+        !text.trim().is_empty()
+            && text.chars().count() <= max
+            && !text.chars().any(char::is_control)
+    };
+    if !one_line(&copy.path, MAX_COPY_PATH_CHARS) {
+        return Err(invalid(format!(
+            "the working copy's folder must be one line of at most {MAX_COPY_PATH_CHARS} characters"
+        )));
+    }
+    if !one_line(&copy.base_ref, crate::projects::MAX_BRANCH_CHARS) {
+        return Err(invalid(
+            "the working copy's base branch is not a branch name",
+        ));
+    }
+    let hex = copy.base_commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex || !(copy.base_commit.len() == 40 || copy.base_commit.len() == 64) {
+        return Err(invalid(
+            "the working copy's base commit must be a full commit id",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks that the worker holds the active run under `lease_id`, ending the
 /// run first when its lease already ran out.
 fn holding(
@@ -446,6 +533,11 @@ fn holding(
 /// tied to this worker, where its saved session now lives. `false` when it
 /// was already running (a repeat). `Conflict` when the worker does not hold
 /// the lease or the run has ended: the worker must stop the process.
+///
+/// `copy` is the working copy the worker made, for a run that has one
+/// planned: its folder on the worker and the base it started from are
+/// recorded (and shown in `run.started`). It is ignored for a run without a
+/// planned copy.
 pub fn started(
     tx: &Transaction<'_>,
     now: i64,
@@ -453,13 +545,24 @@ pub fn started(
     run_id: i64,
     lease_id: &str,
     pid: i64,
+    copy: Option<&MadeCopy>,
 ) -> Result<bool, StoreError> {
     live_worker(tx, worker_id)?;
+    if let Some(copy) = copy {
+        check_copy(copy)?;
+    }
     let run = holding(tx, now, worker_id, run_id, lease_id)?;
     match run.status {
         RunStatus::Running => return Ok(false),
         RunStatus::Starting => {}
         _ => return Err(conflict("the run has ended")),
+    }
+    if let Some(copy) = copy {
+        tx.execute(
+            "UPDATE run SET worktree_path = ?1 WHERE id = ?2 AND worktree_state = 'created'",
+            params![copy.path, run_id],
+        )?;
+        runs::set_worktree_base(tx, run_id, &copy.base_ref, &copy.base_commit)?;
     }
     runs::mark_running_process(tx, now, run_id, pid, None)?;
     let lease = lease_ms(&workers::settings(tx, worker_id)?.settings);
@@ -751,7 +854,8 @@ pub fn requeue(
     tx.execute(
         "UPDATE run SET status = 'queued', key_id = NULL, worker_id = NULL, lease_id = NULL,
                         lease_until = NULL, branch = NULL, worktree_state = 'none',
-                        worktree_path = NULL, worktree_repo = NULL
+                        worktree_path = NULL, worktree_repo = NULL, base_ref = NULL,
+                        base_commit = NULL
          WHERE id = ?1 AND status = 'starting'",
         [run_id],
     )?;
@@ -780,6 +884,13 @@ fn expire_one(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, Store
         if let Some(stop) = &run.stop {
             stop.apply(&mut outcome);
         }
+        // A local cancel settles its copy afterwards; nobody will for this one.
+        outcome.worktree = Some(runs::WorktreeEnd::kept(
+            false,
+            0,
+            0,
+            Some("the worker did not report its working copy; it stays on the worker".into()),
+        ));
         return runs::finish_run(tx, now, run.cancel_requested_by, run_id, outcome);
     }
     let name = worker_name(tx, run.worker_id)?;

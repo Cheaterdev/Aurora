@@ -1169,7 +1169,9 @@ pub fn create_run_choosing(
             id,
             project_id,
             (&new.project, new.number),
-            new.worktree_root.as_deref(),
+            new.worktree_root
+                .as_deref()
+                .map(|root| CopySource { root, repo: None }),
             new.base_branch.as_deref(),
         )?;
         secret = Some(armed.secret);
@@ -1388,6 +1390,14 @@ struct Armed {
     worktree_state: WorktreeState,
 }
 
+/// Where a run's working copy is planned: the folder its `worktrees/<id>`
+/// goes under, and the repository it comes from (`None`: the project's
+/// `repo_path`, for the server's own runs).
+struct CopySource<'a> {
+    root: &'a str,
+    repo: Option<&'a str>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn arm_run(
     tx: &Transaction<'_>,
@@ -1396,7 +1406,7 @@ fn arm_run(
     run_id: i64,
     project_id: i64,
     issue: (&str, i64),
-    worktree_root: Option<&str>,
+    source: Option<CopySource<'_>>,
     base_branch: Option<&str>,
 ) -> Result<Armed, StoreError> {
     let principal = Principal {
@@ -1423,7 +1433,7 @@ fn arm_run(
         .is_none_or(|private| private.work_dir.is_some());
     let mut branch = None;
     let mut worktree_state = WorktreeState::None;
-    if !fixed_folder && let Some(root) = worktree_root {
+    if !fixed_folder && let Some(source) = source {
         let repo: Option<(Option<String>, Option<String>)> = tx
             .query_row(
                 "SELECT repo_path, base_branch FROM project WHERE id = ?1",
@@ -1431,6 +1441,8 @@ fn arm_run(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        let repo =
+            repo.map(|(path, configured)| (source.repo.map(str::to_string).or(path), configured));
         if let Some((Some(repo), configured)) = repo {
             let name = branch_name(issue.0, issue.1, run_id);
             tx.execute(
@@ -1438,7 +1450,7 @@ fn arm_run(
                                 base_ref = ?4, worktree_state = 'created'
                  WHERE id = ?5",
                 params![
-                    worktree_dir(root, run_id),
+                    worktree_dir(source.root, run_id),
                     repo,
                     name,
                     base_branch.map(str::to_string).or(configured),
@@ -1610,10 +1622,19 @@ pub(crate) struct Lease<'a> {
     pub worker_id: i64,
     pub lease_id: &'a str,
     pub lease_until: i64,
+    /// Where the worker clones the project's repository from; `None`: the
+    /// run gets no working copy.
+    pub clone_url: Option<&'a str>,
+    /// The worker's working folder from its settings; `None`: the worker's
+    /// own default, and the planned folder is relative to it until the
+    /// worker reports where it made the copy.
+    pub work_dir: Option<&'a str>,
 }
 
-/// `queued` to `starting`: the key is minted and the working copy planned
-/// (none for a remote run: the worker makes its own), with `run.promoted`.
+/// `queued` to `starting`: the key is minted and the working copy planned,
+/// with `run.promoted`. A remote run's copy is planned on the worker: its
+/// `worktree_repo` is the clone address and its folder is under the
+/// worker's working folder.
 pub(crate) fn promote(
     tx: &Transaction<'_>,
     now: i64,
@@ -1665,6 +1686,13 @@ pub(crate) fn promote(
         payload = json!({ "worker_id": lease.worker_id, "lease_until": lease.lease_until });
     }
     let agent = agents::agent_config(tx, agent_id)?;
+    let source = match remote {
+        Some(lease) => lease.clone_url.map(|url| CopySource {
+            root: lease.work_dir.unwrap_or(""),
+            repo: Some(url),
+        }),
+        None => worktree_root.map(|root| CopySource { root, repo: None }),
+    };
     let armed = arm_run(
         tx,
         now,
@@ -1672,11 +1700,7 @@ pub(crate) fn promote(
         id,
         project_id,
         (&project, number),
-        if remote.is_some() {
-            None
-        } else {
-            worktree_root
-        },
+        source,
         base_branch.as_deref(),
     )?;
     if let Some(map) = payload.as_object_mut() {

@@ -76,6 +76,9 @@ pub struct IssueData {
     pub runs: Vec<Run>,
     pub usage: UsageTotals,
     pub areas: aurora_store::areas::IssueAreaCheck,
+    /// The worker and folder of the run the areas check names, when it ran
+    /// on a worker: the merge hint says where the branch is.
+    pub areas_copy: Option<aurora_store::remote_runs::RemoteCopy>,
     /// The workflow (if it still exists) and node that created the card.
     pub created_by_workflow: Option<(Option<String>, String)>,
     /// Workflow links on the card that wait for a person.
@@ -131,6 +134,8 @@ pub struct RunPageData {
     pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
     /// The title of the run's issue; empty when it can no longer be read.
     pub issue_title: String,
+    /// The worker and folder of the run's working copy, when it ran on one.
+    pub remote_copy: Option<aurora_store::remote_runs::RemoteCopy>,
 }
 
 /// A run is shown under its own project only.
@@ -157,6 +162,7 @@ pub fn load_run(
         hold,
         blocks: aurora_store::why_blocked::for_run(conn, id)?.blocks,
         issue_title,
+        remote_copy: aurora_store::remote_runs::remote_copy(conn, id)?,
     })
 }
 
@@ -582,6 +588,11 @@ pub fn load_issue(
         None => None,
     };
     let activity = events::entity_events(conn, "issue", detail.issue.id, ACTIVITY_LIMIT)?;
+    let areas = aurora_store::areas::check_issue(conn, key, number)?;
+    let areas_copy = match areas.run_id {
+        Some(run_id) => aurora_store::remote_runs::remote_copy(conn, run_id)?,
+        None => None,
+    };
     Ok(IssueData {
         contexts: aurora_store::project_contexts::list(conn, key)?,
         user: auth::get_user(conn, user_id)?,
@@ -597,7 +608,8 @@ pub fn load_issue(
         comments: comments::list_comments(conn, key, number)?,
         runs: issue_runs(conn, key, number)?,
         usage: runs::issue_usage(conn, key, number)?,
-        areas: aurora_store::areas::check_issue(conn, key, number)?,
+        areas,
+        areas_copy,
         created_by_workflow: aurora_store::workflow_engine::created_by(conn, key, number)?,
         waiting_links: aurora_store::workflow_engine::waiting(conn, key, number)?,
         limit_markers: aurora_store::workflow_engine::limit_markers(conn, key, number)?,

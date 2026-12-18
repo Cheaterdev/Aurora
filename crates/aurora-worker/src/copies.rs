@@ -1,0 +1,218 @@
+//! A run's working copy on this machine: the worker's own clone of the
+//! project, the run's worktree made from it, and what the run left there.
+//!
+//! Layout under the worker's working folder:
+//!
+//! * `repos/<KEY>`: a bare clone of the project's clone address, fetched
+//!   before every run ([`Git::sync_clone`]);
+//! * `worktrees/<run id>`: the run's worktree on its own branch
+//!   (`aurora/<KEY>-<n>-run<id>`, named by the server), made with the same
+//!   [`Git::create_worktree`] the server's own runs use.
+//!
+//! The rules are the server's: a worktree is removed at the end only when it
+//! has no changes; anything else is kept for a person. Nothing is ever
+//! pushed. Git authenticates with the credentials of the account the worker
+//! runs as; the run spec never carries one.
+//!
+//! The JSON this module builds is what the worker routes take: the
+//! `worktree` of `started` ([`started_report`]) and of `finish`
+//! ([`end_report`], [`failed_report`]). Messages name "the clone" and "the
+//! working copy" instead of folders of this machine: a run's error is
+//! visible to the agents of its project.
+
+use std::path::{Path, PathBuf};
+
+use aurora_exec::git::{Base, Git, Inspection, scrub};
+use serde_json::{Value, json};
+
+/// What a run's spec says about its working copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopySpec {
+    pub run_id: i64,
+    /// The project key: the clone's folder name.
+    pub project: String,
+    pub clone_url: String,
+    /// The run's new branch.
+    pub branch: String,
+    /// The branch to start from; `None`: the repository's default.
+    pub base_branch: Option<String>,
+}
+
+impl CopySpec {
+    /// The copy a run spec (the poll answer's `offer`) asks for; `None` when
+    /// the run has none.
+    pub fn from_spec(spec: &Value) -> Option<CopySpec> {
+        let text = |name: &str| spec.get(name).and_then(Value::as_str).map(str::to_string);
+        Some(CopySpec {
+            run_id: spec.get("run_id")?.as_i64()?,
+            project: text("project")?,
+            clone_url: text("clone_url")?,
+            branch: text("branch")?,
+            base_branch: text("base_branch"),
+        })
+    }
+}
+
+/// A worktree made for a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// The worker's clone the worktree belongs to.
+    pub repo: PathBuf,
+    pub path: PathBuf,
+    pub branch: String,
+    pub base: Base,
+}
+
+/// The clone of a project under the working folder. Only a plain project
+/// key makes a folder name, so nothing from the server can reach outside it.
+pub fn clone_dir(work_dir: &Path, project: &str) -> Result<PathBuf, String> {
+    let plain = !project.is_empty()
+        && project.len() <= 64
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !plain {
+        return Err(format!("{project:?} is not a project key"));
+    }
+    Ok(work_dir.join("repos").join(project))
+}
+
+/// The folder of a run's worktree; the worker decides it, not the server.
+pub fn worktree_dir(work_dir: &Path, run_id: i64) -> PathBuf {
+    work_dir.join("worktrees").join(run_id.to_string())
+}
+
+/// Makes the run's working copy: the clone is made or fetched, then the
+/// worktree is added on the run's branch. The error says why in words fit
+/// for the run's record.
+pub async fn make(git: &Git, sync: &Git, work_dir: &Path, spec: &CopySpec) -> Result<Made, String> {
+    let repo = clone_dir(work_dir, &spec.project)?;
+    let path = worktree_dir(work_dir, spec.run_id);
+    let hide = |why: String| hide_paths(&why, work_dir, &repo, &path);
+    sync.sync_clone(&spec.clone_url, &repo)
+        .await
+        .map_err(|why| format!("could not clone or fetch {}: {}", spec.clone_url, hide(why)))?;
+    let base = git
+        .create_worktree(&repo, &path, &spec.branch, spec.base_branch.as_deref())
+        .await
+        .map_err(|why| format!("could not make the working copy: {}", hide(why)))?;
+    Ok(Made {
+        repo,
+        path,
+        branch: spec.branch.clone(),
+        base,
+    })
+}
+
+fn hide_paths(text: &str, work_dir: &Path, repo: &Path, path: &Path) -> String {
+    let text = scrub(text, &path.to_string_lossy());
+    let text = scrub(&text, &repo.to_string_lossy());
+    scrub(&text, &work_dir.to_string_lossy())
+}
+
+/// The `worktree` of the `started` report.
+pub fn started_report(made: &Made) -> Value {
+    json!({
+        "path": made.path.to_string_lossy(),
+        "base_ref": made.base.name,
+        "base_commit": made.base.commit,
+    })
+}
+
+/// The `worktree` of a `finish` report for a run whose copy could not be made.
+pub fn failed_report(why: &str) -> Value {
+    json!({ "state": "none", "note": why })
+}
+
+fn evidence(found: &Inspection) -> Value {
+    json!({
+        "head": found.head,
+        "head_moved": found.moved,
+        "commit_count": found.ahead,
+        "last_commit": (found.ahead > 0).then(|| found.head.clone()),
+        "last_subject": found.subject,
+        "uncommitted": found.uncommitted,
+        "uncommitted_count": found.changed_files,
+        "uncommitted_cut": false,
+        "untracked_count": found.untracked,
+    })
+}
+
+/// Looks at the worktree after the run's process ended and removes it when
+/// it has no changes; the `worktree` of the `finish` report. Never fails: when
+/// unsure it keeps the copy and says why.
+pub async fn end_report(git: &Git, made: &Made) -> Value {
+    let hide = |why: String| {
+        scrub(
+            &scrub(&why, &made.path.to_string_lossy()),
+            &made.repo.to_string_lossy(),
+        )
+    };
+    let kept_unsure = |note: String| json!({ "state": "kept", "has_changes": false, "changed_files": 0, "ahead": 0, "note": note });
+    if !made.path.exists() {
+        return json!({ "state": "none", "note": "the working copy was not there any more" });
+    }
+    let found = match git.inspect(&made.path, Some(&made.base.commit)).await {
+        Ok(found) => found,
+        Err(why) => {
+            return kept_unsure(format!("could not inspect the working copy: {}", hide(why)));
+        }
+    };
+    if found.has_changes {
+        return json!({
+            "state": "kept",
+            "has_changes": true,
+            "changed_files": found.changed_files,
+            "ahead": found.ahead,
+            "files": found.files,
+            "evidence": evidence(&found),
+        });
+    }
+    match git
+        .remove_worktree(
+            &made.repo,
+            &made.path,
+            &made.branch,
+            Some(&made.base.commit),
+        )
+        .await
+    {
+        Ok(()) => json!({ "state": "removed", "evidence": evidence(&found) }),
+        Err(why) => {
+            let mut report =
+                kept_unsure(format!("could not remove the working copy: {}", hide(why)));
+            report["evidence"] = evidence(&found);
+            report
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_key_names_a_clone() {
+        let root = Path::new("work");
+        assert_eq!(
+            clone_dir(root, "TRK").unwrap(),
+            root.join("repos").join("TRK")
+        );
+        for bad in ["", "..", "a/b", "a\\b", "C:", "x y"] {
+            assert!(clone_dir(root, bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_spec_without_a_clone_address_has_no_copy() {
+        let spec = json!({ "run_id": 4, "project": "TRK", "branch": "aurora/TRK-1-run4" });
+        assert_eq!(CopySpec::from_spec(&spec), None);
+        let spec = json!({
+            "run_id": 4, "project": "TRK", "branch": "aurora/TRK-1-run4",
+            "clone_url": "https://example.test/r.git", "base_branch": null
+        });
+        let copy = CopySpec::from_spec(&spec).unwrap();
+        assert_eq!(copy.base_branch, None);
+        assert_eq!(copy.clone_url, "https://example.test/r.git");
+    }
+}

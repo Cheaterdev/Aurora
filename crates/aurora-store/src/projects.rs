@@ -117,19 +117,82 @@ pub struct Project {
     /// The branch runs start from; `None` means the repository's default.
     #[serde(skip)]
     pub base_branch: Option<String>,
+    /// The address a remote worker clones the repository from (a worker may
+    /// override it). Never holds a credential. Not serialized, like
+    /// `repo_path`.
+    #[serde(skip)]
+    pub repo_url: Option<String>,
 }
 
 impl Project {
-    /// The project as a person sees it: the usual fields plus `repo_path` and
-    /// `base_branch` (both `null` when not set).
+    /// The project as a person sees it: the usual fields plus `repo_path`,
+    /// `base_branch` and `repo_url` (each `null` when not set).
     pub fn for_people(&self) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
         if let Some(map) = value.as_object_mut() {
             map.insert("repo_path".into(), json!(self.repo_path));
             map.insert("base_branch".into(), json!(self.base_branch));
+            map.insert("repo_url".into(), json!(self.repo_url));
         }
         value
     }
+}
+
+/// The longest clone address.
+pub const MAX_REPO_URL_CHARS: usize = 1000;
+
+/// Checks a clone address and returns it trimmed; `None` for blank text.
+/// Refused: control characters, a leading `-` (git would read an option),
+/// and anything that carries a credential (`user:secret@` before the host,
+/// or a `password=`/`token=` style query). Who may use the address is the
+/// business of the git credentials of the account the worker runs as.
+pub fn clean_repo_url(field: &str, url: Option<&str>) -> Result<Option<String>, StoreError> {
+    let Some(url) = url.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if url.chars().count() > MAX_REPO_URL_CHARS || url.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "{field} must be at most {MAX_REPO_URL_CHARS} characters on one line"
+        )));
+    }
+    if url.starts_with('-') {
+        return Err(invalid(format!("{field} must not start with '-'")));
+    }
+    if carries_credential(url) {
+        return Err(invalid(format!(
+            "{field} must not contain a password or token; the worker uses the git \
+             credentials of the account it runs as"
+        )));
+    }
+    Ok(Some(url.to_string()))
+}
+
+/// `scheme://user:secret@host/...`, or a query naming a secret. A user name
+/// alone (`ssh://git@host/...`, `git@host:path`) is not a credential.
+fn carries_credential(url: &str) -> bool {
+    if let Some((_, rest)) = url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if let Some((userinfo, _)) = authority.rsplit_once('@')
+            && userinfo.contains(':')
+        {
+            return true;
+        }
+    }
+    let lower = url.to_ascii_lowercase();
+    let query = lower.split_once('?').map_or("", |(_, query)| query);
+    query.split('&').any(|pair| {
+        let name = pair.split('=').next().unwrap_or("");
+        [
+            "password",
+            "passwd",
+            "token",
+            "access_token",
+            "private_token",
+            "secret",
+            "key",
+        ]
+        .contains(&name)
+    })
 }
 
 /// The longest rules text of a project.
@@ -155,12 +218,15 @@ pub struct ProjectPatch {
     /// `null` or blank text clears the base branch (the repository's default).
     #[serde(default, deserialize_with = "present")]
     pub base_branch: Option<Option<String>>,
+    /// `null` or blank text clears the clone address.
+    #[serde(default, deserialize_with = "present")]
+    pub repo_url: Option<Option<String>>,
 }
 
 impl ProjectPatch {
     /// Whether the patch touches the repository settings.
     pub fn touches_repo(&self) -> bool {
-        self.repo_path.is_some() || self.base_branch.is_some()
+        self.repo_path.is_some() || self.base_branch.is_some() || self.repo_url.is_some()
     }
 }
 
@@ -228,11 +294,12 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         rules: row.get(4)?,
         repo_path: row.get(5)?,
         base_branch: row.get(6)?,
+        repo_url: row.get(7)?,
     })
 }
 
-const PROJECT_SELECT: &str =
-    "SELECT id, key, name, created, COALESCE(rules, ''), repo_path, base_branch FROM project";
+const PROJECT_SELECT: &str = "SELECT id, key, name, created, COALESCE(rules, ''), repo_path, \
+                              base_branch, repo_url FROM project";
 
 fn column_row(row: &Row<'_>) -> rusqlite::Result<Column> {
     Ok(Column {
@@ -614,7 +681,8 @@ fn clean_rules(rules: Option<&str>) -> Result<Option<String>, StoreError> {
 /// `project.updated` event, with `{name, previous_name}` when the name changed,
 /// `{rules: {changed: true, chars}}` when the rules changed (the text itself is
 /// never logged) and `{repo_path: {changed: true, set}}` /
-/// `{base_branch: {changed: true, set}}` when those changed (never the value).
+/// `{base_branch: {changed: true, set}}` / `{repo_url: {changed: true, set}}`
+/// when those changed (never the value).
 /// Nothing is written, and no event, when nothing differs. The repository
 /// settings are for the owner only (`Forbidden`).
 pub fn update_project(
@@ -626,7 +694,7 @@ pub fn update_project(
 ) -> Result<Project, StoreError> {
     if patch.name.is_none() && patch.rules.is_none() && !patch.touches_repo() {
         return Err(invalid(
-            "give a name, rules, repo_path or base_branch (at least one)",
+            "give a name, rules, repo_path, base_branch or repo_url (at least one)",
         ));
     }
     if patch.touches_repo() && !actor.is_owner() {
@@ -641,6 +709,10 @@ pub fn update_project(
     };
     let base_branch = match &patch.base_branch {
         Some(branch) => Some(clean_base_branch(branch.as_deref())?),
+        None => None,
+    };
+    let repo_url = match &patch.repo_url {
+        Some(url) => Some(clean_repo_url("repo_url", url.as_deref())?),
         None => None,
     };
     let name = patch
@@ -693,6 +765,17 @@ pub fn update_project(
             json!({ "changed": true, "set": branch.is_some() }),
         );
         project.base_branch = branch;
+    }
+    if let Some(url) = repo_url.filter(|url| *url != project.repo_url) {
+        tx.execute(
+            "UPDATE project SET repo_url = ?1 WHERE id = ?2",
+            params![url, project.id],
+        )?;
+        payload.insert(
+            "repo_url".into(),
+            json!({ "changed": true, "set": url.is_some() }),
+        );
+        project.repo_url = url;
     }
     if !payload.is_empty() {
         emit(

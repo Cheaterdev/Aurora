@@ -318,16 +318,8 @@ fn not_too_many(what: &str, len: usize) -> Result<(), StoreError> {
 /// every poll answer.
 fn clone_url(url: &str) -> Result<String, StoreError> {
     let url = clean_text("a clone address", url, MAX_PATH_CHARS)?;
-    let after_scheme = url.split_once("://").map_or("", |(_, rest)| rest);
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    if let Some((userinfo, _)) = authority.rsplit_once('@')
-        && userinfo.contains(':')
-    {
-        return Err(invalid(
-            "a clone address must not contain a password; the worker's git uses its own credentials",
-        ));
-    }
-    Ok(url)
+    crate::projects::clean_repo_url("a clone address", Some(&url))?
+        .ok_or_else(|| invalid("a clone address must not be empty"))
 }
 
 fn project_exists(conn: &Connection, key: &str) -> Result<bool, StoreError> {

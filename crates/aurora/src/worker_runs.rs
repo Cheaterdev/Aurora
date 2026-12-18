@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 
 use aurora_store::agents;
 use aurora_store::contexts;
-use aurora_store::remote_runs::{self, Beat, Held};
+use aurora_store::outcome::RepoEvidence;
+use aurora_store::remote_runs::{self, Beat, Held, MadeCopy};
 use aurora_store::request_log::{self, Reply};
-use aurora_store::runs::{self, Outcome, RunStatus};
+use aurora_store::runs::{self, Outcome, RunStatus, WorktreeEnd};
 use aurora_store::rusqlite::Transaction;
 use aurora_store::workers::{self, SettingsVersion, Tool};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
@@ -144,8 +145,14 @@ struct RunSpec {
     work_dir: Option<String>,
     message: String,
     context_id: Option<i64>,
+    /// The working copy to make, when the run has one (`clone_url` is set):
+    /// `branch` is the new branch, made from `base_branch` (`None`: the
+    /// repository's default) in the worker's clone of `clone_url`, under its
+    /// working folder; `started` says where. No credential is ever part of
+    /// it: the worker's git uses its own account's.
     branch: Option<String>,
     base_branch: Option<String>,
+    clone_url: Option<String>,
     timeout_seconds: i64,
     max_run_seconds: Option<i64>,
     /// The address the agent reaches the server at; MCP is `<server_url>/mcp`.
@@ -191,11 +198,18 @@ fn spec_of(
         (Some(session), Some(provider)) => provider.resume_args(&session),
         _ => Vec::new(),
     };
-    let base_branch: Option<String> = tx.query_row(
-        "SELECT requested_base_branch FROM run WHERE id = ?1",
-        [run.id],
-        |row| row.get(0),
-    )?;
+    let (requested_base, base_ref, clone_url): (Option<String>, Option<String>, Option<String>) =
+        tx.query_row(
+            "SELECT requested_base_branch, base_ref,
+                    CASE WHEN worktree_state = 'created' THEN worktree_repo END
+             FROM run WHERE id = ?1",
+            [run.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+    let has_copy = clone_url.is_some();
+    // For a run with a working copy, `base_ref` already holds the run's own
+    // request or the project's setting.
+    let base_branch = if has_copy { base_ref } else { requested_base };
     Ok(RunSpec {
         run_id: run.id,
         lease_id: claimed.lease_id.clone(),
@@ -215,6 +229,7 @@ fn spec_of(
         context_id: run.context_id,
         branch: run.branch,
         base_branch,
+        clone_url,
         timeout_seconds: agent.timeout_seconds,
         max_run_seconds: agent.max_run_seconds,
         server_url: server_url.to_string(),
@@ -395,6 +410,16 @@ pub(crate) async fn poll(
 pub(crate) struct StartedBody {
     lease_id: String,
     pid: i64,
+    /// The working copy the worker made, for a run whose spec asked for one.
+    worktree: Option<MadeCopyBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MadeCopyBody {
+    path: String,
+    base_ref: String,
+    base_commit: String,
 }
 
 /// `POST /worker/runs/{id}/started`: the worker started the run's process.
@@ -408,9 +433,22 @@ pub(crate) async fn started(
     if body.pid <= 0 {
         return Err(invalid("pid must be a positive number"));
     }
+    let copy = body.worktree.map(|copy| MadeCopy {
+        path: copy.path,
+        base_ref: copy.base_ref,
+        base_commit: copy.base_commit,
+    });
     idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
-        let changed = remote_runs::started(tx, now, worker_id, run_id, &body.lease_id, body.pid)?;
+        let changed = remote_runs::started(
+            tx,
+            now,
+            worker_id,
+            run_id,
+            &body.lease_id,
+            body.pid,
+            copy.as_ref(),
+        )?;
         Ok(json!({ "run": report_view(tx, run_id)?, "changed": changed }))
     })
     .await
@@ -428,6 +466,63 @@ enum End {
     Canceled,
     /// The process could not be started.
     NotStarted,
+    /// The working copy could not be made (a clone or fetch failed, the base
+    /// branch is missing): the process was never started.
+    WorkingCopyFailed,
+}
+
+/// What became of the working copy, as the worker found it after the process
+/// ended. The same rules as the server's own runs: removed only when it has
+/// no changes, kept otherwise.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CopyState {
+    /// It was never made.
+    None,
+    Removed,
+    Kept,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyEnd {
+    state: CopyState,
+    #[serde(default)]
+    has_changes: bool,
+    #[serde(default)]
+    changed_files: i64,
+    /// Commits beyond the base commit.
+    #[serde(default)]
+    ahead: i64,
+    note: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    files_cut: bool,
+    evidence: Option<RepoEvidence>,
+}
+
+impl CopyEnd {
+    fn into_end(self) -> WorktreeEnd {
+        let note = self
+            .note
+            .filter(|note| !note.trim().is_empty())
+            .map(|note| note.chars().take(300).collect::<String>());
+        let mut end = match self.state {
+            CopyState::None => {
+                WorktreeEnd::none(note.unwrap_or_else(|| "the working copy was not made".into()))
+            }
+            CopyState::Removed => WorktreeEnd::removed(),
+            CopyState::Kept => {
+                WorktreeEnd::kept(self.has_changes, self.changed_files, self.ahead, note)
+                    .with_files(self.files, self.files_cut)
+            }
+        };
+        if let Some(evidence) = self.evidence {
+            end = end.with_evidence(evidence);
+        }
+        end
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,6 +533,8 @@ pub(crate) struct FinishBody {
     exit_code: Option<i64>,
     /// What went wrong, in the worker's words (for `not_started`, say).
     error: Option<String>,
+    /// The working copy, for a run whose spec asked for one.
+    worktree: Option<CopyEnd>,
 }
 
 fn outcome_of(body: &FinishBody) -> Outcome {
@@ -459,9 +556,13 @@ fn outcome_of(body: &FinishBody) -> Outcome {
             "the worker could not start the process: {}",
             detail.clone().unwrap_or_else(|| "no reason given".into())
         )),
+        (End::WorkingCopyFailed, _) => Outcome::new(RunStatus::Failed).error(format!(
+            "the worker could not make the working copy: {}",
+            detail.clone().unwrap_or_else(|| "no reason given".into())
+        )),
     };
     if let Some(detail) = detail
-        && !matches!(body.end, End::NotStarted)
+        && !matches!(body.end, End::NotStarted | End::WorkingCopyFailed)
     {
         let error = outcome.error.take();
         outcome.error = Some(match error {
@@ -481,10 +582,24 @@ pub(crate) async fn finish(
     Extension(access): Extension<Access>,
     Extension(outputs): Extension<Outputs>,
     Path(run_id): Path<i64>,
-    ApiJson(body): ApiJson<FinishBody>,
+    ApiJson(mut body): ApiJson<FinishBody>,
 ) -> ApiResult<Response> {
     let worker_id = worker_of(&access)?;
     let mut outcome = outcome_of(&body);
+    outcome.worktree = match body.worktree.take() {
+        Some(copy) => Some(copy.into_end()),
+        None if matches!(body.end, End::WorkingCopyFailed) => Some(WorktreeEnd::none(
+            "the worker could not make the working copy",
+        )),
+        // A local cancel settles its copy afterwards; nobody will for this one.
+        None if matches!(body.end, End::Canceled) => Some(WorktreeEnd::kept(
+            false,
+            0,
+            0,
+            Some("the worker did not report its working copy; it stays on the worker".into()),
+        )),
+        None => None,
+    };
     outcome.transcript = outputs
         .close(&store, worker_id, run_id, &body.lease_id)
         .await?;

@@ -1114,11 +1114,21 @@ async fn check_repository_patch(
         Some(branch) => branch.as_deref().map(|b| b.trim().to_string()),
         None => project.base_branch.clone(),
     };
+    let clone_url = match &patch.repo_url {
+        Some(url) if blank(url) => None,
+        Some(url) => url.clone(),
+        None => project.repo_url.clone(),
+    };
     let moved = patch.repo_path.is_some() || patch.base_branch.is_some();
     if let (true, Some(base)) = (moved, &base) {
         let Some(repo) = &repo else {
+            // Only workers clone this project; a worker whose clone lacks
+            // the branch says so when it makes a run's working copy.
+            if clone_url.is_some() {
+                return Ok(());
+            }
             return Err(invalid(
-                "set repo_path before base_branch: there is no repository to take it from".into(),
+                "set repo_path or repo_url before base_branch: there is no repository to take it from".into(),
             ));
         };
         git.check_branch(FsPath::new(repo), base).await.map_err(|why| {

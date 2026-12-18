@@ -307,7 +307,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects` | Any | issues.read |
 | POST | `/projects` | Writer (not a registered agent) | - |
 | GET | `/projects/{key}` | Any | issues.read |
-| PATCH | `/projects/{key}` | Writer (`repo_path`, `base_branch`: Owner) | - |
+| PATCH | `/projects/{key}` | Writer (`repo_path`, `base_branch`, `repo_url`: Owner) | - |
 | GET | `/projects/{key}/completion-policy` | Any | - |
 | PATCH | `/projects/{key}/completion-policy` | Owner | - |
 | GET | `/projects/{key}/intake` | Any | - |
@@ -719,9 +719,21 @@ overall and for the tool; the agent's `max_concurrent`, contexts and area holds
 apply), already `starting` under a new lease, with its spec `{run_id,
 lease_id, lease_until, key, issue, project, reason, agent_id, agent, tool,
 command, args, extra_args, work_dir, message, context_id, branch, base_branch,
-timeout_seconds, max_run_seconds, server_url}`. `key` is the run's own key,
-shown once and revoked when the run ends; `extra_args` are the tool's resume
-arguments for a context's saved session; MCP is at `<server_url>/mcp`. A
+clone_url, timeout_seconds, max_run_seconds, server_url}`. `key` is the run's
+own key, shown once and revoked when the run ends; `extra_args` are the tool's
+resume arguments for a context's saved session; MCP is at `<server_url>/mcp`.
+
+A run gets a working copy when the agent has no fixed `work_dir` and the project
+has a clone address: the worker's own override for the project
+(`clone_urls` in its settings) or else the project's `repo_url`. Then
+`clone_url` is that address, `branch` the run's new branch
+(`aurora/<KEY>-<n>-run<id>`) and `base_branch` the branch to start from
+(`null`: the repository's default). The worker keeps its own clone under its
+working folder (`repos/<KEY>`), fetches it, and makes the worktree
+`worktrees/<run id>` on that branch. The spec never carries a git credential:
+the worker's git uses the credentials of the account it runs as, and nothing
+pushes the branch. Without a clone address `clone_url` and `branch` are `null`.
+A
 server without a public URL (`--public-url`) claims nothing and says so in
 `notice`. A paused or full worker is offered nothing.
 
@@ -735,9 +747,14 @@ worker.
 
 ### `POST /api/v1/worker/runs/{id}/started`
 
-Body `{"lease_id", "pid"}`. The worker started the run's process: `starting`
-becomes `running` (`run.started`), the lease is renewed and the run's context,
-if any, is tied to this worker. `200` with `{"run": {"id", "status", "outcome",
+Body `{"lease_id", "pid", "worktree"?: {"path", "base_ref", "base_commit"}}`.
+The worker started the run's process: `starting` becomes `running`
+(`run.started`), the lease is renewed and the run's context, if any, is tied to
+this worker. `worktree` is the working copy it made for a run whose spec asked
+for one: the folder on the worker's machine (one line, at most 1000
+characters), the branch it started from and that branch's full commit id; they
+become the run's `worktree_path`, `base_ref` and `base_commit` (shown to people,
+never to agents). It is ignored for a run without a working copy. `200` with `{"run": {"id", "status", "outcome",
 "error", "lease_until", "cancel_requested"}, "changed"}`; a repeat answers
 `"changed": false`. `409` when the worker does not hold the run under that
 lease, when the run has ended, or when its lease already ran out (the worker
@@ -745,11 +762,24 @@ must stop the process); `404` for an unknown run.
 
 ### `POST /api/v1/worker/runs/{id}/finish`
 
-Body `{"lease_id", "end": "exited|timed_out|canceled|not_started",
-"exit_code"?, "error"?}`. The run ends as the local runner would end it:
-`exited` with code 0 `succeeded`, any other code `failed`; `timed_out` and
-`not_started` `failed`; `canceled` `canceled` (with the person who asked as the
-actor). The run's key is revoked in the same transaction (`run.finished`).
+Body `{"lease_id", "end":
+"exited|timed_out|canceled|not_started|working_copy_failed", "exit_code"?,
+"error"?, "worktree"?}`. The run ends as the local runner would end it:
+`exited` with code 0 `succeeded`, any other code `failed`; `timed_out`,
+`not_started` and `working_copy_failed` `failed`; `canceled` `canceled` (with
+the person who asked as the actor). `working_copy_failed` says the worker could
+not make the working copy (a clone or fetch failed, the base branch is
+missing); the run's error is "the worker could not make the working copy: "
+and the worker's `error`.
+
+`worktree` is what the worker found in the working copy after the process
+ended, by the same rules as a local run (removed only when it has no changes):
+`{"state": "none|removed|kept", "has_changes"?, "changed_files"?, "ahead"?,
+"note"?, "files"?, "files_cut"?, "evidence"?}`, with `evidence` shaped like a
+run's `outcome_detail.repo`. It is recorded once, for a run whose working copy
+is still open; without it a run with a working copy is recorded `kept` and "not
+inspected" (`none` after `working_copy_failed`). The run page's "Next step for
+a person" then names the worker and the folder on its machine. The run's key is revoked in the same transaction (`run.finished`).
 `200` with `{"run", "changed"}`. A run that already ended (a repeat, or its
 lease ran out first) answers `"changed": false` with the run as it is: an ended
 run is never taken back. `409` for a run of another worker, or one active under
@@ -790,9 +820,10 @@ the run has not started or has ended, and for a revoked worker.
 A project is `{id, key, name, created, rules}`. `rules` is the project's own
 rules text for agents (empty when there is none; see Prompt templates).
 
-Owners and members also see `repo_path` and `base_branch` (both `null` until
-set): the git repository the project's runs take their working copies from
-(see Runs). A registered agent's key never gets these two fields, and no MCP
+Owners and members also see `repo_path`, `base_branch` and `repo_url` (each
+`null` until set): the git repository the project's runs take their working
+copies from (see Runs), and the address remote workers clone it from (see
+Remote runs). A registered agent's key never gets these fields, and no MCP
 tool returns them: the repository's folder is not for agents.
 
 ### `GET /api/v1/projects`
@@ -813,7 +844,7 @@ The project.
 
 ### `PATCH /api/v1/projects/{key}`
 
-Body: `name`, `rules`, `repo_path` and/or `base_branch`; only the fields
+Body: `name`, `rules`, `repo_path`, `base_branch` and/or `repo_url`; only the fields
 present change, and at least one is required (`422` otherwise). `rules` is free
 text of at most 10000 characters that the default prompt template shows to
 agents under "Project rules"; `null` or blank clears it. A request that changes
@@ -832,13 +863,23 @@ decide which folder of this machine runs work in.
   clears it, and runs go back to getting an empty folder of their own.
 - `base_branch` (at most 200 characters) is the branch new working copies start
   from. It must exist in the repository (a local branch, or `origin/<name>`), and
-  a repository must be set first. `null` or blank means "the repository's
+  a repository must be set first (for a project with only a `repo_url` it is
+  not checked here; a worker whose clone lacks it fails the run's working copy
+  and says why). `null` or blank means "the repository's
   default": `origin/HEAD`, else the branch that is checked out, else `main`, else
   `master`.
+- `repo_url` (at most 1000 characters, one line) is the address a remote
+  worker clones the repository from, as `git clone` takes it (a URL, `git@host:path`
+  or a folder on the worker's machine); a worker may override it per project.
+  It is not checked against git here. An address with a credential in it
+  (`https://user:password@host/...`, or a `token=`/`password=` style query) is
+  refused with `422`: the worker uses the git credentials of the account it runs
+  as. `null` or blank clears it, and runs on workers get no working copy.
 - `422` says what is wrong in words, for example "git was not found on PATH" when
   `git` is not installed.
 - The event carries only `{"repo_path": {"changed": true, "set": true|false}}`
-  (and the same for `base_branch`), never the folder or the branch name.
+  (and the same for `base_branch` and `repo_url`), never the folder, the branch
+  name or the address.
 
 ### `GET /api/v1/projects/{key}/completion-policy`
 

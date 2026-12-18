@@ -853,8 +853,10 @@ fn runs_worktrees(conn: &Connection) -> Result<Finding, StoreError> {
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare(
+        // A remote run's folder is on its worker's machine, not here.
         "SELECT id, worktree_state, worktree_path FROM run
          WHERE worktree_state IN ('created', 'kept', 'removed') AND worktree_path IS NOT NULL
+           AND worker_id IS NULL
          ORDER BY id",
     )?;
     let rows = stmt.query_map([], |r| {

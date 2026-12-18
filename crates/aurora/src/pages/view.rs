@@ -4153,17 +4153,38 @@ fn suggested_areas(files: &[String]) -> Vec<String> {
     found
 }
 
-/// What a person does with a kept working copy. Shown, never run.
-fn merge_hint(run: i64, branch: &str, base: Option<&str>) -> Markup {
+/// What a person does with a kept working copy. Shown, never run. A run of a
+/// worker kept its branch in the worker's own clone, on that machine.
+fn merge_hint(
+    run: i64,
+    branch: &str,
+    base: Option<&str>,
+    remote: Option<&aurora_store::remote_runs::RemoteCopy>,
+) -> Markup {
     let base = base.unwrap_or("<the branch the run started from>");
     html! {
         div.merge-hint #merge-hint {
             h3 { "Next step for a person" }
-            p.hint {
-                "Run " (run) " kept its work on the branch " code { (branch) }
-                ". Aurora does not merge it. To bring it into " code { (base) } ", run these in the repository yourself:"
+            @if let Some(remote) = remote {
+                p.hint #merge-hint-worker {
+                    "Run " (run) " ran on the worker " strong { (remote.worker) }
+                    " and kept its work there, on the branch " code { (branch) }
+                    @if let Some(folder) = &remote.folder {
+                        " in the folder " code.path { (folder) }
+                    }
+                    " on that computer. Aurora does not push or merge it. To bring it into "
+                    code { (base) } ", run these on that computer, in your own copy of the repository:"
+                }
+            } @else {
+                p.hint {
+                    "Run " (run) " kept its work on the branch " code { (branch) }
+                    ". Aurora does not merge it. To bring it into " code { (base) } ", run these in the repository yourself:"
+                }
             }
             pre {
+                @if let Some(folder) = remote.and_then(|r| r.folder.as_deref()) {
+                    "git fetch \"" (folder) "\" " (branch) ":" (branch) "\n"
+                }
                 "git switch " (base) "\n"
                 "git merge --no-ff " (branch)
             }
@@ -4173,7 +4194,10 @@ fn merge_hint(run: i64, branch: &str, base: Option<&str>) -> Markup {
 
 /// The code the issue says it touches, and whether the latest run that kept
 /// changes stayed inside it. Shown as text so the result never depends on colour.
-fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
+fn areas_section(
+    check: &aurora_store::areas::IssueAreaCheck,
+    remote: Option<&aurora_store::remote_runs::RemoteCopy>,
+) -> Markup {
     use aurora_store::areas::CheckState;
     // With nothing declared and no run to report on, only the form is left.
     let empty = check.areas.is_empty() && check.run_id.is_none();
@@ -4216,7 +4240,7 @@ fn areas_section(check: &aurora_store::areas::IssueAreaCheck) -> Markup {
                 }
             }
             @if let (Some(run), Some(branch)) = (check.run_id, &check.branch) {
-                (merge_hint(run, branch, check.base_ref.as_deref()))
+                (merge_hint(run, branch, check.base_ref.as_deref(), remote))
             }
             @if empty {
                 (folded("Declare areas", None, form))
@@ -4368,7 +4392,7 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
         }
         (links_section(&data.detail.links, issue.blocked, key, lookup))
         (served_section(&data.detail.serves, key))
-        (areas_section(&data.areas))
+        (areas_section(&data.areas, data.areas_copy.as_ref()))
         (documents_section(&data.detail.documents, key))
     }
 }
@@ -5214,7 +5238,7 @@ fn run_side(data: &RunPageData) -> Markup {
                     }
                 }
                 @if let (true, Some(branch)) = (run.has_changes, &run.branch) {
-                    (merge_hint(run.id, branch, run.base_ref.as_deref()))
+                    (merge_hint(run.id, branch, run.base_ref.as_deref(), data.remote_copy.as_ref()))
                 }
             }
         }
