@@ -139,7 +139,7 @@ async fn refused(store: &Store, principal: Principal, err: ApiError) -> Result<R
 /// The address clients reach this server at: the configured public URL, else
 /// the origin the browser sent the form from. It ends up inside a command a
 /// person pastes into a shell, so only the characters of a plain address pass.
-fn server_address(store: &Store, headers: &HeaderMap) -> String {
+pub(super) fn server_address(store: &Store, headers: &HeaderMap) -> String {
     let plain = |text: &&str| {
         text.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~:/[]".contains(&b))

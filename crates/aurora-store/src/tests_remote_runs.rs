@@ -386,6 +386,50 @@ async fn two_workers_cannot_claim_the_same_run() {
 }
 
 #[tokio::test]
+async fn the_runs_a_worker_holds_are_listed_until_they_end() {
+    let w = world().await;
+    let run = queue(&w, 1).await;
+    let a = worker(&w.store, "pc-a").await;
+    let b = worker(&w.store, "pc-b").await;
+    let held = |id: i64| {
+        let store = w.store.clone();
+        async move {
+            store
+                .read(move |c| workers::held_runs(c, id))
+                .await
+                .unwrap()
+        }
+    };
+    assert!(held(a).await.is_empty());
+    let claimed = claim(&w.store, a, NOW + 1).await.unwrap();
+    let list = held(a).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].run_id, run);
+    assert_eq!(list[0].project, "TRK");
+    assert_eq!(list[0].issue_number, 1);
+    assert_eq!(list[0].agent, "remote");
+    assert_eq!(list[0].status, "starting");
+    assert!(held(b).await.is_empty());
+    assert!(
+        started(&w.store, a, run, &claimed.lease_id, NOW + 2)
+            .await
+            .unwrap()
+    );
+    assert_eq!(held(a).await[0].status, "running");
+    finish(
+        &w.store,
+        a,
+        run,
+        &claimed.lease_id,
+        NOW + 3,
+        RunStatus::Succeeded,
+    )
+    .await
+    .unwrap();
+    assert!(held(a).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_paused_worker_claims_nothing() {
     let w = world().await;
     queue(&w, 1).await;

@@ -46,6 +46,8 @@ pub(crate) mod time;
 mod view;
 mod webhooks;
 mod webhooks_view;
+mod workers;
+mod workers_view;
 mod workflow_canvas;
 mod workflow_editor;
 mod workflow_editor_view;
@@ -84,6 +86,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/search", get(search_page))
         .route("/appearance", get(appearance::page))
         .route("/keys", get(keys::page))
+        .route("/workers", get(workers::page))
         .route("/mcp-setup", get(mcp_setup::page))
         .route("/notifications", get(notifications::page))
         .route("/inbox", get(inbox::page))
@@ -157,6 +160,9 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/keys/agents", post(keys::create_agent))
         .route("/keys/{id}/rotate", post(keys::rotate))
         .route("/keys/{id}/revoke", post(keys::revoke))
+        .route("/workers/pairing-codes", post(workers::create_pairing_code))
+        .route("/workers/{id}/settings", post(workers::save_settings))
+        .route("/workers/{id}/revoke", post(workers::revoke))
         .route("/p/{key}/ideas", post(ideas::create))
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))

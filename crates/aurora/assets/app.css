@@ -6109,6 +6109,41 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   height: 12px;
 }
 
+.worker-row h2 .badge .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.worker-row h3 {
+  margin: var(--space-3) 0 var(--space-1);
+  font-size: 0.875rem;
+}
+
+.worker-row code,
+.worker-waits code {
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.worker-runs,
+.worker-events,
+.worker-waits,
+.worker-revoked ul {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+
+.worker-history,
+.worker-waiting,
+.worker-revoked {
+  margin-top: var(--space-3);
+}
+
+.worker-history summary,
+.worker-revoked summary {
+  cursor: pointer;
+}
+
 .choice {
   display: grid;
   grid-template-columns: 1fr 1fr;

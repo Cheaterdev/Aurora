@@ -375,6 +375,19 @@ async fn full() -> (Server, i64) {
         )
         .await;
     assert_eq!(status, 201, "{initiative}");
+    // A paired worker, so the Workers page shows a row and its forms.
+    let (status, code) = server
+        .api("POST", "/workers/pairing-codes", Value::Null)
+        .await;
+    assert_eq!(status, 201, "{code}");
+    let (status, worker) = server
+        .api(
+            "POST",
+            "/worker/pair",
+            json!({"code": code["code"], "name": "OFFICE-PC", "version": "0.1.0"}),
+        )
+        .await;
+    assert_eq!(status, 201, "{worker}");
     let _ = (agent, doc, initiative);
     (server, number)
 }
@@ -394,6 +407,8 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         ("/dashboard", "No run has ended yet."),
         ("/dashboard", "Nothing is waiting for a slot."),
         ("/dashboard", "No run ended in the last 24 hours."),
+        ("/workers", "No workers yet."),
+        ("/workers", "No run is waiting for a worker."),
     ] {
         let resp = server.page(path).await;
         assert_eq!(resp.status, 200, "{path}");
@@ -487,6 +502,7 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/agents".to_string(),
         format!("/agents/{agent}"),
         format!("/agents/{agent}/contexts"),
+        "/workers".to_string(),
         "/p/WEB".to_string(),
         format!("/p/WEB/{number}"),
         "/p/WEB/documents".to_string(),

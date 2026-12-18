@@ -2,6 +2,7 @@
 //! icons are Aurora's own, drawn by the server. Every sidebar entry holds its
 //! name as text, which the stylesheet shows as a tooltip on hover and focus.
 
+use aurora_store::auth::Role;
 use aurora_store::preferences::Theme;
 use maud::{Markup, html};
 
@@ -19,7 +20,10 @@ struct Entry {
     pages: &'static [&'static str],
 }
 
-const GLOBAL: [Entry; 10] = [
+/// The entries only the owner sees, by address.
+const OWNER_ONLY: [&str; 1] = ["/workers"];
+
+const GLOBAL: [Entry; 11] = [
     Entry {
         name: "Inbox",
         path: "/inbox",
@@ -55,6 +59,12 @@ const GLOBAL: [Entry; 10] = [
         path: "/agents",
         icon: listing::ICON_BOT,
         pages: &["agents", "agent", "contexts"],
+    },
+    Entry {
+        name: "Workers",
+        path: "/workers",
+        icon: ICON_WORKERS,
+        pages: &["workers"],
     },
     Entry {
         name: "API keys",
@@ -147,6 +157,13 @@ const PROJECT: [Entry; 10] = [
 
 const LOGO: &str = "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z";
 pub(super) const ICON_MCP: &str = "M8 3v4 M16 3v4 M6 7h12v4a6 6 0 0 1-12 0z M12 17v4";
+/// A screen on a stand: a machine that runs agents.
+pub(super) const ICON_WORKERS: &str = "M3 4h18v12H3z M8 20h8 M12 16v4";
+
+/// Whether the person of the frame sees this entry.
+fn shown(frame: &Frame<'_>, entry: &Entry) -> bool {
+    !OWNER_ONLY.contains(&entry.path) || frame.user.is_some_and(|user| user.role == Role::Owner)
+}
 
 /// Decoration only: the name beside it is what is read out.
 pub(super) fn icon(data: &str) -> Markup {
@@ -229,7 +246,7 @@ pub(super) fn sidebar(frame: &Frame<'_>) -> Markup {
                 }
                 @if let Some(user) = frame.user {
                     nav.main-nav aria-label="Main" data-nav-user=(user.id) {
-                        @for entry in &GLOBAL {
+                        @for entry in GLOBAL.iter().filter(|e| shown(frame, e)) {
                             @if let Some((count, word)) = counted(entry) {
                                 (counted_link(frame, entry, count, word))
                             } @else {
@@ -265,7 +282,9 @@ fn nav_menu(frame: &Frame<'_>) -> Markup {
                 nav.menu-panel aria-label="Pages" {
                     a.btn.menu-link data-variant="ghost" href="/" { (icon(LOGO)) "Aurora" }
                     @if frame.user.is_some() {
-                        @for entry in &GLOBAL { (menu_link(frame, entry, entry.path)) }
+                        @for entry in GLOBAL.iter().filter(|e| shown(frame, e)) {
+                            (menu_link(frame, entry, entry.path))
+                        }
                     }
                     @if let Some(project) = frame.project {
                         @for entry in &PROJECT {

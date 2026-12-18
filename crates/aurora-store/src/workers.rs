@@ -547,6 +547,39 @@ pub fn list_tools(conn: &Connection, worker_id: i64) -> Result<Vec<(Tool, i64)>,
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// A run a worker holds now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldRun {
+    pub run_id: i64,
+    /// The project key.
+    pub project: String,
+    pub issue_number: i64,
+    /// The agent user's name.
+    pub agent: String,
+    /// `starting` or `running`.
+    pub status: String,
+}
+
+/// The runs the worker holds (`starting` or `running`), oldest first.
+pub fn held_runs(conn: &Connection, worker_id: i64) -> Result<Vec<HeldRun>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.id, p.key, i.number, u.name, r.status
+         FROM run r JOIN project p ON p.id = r.project_id JOIN issue i ON i.id = r.issue_id
+              JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+         WHERE r.worker_id = ?1 AND r.status IN ('starting', 'running') ORDER BY r.id",
+    )?;
+    let rows = stmt.query_map([worker_id], |row| {
+        Ok(HeldRun {
+            run_id: row.get(0)?,
+            project: row.get(1)?,
+            issue_number: row.get(2)?,
+            agent: row.get(3)?,
+            status: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 // ---- pairing ----
 
 fn random_code() -> Result<String, StoreError> {
