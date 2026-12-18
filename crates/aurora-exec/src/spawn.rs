@@ -8,7 +8,6 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use serde_json::json;
 use tokio::process::Command;
 
 use crate::platform;
@@ -37,10 +36,23 @@ pub struct Spec<'a> {
     pub context_dir: Option<&'a Path>,
     /// Added after the agent's own arguments (a resume reference).
     pub extra_args: &'a [String],
+    /// The MCP config file the tool's adapter asked for, if any.
+    pub mcp: Option<McpConfig<'a>>,
     pub data_dir: &'a Path,
     pub base_url: &'a str,
     /// The per-run key's secret.
     pub key: &'a str,
+}
+
+/// An MCP config file to write into the run's folder as `mcp.json`. Its
+/// content and the arguments that point the program at it are tool knowledge
+/// and come from the caller (the server's adapter for the agent's tool).
+#[derive(Clone, Copy)]
+pub struct McpConfig<'a> {
+    pub text: &'a str,
+    /// Added after the agent's own arguments; an argument that is exactly
+    /// `{mcp_config}` becomes the file's path.
+    pub args: &'a [String],
 }
 
 pub struct Prepared {
@@ -144,20 +156,19 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             spec.command
         ));
     }
-    let has_mcp_flag = spec.args.iter().any(|a| a.contains("--mcp-config"));
-    let add_mcp_flag = is_claude(spec.command) && !has_mcp_flag && !uses_mcp;
-    let mcp_path = if uses_mcp || add_mcp_flag {
-        let path = dir.join("mcp.json");
-        let config = json!({ "mcpServers": { "aurora": {
-            "type": "http",
-            "url": format!("{}/mcp", spec.base_url),
-            "headers": { "Authorization": format!("Bearer {}", spec.key) },
-        } } });
-        write_private(&path, &config.to_string())
-            .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-        Some(path)
-    } else {
-        None
+    let mcp_path = match spec.mcp {
+        Some(mcp) => {
+            let path = dir.join("mcp.json");
+            write_private(&path, mcp.text)
+                .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+            Some(path)
+        }
+        None if uses_mcp => {
+            return Err(
+                "the agent's arguments name {mcp_config} but the run has no MCP config".to_string(),
+            );
+        }
+        None => None,
     };
 
     let mut args: Vec<String> = spec
@@ -168,9 +179,14 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             substitute(a, spec, mcp_path.as_deref(), work)
         })
         .collect();
-    if let (true, Some(path)) = (add_mcp_flag, &mcp_path) {
-        args.push("--mcp-config".to_string());
-        args.push(path.display().to_string());
+    if let (Some(mcp), Some(path)) = (spec.mcp, &mcp_path) {
+        args.extend(mcp.args.iter().map(|arg| {
+            if arg == "{mcp_config}" {
+                path.display().to_string()
+            } else {
+                arg.clone()
+            }
+        }));
     }
     args.extend(spec.extra_args.iter().cloned());
 
@@ -239,6 +255,7 @@ mod tests {
             worktree: None,
             context_dir: None,
             extra_args: &[],
+            mcp: None,
             data_dir: Path::new("data"),
             base_url: "",
             key: "",

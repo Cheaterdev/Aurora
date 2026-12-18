@@ -24,6 +24,7 @@ use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::super::Adapter;
 use super::limit;
 use super::provider::Provider;
 use super::provider::report::{self, FinalReport};
@@ -42,6 +43,9 @@ pub struct Scanner {
     /// Also reads the session the agent reports, when its program has a
     /// provider (see [`super::provider`]).
     provider: Option<&'static Provider>,
+    /// For a tool without an adapter: only the plain-text signals are read,
+    /// never cost, tokens, progress or a JSON report.
+    plain: bool,
     session: Option<String>,
     /// Lines read so far, and the latest one that reported a usage limit.
     lines: u64,
@@ -138,6 +142,9 @@ impl Scanner {
             self.verdict = PlanVerdict::in_line(text);
         }
         ItemMark::follow(&mut self.items, text);
+        if self.plain {
+            return;
+        }
         if text.starts_with('{')
             && (text.contains("\"tool_use\"") || text.contains("\"tool_result\""))
         {
@@ -281,11 +288,13 @@ pub struct Feed {
 }
 
 impl Feed {
-    /// `provider`: the agent program's provider, to read its session too.
-    pub fn new(provider: Option<&'static Provider>) -> Feed {
+    /// `adapter`: the agent tool's adapter, which says what of the output is
+    /// read; none reads only plain-text signals.
+    pub fn new(adapter: Option<&'static Adapter>) -> Feed {
         Feed {
             scanner: Mutex::new(Scanner {
-                provider,
+                provider: adapter.and_then(|a| a.sessions),
+                plain: adapter.is_none_or(|a| !a.reads_stream),
                 ..Scanner::default()
             }),
             cost: watch::channel(None).0,
@@ -544,6 +553,38 @@ mod tests {
             progress_of(&["hello", "{\"type\":\"result\"}"]),
             Progress::default()
         );
+    }
+
+    const STREAM: &[u8] = b"{\"type\":\"system\",\"session_id\":\"s-1\"}\n\
+        {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"b1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}\n\
+        {\"type\":\"result\",\"total_cost_usd\":0.25,\"permission_denials\":[{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rm x\"}}]}\n\
+        NEEDS_PERSON: which one?\n";
+
+    #[test]
+    fn a_tool_without_an_adapter_is_read_as_plain_text() {
+        let feed = Feed::new(None);
+        feed.push(STREAM);
+        assert_eq!(feed.cost(), None);
+        assert_eq!(feed.finish(), None, "cost and tokens are not reported");
+        assert_eq!(feed.session(), None);
+        assert_eq!(feed.final_progress(), Progress::default());
+        let report = feed.final_report();
+        assert_eq!(report.question.as_deref(), Some("which one?"));
+        assert!(report.refused.is_empty());
+    }
+
+    #[test]
+    fn the_claude_adapter_reads_the_stream() {
+        let feed = Feed::new(crate::runner::adapter::by_tool("claude"));
+        feed.push(STREAM);
+        assert_eq!(feed.cost(), Some(250_000));
+        assert_eq!(feed.session().as_deref(), Some("s-1"));
+        assert_eq!(
+            feed.final_progress().activity.as_deref(),
+            Some("Ran ls"),
+            "progress is read"
+        );
+        assert_eq!(feed.final_report().refused.len(), 1);
     }
 
     #[test]

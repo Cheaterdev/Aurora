@@ -45,7 +45,7 @@ use serde_json::json;
 use crate::auth::{Access, no_store};
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
-use crate::runner::provider;
+use crate::runner::adapter::{self, Adapter};
 use crate::runner::usage::Feed;
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 
@@ -175,7 +175,8 @@ enum Checked {
     Replay(Replayed),
     Holds {
         at: remote_runs::OutputAt,
-        command: Option<String>,
+        /// The adapter of the agent's tool, the same a local run uses.
+        adapter: Option<&'static Adapter>,
         max_cost: Option<i64>,
     },
 }
@@ -218,20 +219,23 @@ pub(crate) async fn output(
             let agent = agents::agent_config(tx, at.agent_id)?;
             Ok(Checked::Holds {
                 at,
-                command: agent.private.map(|p| p.command),
+                adapter: adapter::for_agent(
+                    agent.tool.as_deref(),
+                    agent.private.as_ref().map_or("", |p| p.command.as_str()),
+                ),
                 max_cost: agent.max_cost_micros,
             })
         })
         .await;
-    let (at, command, max_cost) = match checked {
+    let (at, adapter, max_cost) = match checked {
         Ok(Checked::Replay(replayed)) => {
             return Ok(no_store(idem::respond(Run::Replayed(replayed))));
         }
         Ok(Checked::Holds {
             at,
-            command,
+            adapter,
             max_cost,
-        }) => (at, command, max_cost),
+        }) => (at, adapter, max_cost),
         Err(err) => {
             if matches!(err, StoreError::Rejected(Rejection::Conflict(_))) {
                 *open = None;
@@ -276,14 +280,13 @@ pub(crate) async fn output(
                 .unsigned_abs(),
         );
         let keep = u64::try_from(at.file_bytes).unwrap_or(0);
-        let provider = command.as_deref().and_then(provider::for_command);
         let written = tokio::task::spawn_blocking(move || -> std::io::Result<Open> {
             let mut open = match taken {
                 Some(open) => open,
                 None => Open {
                     writer: TranscriptWriter::resume(&path, cap, Scrubber::new(), keep, elapsed)?,
                     len: keep,
-                    feed: Feed::new(provider),
+                    feed: Feed::new(adapter),
                 },
             };
             let bytes = text.as_bytes();

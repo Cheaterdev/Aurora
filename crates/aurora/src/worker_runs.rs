@@ -38,7 +38,7 @@ use tokio::sync::watch;
 use crate::auth::{Access, no_store};
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
-use crate::runner::{provider, render_first_message, settle_context, spawn};
+use crate::runner::{adapter, render_first_message, settle_context, spawn};
 use crate::shield::Guard;
 use crate::worker_output::Outputs;
 
@@ -142,6 +142,10 @@ struct RunSpec {
     command: String,
     args: Vec<String>,
     extra_args: Vec<String>,
+    /// The MCP config file the tool's adapter asks for (it holds the key):
+    /// the worker writes `text` privately as the run's `mcp.json`, substitutes
+    /// `{mcp_config}` and adds `args` after the agent's own.
+    mcp: Option<adapter::Mcp>,
     work_dir: Option<String>,
     message: String,
     context_id: Option<i64>,
@@ -194,10 +198,12 @@ fn spec_of(
         Some(id) if run.context_resumed => contexts::context_config(tx, id)?.session_ref,
         _ => None,
     };
-    let extra_args = match (session, provider::for_command(&private.command)) {
-        (Some(session), Some(provider)) => provider.resume_args(&session),
+    let adapter = adapter::for_agent(agent.tool.as_deref(), &private.command);
+    let extra_args = match (session, adapter) {
+        (Some(session), Some(adapter)) => adapter.resume_args(&session),
         _ => Vec::new(),
     };
+    let mcp = adapter::mcp(adapter, &args, server_url, key);
     let (requested_base, base_ref, clone_url): (Option<String>, Option<String>, Option<String>) =
         tx.query_row(
             "SELECT requested_base_branch, base_ref,
@@ -224,6 +230,7 @@ fn spec_of(
         command: private.command,
         args,
         extra_args,
+        mcp,
         work_dir: private.work_dir,
         message: detail.message,
         context_id: run.context_id,

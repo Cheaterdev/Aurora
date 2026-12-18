@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aurora_exec::git::Git;
 use aurora_exec::platform;
-use aurora_exec::spawn::{self, Spec};
+use aurora_exec::spawn::{self, McpConfig, Spec};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
@@ -48,6 +48,9 @@ struct RunSpec {
     command: String,
     args: Vec<String>,
     extra_args: Vec<String>,
+    /// The MCP config's text and the arguments that name it, as the server's
+    /// adapter for the tool decided; the worker knows no tool.
+    mcp: Option<(String, Vec<String>)>,
     work_dir: Option<String>,
     message: String,
     context_id: Option<i64>,
@@ -98,6 +101,9 @@ impl RunSpec {
             command: text("command")?,
             args: strings(&offer["args"]),
             extra_args: strings(&offer["extra_args"]),
+            mcp: offer["mcp"]["text"]
+                .as_str()
+                .map(|text| (text.to_string(), strings(&offer["mcp"]["args"]))),
             work_dir: offer["work_dir"].as_str().map(str::to_string),
             message: text("message")?,
             context_id: offer["context_id"].as_i64(),
@@ -459,6 +465,10 @@ async fn start(
         worktree: made.map(|made| (made.path.as_path(), made.branch.as_str())),
         context_dir: context_dir.as_deref(),
         extra_args: &spec.extra_args,
+        mcp: spec.mcp.as_ref().map(|(text, args)| McpConfig {
+            text,
+            args: args.as_slice(),
+        }),
         data_dir: work_dir,
         base_url: &spec.server_url,
         key: &spec.key,

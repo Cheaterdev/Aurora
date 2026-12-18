@@ -1248,3 +1248,93 @@ async fn a_reported_cost_over_the_budget_asks_the_worker_to_stop() {
         "{detail}"
     );
 }
+
+/// Claims `run` with a worker that reports `tool`; returns the offer.
+async fn claim_with(server: &Server, key: &str, run: i64, tool: &str) -> Value {
+    let tools = json!([{"name": tool, "version": "1.0", "path": tool, "status": "ok",
+                        "signed_in": "unknown"}]);
+    let answer = server
+        .poll(key, json!({"runs": [], "tools": tools}), None)
+        .await
+        .json();
+    assert_eq!(answer["offer"]["run_id"], run, "{answer}");
+    let offer = answer["offer"].clone();
+    let lease = offer["lease_id"].as_str().unwrap();
+    let started = server
+        .call(
+            "POST",
+            &format!("/worker/runs/{run}/started"),
+            key,
+            Some(json!({"lease_id": lease, "pid": 4242})),
+            None,
+        )
+        .await;
+    assert_eq!(started.status, 200, "{}", started.body);
+    offer
+}
+
+#[tokio::test]
+async fn a_remote_run_is_read_through_the_adapter_of_its_tool() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    // The tool decides, not the command's file name.
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"command": "my-wrapper", "max_cost_micros": 10_000})),
+        )
+        .await;
+    let (_, key) = server.worker("OFFICE-PC").await;
+    let run = server.start_run(agent, 1).await;
+    let offer = claim_with(&server, &key, run, "claude").await;
+    // The Claude adapter's MCP config travels in the spec.
+    assert_eq!(
+        offer["mcp"]["args"],
+        json!(["--mcp-config", "{mcp_config}"])
+    );
+    let text = offer["mcp"]["text"].as_str().unwrap();
+    let config: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        config["mcpServers"]["aurora"]["url"],
+        format!("{PUBLIC_URL}/mcp")
+    );
+    assert_eq!(
+        config["mcpServers"]["aurora"]["headers"]["Authorization"],
+        format!("Bearer {}", offer["key"].as_str().unwrap())
+    );
+    let lease = offer["lease_id"].as_str().unwrap();
+    let dear = "{\"type\":\"result\",\"total_cost_usd\":0.05}\n";
+    let reply = send_output(&server, &key, run, lease, 0, dear).await;
+    assert_eq!(reply.json()["cancel_requested"], true, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_remote_run_of_a_tool_without_an_adapter_reports_no_cost() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"command": "claude", "tool": "plain-tool", "max_cost_micros": 10_000})),
+        )
+        .await;
+    let (_, key) = server.worker("OFFICE-PC").await;
+    let run = server.start_run(agent, 1).await;
+    let offer = claim_with(&server, &key, run, "plain-tool").await;
+    assert_eq!(offer["mcp"], Value::Null, "{offer}");
+    assert_eq!(offer["extra_args"], json!([]));
+    let lease = offer["lease_id"].as_str().unwrap();
+    let dear = "{\"type\":\"result\",\"total_cost_usd\":0.05}\n";
+    let reply = send_output(&server, &key, run, lease, 0, dear).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["cancel_requested"], false, "{}", reply.body);
+    // Its output is still kept, as plain text.
+    let page = server
+        .owner("GET", &format!("/runs/{run}/transcript"), None)
+        .await;
+    assert!(page.to_string().contains("total_cost_usd"), "{page}");
+}

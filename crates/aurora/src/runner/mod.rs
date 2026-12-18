@@ -65,12 +65,13 @@
 //!   full lease from now); the **lease reaper** (`Runner::reap_loop`) ends
 //!   the ones whose lease runs out.
 
+pub mod adapter;
 mod capture;
-pub(crate) mod limit;
-pub mod provider;
 pub mod reap;
 pub(crate) mod spawn;
-pub(crate) mod usage;
+
+// The Claude reading lives in its adapter; these names are kept for callers.
+pub(crate) use adapter::claude::{limit, usage};
 
 // What the completion checks reuse to start a contained process.
 pub(crate) use platform::{prepare as prepare_command, resolve_command, spawn as spawn_contained};
@@ -235,6 +236,8 @@ struct Launch {
     reason: &'static str,
     command: String,
     args: Vec<String>,
+    /// The MCP config the tool's adapter asks for.
+    mcp: Option<adapter::Mcp>,
     work_dir: Option<String>,
     /// The run's working copy and its branch.
     tree: Option<(PathBuf, String)>,
@@ -1419,7 +1422,8 @@ impl Runner {
         };
         // What a context needs from this agent program; none for a program
         // that has no provider (it runs without resuming).
-        let provider = provider::for_command(&private.command);
+        let adapter = adapter::for_agent(agent.tool.as_deref(), &private.command);
+        let provider = adapter.and_then(|a| a.sessions);
         let mut resume: Option<String> = match (&context, provider) {
             (Some(context), Some(_)) if detail.run.context_resumed => context.session_ref.clone(),
             _ => None,
@@ -1478,6 +1482,7 @@ impl Runner {
             Ok(args) => args,
             Err(why) => return fail(why),
         };
+        let mcp = adapter::mcp(adapter, &args, &self.inner.config.base_url, key);
         let launch = Launch {
             run_id,
             issue: started_run.issue.clone(),
@@ -1485,6 +1490,7 @@ impl Runner {
             reason: started_run.reason.as_str(),
             command: private.command.clone(),
             args,
+            mcp,
             work_dir: private.work_dir.clone(),
             tree,
             context_dir,
@@ -1532,7 +1538,7 @@ impl Runner {
             })
         });
         let sink = |stream| transcript.clone().map(|writer| Sink { writer, stream });
-        let feed = Arc::new(usage::Feed::new(provider));
+        let feed = Arc::new(usage::Feed::new(adapter));
         // The session the agent reports is saved on the context as soon as it
         // is reported, so a crash later in the run loses nothing.
         let start_saver = || {
@@ -1857,6 +1863,7 @@ impl Runner {
                     .map(|(path, branch)| (path.as_path(), branch.as_str())),
                 context_dir: launch.context_dir.as_deref(),
                 extra_args: &extra_args,
+                mcp: launch.mcp.as_ref().map(adapter::Mcp::config),
                 data_dir: &launch.data_dir,
                 base_url: &launch.base_url,
                 key: &launch.secret,

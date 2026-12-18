@@ -92,7 +92,7 @@ fn claude_gone(text: &str) -> bool {
     text.contains("No conversation found with session ID")
 }
 
-static CLAUDE: Provider = Provider {
+pub(crate) static CLAUDE: Provider = Provider {
     name: "claude",
     resume_args: claude_resume,
     session_in_line: claude_session,
