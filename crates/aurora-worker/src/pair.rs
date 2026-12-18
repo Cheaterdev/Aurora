@@ -101,6 +101,7 @@ pub async fn pair(
         server: server.to_string(),
         key: key.to_string(),
         allow_http: !server.https && !server.is_loopback(),
+        name: Some(worker_name.clone()),
     };
     config::save(file, &saved).map_err(|err| {
         format!(

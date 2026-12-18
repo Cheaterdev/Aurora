@@ -9,7 +9,9 @@
 //! the server, runs the runs it claims with their working copies
 //! ([`copies`]), streams their output back ([`output`]) and reports how they
 //! ended, logging to `worker.log` ([`log`]). It checks which tools the
-//! machine has with version checks only and reports them ([`tools`]).
+//! machine has with version checks only and reports them ([`tools`]). On
+//! Windows it installs itself as a Scheduled Task that starts it at the
+//! owner's sign-in ([`service`]).
 
 pub mod address;
 mod client;
@@ -23,4 +25,5 @@ pub mod pair;
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 pub mod platform;
 pub mod run;
+pub mod service;
 pub mod tools;

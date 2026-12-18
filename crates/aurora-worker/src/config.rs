@@ -27,6 +27,9 @@ pub struct Saved {
     /// The owner paired over plain http with `--allow-http`; it applies to
     /// this server only.
     pub allow_http: bool,
+    /// The worker's name on the server when it was paired, for `status`;
+    /// `None` in files written before it was kept.
+    pub name: Option<String>,
 }
 
 impl fmt::Debug for Saved {
@@ -35,6 +38,7 @@ impl fmt::Debug for Saved {
             .field("server", &self.server)
             .field("key", &"[redacted]")
             .field("allow_http", &self.allow_http)
+            .field("name", &self.name)
             .finish()
     }
 }
@@ -99,6 +103,9 @@ pub fn save(path: &Path, saved: &Saved) -> Result<(), String> {
     if saved.allow_http {
         doc["allow_http"] = value(true);
     }
+    if let Some(name) = &saved.name {
+        doc["name"] = value(name.as_str());
+    }
     let text = format!(
         "# Written by `aurora-worker pair`. The key is a secret: this file is\n\
          # readable only by the account that paired. Revoke the worker on the\n\
@@ -133,6 +140,10 @@ pub fn load_file(path: &Path) -> Result<Option<Saved>, String> {
         server: text_of("server")?,
         key: text_of("key")?,
         allow_http,
+        name: doc
+            .get("name")
+            .and_then(|item| item.as_str())
+            .map(str::to_string),
     }))
 }
 
@@ -203,6 +214,7 @@ mod tests {
             server: server.into(),
             key: "aur_filekey".into(),
             allow_http,
+            name: None,
         }
     }
 
@@ -218,6 +230,7 @@ mod tests {
             server: "http://10.0.0.2:8787".into(),
             key: "aur_\"quoted\\key".into(),
             allow_http: true,
+            name: Some("Build PC".into()),
         };
         save(&path, &second).unwrap();
         assert_eq!(load_file(&path).unwrap(), Some(second));

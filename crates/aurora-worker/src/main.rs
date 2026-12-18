@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use aurora_worker::config::{self, Overrides};
 use aurora_worker::log::{self, Log};
 use aurora_worker::pair::{self, PairOptions};
-use aurora_worker::run::{Options, Worker};
+use aurora_worker::run::{Ending, Options, Worker};
+use aurora_worker::service;
 
 const USAGE: &str = "\
 aurora-worker: runs agents on this machine for an Aurora server.
@@ -14,6 +15,9 @@ aurora-worker: runs agents on this machine for an Aurora server.
 Usage:
   aurora-worker pair <server address> <code> [--allow-http] [--name <name>] [--config <file>]
   aurora-worker run [--server <address> --key <key>] [--allow-http] [--config <file>]
+  aurora-worker install [--config <file>]
+  aurora-worker uninstall [--force] [--config <file>]
+  aurora-worker status [--config <file>]
   aurora-worker --version
 
 run      Polls the server and runs the agents' runs it hands to this worker,
@@ -26,6 +30,17 @@ pair     Pairs this machine with the server. Make the code on the server's
          Workers page (Add worker); it is valid for 10 minutes and works once.
          The address and the worker key are saved in the worker file, readable
          only by this account.
+
+install  Windows: registers the Scheduled Task \"Aurora worker\", which runs
+         `run` hidden whenever you sign in (as you, only while you are signed
+         in, restarted after a failure), and starts it now. No administrator
+         rights or password needed. Pair first.
+uninstall
+         Windows: asks the worker to cancel its runs and report them, waits
+         for it (up to 2 minutes), then stops and removes the task. --force
+         does not wait; runs still going become interrupted on the server.
+status   Windows: whether the task is installed and running, whether the
+         server answers, the worker's name, its runs and its tools.
 
 Options:
   --allow-http     Permit a plain http:// address that is not this machine.
@@ -130,9 +145,14 @@ fn run_worker(args: &[String]) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|err| format!("could not start: {err}"))?;
-    let worker = Worker::new(config, Options::new(folder), log);
-    runtime.block_on(worker.run(async {
-        let _ = tokio::signal::ctrl_c().await;
+    let mut options = Options::new(folder.clone());
+    options.status_file = Some(folder.join(service::STATUS_FILE));
+    let worker = Worker::new(config, options, log);
+    runtime.block_on(worker.run_until(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => Ending::Leave,
+            () = service::stop_requested(folder) => Ending::CancelRuns,
+        }
     }))
 }
 
@@ -141,6 +161,9 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("pair") => run_pair(&args[1..]),
         Some("run") => run_worker(&args[1..]),
+        Some(command @ ("install" | "uninstall" | "status")) => {
+            service::run_command(command, &args[1..])
+        }
         Some("--version" | "-V") => {
             println!("aurora-worker {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

@@ -67,6 +67,19 @@ pub struct Options {
     pub tools_every: Duration,
     /// Where tools are looked for.
     pub probe: Probe,
+    /// Where the worker keeps what `aurora-worker status` shows (its runs,
+    /// tools and the server's last answer); `None` writes nothing.
+    pub status_file: Option<PathBuf>,
+}
+
+/// How [`Worker::run_until`] ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Leave: runs still going end with this process and the server marks
+    /// them interrupted (Ctrl+C).
+    Leave,
+    /// Stop every run, report each as canceled, then end (`uninstall`).
+    CancelRuns,
 }
 
 impl Options {
@@ -79,6 +92,7 @@ impl Options {
             work_dir,
             tools_every: tools::CHECK_EVERY,
             probe: Probe::from_env(),
+            status_file: None,
         }
     }
 }
@@ -253,6 +267,15 @@ pub struct Worker {
     checking: Option<(Wanted, JoinHandle<Vec<Found>>)>,
     reported_tools: Option<Value>,
     notice: Option<String>,
+    /// When the server last answered a poll, in seconds since 1970.
+    last_answer: Option<u64>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
 
 impl Worker {
@@ -270,7 +293,28 @@ impl Worker {
             checking: None,
             reported_tools: None,
             notice: None,
+            last_answer: None,
         }
+    }
+
+    /// Writes the status file, if there is one; `problem` is why the last
+    /// poll failed. A failed write is not worth stopping for.
+    fn write_status(&self, problem: Option<&str>) {
+        let Some(path) = &self.shared.options.status_file else {
+            return;
+        };
+        let mut runs: Vec<i64> = self.runs.keys().copied().collect();
+        runs.sort_unstable();
+        let status = json!({
+            "pid": std::process::id(),
+            "written_at": unix_now(),
+            "server": self.shared.server.to_string(),
+            "last_answer_at": self.last_answer,
+            "problem": problem,
+            "runs": runs,
+            "tools": self.checked.as_ref().map(|checked| tools::report(&checked.found)),
+        });
+        let _ = aurora_exec::fsio::write_atomic(path, status.to_string().as_bytes());
     }
 
     fn work_dir(&self) -> PathBuf {
@@ -283,7 +327,22 @@ impl Worker {
     /// Runs until `stop` resolves (the runs' processes end with the worker,
     /// and the server interrupts them when their leases run out) or the
     /// server refuses the key (`Err`).
-    pub async fn run(mut self, stop: impl std::future::Future<Output = ()>) -> Result<(), String> {
+    pub async fn run(self, stop: impl std::future::Future<Output = ()>) -> Result<(), String> {
+        self.run_until(async {
+            stop.await;
+            Ending::Leave
+        })
+        .await
+    }
+
+    /// [`Worker::run`], where `stop` also says how to end. With
+    /// [`Ending::CancelRuns`] no new run is claimed; each run held is stopped
+    /// and reported canceled (a report the server does not answer is
+    /// repeated until it does) before this returns.
+    pub async fn run_until(
+        mut self,
+        stop: impl std::future::Future<Output = Ending>,
+    ) -> Result<(), String> {
         let log = self.shared.log.clone();
         log.line(&format!(
             "aurora-worker {} polls {}",
@@ -291,21 +350,34 @@ impl Worker {
             self.shared.server
         ));
         tokio::pin!(stop);
-        let result = tokio::select! {
-            result = self.poll_loop() => result,
-            () = &mut stop => {
-                log.line("stopping; runs still going end with this process and are interrupted on the server");
-                Ok(())
+        let (result, end_runs) = tokio::select! {
+            result = self.poll_loop() => {
+                let end = if result.is_err() { Some(Stop::Abandon) } else { None };
+                (result, end)
+            }
+            ending = &mut stop => match ending {
+                Ending::Leave => {
+                    log.line("stopping; runs still going end with this process and are interrupted on the server");
+                    (Ok(()), None)
+                }
+                Ending::CancelRuns => {
+                    log.line(&format!(
+                        "asked to stop: canceling {} run(s) and reporting them, then ending",
+                        self.runs.len()
+                    ));
+                    (Ok(()), Some(Stop::Cancel))
+                }
             }
         };
-        if result.is_err() {
+        if let Some(end) = end_runs {
             for held in self.runs.values() {
-                held.stop.send_replace(Stop::Abandon);
+                held.stop.send_replace(end);
             }
             for (_, held) in self.runs.drain() {
                 let _ = held.task.await;
             }
         }
+        self.write_status(Some("the worker stopped"));
         result
     }
 
@@ -343,7 +415,9 @@ impl Worker {
                     if send_tools {
                         self.reported_tools = tools;
                     }
+                    self.last_answer = Some(unix_now());
                     let news = self.take(&answer);
+                    self.write_status(None);
                     if !news && wait.is_zero() {
                         tokio::time::sleep(self.shared.options.poll_every).await;
                     }
@@ -355,14 +429,14 @@ impl Worker {
                         error_of(&answer)
                     );
                     self.shared.log.line(&why);
+                    self.write_status(Some(&why));
                     return Err(why);
                 }
                 Answer::Got(status, answer) => {
                     failures += 1;
-                    self.shared.log.line(&format!(
-                        "the poll failed (HTTP {status}): {}",
-                        error_of(&answer)
-                    ));
+                    let why = format!("the poll failed (HTTP {status}): {}", error_of(&answer));
+                    self.shared.log.line(&why);
+                    self.write_status(Some(&why));
                     tokio::time::sleep(self.shared.backoff(failures)).await;
                 }
                 Answer::None(why) => {
@@ -372,6 +446,7 @@ impl Worker {
                             "the server cannot be reached ({why}); runs go on, trying again"
                         ));
                     }
+                    self.write_status(Some(&format!("the server cannot be reached: {why}")));
                     tokio::time::sleep(self.shared.backoff(failures)).await;
                 }
             }

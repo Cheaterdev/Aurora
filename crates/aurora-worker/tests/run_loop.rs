@@ -1,8 +1,8 @@
 //! The worker's run loop against a real server in this process, with the
 //! stub agent: a normal run, the time limit, a cancel, output held back
 //! while the connection is cut and delivered in order, settings applied
-//! without a restart, a paused worker, a lost lease, and a tool the worker
-//! did not find.
+//! without a restart, a paused worker, a lost lease, a tool the worker did
+//! not find, and a stop request (`uninstall`) that cancels the runs.
 
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +10,8 @@ use std::time::Duration;
 use aurora_worker::address::ServerAddress;
 use aurora_worker::config::Config;
 use aurora_worker::log::Log;
-use aurora_worker::run::{ACTIVE_MARK, OUTPUT_FILE, Options, Worker};
+use aurora_worker::run::{ACTIVE_MARK, Ending, OUTPUT_FILE, Options, Worker};
+use aurora_worker::service;
 use aurora_worker::tools::Probe;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -324,6 +325,60 @@ async fn a_lost_lease_stops_the_run_and_nothing_more_is_reported() {
     assert_eq!(server.status(run).await, "interrupted");
     server.assert_checks().await;
     running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_request_cancels_the_runs_reports_them_and_ends_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let server = Server::start(dir.path()).await;
+    let (agent, _, key) = server.world(1, &["--sleep-ms", "60000"], &work).await;
+    let run = server.queue(agent, 1).await;
+    let config = Config {
+        server: ServerAddress::parse(&format!("http://{}", server.addr), false).unwrap(),
+        key,
+    };
+    let mut options = Options::new(dir.path().join("default-work"));
+    options.poll_every = Duration::from_millis(200);
+    options.long_poll = Duration::from_secs(2);
+    options.probe = Probe {
+        path_var: None,
+        pathext: None,
+        dirs: Vec::new(),
+        timeout: Duration::from_secs(10),
+    };
+    let status_file = dir.path().join(service::STATUS_FILE);
+    options.status_file = Some(status_file.clone());
+    let log_path = dir.path().join("worker.log");
+    let log = Log::to_file(&log_path, 1024 * 1024, true).unwrap();
+    let folder = dir.path().to_path_buf();
+    let task = tokio::spawn(Worker::new(config, options, log).run_until(async move {
+        service::stop_requested(folder).await;
+        Ending::CancelRuns
+    }));
+    server.wait_transcript(run, "PROMPT", WAIT).await;
+    eventually("the status file lists the run", WAIT, || async {
+        service::read_status_file(dir.path())
+            .is_some_and(|s| s["runs"] == json!([run]) && s["last_answer_at"].is_u64())
+    })
+    .await;
+
+    service::request_stop(dir.path()).unwrap();
+    let ended = tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+    assert_eq!(ended, Ok(()));
+    // The worker reported the end before it returned.
+    assert_eq!(server.status(run).await, "canceled");
+    assert!(!dir.path().join(service::STOP_FILE).exists());
+    assert!(
+        !work
+            .join("runs")
+            .join(run.to_string())
+            .join(ACTIVE_MARK)
+            .exists()
+    );
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    assert!(log.contains("asked to stop: canceling 1 run(s)"), "{log}");
+    server.assert_checks().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

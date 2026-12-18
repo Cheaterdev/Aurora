@@ -99,6 +99,39 @@ async fn exchange(
     let request = request
         .body(Full::new(Bytes::from(body.to_string())))
         .map_err(|err| NoAnswer(format!("could not build the request: {err}")))?;
+    deliver(server, request).await
+}
+
+/// `GET` of `path` (under the address's base), without a key; the status.
+pub(crate) async fn get_status(
+    server: &ServerAddress,
+    path: &str,
+    timeout: Duration,
+) -> Result<u16, NoAnswer> {
+    let request = hyper::Request::builder()
+        .method(hyper::Method::GET)
+        .uri(format!("{}{path}", server.base))
+        .header("host", server.host_header())
+        .header(
+            "user-agent",
+            concat!("aurora-worker/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("connection", "close")
+        .body(Full::new(Bytes::new()))
+        .map_err(|err| NoAnswer(format!("could not build the request: {err}")))?;
+    match tokio::time::timeout(timeout, deliver(server, request)).await {
+        Ok(result) => result.map(|(status, _)| status),
+        Err(_) => Err(NoAnswer(format!(
+            "no answer from {server} within {} seconds",
+            timeout.as_secs()
+        ))),
+    }
+}
+
+async fn deliver(
+    server: &ServerAddress,
+    request: hyper::Request<Full<Bytes>>,
+) -> Result<(u16, String), NoAnswer> {
     let tcp = TcpStream::connect((server.host.as_str(), server.port))
         .await
         .map_err(|err| NoAnswer(format!("could not connect to {server}: {err}")))?;
