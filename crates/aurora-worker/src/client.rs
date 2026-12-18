@@ -17,7 +17,8 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use crate::address::ServerAddress;
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest one request may take, unless the caller says otherwise.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
 /// A request that never got an answer: it may or may not have been applied,
@@ -51,11 +52,23 @@ pub(crate) async fn post_json(
     body: &serde_json::Value,
     request_id: Option<&str>,
 ) -> Result<(u16, String), NoAnswer> {
-    match tokio::time::timeout(TIMEOUT, exchange(server, path, body, request_id)).await {
+    send(server, path, body, request_id, None, TIMEOUT).await
+}
+
+/// [`post_json`] with the worker key and a time limit of the caller's.
+pub(crate) async fn send(
+    server: &ServerAddress,
+    path: &str,
+    body: &serde_json::Value,
+    request_id: Option<&str>,
+    key: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String), NoAnswer> {
+    match tokio::time::timeout(timeout, exchange(server, path, body, request_id, key)).await {
         Ok(result) => result,
         Err(_) => Err(NoAnswer(format!(
             "no answer from {server} within {} seconds",
-            TIMEOUT.as_secs()
+            timeout.as_secs()
         ))),
     }
 }
@@ -65,6 +78,7 @@ async fn exchange(
     path: &str,
     body: &serde_json::Value,
     request_id: Option<&str>,
+    key: Option<&str>,
 ) -> Result<(u16, String), NoAnswer> {
     let mut request = hyper::Request::builder()
         .method(hyper::Method::POST)
@@ -78,6 +92,9 @@ async fn exchange(
         .header("connection", "close");
     if let Some(id) = request_id {
         request = request.header("idempotency-key", id);
+    }
+    if let Some(key) = key {
+        request = request.header("authorization", format!("Bearer {key}"));
     }
     let request = request
         .body(Full::new(Bytes::from(body.to_string())))

@@ -3,15 +3,24 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use aurora_worker::config;
+use aurora_worker::config::{self, Overrides};
+use aurora_worker::log::{self, Log};
 use aurora_worker::pair::{self, PairOptions};
+use aurora_worker::run::{Options, Worker};
 
 const USAGE: &str = "\
 aurora-worker: runs agents on this machine for an Aurora server.
 
 Usage:
   aurora-worker pair <server address> <code> [--allow-http] [--name <name>] [--config <file>]
+  aurora-worker run [--server <address> --key <key>] [--allow-http] [--config <file>]
   aurora-worker --version
+
+run      Polls the server and runs the agents' runs it hands to this worker,
+         until stopped (Ctrl+C). Runs still going then end with it; the server
+         marks them interrupted. The log is worker.log next to the worker file;
+         the runs' folders, clones and working copies are there too unless the
+         server's settings name another working folder.
 
 pair     Pairs this machine with the server. Make the code on the server's
          Workers page (Add worker); it is valid for 10 minutes and works once.
@@ -21,6 +30,8 @@ pair     Pairs this machine with the server. Make the code on the server's
 Options:
   --allow-http     Permit a plain http:// address that is not this machine.
                    The worker key then crosses the network unencrypted.
+  --server, --key  Use this address and worker key instead of the worker file
+                   (also AURORA_WORKER_SERVER and AURORA_WORKER_KEY).
   --name <name>    The worker's name on the server (default: the machine name).
   --config <file>  The worker file (default: %LOCALAPPDATA%\\Aurora\\worker\\worker.toml
                    on Windows).
@@ -82,10 +93,54 @@ fn run_pair(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_run(args: &[String]) -> Result<(Overrides, Option<PathBuf>), String> {
+    let mut overrides = Overrides::default();
+    let mut config = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = |name: &str| {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "--allow-http" => overrides.allow_http = true,
+            "--server" => overrides.server = Some(value("--server")?),
+            "--key" => overrides.key = Some(value("--key")?),
+            "--config" => config = Some(PathBuf::from(value("--config")?)),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok((overrides, config))
+}
+
+fn run_worker(args: &[String]) -> Result<(), String> {
+    let (overrides, file) = parse_run(args)?;
+    let file = match file {
+        Some(file) => file,
+        None => config::default_path()?,
+    };
+    let folder = match file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => dir.to_path_buf(),
+        None => PathBuf::from("."),
+    };
+    let config = config::resolve(&overrides, &|name| std::env::var(name).ok(), &file)?;
+    let log = Log::to_file(&folder.join(log::FILE_NAME), log::MAX_BYTES, true)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("could not start: {err}"))?;
+    let worker = Worker::new(config, Options::new(folder), log);
+    runtime.block_on(worker.run(async {
+        let _ = tokio::signal::ctrl_c().await;
+    }))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("pair") => run_pair(&args[1..]),
+        Some("run") => run_worker(&args[1..]),
         Some("--version" | "-V") => {
             println!("aurora-worker {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

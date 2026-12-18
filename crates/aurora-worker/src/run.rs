@@ -1,0 +1,557 @@
+//! `aurora-worker run`: the poll loop and the runs it holds.
+//!
+//! **The loop.** Every poll is the heartbeat: it lists the runs this worker
+//! holds with their leases, and the answer brings the current settings, the
+//! runs to stop (`cancel`: a person asked; `abandon`: the lease is gone) and
+//! at most one claimed run with its spec. With a free slot the poll is held
+//! by the server (a long poll), so a new run starts within a second;
+//! without one it is repeated every few seconds. When the server cannot be
+//! reached the loop keeps trying with a growing pause, and the runs go on.
+//!
+//! **A run** ([`job`]) gets a folder `runs/<id>` under the working folder,
+//! its working copy ([`crate::copies`]), and its process, built by the
+//! shared execution crate from the spec alone (no shell; every `AURORA_*`
+//! variable of this process is dropped and the run's own are set) and held
+//! in a job object (Windows) or process group, so it dies with the worker.
+//! Its output goes through [`crate::output`] to the server, in order, by
+//! offset. The worker enforces the agent's time limit; it stops the process
+//! when a person cancels and reports the end, and when the lease is lost it
+//! stops the process and reports nothing more: the server already decided.
+//! Every report carries a request id and is repeated until it is answered.
+//!
+//! **After a crash.** A run whose folder still says it is active belonged
+//! to a worker that died: its process died with the worker's job object.
+//! The new worker never reports it (its lease runs out and the server marks
+//! it `interrupted`); it deletes the run's MCP file, which holds the run's
+//! key, and leaves the working copy for a person.
+//!
+//! Nothing here knows a tool: what the agent is (Claude, Codex, a script)
+//! only shows in the spec the server sends.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::address::ServerAddress;
+use crate::client::{self, NoAnswer};
+use crate::config::Config;
+use crate::log::Log;
+
+pub const POLL_PATH: &str = "/api/v1/worker/poll";
+/// Marks a run's folder while the run is this worker's.
+pub const ACTIVE_MARK: &str = "active";
+/// The run's local copy of its output.
+pub const OUTPUT_FILE: &str = "output.log";
+/// The file `prepare` writes with the run's key in it.
+const MCP_FILE: &str = "mcp.json";
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The pause between polls when the server is not asked to hold them.
+    pub poll_every: Duration,
+    /// The longest the server is asked to hold a poll (it allows 25 s).
+    pub long_poll: Duration,
+    /// The longest pause between tries while the server cannot be reached.
+    pub retry_at_most: Duration,
+    /// How long output gathers before it is sent.
+    pub batch_every: Duration,
+    /// The working folder when the server's settings name none.
+    pub work_dir: PathBuf,
+}
+
+impl Options {
+    pub fn new(work_dir: PathBuf) -> Options {
+        Options {
+            poll_every: Duration::from_secs(5),
+            long_poll: Duration::from_secs(25),
+            retry_at_most: Duration::from_secs(10),
+            batch_every: Duration::from_millis(250),
+            work_dir,
+        }
+    }
+}
+
+/// What a person asked for a run, as the polls said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    No,
+    /// Stop it and report the end as canceled.
+    Cancel,
+    /// Stop it and report nothing more: the lease is gone.
+    Abandon,
+}
+
+/// The settings this program acts on, out of the server's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Settings {
+    version: i64,
+    enabled: bool,
+    max_runs: i64,
+    lease_secs: u64,
+    work_dir: Option<String>,
+    tool_paths: BTreeMap<String, String>,
+}
+
+impl Settings {
+    fn from_answer(answer: &Value) -> Option<Settings> {
+        let outer = answer.get("settings")?;
+        let s = outer.get("settings")?;
+        Some(Settings {
+            version: outer.get("version")?.as_i64()?,
+            enabled: s.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            max_runs: s.get("max_runs").and_then(Value::as_i64).unwrap_or(1),
+            lease_secs: s.get("lease_secs").and_then(Value::as_u64).unwrap_or(300),
+            work_dir: s
+                .get("work_dir")
+                .and_then(Value::as_str)
+                .filter(|dir| !dir.trim().is_empty())
+                .map(str::to_string),
+            tool_paths: s
+                .get("tool_paths")
+                .and_then(Value::as_object)
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .filter_map(|(name, path)| Some((name.clone(), path.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The tools to report. Until the worker checks its tools itself, the
+    /// ones the owner gave a program for on the Workers page.
+    fn tools(&self) -> Value {
+        Value::Array(
+            self.tool_paths
+                .iter()
+                .map(|(name, path)| {
+                    json!({"name": name, "version": "not checked", "path": path,
+                           "status": "ok", "signed_in": "unknown"})
+                })
+                .collect(),
+        )
+    }
+}
+
+/// What the runs and the loop share.
+pub(crate) struct Shared {
+    pub(crate) server: ServerAddress,
+    key: String,
+    pub(crate) log: Log,
+    pub(crate) options: Options,
+}
+
+/// An answer, or none.
+pub(crate) enum Answer {
+    Got(u16, Value),
+    None(String),
+}
+
+impl Shared {
+    pub(crate) async fn post(
+        &self,
+        path: &str,
+        body: &Value,
+        request_id: &str,
+        timeout: Duration,
+    ) -> Answer {
+        match client::send(
+            &self.server,
+            path,
+            body,
+            Some(request_id),
+            Some(&self.key),
+            timeout,
+        )
+        .await
+        {
+            Ok((status, text)) => Answer::Got(
+                status,
+                serde_json::from_str(text.trim()).unwrap_or(Value::Null),
+            ),
+            Err(NoAnswer(why)) => Answer::None(why),
+        }
+    }
+
+    /// The pause before try number `tries` (from 1).
+    pub(crate) fn backoff(&self, tries: u32) -> Duration {
+        let pause = Duration::from_millis(500).saturating_mul(1 << tries.min(6));
+        pause.min(self.options.retry_at_most)
+    }
+}
+
+/// A random request id with `prefix`.
+pub(crate) fn request_id(prefix: &str) -> String {
+    let mut bytes = [0_u8; 12];
+    if getrandom::fill(&mut bytes).is_err() {
+        // Without randomness a repeated id could meet another request's; the
+        // time keeps them apart well enough for one machine.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        bytes.copy_from_slice(&nanos.to_le_bytes()[..12]);
+    }
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{prefix}-{hex}")
+}
+
+/// A run this worker holds.
+struct Held {
+    lease_id: String,
+    stop: Arc<watch::Sender<Stop>>,
+    task: JoinHandle<()>,
+}
+
+/// The error text of an answer.
+pub(crate) fn error_of(answer: &Value) -> String {
+    answer
+        .get("error")
+        .and_then(Value::as_str)
+        .map_or_else(|| answer.to_string(), str::to_string)
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// The worker: polls until `stop` resolves or the server refuses the key.
+pub struct Worker {
+    shared: Arc<Shared>,
+    runs: HashMap<i64, Held>,
+    settings: Option<Settings>,
+    reported_tools: Option<Value>,
+    notice: Option<String>,
+}
+
+impl Worker {
+    pub fn new(config: Config, options: Options, log: Log) -> Worker {
+        Worker {
+            shared: Arc::new(Shared {
+                server: config.server,
+                key: config.key,
+                log,
+                options,
+            }),
+            runs: HashMap::new(),
+            settings: None,
+            reported_tools: None,
+            notice: None,
+        }
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        match self.settings.as_ref().and_then(|s| s.work_dir.as_ref()) {
+            Some(dir) => PathBuf::from(dir),
+            None => self.shared.options.work_dir.clone(),
+        }
+    }
+
+    /// Runs until `stop` resolves (the runs' processes end with the worker,
+    /// and the server interrupts them when their leases run out) or the
+    /// server refuses the key (`Err`).
+    pub async fn run(mut self, stop: impl std::future::Future<Output = ()>) -> Result<(), String> {
+        let log = self.shared.log.clone();
+        log.line(&format!(
+            "aurora-worker {} polls {}",
+            env!("CARGO_PKG_VERSION"),
+            self.shared.server
+        ));
+        tokio::pin!(stop);
+        let result = tokio::select! {
+            result = self.poll_loop() => result,
+            () = &mut stop => {
+                log.line("stopping; runs still going end with this process and are interrupted on the server");
+                Ok(())
+            }
+        };
+        if result.is_err() {
+            for held in self.runs.values() {
+                held.stop.send_replace(Stop::Abandon);
+            }
+            for (_, held) in self.runs.drain() {
+                let _ = held.task.await;
+            }
+        }
+        result
+    }
+
+    async fn poll_loop(&mut self) -> Result<(), String> {
+        let mut failures = 0_u32;
+        loop {
+            self.runs.retain(|_, held| !held.task.is_finished());
+            let wait = self.wait();
+            let tools = self.settings.as_ref().map(Settings::tools);
+            let send_tools = tools.is_some() && tools != self.reported_tools;
+            let held: Vec<Value> = self
+                .runs
+                .iter()
+                .map(|(id, held)| json!({"run_id": id, "lease_id": held.lease_id}))
+                .collect();
+            let mut body = json!({"runs": held, "wait_secs": wait.as_secs()});
+            if send_tools {
+                body["tools"] = tools.clone().unwrap_or(Value::Null);
+            }
+            let timeout = client::TIMEOUT + wait;
+            match self
+                .shared
+                .post(POLL_PATH, &body, &request_id("poll"), timeout)
+                .await
+            {
+                Answer::Got(200, answer) => {
+                    if failures > 0 {
+                        self.shared.log.line("the server answers again");
+                    }
+                    failures = 0;
+                    if send_tools {
+                        self.reported_tools = tools;
+                    }
+                    let news = self.take(&answer);
+                    if !news && wait.is_zero() {
+                        tokio::time::sleep(self.shared.options.poll_every).await;
+                    }
+                }
+                Answer::Got(status @ (401 | 403), answer) => {
+                    let why = format!(
+                        "the server refused the worker key (HTTP {status}: {}); \
+                         was the worker revoked? Pair it again",
+                        error_of(&answer)
+                    );
+                    self.shared.log.line(&why);
+                    return Err(why);
+                }
+                Answer::Got(status, answer) => {
+                    failures += 1;
+                    self.shared.log.line(&format!(
+                        "the poll failed (HTTP {status}): {}",
+                        error_of(&answer)
+                    ));
+                    tokio::time::sleep(self.shared.backoff(failures)).await;
+                }
+                Answer::None(why) => {
+                    failures += 1;
+                    if failures == 1 {
+                        self.shared.log.line(&format!(
+                            "the server cannot be reached ({why}); runs go on, trying again"
+                        ));
+                    }
+                    tokio::time::sleep(self.shared.backoff(failures)).await;
+                }
+            }
+        }
+    }
+
+    /// How long the server may hold the next poll: only with a free slot,
+    /// and well inside the lease.
+    fn wait(&self) -> Duration {
+        let Some(settings) = &self.settings else {
+            return Duration::ZERO;
+        };
+        let free = settings.enabled && (self.runs.len() as i64) < settings.max_runs;
+        if !free {
+            return Duration::ZERO;
+        }
+        let within_lease = Duration::from_secs(settings.lease_secs / 3);
+        self.shared.options.long_poll.min(within_lease)
+    }
+
+    /// Acts on a poll answer; whether it brought anything.
+    fn take(&mut self, answer: &Value) -> bool {
+        let first = self.settings.is_none();
+        if let Some(settings) = Settings::from_answer(answer) {
+            if self.settings.as_ref().map(|s| s.version) != Some(settings.version) {
+                self.shared.log.line(&format!(
+                    "settings version {}: {}, {} run(s) at once",
+                    settings.version,
+                    if settings.enabled {
+                        "enabled"
+                    } else {
+                        "paused"
+                    },
+                    settings.max_runs
+                ));
+            }
+            self.settings = Some(settings);
+        }
+        if first {
+            settle_leftovers(&self.work_dir(), &self.shared.log);
+        }
+        let notice = answer
+            .get("notice")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if notice != self.notice {
+            if let Some(text) = &notice {
+                self.shared.log.line(&format!("the server says: {text}"));
+            }
+            self.notice = notice;
+        }
+        let mut news = false;
+        for (list, stop) in [("abandon", Stop::Abandon), ("cancel", Stop::Cancel)] {
+            for id in ids(answer, list) {
+                if let Some(held) = self.runs.get(&id) {
+                    news = true;
+                    let before = held.stop.send_replace(stop);
+                    if before != stop {
+                        self.shared.log.line(&format!(
+                            "run {id}: {}",
+                            match stop {
+                                Stop::Abandon => "the lease is lost; stopping it",
+                                _ => "a person canceled it; stopping it",
+                            }
+                        ));
+                    }
+                }
+            }
+        }
+        let offer = &answer["offer"];
+        if offer.is_object() {
+            news = true;
+            self.start(offer);
+        }
+        news
+    }
+
+    fn start(&mut self, offer: &Value) {
+        let (Some(run_id), Some(lease_id)) = (
+            offer["run_id"].as_i64(),
+            offer["lease_id"].as_str().map(str::to_string),
+        ) else {
+            self.shared
+                .log
+                .line("the server offered a run without its id or lease; ignored");
+            return;
+        };
+        if offer.get("key").and_then(Value::as_str).is_none() {
+            // A replayed answer: the spec was shown once, to a poll whose
+            // answer was lost. The lease runs out on the server.
+            self.shared.log.line(&format!(
+                "run {run_id} was claimed by a poll whose answer was lost; the server will interrupt it"
+            ));
+            return;
+        }
+        let work_dir = self.work_dir();
+        let tool_path = offer["tool"].as_str().and_then(|tool| {
+            self.settings
+                .as_ref()
+                .and_then(|s| s.tool_paths.get(tool).cloned())
+        });
+        let (stop, watch) = watch::channel(Stop::No);
+        let stop = Arc::new(stop);
+        let task = tokio::spawn(crate::job::run(
+            self.shared.clone(),
+            work_dir,
+            tool_path,
+            offer.clone(),
+            stop.clone(),
+            watch,
+        ));
+        self.runs.insert(
+            run_id,
+            Held {
+                lease_id,
+                stop,
+                task,
+            },
+        );
+    }
+}
+
+fn ids(answer: &Value, list: &str) -> Vec<i64> {
+    answer
+        .get(list)
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
+}
+
+/// The runs a previous worker process left: their processes died with it.
+/// Nothing is reported (the server interrupts them when their leases run
+/// out, and their output is never sent twice); the file with each run's key
+/// is deleted and the working copy is left for a person.
+pub fn settle_leftovers(work_dir: &Path, log: &Log) {
+    let Ok(entries) = std::fs::read_dir(work_dir.join("runs")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.join(ACTIVE_MARK).exists() {
+            continue;
+        }
+        let _ = std::fs::remove_file(dir.join(MCP_FILE));
+        let _ = std::fs::remove_file(dir.join(ACTIVE_MARK));
+        log.line(&format!(
+            "run {} was going when the worker stopped; its process ended with it and the \
+             server marks it interrupted; its working copy, if any, is kept",
+            entry.file_name().to_string_lossy()
+        ));
+    }
+}
+
+/// Ends a run's local state: the file with its key goes, the mark too.
+pub(crate) fn close_folder(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(MCP_FILE));
+    let _ = std::fs::remove_file(dir.join(ACTIVE_MARK));
+}
+
+/// A lock that a panic elsewhere does not poison for good.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_come_from_the_answer() {
+        let answer = json!({"settings": {"version": 3, "settings": {
+            "enabled": false, "max_runs": 2, "lease_secs": 60, "work_dir": "D:\\w",
+            "tool_paths": {"stub": "C:\\stub.exe"}}}});
+        let s = Settings::from_answer(&answer).unwrap();
+        assert_eq!(
+            (s.version, s.enabled, s.max_runs, s.lease_secs),
+            (3, false, 2, 60)
+        );
+        assert_eq!(s.work_dir.as_deref(), Some("D:\\w"));
+        assert_eq!(s.tools()[0]["name"], "stub");
+        assert_eq!(s.tools()[0]["path"], "C:\\stub.exe");
+    }
+
+    #[test]
+    fn leftovers_lose_their_key_file_and_keep_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("runs").join("7");
+        std::fs::create_dir_all(&run).unwrap();
+        for name in [ACTIVE_MARK, MCP_FILE, OUTPUT_FILE] {
+            std::fs::write(run.join(name), "x").unwrap();
+        }
+        let done = dir.path().join("runs").join("6");
+        std::fs::create_dir_all(&done).unwrap();
+        std::fs::write(done.join(MCP_FILE), "x").unwrap();
+        settle_leftovers(dir.path(), &Log::stderr());
+        assert!(!run.join(ACTIVE_MARK).exists());
+        assert!(!run.join(MCP_FILE).exists());
+        assert!(run.join(OUTPUT_FILE).exists());
+        // A folder that was not active is not touched.
+        assert!(done.join(MCP_FILE).exists());
+    }
+
+    #[test]
+    fn request_ids_are_fit_for_the_header() {
+        let id = request_id("poll");
+        assert!(id.len() >= 8 && id.len() <= 128);
+        assert!(
+            id.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))
+        );
+        assert_ne!(id, request_id("poll"));
+    }
+}

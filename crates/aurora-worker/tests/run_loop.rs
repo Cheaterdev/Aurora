@@ -1,0 +1,317 @@
+//! The worker's run loop against a real server in this process, with the
+//! stub agent: a normal run, the time limit, a cancel, output held back
+//! while the connection is cut and delivered in order, settings applied
+//! without a restart, a paused worker and a lost lease.
+
+use std::path::Path;
+use std::time::Duration;
+
+use aurora_worker::address::ServerAddress;
+use aurora_worker::config::Config;
+use aurora_worker::log::Log;
+use aurora_worker::run::{ACTIVE_MARK, OUTPUT_FILE, Options, Worker};
+use serde_json::json;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+mod common;
+use common::{Proxy, Server, count, eventually};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Running {
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<Result<(), String>>,
+    log: std::path::PathBuf,
+}
+
+impl Running {
+    async fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        let _ = self.task.await;
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+/// A worker in this process talking to `url`, with short pauses.
+fn worker(url: &str, key: &str, dir: &Path) -> Running {
+    let config = Config {
+        server: ServerAddress::parse(url, false).unwrap(),
+        key: key.to_string(),
+    };
+    let mut options = Options::new(dir.join("default-work"));
+    options.poll_every = Duration::from_millis(200);
+    options.long_poll = Duration::from_secs(2);
+    options.retry_at_most = Duration::from_millis(300);
+    options.batch_every = Duration::from_millis(50);
+    let log_path = dir.join("worker.log");
+    let log = Log::to_file(&log_path, 1024 * 1024, true).unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(Worker::new(config, options, log).run(async {
+        let _ = stopped.await;
+    }));
+    Running {
+        stop: Some(stop),
+        task,
+        log: log_path,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_goes_from_claim_to_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let server = Server::start(dir.path()).await;
+    let (agent, _, key) = server
+        .world(
+            1,
+            &["--lines", "3", "--err-lines", "2", "--echo-key"],
+            &work,
+        )
+        .await;
+    let run = server.queue(agent, 1).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+
+    let done = server
+        .wait_status(run, &["succeeded", "failed"], WAIT)
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let text = server.transcript(run);
+    for line in ["LINE 0", "LINE 2", "ERR 0", "ERR 1", "PROMPT: "] {
+        assert_eq!(count(&text, line), 1, "{line} in {text:?}");
+    }
+    // The agent got its run's variables and nothing else of Aurora's.
+    let env = text
+        .lines()
+        .find_map(|l| l.strip_prefix("ENV: "))
+        .expect("the ENV line");
+    for name in [
+        "AURORA_API_KEY",
+        "AURORA_ISSUE",
+        "AURORA_RUN_ID",
+        "AURORA_URL",
+    ] {
+        assert!(env.contains(name), "{env}");
+    }
+    assert!(!env.contains("AURORA_WORKER"), "{env}");
+    // The run's key is scrubbed before it leaves the machine.
+    assert!(text.contains("KEY=[redacted]"), "{text:?}");
+    // The local copy of the output stays; the key file and the mark do not.
+    let folder = work.join("runs").join(run.to_string());
+    let local = std::fs::read_to_string(folder.join(OUTPUT_FILE)).unwrap();
+    assert!(local.contains("LINE 2") && local.contains("KEY=[redacted]"));
+    assert!(!folder.join(ACTIVE_MARK).exists());
+    assert!(!folder.join("mcp.json").exists());
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_time_limit_stops_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let server = Server::start(dir.path()).await;
+    let (agent, _, key) = server.world(1, &["--sleep-ms", "60000"], &work).await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_run_seconds": 2})),
+        )
+        .await;
+    let run = server.queue(agent, 1).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+
+    let done = server
+        .wait_status(run, &["failed", "succeeded"], WAIT)
+        .await;
+    assert_eq!(done["status"], "failed", "{done}");
+    assert!(
+        done["error"].as_str().unwrap_or("").contains("timed out"),
+        "{done}"
+    );
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_stops_the_process_and_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let server = Server::start(dir.path()).await;
+    let (agent, _, key) = server.world(1, &["--sleep-ms", "60000"], &work).await;
+    let run = server.queue(agent, 1).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+    server.wait_transcript(run, "PROMPT", WAIT).await;
+
+    server
+        .owner("POST", &format!("/runs/{run}/cancel"), None)
+        .await;
+    let done = server.wait_status(run, &["canceled"], WAIT).await;
+    assert_eq!(done["status"], "canceled", "{done}");
+    eventually("the worker says it stopped", WAIT, || async {
+        running.log().contains("a person canceled it")
+    })
+    .await;
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_made_while_the_connection_is_cut_arrives_once_and_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let go = dir.path().join("go");
+    let server = Server::start(dir.path()).await;
+    let go_arg = go.to_string_lossy().into_owned();
+    let (agent, _, key) = server
+        .world(
+            1,
+            &["--wait-file", &go_arg, "--lines", "40", "--line-ms", "10"],
+            &work,
+        )
+        .await;
+    let run = server.queue(agent, 1).await;
+    let proxy = Proxy::start(server.addr).await;
+    let running = worker(&proxy.url(), &key, dir.path());
+    server.wait_transcript(run, "ENV: ", WAIT).await;
+
+    proxy.cut().await;
+    std::fs::write(&go, "").unwrap();
+    // The agent finishes while the server cannot be reached.
+    let local = work.join("runs").join(run.to_string()).join(OUTPUT_FILE);
+    eventually("the agent wrote all its lines", WAIT, || async {
+        std::fs::read_to_string(&local)
+            .unwrap_or_default()
+            .contains("LINE 39")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(server.status(run).await, "running");
+    assert!(!server.transcript(run).contains("LINE 39"));
+
+    proxy.restore();
+    let done = server
+        .wait_status(run, &["succeeded", "failed"], WAIT)
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let text = server.transcript(run);
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("LINE ")).collect();
+    let wanted: Vec<String> = (0..40).map(|i| format!("LINE {i}")).collect();
+    assert_eq!(lines, wanted, "{text:?}");
+    assert!(running.log().contains("cannot be reached") || running.log().contains("no answer"));
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_change_applies_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let go = dir.path().join("go");
+    let server = Server::start(dir.path()).await;
+    let go_arg = go.to_string_lossy().into_owned();
+    let (agent, worker_id, key) = server.world(2, &["--wait-file", &go_arg], &work).await;
+    let first = server.queue(agent, 1).await;
+    let second = server.queue(agent, 2).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+    server.wait_status(first, &["running"], WAIT).await;
+    // One run at once: the second waits.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(server.status(second).await, "queued");
+
+    server.settings(worker_id, |s| s.max_runs = 2).await;
+    server.wait_status(second, &["running"], WAIT).await;
+    assert_eq!(server.status(first).await, "running");
+    eventually("the worker saw the new version", WAIT, || async {
+        running.log().contains("2 run(s) at once")
+    })
+    .await;
+
+    std::fs::write(&go, "").unwrap();
+    for run in [first, second] {
+        let done = server
+            .wait_status(run, &["succeeded", "failed"], WAIT)
+            .await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+    }
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_worker_claims_nothing_and_finishes_what_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let go = dir.path().join("go");
+    let server = Server::start(dir.path()).await;
+    let go_arg = go.to_string_lossy().into_owned();
+    let (agent, worker_id, key) = server.world(2, &["--wait-file", &go_arg], &work).await;
+    server.settings(worker_id, |s| s.max_runs = 2).await;
+    let first = server.queue(agent, 1).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+    server.wait_status(first, &["running"], WAIT).await;
+
+    server.settings(worker_id, |s| s.enabled = false).await;
+    eventually("the worker saw the pause", WAIT, || async {
+        running.log().contains("paused")
+    })
+    .await;
+    let second = server.queue(agent, 2).await;
+    std::fs::write(&go, "").unwrap();
+    let done = server
+        .wait_status(first, &["succeeded", "failed"], WAIT)
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(server.status(second).await, "queued");
+
+    server.settings(worker_id, |s| s.enabled = true).await;
+    let done = server
+        .wait_status(second, &["succeeded", "failed"], WAIT)
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_lease_stops_the_run_and_nothing_more_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let go = dir.path().join("go");
+    let server = Server::start(dir.path()).await;
+    let go_arg = go.to_string_lossy().into_owned();
+    let (agent, _, key) = server
+        .world(1, &["--lines", "1", "--wait-file", &go_arg], &work)
+        .await;
+    let run = server.queue(agent, 1).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+    server.wait_transcript(run, "LINE 0", WAIT).await;
+
+    server.age_lease(run).await;
+    let done = server.wait_status(run, &["interrupted"], WAIT).await;
+    assert_eq!(done["status"], "interrupted", "{done}");
+    eventually("the worker stopped the run", WAIT, || async {
+        running.log().contains("stopped: the lease is lost")
+    })
+    .await;
+    let folder = work.join("runs").join(run.to_string());
+    eventually("the run's folder is closed", WAIT, || async {
+        !folder.join(ACTIVE_MARK).exists()
+    })
+    .await;
+    let log = running.log();
+    assert!(!log.contains(&format!("run {run}: finished")), "{log}");
+    let transcript = server.transcript(run);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(server.transcript(run), transcript);
+    assert_eq!(server.status(run).await, "interrupted");
+    server.assert_checks().await;
+    running.stop().await;
+}
