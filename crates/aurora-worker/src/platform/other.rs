@@ -17,6 +17,20 @@ pub fn config_dir() -> Result<PathBuf, String> {
     Ok(base.join("aurora").join("worker"))
 }
 
+/// Where tools are usually installed besides `PATH`: `~/.local/bin`, npm's
+/// `~/.npm-global/bin`, `/usr/local/bin` and Homebrew's `/opt/homebrew/bin`.
+/// `var` reads an environment variable.
+pub fn install_dirs(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = var("HOME").filter(|h| !h.is_empty()).map(PathBuf::from) {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".npm-global").join("bin"));
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs
+}
+
 pub fn machine_name() -> String {
     std::env::var("HOSTNAME")
         .ok()

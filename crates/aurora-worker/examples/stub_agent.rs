@@ -3,6 +3,7 @@
 //! `AURORA_*` variables it got as `ENV: <names>`, then does what its flags
 //! say, in this order:
 //!
+//! * `--wait-first <f>` wait until file `f` exists (at most two minutes)
 //! * `--lines <n>`       print `LINE <i>` n times on standard output
 //! * `--err-lines <n>`   print `ERR <i>` n times on standard error
 //! * `--line-ms <ms>`    wait between those lines (default 0)
@@ -36,6 +37,9 @@ fn main() {
     names.sort();
     let _ = writeln!(out, "ENV: {}", names.join(","));
     let _ = out.flush();
+    if let Some(file) = flag("--wait-first") {
+        wait_for(&file);
+    }
     let pause = Duration::from_millis(number("--line-ms").unwrap_or(0));
     for i in 0..number("--lines").unwrap_or(0) {
         let _ = writeln!(out, "LINE {i}");
@@ -55,10 +59,7 @@ fn main() {
         let _ = out.flush();
     }
     if let Some(file) = flag("--wait-file") {
-        let began = Instant::now();
-        while !std::path::Path::new(&file).exists() && began.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_for(&file);
     }
     if let Some(ms) = number("--sleep-ms") {
         std::thread::sleep(Duration::from_millis(ms));
@@ -68,4 +69,11 @@ fn main() {
     }
     let code = flag("--exit").and_then(|v| v.parse().ok()).unwrap_or(0);
     std::process::exit(code);
+}
+
+fn wait_for(file: &str) {
+    let began = Instant::now();
+    while !std::path::Path::new(file).exists() && began.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

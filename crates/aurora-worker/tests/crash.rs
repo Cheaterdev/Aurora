@@ -118,7 +118,7 @@ async fn a_worker_cut_off_from_the_server_keeps_its_run_and_delivers_later() {
     let server = Server::start(dir.path()).await;
     let go_arg = go.to_string_lossy().into_owned();
     let (agent, _, key) = server
-        .world(1, &["--wait-file", &go_arg, "--lines", "20"], &work)
+        .world(1, &["--wait-first", &go_arg, "--lines", "20"], &work)
         .await;
     let run = server.queue(agent, 1).await;
     let proxy = Proxy::start(server.addr).await;

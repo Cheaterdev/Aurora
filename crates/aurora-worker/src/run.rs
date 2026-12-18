@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -41,6 +41,7 @@ use crate::address::ServerAddress;
 use crate::client::{self, NoAnswer};
 use crate::config::Config;
 use crate::log::Log;
+use crate::tools::{self, CustomTool, Found, Probe, Status, Wanted};
 
 pub const POLL_PATH: &str = "/api/v1/worker/poll";
 /// Marks a run's folder while the run is this worker's.
@@ -62,6 +63,10 @@ pub struct Options {
     pub batch_every: Duration,
     /// The working folder when the server's settings name none.
     pub work_dir: PathBuf,
+    /// How often the tools are checked again.
+    pub tools_every: Duration,
+    /// Where tools are looked for.
+    pub probe: Probe,
 }
 
 impl Options {
@@ -72,6 +77,8 @@ impl Options {
             retry_at_most: Duration::from_secs(10),
             batch_every: Duration::from_millis(250),
             work_dir,
+            tools_every: tools::CHECK_EVERY,
+            probe: Probe::from_env(),
         }
     }
 }
@@ -95,6 +102,7 @@ struct Settings {
     lease_secs: u64,
     work_dir: Option<String>,
     tool_paths: BTreeMap<String, String>,
+    custom_tools: Vec<CustomTool>,
 }
 
 impl Settings {
@@ -121,22 +129,38 @@ impl Settings {
                         .collect()
                 })
                 .unwrap_or_default(),
+            custom_tools: s
+                .get("custom_tools")
+                .and_then(Value::as_array)
+                .map(|tools| {
+                    tools
+                        .iter()
+                        .filter_map(|tool| {
+                            Some(CustomTool {
+                                name: tool.get("name")?.as_str()?.to_string(),
+                                test_command: tool.get("test_command")?.as_str()?.to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 
-    /// The tools to report. Until the worker checks its tools itself, the
-    /// ones the owner gave a program for on the Workers page.
-    fn tools(&self) -> Value {
-        Value::Array(
-            self.tool_paths
-                .iter()
-                .map(|(name, path)| {
-                    json!({"name": name, "version": "not checked", "path": path,
-                           "status": "ok", "signed_in": "unknown"})
-                })
-                .collect(),
-        )
+    /// What the settings say about tools.
+    fn wanted(&self) -> Wanted {
+        Wanted {
+            paths: self.tool_paths.clone(),
+            custom: self.custom_tools.clone(),
+        }
     }
+}
+
+/// The last finished tool check and the settings it was made for.
+struct Checked {
+    wanted: Wanted,
+    found: Vec<Found>,
+    at: Instant,
 }
 
 /// What the runs and the loop share.
@@ -225,6 +249,8 @@ pub struct Worker {
     shared: Arc<Shared>,
     runs: HashMap<i64, Held>,
     settings: Option<Settings>,
+    checked: Option<Checked>,
+    checking: Option<(Wanted, JoinHandle<Vec<Found>>)>,
     reported_tools: Option<Value>,
     notice: Option<String>,
 }
@@ -240,6 +266,8 @@ impl Worker {
             }),
             runs: HashMap::new(),
             settings: None,
+            checked: None,
+            checking: None,
             reported_tools: None,
             notice: None,
         }
@@ -285,8 +313,12 @@ impl Worker {
         let mut failures = 0_u32;
         loop {
             self.runs.retain(|_, held| !held.task.is_finished());
+            self.tend_tools().await;
             let wait = self.wait();
-            let tools = self.settings.as_ref().map(Settings::tools);
+            let tools = self
+                .checked
+                .as_ref()
+                .map(|checked| tools::report(&checked.found));
             let send_tools = tools.is_some() && tools != self.reported_tools;
             let held: Vec<Value> = self
                 .runs
@@ -353,7 +385,14 @@ impl Worker {
             return Duration::ZERO;
         };
         let free = settings.enabled && (self.runs.len() as i64) < settings.max_runs;
-        if !free {
+        // Until the tools are checked for the current settings the server
+        // cannot match runs to this worker; a held poll would only delay
+        // the report.
+        let current = self
+            .checked
+            .as_ref()
+            .is_some_and(|checked| checked.wanted == settings.wanted());
+        if !free || !current {
             return Duration::ZERO;
         }
         let within_lease = Duration::from_secs(settings.lease_secs / 3);
@@ -436,11 +475,7 @@ impl Worker {
             return;
         }
         let work_dir = self.work_dir();
-        let tool_path = offer["tool"].as_str().and_then(|tool| {
-            self.settings
-                .as_ref()
-                .and_then(|s| s.tool_paths.get(tool).cloned())
-        });
+        let tool_path = offer["tool"].as_str().and_then(|tool| self.tool_path(tool));
         let (stop, watch) = watch::channel(Stop::No);
         let stop = Arc::new(stop);
         let task = tokio::spawn(crate::job::run(
@@ -460,6 +495,100 @@ impl Worker {
             },
         );
     }
+}
+
+impl Worker {
+    /// Takes a finished tool check, and starts one when the settings are
+    /// known and there is none for them yet or the last is old.
+    async fn tend_tools(&mut self) {
+        if self
+            .checking
+            .as_ref()
+            .is_some_and(|(_, task)| task.is_finished())
+            && let Some((wanted, task)) = self.checking.take()
+        {
+            match task.await {
+                Ok(found) => {
+                    let before = self.checked.as_ref().map(|c| &c.found);
+                    if before != Some(&found) {
+                        self.shared.log.line(&describe(&found));
+                    }
+                    self.checked = Some(Checked {
+                        wanted,
+                        found,
+                        at: Instant::now(),
+                    });
+                }
+                Err(err) => self
+                    .shared
+                    .log
+                    .line(&format!("the tool check failed: {err}")),
+            }
+        }
+        let Some(wanted) = self.settings.as_ref().map(Settings::wanted) else {
+            return;
+        };
+        if self
+            .checking
+            .as_ref()
+            .is_some_and(|(asked, _)| *asked == wanted)
+        {
+            return;
+        }
+        let due = match &self.checked {
+            None => true,
+            Some(checked) => {
+                checked.wanted != wanted || checked.at.elapsed() >= self.shared.options.tools_every
+            }
+        };
+        if !due {
+            return;
+        }
+        if let Some((_, old)) = self.checking.take() {
+            old.abort();
+        }
+        let probe = self.shared.options.probe.clone();
+        let asked = wanted.clone();
+        let task = tokio::spawn(async move { tools::detect(&probe, &asked).await });
+        self.checking = Some((wanted, task));
+    }
+
+    /// The program for a run's tool: the owner's, else the one the last
+    /// check found working. `None`: the spec's own command.
+    fn tool_path(&self, tool: &str) -> Option<String> {
+        if let Some(path) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.tool_paths.get(tool))
+            .filter(|path| !path.trim().is_empty())
+        {
+            return Some(path.clone());
+        }
+        self.checked.as_ref().and_then(|checked| {
+            checked
+                .found
+                .iter()
+                .find(|found| found.name == tool && found.status == Status::Ok)
+                .map(|found| found.path.clone())
+        })
+    }
+}
+
+/// One log line about the tools.
+fn describe(found: &[Found]) -> String {
+    let parts: Vec<String> = found
+        .iter()
+        .map(|tool| match tool.status {
+            Status::Ok => format!("{} {} ({})", tool.name, tool.version, tool.path),
+            other => format!(
+                "{} {}: {}",
+                tool.name,
+                other.as_str(),
+                tool.problem.as_deref().unwrap_or("")
+            ),
+        })
+        .collect();
+    format!("tools: {}", parts.join("; "))
 }
 
 fn ids(answer: &Value, list: &str) -> Vec<i64> {
@@ -514,15 +643,22 @@ mod tests {
     fn settings_come_from_the_answer() {
         let answer = json!({"settings": {"version": 3, "settings": {
             "enabled": false, "max_runs": 2, "lease_secs": 60, "work_dir": "D:\\w",
-            "tool_paths": {"stub": "C:\\stub.exe"}}}});
+            "tool_paths": {"stub": "C:\\stub.exe"},
+            "custom_tools": [{"name": "mine", "test_command": "mine -v"}]}}});
         let s = Settings::from_answer(&answer).unwrap();
         assert_eq!(
             (s.version, s.enabled, s.max_runs, s.lease_secs),
             (3, false, 2, 60)
         );
         assert_eq!(s.work_dir.as_deref(), Some("D:\\w"));
-        assert_eq!(s.tools()[0]["name"], "stub");
-        assert_eq!(s.tools()[0]["path"], "C:\\stub.exe");
+        assert_eq!(s.wanted().paths["stub"], "C:\\stub.exe");
+        assert_eq!(
+            s.wanted().custom,
+            [CustomTool {
+                name: "mine".into(),
+                test_command: "mine -v".into()
+            }]
+        );
     }
 
     #[test]

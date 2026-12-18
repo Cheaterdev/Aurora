@@ -36,6 +36,41 @@ pub fn config_dir() -> Result<PathBuf, String> {
     }
 }
 
+/// Where tools are usually installed besides `PATH`: npm's global folder,
+/// `~\.local\bin`, and `%LOCALAPPDATA%\Programs` with each program folder in
+/// it (and its `bin` and `cmd`). `var` reads an environment variable. Only
+/// folder listings; no file is opened.
+pub fn install_dirs(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let base = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let mut dirs = Vec::new();
+    if let Some(appdata) = base("APPDATA") {
+        dirs.push(appdata.join("npm"));
+    }
+    if let Some(profile) = base("USERPROFILE") {
+        dirs.push(profile.join(".local").join("bin"));
+    }
+    if let Some(local) = base("LOCALAPPDATA") {
+        let programs = local.join("Programs");
+        let mut inside: Vec<PathBuf> = std::fs::read_dir(&programs)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default();
+        inside.sort();
+        dirs.push(programs);
+        for dir in inside {
+            dirs.push(dir.join("bin"));
+            dirs.push(dir.join("cmd"));
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 pub fn machine_name() -> String {
     std::env::var("COMPUTERNAME")
         .ok()

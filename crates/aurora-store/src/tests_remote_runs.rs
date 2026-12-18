@@ -407,7 +407,126 @@ async fn a_paused_worker_claims_nothing() {
         .read(|c| remote_runs::wait_reason(c, NOW + 1, 1))
         .await
         .unwrap();
-    assert_eq!(reason, "every online worker with claude is paused");
+    assert_eq!(reason, "worker pc paused");
+    // With a second paused worker the text names both.
+    let laptop = worker(&w.store, "laptop").await;
+    w.store
+        .write(move |tx| {
+            let actor = owner(tx);
+            let settings = Settings {
+                enabled: false,
+                ..Settings::default()
+            };
+            workers::update_settings(tx, NOW, &actor, laptop, None, &settings)
+        })
+        .await
+        .unwrap();
+    for id in [pc, laptop] {
+        beat(&w.store, id, NOW + 2, Vec::new()).await;
+    }
+    let reason = w
+        .store
+        .read(|c| remote_runs::wait_reason(c, NOW + 3, 1))
+        .await
+        .unwrap();
+    assert_eq!(reason, "workers pc, laptop paused");
+}
+
+async fn report_claude(store: &Store, worker: i64, status: ToolStatus) {
+    store
+        .write(move |tx| {
+            workers::record_tools(
+                tx,
+                NOW,
+                worker,
+                &[Tool {
+                    name: "claude".into(),
+                    version: String::new(),
+                    path: String::new(),
+                    status,
+                    signed_in: SignedIn::Unknown,
+                }],
+            )
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_a_tool_reported_working_matches() {
+    let w = world().await;
+    queue(&w, 1).await;
+    let pc = worker(&w.store, "pc").await;
+    beat(&w.store, pc, NOW, Vec::new()).await;
+    for status in [ToolStatus::Missing, ToolStatus::Broken] {
+        report_claude(&w.store, pc, status).await;
+        assert!(claim(&w.store, pc, NOW + 1).await.is_none(), "{status:?}");
+        let (worth, reason) = w
+            .store
+            .read(move |c| {
+                Ok((
+                    remote_runs::worth_polling(c, NOW + 1, pc, &[])?,
+                    remote_runs::wait_reason(c, NOW + 1, 1)?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert!(!worth, "{status:?}");
+        assert_eq!(reason, "no worker has claude", "{status:?}");
+    }
+    report_claude(&w.store, pc, ToolStatus::Ok).await;
+    assert!(claim(&w.store, pc, NOW + 1).await.is_some());
+    checks_green(&w.store).await;
+}
+
+#[tokio::test]
+async fn a_tool_limit_keeps_a_free_worker_from_taking_more_of_that_tool() {
+    let w = world().await;
+    w.store
+        .write({
+            let agent = w.agent;
+            move |tx| {
+                let actor = owner(tx);
+                agents::update_agent(
+                    tx,
+                    4,
+                    &actor,
+                    agent,
+                    AgentPatch {
+                        max_concurrent: Some(5),
+                        ..AgentPatch::default()
+                    },
+                )
+            }
+        })
+        .await
+        .unwrap();
+    queue(&w, 1).await;
+    let second = queue(&w, 2).await;
+    let pc = worker(&w.store, "pc").await;
+    w.store
+        .write(move |tx| {
+            let actor = owner(tx);
+            let settings = Settings {
+                max_runs: 3,
+                tool_runs: [("claude".to_string(), 1)].into(),
+                ..Settings::default()
+            };
+            workers::update_settings(tx, NOW, &actor, pc, None, &settings)
+        })
+        .await
+        .unwrap();
+    beat(&w.store, pc, NOW, Vec::new()).await;
+    assert!(claim(&w.store, pc, NOW + 1).await.is_some());
+    // Two of three slots are free, but the one claude slot is taken.
+    assert!(claim(&w.store, pc, NOW + 2).await.is_none());
+    let reason = w
+        .store
+        .read(move |c| remote_runs::wait_reason(c, NOW + 2, second))
+        .await
+        .unwrap();
+    assert_eq!(reason, "all workers with claude are busy");
+    checks_green(&w.store).await;
 }
 
 #[tokio::test]

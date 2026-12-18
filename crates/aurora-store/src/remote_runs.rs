@@ -296,7 +296,7 @@ pub fn worth_polling(
         "SELECT EXISTS (
              SELECT 1 FROM run q JOIN agent a ON a.id = q.agent_id
              WHERE q.status = 'queued' AND a.placement = 'worker'
-               AND a.tool IN (SELECT name FROM worker_tools WHERE worker_id = ?1))",
+               AND a.tool IN (SELECT name FROM worker_tools WHERE worker_id = ?1 AND status = 'ok'))",
         [worker_id],
         |row| row.get(0),
     )?)
@@ -307,7 +307,7 @@ pub fn worth_polling(
 /// it has no free slot.
 ///
 /// A run qualifies when its agent is placed on a worker and has a tool the
-/// worker listed, the worker's settings accept the agent and the project,
+/// worker reported working (not missing or broken), the worker's settings accept the agent and the project,
 /// the worker has a free slot overall and for that tool, the agent is below
 /// `max_concurrent`, its context is free and not tied to another worker, no
 /// workflow or area hold keeps it back, and nothing makes it unstartable (a
@@ -329,7 +329,7 @@ pub fn claim(
             "SELECT q.id, a.id, a.tool, p.key
              FROM run q JOIN agent a ON a.id = q.agent_id JOIN project p ON p.id = q.project_id
              WHERE q.status = 'queued' AND a.placement = 'worker'
-               AND a.tool IN (SELECT name FROM worker_tools WHERE worker_id = ?1)
+               AND a.tool IN (SELECT name FROM worker_tools WHERE worker_id = ?1 AND status = 'ok')
                AND (q.context_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM agent_context c
                      WHERE c.id = q.context_id AND c.worker_id IS NOT NULL
@@ -1021,7 +1021,8 @@ pub(crate) fn extend_after_restart(tx: &Transaction<'_>, now: i64) -> Result<(),
 
 /// Why a queued run of a worker-placed agent is not claimed, in words for the
 /// queue view: `no online worker with codex`, `all workers with claude are
-/// busy`, `every worker with claude is paused`, and the like.
+/// busy`, `worker PC paused`, and the like. A worker has a tool only when it
+/// reported it working; a missing or broken one counts as none.
 pub fn wait_reason(conn: &Connection, now: i64, run_id: i64) -> Result<String, StoreError> {
     let (agent_id, tool, project, context_worker): (i64, Option<String>, String, Option<i64>) =
         conn.query_row(
@@ -1061,7 +1062,8 @@ pub fn wait_reason(conn: &Connection, now: i64, run_id: i64) -> Result<String, S
             continue;
         }
         let has: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM worker_tools WHERE worker_id = ?1 AND name = ?2)",
+            "SELECT EXISTS (SELECT 1 FROM worker_tools
+                 WHERE worker_id = ?1 AND name = ?2 AND status = 'ok')",
             params![worker.id, tool],
             |row| row.get(0),
         )?;
@@ -1077,14 +1079,20 @@ pub fn wait_reason(conn: &Connection, now: i64, run_id: i64) -> Result<String, S
         return Ok(format!("no online worker with {tool}"));
     }
     let mut enabled = Vec::new();
+    let mut paused = Vec::new();
     for worker in online {
         let settings = workers::settings(conn, worker.id)?.settings;
         if settings.enabled {
             enabled.push((worker, settings));
+        } else {
+            paused.push(worker.name);
         }
     }
     if enabled.is_empty() {
-        return Ok(format!("every online worker with {tool} is paused"));
+        return Ok(match paused.as_slice() {
+            [one] => format!("worker {one} paused"),
+            many => format!("workers {} paused", many.join(", ")),
+        });
     }
     let accepting: Vec<_> = enabled
         .into_iter()

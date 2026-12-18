@@ -1,7 +1,8 @@
 //! The worker's run loop against a real server in this process, with the
 //! stub agent: a normal run, the time limit, a cancel, output held back
 //! while the connection is cut and delivered in order, settings applied
-//! without a restart, a paused worker and a lost lease.
+//! without a restart, a paused worker, a lost lease, and a tool the worker
+//! did not find.
 
 use std::path::Path;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use aurora_worker::address::ServerAddress;
 use aurora_worker::config::Config;
 use aurora_worker::log::Log;
 use aurora_worker::run::{ACTIVE_MARK, OUTPUT_FILE, Options, Worker};
+use aurora_worker::tools::Probe;
 use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -49,6 +51,14 @@ fn worker(url: &str, key: &str, dir: &Path) -> Running {
     options.long_poll = Duration::from_secs(2);
     options.retry_at_most = Duration::from_millis(300);
     options.batch_every = Duration::from_millis(50);
+    // Only the stub tool the settings name; the machine's own tools are not
+    // looked for.
+    options.probe = Probe {
+        path_var: None,
+        pathext: None,
+        dirs: Vec::new(),
+        timeout: Duration::from_secs(10),
+    };
     let log_path = dir.join("worker.log");
     let log = Log::to_file(&log_path, 1024 * 1024, true).unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
@@ -172,7 +182,7 @@ async fn output_made_while_the_connection_is_cut_arrives_once_and_in_order() {
     let (agent, _, key) = server
         .world(
             1,
-            &["--wait-file", &go_arg, "--lines", "40", "--line-ms", "10"],
+            &["--wait-first", &go_arg, "--lines", "40", "--line-ms", "10"],
             &work,
         )
         .await;
@@ -312,6 +322,63 @@ async fn a_lost_lease_stops_the_run_and_nothing_more_is_reported() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(server.transcript(run), transcript);
     assert_eq!(server.status(run).await, "interrupted");
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_tool_the_worker_found_working_gets_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let server = Server::start(dir.path()).await;
+    let (agent, worker_id, key) = server.world(1, &[], &work).await;
+    let nowhere = dir.path().join("nowhere").join("stub.exe");
+    let missing = nowhere.to_string_lossy().into_owned();
+    server
+        .settings(worker_id, move |s| {
+            s.tool_paths.insert(common::TOOL.into(), missing);
+        })
+        .await;
+    let run = server.queue(agent, 1).await;
+    let running = worker(&format!("http://{}", server.addr), &key, dir.path());
+
+    let store = server.store.clone();
+    eventually("the worker reported the stub missing", WAIT, || {
+        let store = store.clone();
+        async move {
+            store
+                .read(move |c| aurora_store::workers::list_tools(c, worker_id))
+                .await
+                .unwrap()
+                .iter()
+                .any(|(tool, _)| {
+                    tool.name == common::TOOL
+                        && tool.status == aurora_store::workers::ToolStatus::Missing
+                })
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(server.status(run).await, "queued");
+    let reason = server
+        .store
+        .read(move |c| aurora_store::remote_runs::wait_reason(c, aurora_store::now_millis(), run))
+        .await
+        .unwrap();
+    assert_eq!(reason, "no worker has stub");
+
+    // The owner points at the right program: checked again, then claimed.
+    let stub = common::stub_agent().to_string_lossy().into_owned();
+    server
+        .settings(worker_id, move |s| {
+            s.tool_paths.insert(common::TOOL.into(), stub);
+        })
+        .await;
+    let done = server
+        .wait_status(run, &["succeeded", "failed"], WAIT)
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert!(running.log().contains("stub missing"));
     server.assert_checks().await;
     running.stop().await;
 }

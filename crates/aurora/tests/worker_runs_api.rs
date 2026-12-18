@@ -903,7 +903,7 @@ async fn the_queue_says_why_a_remote_run_waits() {
     assert_eq!(answer["settings"]["settings"]["enabled"], false);
     let entry = server.queue_entry(run).await;
     assert_eq!(entry["waiting_on"], "worker");
-    assert_eq!(entry["reason"], "every online worker with claude is paused");
+    assert_eq!(entry["reason"], "worker OFFICE-PC paused");
 
     // Online, but it only takes another project.
     server
