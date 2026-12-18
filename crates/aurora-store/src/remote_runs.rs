@@ -174,6 +174,52 @@ fn may_take(
     }
 }
 
+/// How many more runs the worker may take now: none while it is paused or
+/// revoked, else its `max_runs` less the runs it holds.
+pub fn free_slots(conn: &Connection, worker_id: i64) -> Result<i64, StoreError> {
+    if workers::get_worker(conn, worker_id)?.is_revoked() {
+        return Ok(0);
+    }
+    let settings = workers::settings(conn, worker_id)?.settings;
+    if !settings.enabled {
+        return Ok(0);
+    }
+    Ok((i64::from(settings.max_runs) - active_on(conn, worker_id, None)?).max(0))
+}
+
+/// Whether a poll that is waiting should try again: a queued run of a
+/// worker-placed agent whose tool this worker listed is waiting (the claim
+/// then decides whether it may take it), or one of the runs the worker holds
+/// changed (ended, lease gone or expired, a stop asked for). Reads only, so a
+/// long poll costs the writer nothing while nothing happens.
+pub fn worth_polling(
+    conn: &Connection,
+    now: i64,
+    worker_id: i64,
+    held: &[Held],
+) -> Result<bool, StoreError> {
+    for entry in held {
+        let Some(run) = remote_if_exists(conn, entry.run_id)? else {
+            return Ok(true);
+        };
+        if !run.status.is_active()
+            || !run.held_by(worker_id, &entry.lease_id)
+            || run.expired(now)
+            || run.cancel_requested.is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM run q JOIN agent a ON a.id = q.agent_id
+             WHERE q.status = 'queued' AND a.placement = 'worker'
+               AND a.tool IN (SELECT name FROM worker_tools WHERE worker_id = ?1))",
+        [worker_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Claims the oldest queued run this worker may take and promotes it under a
 /// new lease. `None` when there is none, when the worker is paused or when
 /// it has no free slot.

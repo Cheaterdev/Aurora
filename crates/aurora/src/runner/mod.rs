@@ -58,12 +58,18 @@
 //!   unknown or missing working copies are **reported, never deleted**
 //!   ([`crate::housekeeping`]); (4) the dispatcher and scheduler start. Nothing
 //!   is ever restarted: an interrupted run stays interrupted.
+//! * **Remote runs** (an agent placed on a worker, see
+//!   `aurora_store::remote_runs`): the scheduler never starts them; a worker
+//!   claims them through `POST /worker/poll`. Their process is the worker's,
+//!   so start-up and shutdown leave a leased run alone (start-up gives it a
+//!   full lease from now); the **lease reaper** (`Runner::reap_loop`) ends
+//!   the ones whose lease runs out.
 
 mod capture;
 pub(crate) mod limit;
 pub mod provider;
 pub mod reap;
-mod spawn;
+pub(crate) mod spawn;
 mod usage;
 
 // What the completion checks reuse to start a contained process.
@@ -108,6 +114,8 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// the run before it answers with what it has.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(7);
+/// The longest the lease reaper sleeps between two looks.
+const REAP_AT_MOST: Duration = Duration::from_secs(2);
 /// How long a scheduler that panicked waits before it starts again.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
@@ -256,6 +264,8 @@ struct Inner {
     active: Mutex<HashMap<i64, Arc<Control>>>,
     dispatcher: Mutex<Option<JoinHandle<()>>>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
+    /// Ends remote runs whose worker stopped renewing the lease.
+    reaper: Mutex<Option<JoinHandle<()>>>,
     /// Wakes the scheduler: a run ended, was queued or canceled.
     wake: Notify,
     max_runs: AtomicI64,
@@ -523,6 +533,7 @@ impl Runner {
                 active: Mutex::new(HashMap::new()),
                 dispatcher: Mutex::new(None),
                 scheduler: Mutex::new(None),
+                reaper: Mutex::new(None),
                 wake: Notify::new(),
                 max_runs,
                 queue_full_drops: AtomicU64::new(0),
@@ -544,6 +555,15 @@ impl Runner {
             .await;
         });
         *lock(&runner.inner.scheduler) = Some(handle);
+        let reaping = runner.clone();
+        let handle = tokio::spawn(async move {
+            keep_running("lease-reaper", RESTART_DELAY, move || {
+                let again = reaping.clone();
+                async move { again.reap_loop().await }
+            })
+            .await;
+        });
+        *lock(&runner.inner.reaper) = Some(handle);
         Ok(runner)
     }
 
@@ -660,42 +680,15 @@ impl Runner {
         Ok(created)
     }
 
-    /// For a run whose first message a person wrote: its context is still
-    /// continued, but the message is sent as written, so the context's
-    /// instructions are not added (the run says so when they were due).
     fn settle_context(
         &self,
         tx: &Transaction<'_>,
         now: i64,
         run_id: i64,
     ) -> Result<(), StoreError> {
-        let detail = runs::get_run(tx, run_id)?;
-        let Some(context) = detail.run.context_id else {
-            return Ok(());
-        };
-        let plan = contexts::plan_start(&contexts::context_config(tx, context)?);
-        if detail.run.project_context_id.is_some() {
-            if let Some((instructions, revision)) = &plan.instructions {
-                let layer = prompt::render_context_layer(&prompt::ContextLayer {
-                    name: detail.run.context_name.unwrap_or_default(),
-                    resumed: plan.resume,
-                    instructions: Some(instructions.clone()),
-                })?;
-                let message = format!("{layer}\n\n{}", detail.message);
-                runs::set_message(tx, run_id, &message, "inline", None)?;
-                runs::set_context_state(tx, now, run_id, plan.resume, plan.note.as_deref())?;
-                return contexts::mark_instructions_sent(tx, context, run_id, *revision);
-            }
-            return runs::set_context_state(tx, now, run_id, plan.resume, plan.note.as_deref());
-        }
-        let note = plan.instructions.is_some().then_some(
-            "the first message was written by a person, so the context's instructions were not added",
-        );
-        runs::set_context_state(tx, now, run_id, plan.resume, note.or(plan.note.as_deref()))
+        settle_context(tx, now, run_id)
     }
 
-    /// Renders the first message of a run that is `starting` and stores it in
-    /// `tx`; a template that fails validation ends the run `failed` instead.
     fn render_first_message(
         &self,
         tx: &Transaction<'_>,
@@ -704,81 +697,136 @@ impl Runner {
         comment_id: Option<i64>,
         actor: Option<i64>,
     ) -> Result<(), StoreError> {
-        let id = created.run.id;
-        let project = created.run.project.clone();
-        // The path and the branch are known from the run's id before git has
-        // made anything, so the message can name them.
-        let tree = created.run.worktree_path.clone();
-        let branch = created.run.branch.clone();
-        let context = match created.run.context_id {
-            Some(context_id) => {
-                let context = contexts::context_config(tx, context_id)?;
-                let plan = contexts::plan_start(&context);
-                Some((context, plan))
-            }
-            None => None,
-        };
-        let layer = context
-            .as_ref()
-            .map(|(context, plan)| prompt::ContextLayer {
-                name: created
-                    .run
-                    .context_name
-                    .clone()
-                    .unwrap_or_else(|| context.name.clone()),
-                resumed: plan.resume,
-                instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
-            });
-        let rendered = prompt::render_prompt_with(
+        render_first_message(
             tx,
             now,
-            &PromptRequest {
-                agent_id: created.run.agent_id,
-                project: &project,
-                number: created.run.issue_number,
-                trigger: TriggerCtx {
-                    kind: kind_of(created.run.reason),
-                    comment_id,
-                    actor_id: actor,
-                },
-                workdir: tree.as_deref(),
-                branch: branch.as_deref(),
-                run_id: Some(id),
-                public_url: self.inner.store.public_url(),
-                override_template: None,
-            },
-            layer.as_ref(),
-        );
-        match rendered {
-            Ok(rendered) => {
-                runs::set_message(
-                    tx,
-                    id,
-                    &rendered.text,
-                    rendered.template_source.as_str(),
-                    rendered.template_id,
-                )?;
-                if let Some((context, plan)) = &context {
-                    runs::set_context_state(tx, now, id, plan.resume, plan.note.as_deref())?;
-                    if let Some((_, version)) = &plan.instructions {
-                        contexts::mark_instructions_sent(tx, context.id, id, *version)?;
-                    }
-                }
-                created.run = runs::get_run(tx, id)?.run;
-            }
-            Err(StoreError::Rejected(Rejection::Invalid(why))) => {
-                let mut outcome = Outcome::new(RunStatus::Failed)
-                    .error(format!("prompt template invalid: {why}"));
-                outcome.worktree = Some(WorktreeEnd::none("the run never started"));
-                runs::finish_run(tx, now, actor, id, outcome)?;
-                created.key = None;
-                created.run = runs::get_run(tx, id)?.run;
-            }
-            Err(other) => return Err(other),
-        }
-        Ok(())
+            created,
+            comment_id,
+            actor,
+            self.inner.store.public_url(),
+        )
     }
+}
 
+/// For a run whose first message a person wrote: its context is still
+/// continued, but the message is sent as written, so the context's
+/// instructions are not added (the run says so when they were due).
+pub(crate) fn settle_context(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+) -> Result<(), StoreError> {
+    let detail = runs::get_run(tx, run_id)?;
+    let Some(context) = detail.run.context_id else {
+        return Ok(());
+    };
+    let plan = contexts::plan_start(&contexts::context_config(tx, context)?);
+    if detail.run.project_context_id.is_some() {
+        if let Some((instructions, revision)) = &plan.instructions {
+            let layer = prompt::render_context_layer(&prompt::ContextLayer {
+                name: detail.run.context_name.unwrap_or_default(),
+                resumed: plan.resume,
+                instructions: Some(instructions.clone()),
+            })?;
+            let message = format!("{layer}\n\n{}", detail.message);
+            runs::set_message(tx, run_id, &message, "inline", None)?;
+            runs::set_context_state(tx, now, run_id, plan.resume, plan.note.as_deref())?;
+            return contexts::mark_instructions_sent(tx, context, run_id, *revision);
+        }
+        return runs::set_context_state(tx, now, run_id, plan.resume, plan.note.as_deref());
+    }
+    let note = plan.instructions.is_some().then_some(
+        "the first message was written by a person, so the context's instructions were not added",
+    );
+    runs::set_context_state(tx, now, run_id, plan.resume, note.or(plan.note.as_deref()))
+}
+
+/// Renders the first message of a run that is `starting` and stores it in
+/// `tx`; a template that fails validation ends the run `failed` instead.
+pub(crate) fn render_first_message(
+    tx: &Transaction<'_>,
+    now: i64,
+    created: &mut Created,
+    comment_id: Option<i64>,
+    actor: Option<i64>,
+    public_url: Option<&str>,
+) -> Result<(), StoreError> {
+    let id = created.run.id;
+    let project = created.run.project.clone();
+    // The path and the branch are known from the run's id before git has
+    // made anything, so the message can name them.
+    let tree = created.run.worktree_path.clone();
+    let branch = created.run.branch.clone();
+    let context = match created.run.context_id {
+        Some(context_id) => {
+            let context = contexts::context_config(tx, context_id)?;
+            let plan = contexts::plan_start(&context);
+            Some((context, plan))
+        }
+        None => None,
+    };
+    let layer = context
+        .as_ref()
+        .map(|(context, plan)| prompt::ContextLayer {
+            name: created
+                .run
+                .context_name
+                .clone()
+                .unwrap_or_else(|| context.name.clone()),
+            resumed: plan.resume,
+            instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
+        });
+    let rendered = prompt::render_prompt_with(
+        tx,
+        now,
+        &PromptRequest {
+            agent_id: created.run.agent_id,
+            project: &project,
+            number: created.run.issue_number,
+            trigger: TriggerCtx {
+                kind: kind_of(created.run.reason),
+                comment_id,
+                actor_id: actor,
+            },
+            workdir: tree.as_deref(),
+            branch: branch.as_deref(),
+            run_id: Some(id),
+            public_url,
+            override_template: None,
+        },
+        layer.as_ref(),
+    );
+    match rendered {
+        Ok(rendered) => {
+            runs::set_message(
+                tx,
+                id,
+                &rendered.text,
+                rendered.template_source.as_str(),
+                rendered.template_id,
+            )?;
+            if let Some((context, plan)) = &context {
+                runs::set_context_state(tx, now, id, plan.resume, plan.note.as_deref())?;
+                if let Some((_, version)) = &plan.instructions {
+                    contexts::mark_instructions_sent(tx, context.id, id, *version)?;
+                }
+            }
+            created.run = runs::get_run(tx, id)?.run;
+        }
+        Err(StoreError::Rejected(Rejection::Invalid(why))) => {
+            let mut outcome =
+                Outcome::new(RunStatus::Failed).error(format!("prompt template invalid: {why}"));
+            outcome.worktree = Some(WorktreeEnd::none("the run never started"));
+            runs::finish_run(tx, now, actor, id, outcome)?;
+            created.key = None;
+            created.run = runs::get_run(tx, id)?.run;
+        }
+        Err(other) => return Err(other),
+    }
+    Ok(())
+}
+
+impl Runner {
     /// One scheduler pass inside `tx` (see `runs::schedule`), with the first
     /// message of each promoted run rendered in the same transaction.
     fn schedule_in_tx(&self, tx: &Transaction<'_>, now: i64) -> Result<Scheduled, StoreError> {
@@ -873,6 +921,65 @@ impl Runner {
         lock(&self.inner.active).insert(id, control.clone());
         let me = self.clone();
         tokio::spawn(async move { me.supervise(id, key, control).await });
+    }
+
+    // ---- the lease reaper ----
+
+    /// Ends every remote run whose lease ran out (`interrupted`, "worker
+    /// lost", or `canceled` when a person had asked it to stop), through the
+    /// store's interrupt transaction. It sleeps until the next lease runs out,
+    /// at most [`REAP_AT_MOST`], so a lease shortened behind its back is still
+    /// seen. Remote runs survive a restart of the server: start-up leaves
+    /// them to this loop.
+    async fn reap_loop(&self) {
+        let mut halt = self.inner.halt.subscribe();
+        loop {
+            if self.stopping() {
+                return;
+            }
+            let pause = match self.reap_once().await {
+                Ok(pause) => pause,
+                Err(StoreError::Closed) => return,
+                Err(err) => {
+                    tracing::warn!(error = %err, "the lease reaper could not run; retrying");
+                    REAP_AT_MOST
+                }
+            };
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                _ = halt.wait_for(|stopped| *stopped) => return,
+            }
+        }
+    }
+
+    /// One pass; returns how long to sleep.
+    async fn reap_once(&self) -> Result<Duration, StoreError> {
+        let next = self
+            .inner
+            .store
+            .read(aurora_store::remote_runs::next_expiry)
+            .await?;
+        let now = now_millis();
+        if let Some(until) = next
+            && until < now
+        {
+            let ended = self
+                .inner
+                .store
+                .write_background(|tx| aurora_store::remote_runs::expire_leases(tx, now_millis()))
+                .await?;
+            if !ended.is_empty() {
+                tracing::warn!(runs = ?ended, "remote runs lost their lease and were ended");
+                // Their agents' slots are free.
+                self.wake();
+            }
+            return Ok(Duration::ZERO);
+        }
+        Ok(next.map_or(REAP_AT_MOST, |until| {
+            // A lease that runs out at `until` is expired from `until + 1`.
+            let wait = u64::try_from(until.saturating_sub(now).saturating_add(1)).unwrap_or(0);
+            Duration::from_millis(wait).min(REAP_AT_MOST)
+        }))
     }
 
     // ---- the dispatcher ----
@@ -1952,6 +2059,10 @@ impl Runner {
             let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
         }
         let handle = lock(&self.inner.scheduler).take();
+        if let Some(handle) = handle {
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        }
+        let handle = lock(&self.inner.reaper).take();
         if let Some(handle) = handle {
             let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
         }

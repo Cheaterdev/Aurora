@@ -35,7 +35,7 @@ use crate::gitwork::Git;
 use crate::ideas;
 use crate::{
     agents, areas, auth, automations, contexts, dashboards, extensions, idem, inbox, markdown,
-    notes, prompts, runs, webhooks, why_blocked, workers, workflows,
+    notes, prompts, runs, webhooks, why_blocked, worker_runs, workers, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -109,6 +109,17 @@ fn api_tables() -> (Table, Table) {
             post(workers::create_pairing_code),
         )
         .route("/workers/{id}/revoke", &["POST"], post(workers::revoke))
+        .route("/worker/poll", &["POST"], post(worker_runs::poll))
+        .route(
+            "/worker/runs/{id}/started",
+            &["POST"],
+            post(worker_runs::started),
+        )
+        .route(
+            "/worker/runs/{id}/finish",
+            &["POST"],
+            post(worker_runs::finish),
+        )
         .route(
             "/users",
             &["GET", "POST"],

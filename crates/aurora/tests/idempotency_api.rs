@@ -51,7 +51,15 @@ struct Server {
 impl Server {
     async fn start() -> Server {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path().join("test.db")).unwrap();
+        // A public URL, so the worker samples can claim runs.
+        let store = Store::open_with(
+            dir.path().join("test.db"),
+            &aurora_store::OpenOptions {
+                public_url: Some("http://127.0.0.1:9".into()),
+                ..aurora_store::OpenOptions::default()
+            },
+        )
+        .unwrap();
         let key = common::owner_key(&store).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -204,7 +212,8 @@ impl Server {
                 .read(move |c| {
                     Ok(c.query_row(
                         "SELECT COUNT(*) FROM run
-                         WHERE id <> ?1 AND (status IN ('starting', 'running')
+                         WHERE id <> ?1 AND worker_id IS NULL
+                           AND (status IN ('starting', 'running')
                             OR (status = 'queued'
                                 AND (SELECT status FROM run WHERE id = ?1)
                                     NOT IN ('queued', 'starting', 'running')))",
@@ -300,6 +309,11 @@ struct World {
     key_revoke: i64,
     /// A paired worker, for the revoke sample.
     worker_revoke: i64,
+    /// Another worker's key, and two runs it claimed (run id and lease id):
+    /// one to report started, one to report finished.
+    worker_key: String,
+    remote_started: (i64, String),
+    remote_finish: (i64, String),
     agent_runs: i64,
     /// An active run with no process behind it, for the cancel sample.
     run_cancel: i64,
@@ -890,8 +904,12 @@ async fn build_world(s: &Server) -> World {
         .await;
     assert_eq!(paired.status, 201, "{}", paired.body);
     let worker_revoke = paired.json()["worker"]["id"].as_i64().unwrap();
+    let (worker_key, remote_started, remote_finish) = remote_world(s).await;
     World {
         worker_revoke,
+        worker_key,
+        remote_started,
+        remote_finish,
         waiting,
         delivered,
         dropped,
@@ -943,6 +961,8 @@ struct Sample {
     status: u16,
     /// The response carries a one-time key.
     secret: bool,
+    /// Sent with this key instead of the owner's (a worker's).
+    bearer: Option<String>,
 }
 
 fn dashboard(name: &str, title: &str) -> Value {
@@ -1173,10 +1193,114 @@ fn sample(method: &'static str, template: &'static str, path: &str, status: u16)
         alt: None,
         status,
         secret: false,
+        bearer: None,
     }
 }
 
+/// An agent placed on a worker, a worker that may run two at once, and two
+/// runs it claimed, in project RMT (so TRK's numbers stay as the other tests
+/// expect).
+async fn remote_world(s: &Server) -> (String, (i64, String), (i64, String)) {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "RMT", "name": "Remote"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/RMT/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    let agent = s
+        .ok(
+            "POST",
+            "/api/v1/agents",
+            Some(
+                json!({"name": "remote-sample", "command": "claude", "placement": "worker",
+                        "tool": "claude", "projects": ["RMT"], "max_concurrent": 2}),
+            ),
+        )
+        .await;
+    let code = s.ok("POST", "/api/v1/workers/pairing-codes", None).await;
+    let paired = s
+        .send(
+            "",
+            "POST",
+            "/api/v1/worker/pair",
+            Some(&json!({"code": code["code"], "name": "REMOTE-PC"})),
+            None,
+        )
+        .await;
+    assert_eq!(paired.status, 201, "{}", paired.body);
+    let worker = paired.json()["worker"]["id"].as_i64().unwrap();
+    let key = paired.json()["key"].as_str().unwrap().to_string();
+    s.store
+        .write(move |tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let mut settings = aurora_store::workers::settings(tx, worker)?.settings;
+            settings.max_runs = 2;
+            aurora_store::workers::update_settings(
+                tx,
+                aurora_store::now_millis(),
+                &owner,
+                worker,
+                None,
+                &settings,
+            )
+            .map(drop)
+        })
+        .await
+        .unwrap();
+    let tools = json!([{"name": "claude", "version": "1.0", "path": "claude",
+                        "status": "ok", "signed_in": "unknown"}]);
+    let mut claimed = Vec::new();
+    for title in ["Remote one", "Remote two"] {
+        let issue = s
+            .ok(
+                "POST",
+                "/api/v1/projects/RMT/issues",
+                Some(json!({"title": title})),
+            )
+            .await;
+        s.ok(
+            "POST",
+            &format!("/api/v1/agents/{}/runs", id(&agent)),
+            Some(json!({"issue": format!("RMT-{}", issue["number"])})),
+        )
+        .await;
+        let answer = s
+            .send(
+                &key,
+                "POST",
+                "/api/v1/worker/poll",
+                Some(&json!({"runs": [], "tools": tools})),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let offer = answer.json()["offer"].clone();
+        claimed.push((
+            offer["run_id"].as_i64().unwrap(),
+            offer["lease_id"].as_str().unwrap().to_string(),
+        ));
+    }
+    let finish = claimed.pop().unwrap();
+    let started = claimed.pop().unwrap();
+    (key, started, finish)
+}
+
 impl Sample {
+    fn by_worker(mut self, key: &str) -> Sample {
+        self.bearer = Some(key.to_string());
+        self
+    }
+
     fn body(mut self, body: Value, alt: Value) -> Sample {
         self.body = Some(body);
         self.alt = Some(alt);
@@ -1227,6 +1351,34 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("/workers/{}/revoke", w.worker_revoke),
             204,
         ),
+        sample("POST", "/worker/poll", "/worker/poll", 200)
+            .body(
+                json!({"runs": [{"run_id": w.remote_started.0, "lease_id": w.remote_started.1}]}),
+                json!({"runs": []}),
+            )
+            .by_worker(&w.worker_key),
+        sample(
+            "POST",
+            "/worker/runs/{id}/started",
+            &format!("/worker/runs/{}/started", w.remote_started.0),
+            200,
+        )
+        .body(
+            json!({"lease_id": w.remote_started.1, "pid": 4242}),
+            json!({"lease_id": w.remote_started.1, "pid": 4343}),
+        )
+        .by_worker(&w.worker_key),
+        sample(
+            "POST",
+            "/worker/runs/{id}/finish",
+            &format!("/worker/runs/{}/finish", w.remote_finish.0),
+            200,
+        )
+        .body(
+            json!({"lease_id": w.remote_finish.1, "end": "exited", "exit_code": 0}),
+            json!({"lease_id": w.remote_finish.1, "end": "exited", "exit_code": 1}),
+        )
+        .by_worker(&w.worker_key),
         sample("POST", "/extensions", "/extensions", 201)
             .body(
                 json!({"name": "ext-new", "version": "1.0.0", "api_version": 1, "permissions": []}),
@@ -2174,14 +2326,19 @@ async fn every_mutating_endpoint_applies_a_repeated_request_id_once() {
         let id = format!("request-{n:04}");
         let before = s.dump().await;
 
-        let first = s.call(x.method, &x.path, x.body.as_ref(), Some(&id)).await;
+        let bearer = x.bearer.as_deref().unwrap_or(&s.key);
+        let first = s
+            .send(bearer, x.method, &x.path, x.body.as_ref(), Some(&id))
+            .await;
         assert_eq!(first.status, x.status, "{what}: {}", first.body);
         assert!(!first.replayed(), "{what}: the first call is not a replay");
         s.settle_runs(w.run_cancel).await;
         let applied = s.dump().await;
         assert_ne!(applied, before, "{what}: the sample changes something");
 
-        let second = s.call(x.method, &x.path, x.body.as_ref(), Some(&id)).await;
+        let second = s
+            .send(bearer, x.method, &x.path, x.body.as_ref(), Some(&id))
+            .await;
         assert_eq!(second.status, first.status, "{what}");
         assert!(second.replayed(), "{what}: the second call is a replay");
         assert_eq!(
@@ -2220,7 +2377,7 @@ async fn every_mutating_endpoint_applies_a_repeated_request_id_once() {
 
         let other_body = x.alt.clone().unwrap_or_else(|| json!({"alt": true}));
         let different = s
-            .call(x.method, &x.path, Some(&other_body), Some(&id))
+            .send(bearer, x.method, &x.path, Some(&other_body), Some(&id))
             .await;
         assert_eq!(different.status, 422, "{what}: {}", different.body);
         assert_eq!(different.json()["error"], MISMATCH, "{what}");

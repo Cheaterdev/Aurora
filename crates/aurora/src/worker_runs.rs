@@ -1,0 +1,510 @@
+//! The routes a worker calls with its own key: the poll (heartbeat, settings,
+//! stops and at most one claimed run) and the reports on a run it holds. The
+//! rules live in `aurora_store::remote_runs`; see "Remote runs" in
+//! `docs/api.md`.
+//!
+//! Only a worker key gets in; every other key, the owner's included, is
+//! refused, so a person cannot claim runs or report for a worker by hand.
+//!
+//! **The long poll.** A poll that asks to wait (`wait_secs`) and finds nothing
+//! to say is held: each pass runs in a writer transaction that is rolled back
+//! when it has nothing to answer, so the request id is recorded exactly once,
+//! by the pass that answers. Between passes only reads run
+//! (`remote_runs::worth_polling`), so a waiting worker costs the writer
+//! nothing while the queue is quiet. Shutdown answers every waiting poll at
+//! once (see [`Polls`]).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use aurora_store::agents;
+use aurora_store::contexts;
+use aurora_store::remote_runs::{self, Beat, Held};
+use aurora_store::request_log::{self, Reply};
+use aurora_store::runs::{self, Outcome, RunStatus};
+use aurora_store::rusqlite::Transaction;
+use aurora_store::workers::{self, SettingsVersion, Tool};
+use aurora_store::{Rejection, Store, StoreError, now_millis};
+use axum::Extension;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::auth::{Access, no_store};
+use crate::idem;
+use crate::routes::{ApiError, ApiJson, ApiResult};
+use crate::runner::{provider, render_first_message, settle_context, spawn};
+use crate::shield::Guard;
+
+/// The longest a poll is held.
+pub const MAX_WAIT: Duration = Duration::from_secs(25);
+/// How often a held poll looks again.
+const RECHECK: Duration = Duration::from_millis(500);
+/// Runs a claim may pass over in one poll because their first message could
+/// not be rendered (each ends `failed`); the next poll goes on.
+const MAX_CLAIM_ATTEMPTS: usize = 5;
+
+const NO_PUBLIC_URL: &str = "this server has no public URL (--public-url), so it hands no runs \
+                             to workers: an agent on another machine could not reach it";
+
+/// Ends held polls when the server shuts down, so the HTTP drain does not
+/// wait for them. Cheap to clone.
+#[derive(Clone)]
+pub struct Polls {
+    stop: Arc<watch::Sender<bool>>,
+}
+
+impl Default for Polls {
+    fn default() -> Self {
+        Polls {
+            stop: Arc::new(watch::channel(false).0),
+        }
+    }
+}
+
+impl Polls {
+    /// Every held poll answers now; new ones do not wait.
+    pub fn stop_all(&self) {
+        self.stop.send_replace(true);
+    }
+
+    fn stopping(&self) -> bool {
+        *self.stop.borrow()
+    }
+}
+
+/// The worker the key belongs to; `403` for any other key.
+fn worker_of(access: &Access) -> ApiResult<i64> {
+    match access {
+        Access::Worker(id) => Ok(*id),
+        _ => Err(StoreError::from(Rejection::Forbidden(
+            "only a worker key can call the worker routes".into(),
+        ))
+        .into()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HeldRun {
+    run_id: i64,
+    lease_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PollBody {
+    /// The runs the worker holds, each with the lease it was given.
+    #[serde(default)]
+    runs: Vec<HeldRun>,
+    /// What the worker found of its tools; absent leaves the last report.
+    tools: Option<Vec<Tool>>,
+    /// Hold the answer up to this long (at most 25 s) while there is nothing
+    /// to say; only when the worker has a free slot.
+    #[serde(default)]
+    wait_secs: u64,
+}
+
+impl PollBody {
+    fn held(&self) -> Vec<Held> {
+        self.runs
+            .iter()
+            .map(|run| Held {
+                run_id: run.run_id,
+                lease_id: run.lease_id.clone(),
+            })
+            .collect()
+    }
+}
+
+/// Everything a worker needs to start a claimed run. Tool knowledge stays
+/// here: the arguments already carry the context's model and effort, and
+/// `extra_args` the tool's resume arguments.
+#[derive(Serialize)]
+struct RunSpec {
+    run_id: i64,
+    lease_id: String,
+    lease_until: i64,
+    /// The run's own key, shown once; revoked when the run ends.
+    key: String,
+    issue: String,
+    project: String,
+    reason: &'static str,
+    agent_id: i64,
+    agent: String,
+    tool: String,
+    command: String,
+    args: Vec<String>,
+    extra_args: Vec<String>,
+    work_dir: Option<String>,
+    message: String,
+    context_id: Option<i64>,
+    branch: Option<String>,
+    base_branch: Option<String>,
+    timeout_seconds: i64,
+    max_run_seconds: Option<i64>,
+    /// The address the agent reaches the server at; MCP is `<server_url>/mcp`.
+    server_url: String,
+}
+
+#[derive(Serialize)]
+struct PollAnswer {
+    settings: SettingsVersion,
+    #[serde(flatten)]
+    beat: Beat,
+    free_slots: i64,
+    offer: Option<RunSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<&'static str>,
+}
+
+/// The spec of a claimed run whose first message is rendered.
+fn spec_of(
+    tx: &Transaction<'_>,
+    claimed: &remote_runs::Claimed,
+    key: &str,
+    server_url: &str,
+) -> Result<RunSpec, StoreError> {
+    let detail = runs::get_run(tx, claimed.promotion.created.run.id)?;
+    let run = detail.run;
+    let agent = agents::agent_config(tx, run.agent_id)?;
+    let private = agent
+        .private
+        .ok_or_else(|| StoreError::from(Rejection::Invalid("the agent has no command".into())))?;
+    let args = spawn::context_args(
+        &private.command,
+        private.args,
+        run.context_model.as_deref(),
+        run.context_effort.as_deref(),
+    )
+    .map_err(|why| StoreError::from(Rejection::Invalid(why)))?;
+    let session = match run.context_id {
+        Some(id) if run.context_resumed => contexts::context_config(tx, id)?.session_ref,
+        _ => None,
+    };
+    let extra_args = match (session, provider::for_command(&private.command)) {
+        (Some(session), Some(provider)) => provider.resume_args(&session),
+        _ => Vec::new(),
+    };
+    let base_branch: Option<String> = tx.query_row(
+        "SELECT requested_base_branch FROM run WHERE id = ?1",
+        [run.id],
+        |row| row.get(0),
+    )?;
+    Ok(RunSpec {
+        run_id: run.id,
+        lease_id: claimed.lease_id.clone(),
+        lease_until: claimed.lease_until,
+        key: key.to_string(),
+        issue: run.issue,
+        project: run.project,
+        reason: run.reason.as_str(),
+        agent_id: agent.id,
+        agent: agent.name,
+        tool: agent.tool.unwrap_or_default(),
+        command: private.command,
+        args,
+        extra_args,
+        work_dir: private.work_dir,
+        message: detail.message,
+        context_id: run.context_id,
+        branch: run.branch,
+        base_branch,
+        timeout_seconds: agent.timeout_seconds,
+        max_run_seconds: agent.max_run_seconds,
+        server_url: server_url.to_string(),
+    })
+}
+
+/// Claims a run and renders its first message, in `tx`.
+fn claim_one(
+    tx: &Transaction<'_>,
+    now: i64,
+    worker_id: i64,
+    server_url: &str,
+) -> Result<Option<RunSpec>, StoreError> {
+    for _ in 0..MAX_CLAIM_ATTEMPTS {
+        // Claims are tied to their worker and lease, not to a boot.
+        let Some(mut claimed) = remote_runs::claim(tx, now, worker_id, "worker")? else {
+            return Ok(None);
+        };
+        let promotion = &mut claimed.promotion;
+        if promotion.created.run.edited {
+            settle_context(tx, now, promotion.created.run.id)?;
+        } else {
+            render_first_message(
+                tx,
+                now,
+                &mut promotion.created,
+                promotion.comment_id,
+                promotion.actor,
+                Some(server_url),
+            )?;
+        }
+        let Some(key) = promotion.created.key.clone() else {
+            continue;
+        };
+        return spec_of(tx, &claimed, &key, server_url).map(Some);
+    }
+    Ok(None)
+}
+
+/// One pass of a poll. `Ok(None)` when there is nothing to answer and the
+/// poll may wait: the caller then rolls the pass back.
+fn poll_pass(
+    tx: &Transaction<'_>,
+    worker_id: i64,
+    address: &str,
+    body: &PollBody,
+    server_url: Option<&str>,
+    last: bool,
+) -> Result<Option<PollAnswer>, StoreError> {
+    let now = now_millis();
+    if let Some(tools) = &body.tools {
+        workers::record_tools(tx, now, worker_id, tools)?;
+    }
+    let beat = remote_runs::heartbeat(tx, now, worker_id, Some(address), &body.held())?;
+    let (offer, notice) = match server_url {
+        Some(url) => (claim_one(tx, now, worker_id, url)?, None),
+        None => (None, Some(NO_PUBLIC_URL)),
+    };
+    let news = offer.is_some() || !beat.abandon.is_empty() || !beat.cancel.is_empty();
+    if !news && !last {
+        return Ok(None);
+    }
+    Ok(Some(PollAnswer {
+        settings: workers::settings(tx, worker_id)?,
+        free_slots: remote_runs::free_slots(tx, worker_id)?,
+        beat,
+        offer,
+        notice,
+    }))
+}
+
+/// The answer as sent, and as kept for a replay: the run's key and its
+/// first message are not stored, so a replay names the claimed run and its
+/// lease and says the spec was shown once.
+fn poll_reply(answer: &PollAnswer) -> Result<Reply, StoreError> {
+    let body = serde_json::to_string(answer)?;
+    if answer.offer.is_none() {
+        return Ok(Reply::new(StatusCode::OK.as_u16(), body));
+    }
+    let mut stored = serde_json::to_value(answer)?;
+    if let Some(offer) = stored.get_mut("offer") {
+        *offer = json!({
+            "run_id": offer["run_id"],
+            "lease_id": offer["lease_id"],
+            "lease_until": offer["lease_until"],
+            "replayed": true,
+            "note": "this request was already answered; the run's spec and key were shown once",
+        });
+    }
+    Ok(Reply {
+        status: StatusCode::OK.as_u16(),
+        body,
+        stored_body: Some(stored.to_string()),
+        keep: false,
+    })
+}
+
+/// `POST /worker/poll`: the heartbeat. Renews the leases of the runs the
+/// worker lists, says which to abandon and which a person asked to stop,
+/// carries the current settings and claims at most one run.
+pub(crate) async fn poll(
+    State(store): State<Store>,
+    Extension(access): Extension<Access>,
+    Extension(polls): Extension<Polls>,
+    guard: Guard,
+    ApiJson(body): ApiJson<PollBody>,
+) -> ApiResult<Response> {
+    let worker_id = worker_of(&access)?;
+    let key = idem::request_key();
+    let address = guard.ip.to_string();
+    let body = Arc::new(body);
+    let server_url = store.public_url().map(str::to_string);
+    let wait = Duration::from_secs(body.wait_secs).min(MAX_WAIT);
+    let free = store
+        .read(move |c| remote_runs::free_slots(c, worker_id))
+        .await?;
+    let deadline = Instant::now() + if free > 0 { wait } else { Duration::ZERO };
+    let mut stop = polls.stop.subscribe();
+    loop {
+        let last = Instant::now() >= deadline || polls.stopping();
+        let quiet = Arc::new(AtomicBool::new(false));
+        let (flag, key, address, pass_body, url) = (
+            quiet.clone(),
+            key.clone(),
+            address.clone(),
+            body.clone(),
+            server_url.clone(),
+        );
+        let retention = store.request_retention();
+        let outcome = store
+            .write(move |tx| {
+                request_log::run(
+                    tx,
+                    key.as_ref(),
+                    now_millis(),
+                    retention,
+                    || match poll_pass(tx, worker_id, &address, &pass_body, url.as_deref(), last)? {
+                        Some(answer) => poll_reply(&answer),
+                        None => {
+                            flag.store(true, Ordering::SeqCst);
+                            Err(StoreError::from(Rejection::Conflict(
+                                "nothing to answer yet".into(),
+                            )))
+                        }
+                    },
+                )
+            })
+            .await;
+        match outcome {
+            Ok(run) => return Ok(no_store(idem::respond(run))),
+            Err(_) if quiet.load(Ordering::SeqCst) => {}
+            Err(err) => return Err(err.into()),
+        }
+        // Wait until something may have changed, the time is up or the
+        // server stops.
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || polls.stopping() {
+                break;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(RECHECK.min(left)) => {}
+                _ = stop.changed() => {}
+            }
+            let held = body.held();
+            let worth = store
+                .read(move |c| remote_runs::worth_polling(c, now_millis(), worker_id, &held))
+                .await?;
+            if worth {
+                break;
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StartedBody {
+    lease_id: String,
+    pid: i64,
+}
+
+/// `POST /worker/runs/{id}/started`: the worker started the run's process.
+pub(crate) async fn started(
+    State(store): State<Store>,
+    Extension(access): Extension<Access>,
+    Path(run_id): Path<i64>,
+    ApiJson(body): ApiJson<StartedBody>,
+) -> ApiResult<Response> {
+    let worker_id = worker_of(&access)?;
+    if body.pid <= 0 {
+        return Err(invalid("pid must be a positive number"));
+    }
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let now = now_millis();
+        let changed = remote_runs::started(tx, now, worker_id, run_id, &body.lease_id, body.pid)?;
+        Ok(json!({ "run": report_view(tx, run_id)?, "changed": changed }))
+    })
+    .await
+}
+
+/// How the worker says a run's process ended.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum End {
+    /// The process exited by itself; `exit_code` says how.
+    Exited,
+    /// The worker killed it at the agent's timeout.
+    TimedOut,
+    /// The worker stopped it because a person asked (a poll said `cancel`).
+    Canceled,
+    /// The process could not be started.
+    NotStarted,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FinishBody {
+    lease_id: String,
+    end: End,
+    exit_code: Option<i64>,
+    /// What went wrong, in the worker's words (for `not_started`, say).
+    error: Option<String>,
+}
+
+fn outcome_of(body: &FinishBody) -> Outcome {
+    let detail = body
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.chars().take(500).collect::<String>());
+    let mut outcome = match (body.end, body.exit_code) {
+        (End::Exited, Some(0)) => Outcome::new(RunStatus::Succeeded),
+        (End::Exited, Some(code)) => {
+            Outcome::new(RunStatus::Failed).error(format!("exited with code {code}"))
+        }
+        (End::Exited, None) => Outcome::new(RunStatus::Failed).error("ended by a signal"),
+        (End::TimedOut, _) => Outcome::new(RunStatus::Failed).error("timed out on the worker"),
+        (End::Canceled, _) => Outcome::new(RunStatus::Canceled),
+        (End::NotStarted, _) => Outcome::new(RunStatus::Failed).error(format!(
+            "the worker could not start the process: {}",
+            detail.clone().unwrap_or_else(|| "no reason given".into())
+        )),
+    };
+    if let Some(detail) = detail
+        && !matches!(body.end, End::NotStarted)
+    {
+        let error = outcome.error.take();
+        outcome.error = Some(match error {
+            Some(error) => format!("{error}: {detail}"),
+            None => detail,
+        });
+    }
+    outcome.exit_code = body.exit_code;
+    outcome
+}
+
+/// `POST /worker/runs/{id}/finish`: the worker reports how the run ended. A
+/// run that already ended (a repeat, or its lease ran out first) answers
+/// `changed: false` with the run as it is.
+pub(crate) async fn finish(
+    State(store): State<Store>,
+    Extension(access): Extension<Access>,
+    Path(run_id): Path<i64>,
+    ApiJson(body): ApiJson<FinishBody>,
+) -> ApiResult<Response> {
+    let worker_id = worker_of(&access)?;
+    let outcome = outcome_of(&body);
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let now = now_millis();
+        let changed = remote_runs::finish(tx, now, worker_id, run_id, &body.lease_id, outcome)?;
+        Ok(json!({ "run": report_view(tx, run_id)?, "changed": changed }))
+    })
+    .await
+}
+
+/// What a worker learns of a run it reports on: its state, nothing of the
+/// card or the people.
+fn report_view(tx: &Transaction<'_>, run_id: i64) -> Result<Value, StoreError> {
+    let run = runs::get_run(tx, run_id)?.run;
+    Ok(json!({
+        "id": run.id,
+        "status": run.status,
+        "outcome": run.outcome,
+        "error": run.error,
+        "lease_until": run.lease_until,
+        "cancel_requested": run.cancel_requested.is_some(),
+    }))
+}
+
+fn invalid(reason: &str) -> ApiError {
+    StoreError::from(Rejection::Invalid(reason.into())).into()
+}

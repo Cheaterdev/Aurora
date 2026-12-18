@@ -46,6 +46,7 @@ pub mod tls;
 pub mod transcript;
 pub mod webhooks;
 mod why_blocked;
+mod worker_runs;
 mod workers;
 pub mod workflow_engine;
 pub mod workflows;
@@ -103,6 +104,7 @@ fn app_routes(store: Store) -> Router<Store> {
         live,
         None,
         Checks::default(),
+        worker_runs::Polls::default(),
         Arc::default(),
         Arc::default(),
     )
@@ -124,6 +126,7 @@ fn app_routes_with(
     live: Live,
     runner: Option<Runner>,
     checks: Checks,
+    polls: worker_runs::Polls,
     shield: Arc<Shield>,
     webhook_policy: Arc<aurora_store::webhooks::UrlPolicy>,
 ) -> Router<Store> {
@@ -135,6 +138,7 @@ fn app_routes_with(
         .merge(pages::router(store, live))
         .layer(axum::Extension(runner))
         .layer(axum::Extension(checks))
+        .layer(axum::Extension(polls))
         .layer(axum::Extension(webhook_policy));
     let router = if hsts {
         router.layer(middleware::from_fn(strict_transport_security))
@@ -226,12 +230,15 @@ pub async fn serve_secure(
     // A check that is still running must not hold the drain: it is killed as
     // shutdown starts, and its request is answered "repeat it".
     let checks = Checks::default();
+    // Held worker polls answer at once, for the same reason.
+    let polls = worker_runs::Polls::default();
     let app = with_layers(
         app_routes_with(
             store.clone(),
             live,
             runner,
             checks.clone(),
+            polls.clone(),
             Arc::new(Shield::new(settings)),
             Arc::new(webhook_policy),
         )
@@ -240,6 +247,7 @@ pub async fn serve_secure(
     let shutdown = async move {
         shutdown.await;
         checks.stop_all();
+        polls.stop_all();
         control.stop();
     };
     serve_router(

@@ -292,6 +292,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/workers` | Owner | - |
 | POST | `/workers/pairing-codes` | Owner | - |
 | POST | `/workers/{id}/revoke` | Owner | - |
+| POST | `/worker/poll` | Worker key only | - |
+| POST | `/worker/runs/{id}/started` | Worker key only | - |
+| POST | `/worker/runs/{id}/finish` | Worker key only | - |
 
 ### Projects, columns, issue types and labels
 
@@ -679,6 +682,77 @@ when a worker that is not revoked already has the name. Wrong codes count like
 failed sign-ins of the calling address (5 in 15 minutes, then `429`). The
 `Idempotency-Key` header is honoured: a repeat answers the same body with
 `"key": null`; pair again with a new code if the first answer was lost.
+
+## Remote runs
+
+A run of an agent placed on a worker (`"placement": "worker"`) is never started
+by this server's runner: it stays `queued` until a worker claims it. These
+routes take a worker key and nothing else (any other key, the owner's
+included, gets `403`); a worker reports only on runs it holds, under the lease
+it was given. Every write takes a request id and is safe to repeat.
+
+A lease lasts the worker's `lease_secs` setting (default 300 s) and is renewed
+by every poll that lists the run. When it runs out, the server ends the run:
+`interrupted` with the error `worker lost` (a comment on the card, which moves
+back, as after a server crash), or `canceled` when a person had asked it to
+stop. Nothing is restarted by itself. A server that restarts leaves leased runs
+alone and gives each at least a full lease from its start, so a worker that
+could not reach it meanwhile can report.
+
+### `POST /api/v1/worker/poll`
+
+The heartbeat. Body `{"runs": [{"run_id", "lease_id"}], "tools"?: [{"name",
+"version", "path", "status": "ok|missing|broken", "signed_in":
+"yes|no|unknown"}], "wait_secs"?: n}`. `runs` lists the runs the worker holds;
+`tools`, when present, replaces what the worker reported of its tools. The
+answer: `{"settings": {"version", "settings", ...}, "renewed": [run id],
+"lease_until", "abandon": [run id], "cancel": [run id], "free_slots", "offer":
+null | spec, "notice"?}`. Each listed run still held under its lease has its
+lease renewed until `lease_until`; `abandon` lists the runs the worker must stop
+and report nothing more on (ended, lease lost or held by nobody); `cancel` the
+runs a person asked to stop (stop them and report the end with `finish`).
+
+`offer` is a claimed run: the oldest queued run this worker may take (it
+accepts the agent and the project, has the agent's tool, and has a free slot
+overall and for the tool; the agent's `max_concurrent`, contexts and area holds
+apply), already `starting` under a new lease, with its spec `{run_id,
+lease_id, lease_until, key, issue, project, reason, agent_id, agent, tool,
+command, args, extra_args, work_dir, message, context_id, branch, base_branch,
+timeout_seconds, max_run_seconds, server_url}`. `key` is the run's own key,
+shown once and revoked when the run ends; `extra_args` are the tool's resume
+arguments for a context's saved session; MCP is at `<server_url>/mcp`. A
+server without a public URL (`--public-url`) claims nothing and says so in
+`notice`. A paused or full worker is offered nothing.
+
+With `wait_secs` (at most 25) and a free slot, the answer is held while there
+is nothing to say (no offer, nothing to abandon or cancel), and sent as soon
+as there is, when the time is up, or when the server shuts down. A repeat with
+the same request id answers the same body, except that the offer is only
+`{"run_id", "lease_id", "lease_until", "replayed": true, "note"}`: the spec and
+its key are shown once. `403` for any key but a worker's, `409` for a revoked
+worker.
+
+### `POST /api/v1/worker/runs/{id}/started`
+
+Body `{"lease_id", "pid"}`. The worker started the run's process: `starting`
+becomes `running` (`run.started`), the lease is renewed and the run's context,
+if any, is tied to this worker. `200` with `{"run": {"id", "status", "outcome",
+"error", "lease_until", "cancel_requested"}, "changed"}`; a repeat answers
+`"changed": false`. `409` when the worker does not hold the run under that
+lease, when the run has ended, or when its lease already ran out (the worker
+must stop the process); `404` for an unknown run.
+
+### `POST /api/v1/worker/runs/{id}/finish`
+
+Body `{"lease_id", "end": "exited|timed_out|canceled|not_started",
+"exit_code"?, "error"?}`. The run ends as the local runner would end it:
+`exited` with code 0 `succeeded`, any other code `failed`; `timed_out` and
+`not_started` `failed`; `canceled` `canceled` (with the person who asked as the
+actor). The run's key is revoked in the same transaction (`run.finished`).
+`200` with `{"run", "changed"}`. A run that already ended (a repeat, or its
+lease ran out first) answers `"changed": false` with the run as it is: an ended
+run is never taken back. `409` for a run of another worker, or one active under
+another lease; `404` for an unknown run.
 
 ## Projects
 
@@ -1918,7 +1992,7 @@ The agent registry describes how an agent runs and what it may reach. It
 holds no secrets: an agent's credentials are its keys, which stay in the keys
 endpoints. An agent is `{id, user_id, name, description, on_assign,
 on_mention, enabled, max_concurrent, timeout_seconds, max_run_seconds,
-max_cost_micros, projects, context_mode, manage_contexts, manage_automations, manage_workflows, role, created, updated}` plus, for the owner only, `{command, args, model, instructions,
+max_cost_micros, projects, context_mode, manage_contexts, manage_automations, manage_workflows, role, placement, tool, created, updated}` plus, for the owner only, `{command, args, model, instructions,
 work_dir}`. Everyone else gets the first set (the command, arguments,
 instructions and working directory are redacted). `projects` is the sorted
 list of allowed project keys.
@@ -1939,7 +2013,11 @@ and edit its contexts (see Agent contexts); `manage_automations` (default false,
 set by the owner) lets it manage the automation rules of the projects on its
 list (see Automations); `manage_workflows` (default false, set by the owner)
 does the same for agent workflows. `role` is `worker` (default) or `coordinator`, set by the
-owner; it grants nothing the registry does not already allow. An agent with
+owner; it grants nothing the registry does not already allow. `placement` is
+`server` (default: this server's runner starts the agent's runs) or `worker`
+(a remote worker claims them; see Remote runs); `tool` names the tool a worker
+must have (`claude`, `codex` or a custom tool, 1-40 characters of `A-Z a-z 0-9
+. _ -`) and is required with `worker`. An agent with
 contexts cannot be deleted, only disabled.
 
 ### `GET /api/v1/agents`
@@ -1953,7 +2031,7 @@ Owner only (`403` otherwise). Body: `name` (creates the agent user in the same
 transaction) or `user_id` (registers an existing agent user, once), `command`,
 and optionally `description`, `args`, `model`, `instructions`, `work_dir`,
 `max_concurrent`, `timeout_seconds`, `max_run_seconds`, `max_cost_micros`,
-`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `manage_automations`, `manage_workflows`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
+`on_assign`, `on_mention`, `enabled`, `context_mode`, `manage_contexts`, `manage_automations`, `manage_workflows`, `placement`, `tool`, `projects`, and `create_key`. `201` with the agent. With `"create_key": true`
 the response is `{"agent": {...}, "key": "aur_...", "key_info": {...}}`: a
 `write`-scope key named "agent key", shown once, created in the same
 transaction (`Cache-Control: no-store`). `409` for a taken name or an already
@@ -1968,7 +2046,7 @@ One agent, redacted unless you are the owner. `404`.
 
 Owner only. Any of the create fields except `name`, `user_id` and
 `create_key`; only the fields present change. `model`, `work_dir`,
-`max_run_seconds` and `max_cost_micros` accept `null` to clear. `projects` replaces the whole set. `200` with the agent. A
+`max_run_seconds`, `max_cost_micros` and `tool` accept `null` to clear. `projects` replaces the whole set. `200` with the agent. A
 patch that changes nothing writes nothing and emits no event.
 
 ### `DELETE /api/v1/agents/{id}`
@@ -3130,6 +3208,10 @@ The run: the detail for owners and members, the plain run for an agent's key.
 
 Owner or member (an agent's key gets `403`). The run becomes `canceled` and its
 key is revoked in this request's transaction, which also records the request id.
+A run a remote worker holds is the exception: it is marked `cancel_requested`
+(event `run.cancel_requested`), the worker's next poll lists it under `cancel`,
+and the run ends when the worker reports it (or `canceled` when its lease runs
+out first). The answer is then the run, still active, at once.
 A `queued` run has no process: it is `canceled` at once (event `run.finished`
 with status `canceled`) and the request answers without waiting, with the run
 (no key to revoke, no transcript).
@@ -3236,8 +3318,11 @@ is oldest first; `position` is the 1-based place among all queued runs and
 an active run or an older queued run of the same repository (`reason` is
 `touches the same code as TRK-n`; `POST /runs/{id}/override-hold` releases it),
 else `agent` when the run's agent is at its
-own `max_concurrent`, else `global` (the overall limit, or an older run that
-goes first).
+own `max_concurrent`, else `worker` when the agent is placed on a worker and no
+worker takes it now (`reason` says why: `no online worker with claude`, `every
+online worker with claude is paused`, `all workers with claude are busy`,
+`its context's session is on worker PC, which is offline`, ...), else `global`
+(the overall limit, or an older run that goes first).
 `queue_full_drops` counts triggers dropped since the server started because
 their agent's queue was full (it restarts at 0). Query `agent` (id) narrows
 `queued` and `running` to one agent (`404` for an unknown agent). A registered

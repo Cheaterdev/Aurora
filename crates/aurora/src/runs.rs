@@ -299,7 +299,9 @@ pub(crate) async fn get_dashboard(
 /// working copy, and then reports the run as it is by then. When it does not
 /// settle in time, or on a replay, the answer is the run as it was committed
 /// (`worktree_state` may still say `created`; a later `GET` shows the settled
-/// run). A run that is already finished answers `409`.
+/// run). A run that is already finished answers `409`. A run a remote worker
+/// holds is not ended here: the worker is asked to stop it (its next poll
+/// says so) and the answer is the run, still active, with `cancel_requested`.
 pub(crate) async fn cancel_run(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -312,6 +314,13 @@ pub(crate) async fn cancel_run(
     let flag = applied.clone();
     let user = principal.user_id;
     let response = idem::json(&store, StatusCode::OK, move |tx| {
+        let run = runs::get_run(tx, id)?.run;
+        if run.status.is_active() && run.worker_id.is_some() {
+            // A worker holds the process: it is asked to stop it and reports
+            // the end; the lease ends the run if it never does.
+            aurora_store::remote_runs::request_cancel(tx, now_millis(), Some(user), id)?;
+            return runs::get_run(tx, id);
+        }
         let changed = runs::finish_run(
             tx,
             now_millis(),

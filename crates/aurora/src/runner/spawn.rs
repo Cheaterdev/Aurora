@@ -4,7 +4,7 @@
 
 pub use aurora_exec::spawn::{Prepared, Spec, is_claude, prepare};
 
-pub(super) fn context_args(
+pub(crate) fn context_args(
     command: &str,
     args: Vec<String>,
     model: Option<&str>,
