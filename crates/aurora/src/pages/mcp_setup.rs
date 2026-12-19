@@ -26,13 +26,21 @@ pub(super) async fn page(
     let user = store
         .read(move |conn| get_user(conn, principal.user_id))
         .await?;
-    // The endpoint goes into shell commands as well as JSON. Only plain URL
-    // characters can reach the commands; otherwise use the browser origin.
-    let public = store.public_url().filter(|url| {
+    Ok(ok(view(
+        &user,
+        shell_safe_public(&store).as_deref(),
+        local_install,
+    )))
+}
+
+/// The public address when it may go into a shell command. The endpoint goes
+/// into shell commands as well as JSON, so only plain URL characters are let
+/// through; otherwise the page falls back as if none were set.
+pub(super) fn shell_safe_public(store: &Store) -> Option<String> {
+    store.public_url().filter(|url| {
         url.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~:/[]%".contains(&b))
-    });
-    Ok(ok(view(&user, public.as_deref(), local_install)))
+    })
 }
 
 fn copy(id: &str, label: &str) -> Markup {
@@ -226,7 +234,7 @@ fn view(user: &User, public: Option<&str>, local_install: bool) -> Markup {
                 (listing::head("MCP", Some(html! {
                     "Connect an external assistant to Aurora’s projects and issues."
                 }), html! {
-                    a.btn href="/keys" data-variant="outline" {
+                    a.btn href="/settings/keys" data-variant="outline" {
                         "Manage keys"
                     }
                     button.btn data-variant="primary" type="button" data-action="open-dialog"

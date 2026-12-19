@@ -506,6 +506,7 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/settings/network".to_string(),
         "/settings/access".to_string(),
         "/settings/keys".to_string(),
+        "/settings/mcp".to_string(),
         "/p/WEB".to_string(),
         format!("/p/WEB/{number}"),
         "/p/WEB/documents".to_string(),

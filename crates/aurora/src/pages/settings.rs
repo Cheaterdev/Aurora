@@ -65,12 +65,26 @@ pub struct NetworkData {
     pub request_id: String,
 }
 
+pub struct McpData {
+    /// The full endpoint address, when the public address is set (and safe to
+    /// put in a shell command).
+    pub endpoint: Option<String>,
+    pub tools: Vec<crate::mcp::ToolInfo>,
+    /// Where "Check connection" sends its request; `None` when it is not
+    /// known.
+    pub check_target: Option<String>,
+    /// The result after the owner pressed "Check connection".
+    pub checked: Option<super::mcp_check::Checked>,
+}
+
 pub struct PageData {
     pub user: User,
     /// One of the first parts of [`TABS`].
     pub tab: &'static str,
     /// Only for the Network tab.
     pub network: Option<NetworkData>,
+    /// Only for the MCP tab.
+    pub mcp: Option<McpData>,
 }
 
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
@@ -118,7 +132,18 @@ async fn load(
         notice: notice_text(done),
         request_id: fresh_request_id(),
     });
-    Ok(PageData { user, tab, network })
+    let mcp = (tab == "mcp").then(|| McpData {
+        endpoint: super::mcp_setup::shell_safe_public(store).map(|url| format!("{url}/mcp")),
+        tools: crate::mcp::offered_tools(),
+        check_target: super::mcp_check::target(store.public_url().as_deref(), &facts),
+        checked: None,
+    });
+    Ok(PageData {
+        user,
+        tab,
+        network,
+        mcp,
+    })
 }
 
 fn facts_of(facts: Option<Extension<ServerFacts>>) -> ServerFacts {
@@ -232,6 +257,31 @@ pub(super) async fn save_network(
             .await
         }
     }
+}
+
+/// `POST /settings/mcp/check`: one request from this server to its own MCP
+/// endpoint; the tab shows what came back. It changes nothing, so it takes
+/// no request id.
+pub(super) async fn check_mcp(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    facts: Option<Extension<ServerFacts>>,
+) -> PageResult {
+    if !principal.is_owner() {
+        return Ok(denied(&store, principal).await);
+    }
+    let mut data = load(&store, principal, "mcp", facts_of(facts), None).await?;
+    if let Some(mcp) = data.mcp.as_mut() {
+        mcp.checked = Some(match mcp.check_target.clone() {
+            Some(url) => super::mcp_check::check(url).await,
+            None => super::mcp_check::Checked {
+                url: String::new(),
+                ok: false,
+                text: "This server's own address is not known. Set the public address in Network and check again.".into(),
+            },
+        });
+    }
+    Ok(ok(super::settings_view::page(&data)))
 }
 
 async fn refused(

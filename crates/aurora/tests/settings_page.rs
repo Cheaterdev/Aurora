@@ -199,7 +199,7 @@ async fn settings_opens_on_the_network_tab_and_every_tab_has_an_address() {
             page.body
                 .contains("href=\"/settings\" aria-current=\"page\"")
         );
-        if tab != "network" && tab != "keys" {
+        if !["network", "keys", "mcp"].contains(&tab) {
             assert!(page.body.contains("This section is not here yet."), "{tab}");
             assert!(!page.body.contains("name=\"public_url\""));
         }
@@ -484,4 +484,178 @@ async fn a_post_from_another_site_is_refused() {
     .await;
     assert_eq!(resp.status, 403, "{}", resp.body);
     assert_eq!(server.store.public_url(), None);
+}
+
+/// The address and the check's verdict, after pressing "Check connection".
+async fn check(server: &Server) -> Resp {
+    let resp = server.post("/settings/mcp/check", &server.owner, "").await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    resp
+}
+
+#[tokio::test]
+async fn the_mcp_tab_without_a_public_address_shows_the_path_and_placeholders() {
+    let server = Server::start().await;
+    // A key that exists must never appear on the tab.
+    let secret = server
+        .store
+        .write(move |tx| {
+            Ok(auth::create_key(tx, now_millis(), &OWNER, 1, "laptop", Scope::Write)?.key)
+        })
+        .await
+        .unwrap();
+    let page = server.get("/settings/mcp", &server.owner).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains(&secret));
+    assert!(!page.body.contains("This section is not here yet."));
+    assert_eq!(text_of(&page.body, "mcp-tab-endpoint"), "/mcp");
+    assert!(page.body.contains("id=\"mcp-tab-no-address\""));
+    assert!(page.body.contains("href=\"/settings/network\""));
+    assert!(page.body.contains("href=\"/settings/keys\""));
+    // Both configurations carry placeholders, never a key, and can be copied.
+    let claude = text_of(&page.body, "mcp-tab-claude");
+    assert!(claude.starts_with("claude mcp add --transport http aurora"));
+    assert!(claude.contains("https://YOUR_AURORA_ADDRESS/mcp"));
+    assert!(claude.contains("Bearer YOUR_AURORA_API_KEY"));
+    let generic = text_of(&page.body, "mcp-tab-json");
+    assert!(generic.contains("&quot;mcpServers&quot;"));
+    assert!(generic.contains("Bearer YOUR_AURORA_API_KEY"));
+    assert!(
+        page.body
+            .contains("data-action=\"copy-text\" data-copy=\"mcp-tab-claude\"")
+    );
+    assert!(
+        page.body
+            .contains("data-action=\"copy-text\" data-copy=\"mcp-tab-json\"")
+    );
+    // The tools the endpoint offers, marked by what they do.
+    let tools = page.body.split("id=\"mcp-tab-tools\"").nth(1).unwrap();
+    assert!(tools.contains("<code>list_projects</code>"));
+    assert!(tools.contains("Read only"));
+    assert!(tools.contains("Changes data"));
+    // The check goes to this server's listen address.
+    assert!(
+        page.body
+            .contains(&format!("<code>http://{}/mcp</code>", server.addr))
+    );
+    assert!(!page.body.contains("id=\"mcp-check-result\""));
+    assert!(page.body.contains("action=\"/settings/mcp/check\""));
+}
+
+#[tokio::test]
+async fn the_mcp_tab_with_a_public_address_shows_the_full_address() {
+    let server = Server::start().await;
+    let public = format!("http://{}", server.addr);
+    let saved = server
+        .post(
+            "/settings/network/public-address",
+            &server.owner,
+            &format!(
+                "request_id=form-net-0501&action=save&public_url={}",
+                public.replace(':', "%3A").replace('/', "%2F")
+            ),
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let page = server.get("/settings/mcp", &server.owner).await;
+    let endpoint = format!("{public}/mcp");
+    assert_eq!(text_of(&page.body, "mcp-tab-endpoint"), endpoint);
+    assert!(!page.body.contains("id=\"mcp-tab-no-address\""));
+    assert!(!page.body.contains("YOUR_AURORA_ADDRESS"));
+    assert!(text_of(&page.body, "mcp-tab-claude").contains(&format!("'{endpoint}'")));
+    assert!(text_of(&page.body, "mcp-tab-json").contains(&endpoint));
+    assert!(page.body.contains("data-copy=\"mcp-tab-endpoint\""));
+
+    // The check reaches this running server's endpoint at that address.
+    let checked = check(&server).await;
+    let result = tag_of(&checked.body, "mcp-check-result");
+    assert!(result.contains("data-result=\"ok\""), "{}", checked.body);
+    assert!(checked.body.contains("The MCP endpoint answered."));
+}
+
+#[tokio::test]
+async fn the_check_reaches_the_listen_address_without_a_public_address() {
+    let server = Server::start().await;
+    let checked = check(&server).await;
+    let result = tag_of(&checked.body, "mcp-check-result");
+    assert!(result.contains("data-result=\"ok\""), "{}", checked.body);
+}
+
+#[tokio::test]
+async fn the_check_reports_a_failure_in_plain_words() {
+    let server = Server::start().await;
+    // A port nothing listens on any more.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let saved = server
+        .post(
+            "/settings/network/public-address",
+            &server.owner,
+            &format!(
+                "request_id=form-net-0601&action=save&public_url=http%3A%2F%2F127.0.0.1%3A{}",
+                closed.port()
+            ),
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let checked = check(&server).await;
+    let result = tag_of(&checked.body, "mcp-check-result");
+    assert!(
+        result.contains("data-result=\"failed\""),
+        "{}",
+        checked.body
+    );
+    assert!(result.contains("role=\"alert\""));
+    assert!(checked.body.contains("Could not connect to"));
+    assert!(checked.body.contains(&format!(
+        "<code>http://127.0.0.1:{}/mcp</code>",
+        closed.port()
+    )));
+
+    // An address that answers, but is not an MCP endpoint, fails too.
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_addr = other.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = other.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    let saved = server
+        .post(
+            "/settings/network/public-address",
+            &server.owner,
+            &format!(
+                "request_id=form-net-0602&action=save&public_url=http%3A%2F%2F127.0.0.1%3A{}",
+                other_addr.port()
+            ),
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let checked = check(&server).await;
+    assert!(
+        tag_of(&checked.body, "mcp-check-result").contains("data-result=\"failed\""),
+        "{}",
+        checked.body
+    );
+    assert!(checked.body.contains("HTTP 404"));
+}
+
+#[tokio::test]
+async fn only_the_owner_may_run_the_check() {
+    let server = Server::start().await;
+    let member = server.member().await;
+    let page = server.get("/settings/mcp", &member).await;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let posted = server.post("/settings/mcp/check", &member, "").await;
+    assert_eq!(posted.status, 403, "{}", posted.body);
+    assert!(!posted.body.contains("mcp-check-result"));
 }

@@ -7,7 +7,7 @@ use maud::{Markup, html};
 use super::forms::{empty_box, field_error, flash, label_text};
 use aurora_store::auth::User;
 
-use super::settings::{NetworkData, PageData, TABS, visible_tabs};
+use super::settings::{McpData, NetworkData, PageData, TABS, visible_tabs};
 use super::view::{Frame, layout};
 use super::{listing, shell};
 
@@ -161,11 +161,171 @@ fn network(data: &NetworkData) -> Markup {
     }
 }
 
+/// Stands in for the key in every configuration; an existing key's secret is
+/// never shown.
+const KEY_PLACEHOLDER: &str = "YOUR_AURORA_API_KEY";
+
+fn copy_button(target: &str, label: &str) -> Markup {
+    html! {
+        button.btn type="button" data-variant="outline" data-size="sm"
+            data-action="copy-text" data-copy=(target) {
+            (shell::icon(listing::ICON_COPY)) span data-copy-label=(label) { (label) }
+        }
+    }
+}
+
+fn config_block(id: &str, title: &str, about: Markup, text: &str, label: &str) -> Markup {
+    let heading = format!("{id}-heading");
+    html! {
+        div.settings-config aria-labelledby=(heading) role="group" {
+            h4 #(heading) { (title) }
+            p.hint { (about) }
+            pre.connect-text { code #(id) tabindex="0" aria-label={ (title) " configuration" } { (text) } }
+            div.row { (copy_button(id, label)) }
+        }
+    }
+}
+
+fn mcp_endpoint(data: &McpData) -> Markup {
+    html! {
+        section.settings-group aria-labelledby="mcp-endpoint-heading" {
+            h3 #mcp-endpoint-heading { "Endpoint" }
+            @match &data.endpoint {
+                Some(endpoint) => {
+                    pre.connect-text { code #mcp-tab-endpoint { (endpoint) } }
+                    div.row { (copy_button("mcp-tab-endpoint", "Copy address")) }
+                    p.hint { "Streamable HTTP. Clients send the key as " code { "Authorization: Bearer" } "." }
+                }
+                None => {
+                    pre.connect-text { code #mcp-tab-endpoint { "/mcp" } }
+                    p.hint #mcp-tab-no-address {
+                        "This is the path on this server. No public address is set, so there is no "
+                        "full address to give a client. Set it in "
+                        a href="/settings/network" { "Settings \u{203a} Network" } "."
+                    }
+                }
+            }
+            form.settings-form.settings-check method="post" action="/settings/mcp/check" data-busy="Checking\u{2026}" {
+                div.row.settings-actions {
+                    button.btn type="submit" data-variant="outline" aria-describedby="mcp-check-hint" {
+                        "Check connection"
+                    }
+                }
+                p.hint #mcp-check-hint {
+                    @match &data.check_target {
+                        Some(target) => {
+                            "Sends one request from this server to " code { (target) }
+                            " without a key and reports what came back."
+                        }
+                        None => "This server's own address is not known, so the check cannot run.",
+                    }
+                }
+            }
+            @if let Some(checked) = &data.checked {
+                @if checked.ok {
+                    div.alert.flash.saved #mcp-check-result data-result="ok" role="status" {
+                        h3 { "Connected" }
+                        section { p { (checked.text) } }
+                    }
+                } @else {
+                    div.alert.flash.error #mcp-check-result data-result="failed" data-variant="destructive" role="alert" {
+                        h3 { "Not connected" }
+                        section {
+                            p { (checked.text) }
+                            @if !checked.url.is_empty() { p { "Address tried: " code { (checked.url) } } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mcp_clients(data: &McpData) -> Markup {
+    let endpoint = data
+        .endpoint
+        .clone()
+        .unwrap_or_else(|| "https://YOUR_AURORA_ADDRESS/mcp".into());
+    let claude = format!(
+        "claude mcp add --transport http aurora '{endpoint}' --header 'Authorization: Bearer {KEY_PLACEHOLDER}'"
+    );
+    let generic = serde_json::json!({
+        "mcpServers": {
+            "aurora": {
+                "type": "http",
+                "url": endpoint,
+                "headers": { "Authorization": format!("Bearer {KEY_PLACEHOLDER}") }
+            }
+        }
+    });
+    html! {
+        section.settings-group aria-labelledby="mcp-clients-heading" {
+            h3 #mcp-clients-heading { "Client setup" }
+            p.hint {
+                "Replace " code { (KEY_PLACEHOLDER) } " with a key from "
+                a href="/settings/keys" { "API keys" }
+                ". A key's secret is shown once, when it is made, so create a new one if you no longer have it."
+                @if data.endpoint.is_none() {
+                    " Replace " code { "YOUR_AURORA_ADDRESS" } " too, or set the public address first."
+                }
+            }
+            (config_block("mcp-tab-claude", "Claude Code", html! {
+                "Run this in your project folder, then use " code { "/mcp" } " in Claude Code to see the connection."
+            }, &claude, "Copy command"))
+            (config_block("mcp-tab-json", "Other clients (JSON)", html! {
+                "Merge this into the client's MCP settings file. Some clients name the field "
+                code { "servers" } " instead of " code { "mcpServers" } "."
+            }, &format!("{generic:#}"), "Copy JSON"))
+            p.hint { "More clients and a key generator are on the " a href="/mcp-setup" { "MCP page" } "." }
+        }
+    }
+}
+
+/// The first sentence of a tool's description, for a short list.
+fn first_sentence(text: &str) -> &str {
+    match text.find(". ") {
+        Some(end) => &text[..=end],
+        None => text,
+    }
+}
+
+fn mcp_tools(data: &McpData) -> Markup {
+    html! {
+        section.settings-group aria-labelledby="mcp-tools-heading" {
+            h3 #mcp-tools-heading { "Tools (" (data.tools.len()) ")" }
+            p.hint {
+                "What the endpoint offers. A read key may use the read-only ones; an agent's key "
+                "is limited to its projects."
+            }
+            ul.settings-tools #mcp-tab-tools {
+                @for tool in &data.tools {
+                    li {
+                        code { (tool.name) }
+                        @if tool.read_only {
+                            span.badge data-variant="secondary" { "Read only" }
+                        } @else {
+                            span.badge data-variant="outline" { "Changes data" }
+                        }
+                        p.hint { (first_sentence(&tool.description)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mcp(data: &McpData) -> Markup {
+    html! {
+        (mcp_endpoint(data))
+        (mcp_clients(data))
+        (mcp_tools(data))
+    }
+}
+
 /// The tabs whose cards have not landed yet, with the page that does the
 /// job meanwhile.
 fn placeholder(tab: &str) -> Markup {
     let elsewhere = match tab {
-        "mcp" => Some(("/mcp-setup", "MCP page")),
         "appearance" => Some(("/appearance", "Appearance page")),
         _ => None,
     };
@@ -207,9 +367,12 @@ pub fn page(data: &PageData) -> Markup {
         true,
         html! {
             h2 #settings-tab-heading { (name) }
-            @match &data.network {
-                Some(network_data) => (network(network_data)),
-                None => (placeholder(data.tab)),
+            @if let Some(network_data) = &data.network {
+                (network(network_data))
+            } @else if let Some(mcp_data) = &data.mcp {
+                (mcp(mcp_data))
+            } @else {
+                (placeholder(data.tab))
             }
         },
     )

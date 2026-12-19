@@ -3026,7 +3026,7 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
         r#"aria-label="Set up Codex only""#,
         r#"aria-label="Set up &amp; open Claude Code""#,
         r#"aria-label="Set up Claude Code only""#,
-        r#"href="/keys""#,
+        r#"href="/settings/keys""#,
         "claude mcp add --transport http aurora",
         "Authorization: Bearer ${AURORA_API_KEY}",
         "codex mcp add aurora --url",

@@ -47,8 +47,44 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
+/// The answer to a request without a key. The Settings connection check
+/// knows this server's endpoint by it.
+pub(crate) const NO_KEY: &str =
+    "send Authorization: Bearer <api key>; /mcp does not accept session cookies";
+
 pub fn router() -> Router<Store> {
     Router::new().route("/mcp", post(post_mcp))
+}
+
+/// One tool as the Settings page lists it.
+pub(crate) struct ToolInfo {
+    pub name: String,
+    pub description: String,
+    pub read_only: bool,
+}
+
+/// Every tool the endpoint offers a person's key, in the order `tools/list`
+/// gives them.
+pub(crate) fn offered_tools() -> Vec<ToolInfo> {
+    tools::definitions()
+        .iter()
+        .map(|tool| {
+            let text = |key: &str| {
+                tool.get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            ToolInfo {
+                name: text("name"),
+                description: text("description"),
+                read_only: tool
+                    .pointer("/annotations/readOnlyHint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }
+        })
+        .collect()
 }
 
 fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
@@ -118,9 +154,7 @@ async fn principal_of(
     headers: &HeaderMap,
 ) -> Result<(Principal, Access), ApiError> {
     if !headers.contains_key(header::AUTHORIZATION) {
-        let err = StoreError::from(Rejection::Unauthorized(
-            "send Authorization: Bearer <api key>; /mcp does not accept session cookies".into(),
-        ));
+        let err = StoreError::from(Rejection::Unauthorized(NO_KEY.into()));
         return Err(ApiError::from(err));
     }
     // Every MCP call is a POST, including reads, so the method rule that keeps

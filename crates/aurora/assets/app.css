@@ -9446,4 +9446,44 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   overflow-wrap: anywhere;
 }
 
+/* MCP tab */
+.settings-check + #mcp-check-result {
+  margin: var(--space-3) 0 0;
+}
+
+.settings-config + .settings-config {
+  margin-top: var(--space-4);
+}
+
+.settings-config > h4 {
+  margin: var(--space-3) 0 var(--space-1);
+  font-size: var(--text-small);
+}
+
+.settings-config > .hint {
+  margin: 0;
+}
+
+.settings-tools {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-tools li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-tools li > .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 } /* @layer app-overrides */

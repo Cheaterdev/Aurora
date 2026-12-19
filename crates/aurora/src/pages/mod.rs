@@ -35,6 +35,7 @@ mod inbox_actions;
 mod keys;
 mod keys_view;
 mod listing;
+mod mcp_check;
 mod mcp_setup;
 mod notifications;
 mod project_contexts;
@@ -160,6 +161,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/settings/network/public-address",
             post(settings::save_network),
         )
+        .route("/settings/mcp/check", post(settings::check_mcp))
         .route("/mcp-setup/install", post(mcp_setup::install::install))
         .route("/notifications", post(notifications::mark_read))
         .route("/inbox/act", post(inbox_actions::act))
