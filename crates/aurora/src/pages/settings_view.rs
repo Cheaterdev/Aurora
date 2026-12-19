@@ -4,10 +4,10 @@
 use aurora_store::settings::AddressSource;
 use maud::{Markup, html};
 
-use super::forms::{empty_box, field_error, flash, label_text};
+use super::forms::{field_error, flash, label_text};
 use aurora_store::auth::{Role, User};
 
-use super::settings::{McpData, NetworkData, PageData, TABS, UsersData, visible_tabs};
+use super::settings::{AccessData, McpData, NetworkData, PageData, TABS, UsersData, visible_tabs};
 use super::view::{Frame, layout};
 use super::{keys_view, listing, shell};
 
@@ -427,19 +427,88 @@ fn users(viewer: &User, data: &UsersData) -> Markup {
     }
 }
 
-/// The tabs whose cards have not landed yet, with the page that does the
-/// job meanwhile.
-fn placeholder(tab: &str) -> Markup {
-    let elsewhere = match tab {
-        "appearance" => Some(("/appearance", "Appearance page")),
-        _ => None,
-    };
-    empty_box(html! {
-        "This section is not here yet."
-        @if let Some((href, name)) = elsewhere {
-            " Until it is, use the " a href=(href) { (name) } "."
+/// One fact of the Access tab: its name, its value and the start flag that
+/// sets it, if one does.
+fn access_fact(id: &str, name: &str, value: Markup, flag: Option<&str>) -> Markup {
+    html! {
+        div #(id) {
+            dt { (name) }
+            dd {
+                (value)
+                @if let Some(flag) = flag {
+                    span.hint { " \u{b7} " code { (flag) } }
+                }
+            }
         }
-    })
+    }
+}
+
+/// A limit of 0 is off.
+fn limit(count: u32, unit: &str) -> Markup {
+    html! {
+        @if count == 0 { "Off" } @else { (count) " " (unit) }
+    }
+}
+
+fn access(data: &AccessData) -> Markup {
+    let limits = &data.limits;
+    let window = format!("failed sign-ins in {} minutes", data.signin_window_minutes);
+    html! {
+        div.alert.settings-locked role="note" {
+            (shell::icon(listing::ICON_INFO))
+            h3 { "Set when the server started" }
+            section {
+                p {
+                    "None of these can be changed while the server runs. To change one, start the "
+                    "server with the flag shown next to it (or its environment variable) and restart."
+                }
+            }
+        }
+        section.settings-group aria-labelledby="sign-in-heading" {
+            h3 #sign-in-heading { "Sign-in" }
+            dl.facts.settings-facts #access-sign-in {
+                (access_fact("access-method", "People sign in with", html! {
+                    "Name and password, at least " (data.min_password_chars) " characters"
+                }, None))
+                (access_fact("access-agents", "Agents and scripts use", html! {
+                    "API keys, made in " a href="/settings/keys" { "API keys" }
+                }, None))
+                (access_fact("access-session", "A session ends", html! {
+                    "After " (data.session_days) " days without use"
+                }, None))
+                (access_fact("access-secure-cookies", "Secure session cookie", html! {
+                    (on_off(data.secure_cookies))
+                    span.hint {
+                        " \u{b7} on with " code { "--tls-cert" } " or an https "
+                        a href="/settings/network" { "public address" }
+                    }
+                }, None))
+                (access_fact("access-hsts", "Strict transport security", html! {
+                    (on_off(data.hsts))
+                }, Some("--tls-cert, --tls-key")))
+            }
+            p.hint {
+                "A forgotten password is reset with " code { "aurora reset-password" }
+                " while the server is stopped; it ends that person's sessions."
+            }
+        }
+        section.settings-group aria-labelledby="rate-limits-heading" {
+            h3 #rate-limits-heading { "Rate limits" }
+            p.hint { "Counted in memory, so a restart resets them. 0 turns a limit off." }
+            dl.facts.settings-facts #access-limits {
+                (access_fact("limit-signin-user", "Per user name",
+                    limit(limits.signin_per_user, &window), Some("--signin-failures-per-user")))
+                (access_fact("limit-signin-address", "Per address",
+                    limit(limits.signin_per_address, &window), Some("--signin-failures-per-address")))
+                (access_fact("limit-api-key", "API calls per key",
+                    limit(limits.api_per_key, "a minute"), Some("--api-rate-per-key")))
+                (access_fact("limit-api-address", "API calls per address without a key",
+                    limit(limits.api_per_address, "a minute"), Some("--api-rate-per-address")))
+                (access_fact("access-trust-proxy", "Client address from X-Forwarded-For",
+                    html! { (on_off(data.trust_proxy)) }, Some("--trust-proxy")))
+            }
+        }
+    }
 }
 
 /// The Settings frame around one tab's panel. The panel holds the
@@ -474,12 +543,12 @@ pub fn page(data: &PageData) -> Markup {
             h2 #settings-tab-heading { (name) }
             @if let Some(network_data) = &data.network {
                 (network(network_data))
+            } @else if let Some(access_data) = &data.access {
+                (access(access_data))
             } @else if let Some(users_data) = &data.users {
                 (users(&data.user, users_data))
             } @else if let Some(mcp_data) = &data.mcp {
                 (mcp(mcp_data))
-            } @else {
-                (placeholder(data.tab))
             }
         },
     )

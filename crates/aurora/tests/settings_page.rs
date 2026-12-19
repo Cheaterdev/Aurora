@@ -67,6 +67,10 @@ impl Server {
     }
 
     async fn start_with(flag: Option<&str>) -> Server {
+        Server::start_secure(flag, aurora::Security::default()).await
+    }
+
+    async fn start_secure(flag: Option<&str>, security: aurora::Security) -> Server {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_with(
             dir.path().join("test.db"),
@@ -78,11 +82,13 @@ impl Server {
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(aurora::serve(
+        tokio::spawn(aurora::serve_secure(
             listener,
             store.clone(),
             std::future::pending(),
             aurora::ShutdownHooks::new(),
+            None,
+            security,
         ));
         let resp = send(
             addr,
@@ -199,10 +205,11 @@ async fn settings_opens_on_the_network_tab_and_every_tab_has_an_address() {
             page.body
                 .contains("href=\"/settings\" aria-current=\"page\"")
         );
-        if !["network", "users", "keys", "mcp"].contains(&tab) {
-            assert!(page.body.contains("This section is not here yet."), "{tab}");
-            assert!(!page.body.contains("name=\"public_url\""));
-        }
+        // Every tab has its content.
+        assert!(
+            !page.body.contains("This section is not here yet."),
+            "{tab}"
+        );
     }
     let keys = server.get("/settings/keys", &owner).await;
     assert!(keys.body.contains("id=\"list-page\""));
@@ -363,7 +370,7 @@ async fn an_address_from_the_start_flag_is_locked_with_the_reason() {
 }
 
 #[tokio::test]
-async fn a_member_sees_only_the_keys_tab() {
+async fn a_member_sees_only_the_keys_and_appearance_tabs() {
     let server = Server::start().await;
     let member = server.member().await;
     for path in ["/settings/network", "/settings/access", "/settings/users"] {
@@ -391,7 +398,8 @@ async fn a_member_sees_only_the_keys_tab() {
     assert!(index.head.contains("location: /settings/keys"));
     let keys = server.get("/settings/keys", &member).await;
     assert_eq!(keys.status, 200, "{}", keys.body);
-    // The sidebar entry leads a member to their keys; the bar holds only that tab.
+    // The sidebar entry leads a member to their keys; the bar holds their
+    // own tabs only.
     assert!(
         keys.body
             .contains("href=\"/settings\" aria-current=\"page\"")
@@ -400,7 +408,16 @@ async fn a_member_sees_only_the_keys_tab() {
         keys.body
             .contains("href=\"/settings/keys\" aria-current=\"page\">API keys</a>")
     );
-    for (tab, _) in TABS.iter().filter(|(t, _)| *t != "keys") {
+    assert!(
+        keys.body
+            .contains("href=\"/settings/appearance\">Appearance</a>")
+    );
+    let appearance = server.get("/settings/appearance", &member).await;
+    assert_eq!(appearance.status, 200, "{}", appearance.body);
+    for (tab, _) in TABS
+        .iter()
+        .filter(|(t, _)| !["keys", "appearance"].contains(t))
+    {
         assert!(
             !keys.body.contains(&format!("href=\"/settings/{tab}\"")),
             "{tab}"
@@ -768,4 +785,182 @@ async fn only_the_owner_may_run_the_check() {
     let posted = server.post("/settings/mcp/check", &member, "").await;
     assert_eq!(posted.status, 403, "{}", posted.body);
     assert!(!posted.body.contains("mcp-check-result"));
+}
+
+#[tokio::test]
+async fn the_access_tab_shows_the_sign_in_rules_and_limits_with_their_flags() {
+    let security = aurora::Security {
+        settings: aurora::shield::Settings {
+            limits: aurora::shield::Limits {
+                signin_per_user: 3,
+                signin_per_address: 0,
+                api_per_key: 900,
+                api_per_address: 50,
+            },
+            ..aurora::shield::Settings::default()
+        },
+        ..aurora::Security::default()
+    };
+    let server = Server::start_secure(None, security).await;
+    let page = server.get("/settings/access", &server.owner).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("Set when the server started"));
+    for (id, value, flag) in [
+        (
+            "limit-signin-user",
+            "3 failed sign-ins in 15 minutes",
+            "--signin-failures-per-user",
+        ),
+        (
+            "limit-signin-address",
+            "Off",
+            "--signin-failures-per-address",
+        ),
+        ("limit-api-key", "900 a minute", "--api-rate-per-key"),
+        ("limit-api-address", "50 a minute", "--api-rate-per-address"),
+        ("access-trust-proxy", "Off", "--trust-proxy"),
+        ("access-hsts", "Off", "--tls-cert, --tls-key"),
+    ] {
+        let start = body.find(&format!("id=\"{id}\"")).expect(id);
+        let fact = &body[start..start + body[start..].find("</div>").unwrap()];
+        assert!(fact.contains(value), "{id}: {fact}");
+        assert!(
+            fact.contains(&format!("<code>{flag}</code>")),
+            "{id}: {fact}"
+        );
+    }
+    assert!(body.contains("After 30 days without use"));
+    assert!(body.contains("at least 10 characters"));
+    // Plain http without TLS: the cookie is not Secure.
+    let cookie = body.find("id=\"access-secure-cookies\"").unwrap();
+    assert!(
+        body[cookie..]
+            .starts_with("id=\"access-secure-cookies\"><dt>Secure session cookie</dt><dd>Off")
+    );
+    // Nothing here can be changed, and nothing secret is shown.
+    assert!(!body.contains("<form method=\"post\" action=\"/settings/access"));
+    assert!(!body.contains("aur_"));
+    assert!(!body.contains("password_hash"));
+
+    // An https public address saved on the Network tab makes the cookie
+    // Secure at once.
+    let saved = server
+        .post(
+            "/settings/network/public-address",
+            &server.owner,
+            "request_id=form-net-1501&action=save&public_url=https%3A%2F%2Ftracker.example",
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    // The cookie's name changes with it; the same session goes under the new one.
+    let token = server.owner.split_once('=').unwrap().1;
+    let secure = format!("{}={token}", aurora::shield::session_cookie_name(true));
+    let page = server.get("/settings/access", &secure).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let at = page.body.find("id=\"access-secure-cookies\"").unwrap();
+    assert!(
+        page.body[at..]
+            .starts_with("id=\"access-secure-cookies\"><dt>Secure session cookie</dt><dd>On"),
+        "{}",
+        &page.body[at..]
+    );
+}
+
+/// The value of the checked radio of a group.
+fn checked_value<'a>(body: &'a str, name: &str) -> &'a str {
+    body.split("<input ")
+        .map(|input| input.split('>').next().unwrap())
+        .find(|input| input.contains(&format!("name=\"{name}\"")) && input.contains("checked"))
+        .and_then(|input| input.split_once("value=\""))
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(value, _)| value)
+        .unwrap_or_else(|| panic!("no {name} is checked"))
+}
+
+#[tokio::test]
+async fn the_appearance_tab_saves_a_person_s_own_theme_once_per_request_id() {
+    let server = Server::start().await;
+    let member = server.member().await;
+    let tab = server.get("/settings/appearance", &member).await;
+    assert_eq!(tab.status, 200, "{}", tab.body);
+    assert!(tab.head.contains("cache-control: no-store"));
+    assert_eq!(text_of(&tab.body, "settings-tab-heading"), "Appearance");
+    assert!(
+        tab.body
+            .contains("href=\"/settings/appearance\" aria-current=\"page\">Appearance</a>")
+    );
+    // The existing theme form, sent back to this tab; one h1, the page's.
+    assert!(
+        tab.body
+            .contains("<form method=\"post\" action=\"/appearance\"")
+    );
+    assert!(tab.body.contains("name=\"back\" value=\"settings\""));
+    assert_eq!(tab.body.matches("<h1").count(), 1);
+    for theme in ["auto", "light", "dark", "aurora"] {
+        assert!(
+            tab.body.contains(&format!("id=\"theme-{theme}\"")),
+            "{theme}"
+        );
+    }
+    assert_eq!(checked_value(&tab.body, "theme"), "auto");
+
+    let events = "SELECT COUNT(*) FROM event WHERE kind = 'user.preference_changed'";
+    let form = "theme=dark&accent=sky&back=settings&request_id=form-look-1501";
+    let saved = server.post("/appearance", &member, form).await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert!(
+        saved
+            .head
+            .contains("location: /settings/appearance?done=saved"),
+        "{}",
+        saved.head
+    );
+    assert!(
+        saved.head.contains("set-cookie: aurora_theme=dark"),
+        "{}",
+        saved.head
+    );
+    assert_eq!(server.number(events).await, 1);
+    // The same form again writes nothing more.
+    let again = server.post("/appearance", &member, form).await;
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert_eq!(server.number(events).await, 1);
+
+    let after = server.get("/settings/appearance?done=saved", &member).await;
+    assert!(after.body.contains("Your appearance was saved."));
+    assert_eq!(checked_value(&after.body, "theme"), "dark");
+    assert_eq!(checked_value(&after.body, "accent"), "sky");
+    assert!(after.body.contains("data-theme=\"dark\""));
+    // Stored in the database, so a restart keeps it; the owner's is untouched.
+    let (member_theme, owner_theme) = server
+        .store
+        .read(|c| {
+            Ok((
+                aurora_store::preferences::theme(c, 7)?,
+                aurora_store::preferences::theme(c, 1)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(member_theme.as_str(), "dark");
+    assert_eq!(owner_theme.as_str(), "auto");
+
+    // A choice that is not one is said on the tab, and nothing is written.
+    let bad = server
+        .post(
+            "/appearance",
+            &member,
+            "theme=neon&back=settings&request_id=form-look-1502",
+        )
+        .await;
+    assert_eq!(bad.status, 422, "{}", bad.body);
+    assert_eq!(text_of(&bad.body, "settings-tab-heading"), "Appearance");
+    assert!(bad.body.contains("theme must be one of"));
+    assert_eq!(server.number(events).await, 1);
+
+    // The Appearance page keeps working and still comes back to itself.
+    let page_form = "theme=light&request_id=form-look-1503";
+    let from_page = server.post("/appearance", &member, page_form).await;
+    assert!(from_page.head.contains("location: /appearance?done=saved"));
 }

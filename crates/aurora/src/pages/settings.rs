@@ -1,13 +1,15 @@
 //! The Settings page: one address per tab (`/settings/network`,
 //! `/settings/access`, ...), so links and the back button work without a
-//! script. Every tab is the owner's except API keys, where each person
-//! manages their own keys (see `keys.rs`). Network holds the public address,
-//! which the owner can save or clear while the server runs, and the start-up
-//! values that only a restart changes. Users lists every user and adds agent
-//! users, which is all the users API does. Tabs without content hold a
-//! placeholder. The rules live in `aurora_store::settings`.
+//! script. Every tab is the owner's except API keys and Appearance, which
+//! belong to each person (see `keys.rs` and `appearance.rs`). Network holds
+//! the public address, which the owner can save or clear while the server
+//! runs, and the start-up values that only a restart changes. Access shows
+//! how people sign in and the rate limits; all of them are start flags, so it
+//! only shows them. Users lists every user and adds agent users, which is all
+//! the users API does. The rules live in `aurora_store::settings`.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use aurora_store::auth::{self as store_auth, Principal, Role, User};
 use aurora_store::request_log::{RequestKey, Run};
@@ -22,6 +24,7 @@ use serde::Deserialize;
 use super::contexts::{apply, fresh_request_id};
 use super::{PageResult, html_response, not_found, ok, view};
 use crate::routes::ApiError;
+use crate::shield::{Limits, Shield};
 
 /// What the server was started with that the Network tab shows; a restart
 /// is the only way to change any of it.
@@ -46,14 +49,17 @@ pub const TABS: [(&str, &str); 6] = [
     ("appearance", "Appearance"),
 ];
 
-/// The tab every person may open: their own API keys. The rest are the
-/// owner's.
+/// The tab a person who is not the owner opens first: their own API keys.
 pub const PEOPLE_TAB: &str = "keys";
+
+/// The tabs every person may open, about their own things. The rest are the
+/// owner's.
+pub const PEOPLE_TABS: [&str; 2] = [PEOPLE_TAB, "appearance"];
 
 /// The tabs this person sees in the tab bar.
 pub fn visible_tabs(owner: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
     TABS.iter()
-        .filter(move |(tab, _)| owner || *tab == PEOPLE_TAB)
+        .filter(move |(tab, _)| owner || PEOPLE_TABS.contains(tab))
 }
 
 pub struct NetworkData {
@@ -78,6 +84,37 @@ pub struct McpData {
     pub checked: Option<super::mcp_check::Checked>,
 }
 
+/// What the Access tab shows: the sign-in rules and rate limits the server
+/// runs with. Every one is a start flag or fixed, so the tab only shows them.
+pub struct AccessData {
+    pub limits: Limits,
+    /// Session cookies are `Secure` now (TLS here or an https public address).
+    pub secure_cookies: bool,
+    /// The server sends `Strict-Transport-Security`.
+    pub hsts: bool,
+    pub trust_proxy: bool,
+    /// The window failed sign-ins are counted in, in minutes.
+    pub signin_window_minutes: u64,
+    /// How long an unused session lasts, in days.
+    pub session_days: i64,
+    pub min_password_chars: usize,
+}
+
+impl AccessData {
+    fn of(shield: &Shield) -> AccessData {
+        let settings = shield.settings();
+        AccessData {
+            limits: settings.limits,
+            secure_cookies: shield.secure_cookies(),
+            hsts: settings.hsts,
+            trust_proxy: settings.trust_proxy,
+            signin_window_minutes: crate::shield::SIGNIN_WINDOW.as_secs() / 60,
+            session_days: store_auth::SESSION_LIFETIME_MS / (24 * 60 * 60 * 1000),
+            min_password_chars: store_auth::MIN_PASSWORD_CHARS,
+        }
+    }
+}
+
 pub struct UsersData {
     /// Every user, as `GET /api/v1/users` lists them.
     pub users: Vec<User>,
@@ -94,6 +131,8 @@ pub struct PageData {
     pub tab: &'static str,
     /// Only for the Network tab.
     pub network: Option<NetworkData>,
+    /// Only for the Access tab.
+    pub access: Option<AccessData>,
     /// Only for the Users tab.
     pub users: Option<UsersData>,
     /// Only for the MCP tab.
@@ -167,6 +206,7 @@ async fn load(
         user,
         tab,
         network,
+        access: None,
         users,
         mcp,
     })
@@ -200,6 +240,7 @@ pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     facts: Option<Extension<ServerFacts>>,
+    shield: Option<Extension<Arc<Shield>>>,
     Path(tab): Path<String>,
     Query(query): Query<PageQuery>,
 ) -> PageResult {
@@ -211,10 +252,18 @@ pub(super) async fn page(
     if tab == PEOPLE_TAB {
         return super::keys::page(State(store), Extension(principal), query.done).await;
     }
+    // Everyone's own appearance, with the rules of the Appearance page.
+    if tab == "appearance" {
+        return Ok(
+            super::appearance::tab(&store, principal, query.done.as_deref())
+                .await
+                .unwrap_or_else(IntoResponse::into_response),
+        );
+    }
     if !principal.is_owner() {
         return Ok(denied(&store, principal).await);
     }
-    let data = load(
+    let mut data = load(
         &store,
         principal,
         tab,
@@ -222,6 +271,12 @@ pub(super) async fn page(
         query.done.as_deref(),
     )
     .await?;
+    if tab == "access" {
+        data.access = Some(match shield {
+            Some(Extension(shield)) => AccessData::of(&shield),
+            None => AccessData::of(&Shield::default()),
+        });
+    }
     Ok(ok(super::settings_view::page(&data)))
 }
 
