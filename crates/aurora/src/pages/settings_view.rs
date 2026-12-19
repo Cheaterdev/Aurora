@@ -5,15 +5,17 @@ use aurora_store::settings::AddressSource;
 use maud::{Markup, html};
 
 use super::forms::{empty_box, field_error, flash, label_text};
-use super::settings::{NetworkData, PageData, TABS};
+use aurora_store::auth::User;
+
+use super::settings::{NetworkData, PageData, TABS, visible_tabs};
 use super::view::{Frame, layout};
 use super::{listing, shell};
 
-fn tab_bar(current: &str) -> Markup {
+fn tab_bar(current: &str, owner: bool) -> Markup {
     html! {
         nav.settings-tabs aria-label="Settings sections" {
-            @for (tab, name) in TABS {
-                a href={ "/settings/" (tab) } aria-current=[(tab == current).then_some("page")] {
+            @for (tab, name) in visible_tabs(owner) {
+                a href={ "/settings/" (tab) } aria-current=[(*tab == current).then_some("page")] {
                     (name)
                 }
             }
@@ -163,7 +165,6 @@ fn network(data: &NetworkData) -> Markup {
 /// job meanwhile.
 fn placeholder(tab: &str) -> Markup {
     let elsewhere = match tab {
-        "keys" => Some(("/keys", "API keys page")),
         "mcp" => Some(("/mcp-setup", "MCP page")),
         "appearance" => Some(("/appearance", "Appearance page")),
         _ => None,
@@ -176,26 +177,39 @@ fn placeholder(tab: &str) -> Markup {
     })
 }
 
-pub fn page(data: &PageData) -> Markup {
+/// The Settings frame around one tab's panel. The panel holds the
+/// `settings-tab-heading` the panel section is labelled by.
+pub(super) fn frame(user: &User, tab: &str, owner: bool, panel: Markup) -> Markup {
     let mut frame = Frame::new("Settings", "settings");
-    frame.user = Some(&data.user);
-    let name = TABS
-        .iter()
-        .find(|(tab, _)| *tab == data.tab)
-        .map_or("", |(_, name)| *name);
+    frame.user = Some(user);
     layout(
         &frame,
         html! {
             section.page.narrow-page.settings-page {
                 (listing::head("Settings", None, html! {}))
-                (tab_bar(data.tab))
-                section.settings-panel data-tab=(data.tab) aria-labelledby="settings-tab-heading" {
-                    h2 #settings-tab-heading { (name) }
-                    @match &data.network {
-                        Some(network_data) => (network(network_data)),
-                        None => (placeholder(data.tab)),
-                    }
+                (tab_bar(tab, owner))
+                section.settings-panel data-tab=(tab) aria-labelledby="settings-tab-heading" {
+                    (panel)
                 }
+            }
+        },
+    )
+}
+
+pub fn page(data: &PageData) -> Markup {
+    let name = TABS
+        .iter()
+        .find(|(tab, _)| *tab == data.tab)
+        .map_or("", |(_, name)| *name);
+    frame(
+        &data.user,
+        data.tab,
+        true,
+        html! {
+            h2 #settings-tab-heading { (name) }
+            @match &data.network {
+                Some(network_data) => (network(network_data)),
+                None => (placeholder(data.tab)),
             }
         },
     )

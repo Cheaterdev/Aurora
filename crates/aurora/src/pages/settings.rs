@@ -1,13 +1,14 @@
-//! The Settings page (owner only): one address per tab (`/settings/network`,
+//! The Settings page: one address per tab (`/settings/network`,
 //! `/settings/access`, ...), so links and the back button work without a
-//! script. Network is the first tab with content: the public address, which
-//! the owner can save or clear while the server runs, and the start-up
-//! values that only a restart changes. The other tabs hold a placeholder
-//! until their cards land. The rules live in `aurora_store::settings`.
+//! script. Every tab is the owner's except API keys, where each person
+//! manages their own keys (see `keys.rs`). Network holds the public address,
+//! which the owner can save or clear while the server runs, and the start-up
+//! values that only a restart changes. Tabs without content hold a
+//! placeholder. The rules live in `aurora_store::settings`.
 
 use std::net::SocketAddr;
 
-use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::auth::{self as store_auth, Principal, Role, User};
 use aurora_store::request_log::{RequestKey, Run};
 use aurora_store::settings::PublicAddress;
 use aurora_store::{Rejection, Store, StoreError};
@@ -43,6 +44,16 @@ pub const TABS: [(&str, &str); 6] = [
     ("mcp", "MCP"),
     ("appearance", "Appearance"),
 ];
+
+/// The tab every person may open: their own API keys. The rest are the
+/// owner's.
+pub const PEOPLE_TAB: &str = "keys";
+
+/// The tabs this person sees in the tab bar.
+pub fn visible_tabs(owner: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    TABS.iter()
+        .filter(move |(tab, _)| owner || *tab == PEOPLE_TAB)
+}
 
 pub struct NetworkData {
     pub address: PublicAddress,
@@ -114,15 +125,18 @@ fn facts_of(facts: Option<Extension<ServerFacts>>) -> ServerFacts {
     facts.map(|Extension(facts)| facts).unwrap_or_default()
 }
 
-/// `GET /settings`: the first tab.
+/// `GET /settings`: the first tab this person may open.
 pub(super) async fn index(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if !principal.is_owner() {
+    if principal.is_owner() {
+        return Redirect::to("/settings/network").into_response();
+    }
+    if principal.role == Role::Agent {
         return denied(&store, principal).await;
     }
-    Redirect::to("/settings/network").into_response()
+    Redirect::to(&format!("/settings/{PEOPLE_TAB}")).into_response()
 }
 
 #[derive(Deserialize)]
@@ -141,6 +155,11 @@ pub(super) async fn page(
     let Some(tab) = tab_of(&tab) else {
         return Ok(not_found(None));
     };
+    // The keys page keeps its own rules: members see their own keys, agents
+    // are refused.
+    if tab == PEOPLE_TAB {
+        return super::keys::page(State(store), Extension(principal), query.done).await;
+    }
     if !principal.is_owner() {
         return Ok(denied(&store, principal).await);
     }

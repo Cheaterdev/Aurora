@@ -88,7 +88,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/", get(home))
         .route("/search", get(search_page))
         .route("/appearance", get(appearance::page))
-        .route("/keys", get(keys::page))
+        .route("/keys", get(keys::moved))
         .route("/workers", get(workers::page))
         .route("/settings", get(settings::index))
         .route("/settings/{tab}", get(settings::page))

@@ -1,5 +1,6 @@
-//! The Settings page: one address per tab, owner only, and the Network tab
-//! that saves or clears the public address while the server runs.
+//! The Settings page: one address per tab, owner only except API keys, the
+//! Network tab that saves or clears the public address while the server
+//! runs, and the keys page that moved into its tab.
 
 use std::net::SocketAddr;
 
@@ -198,13 +199,15 @@ async fn settings_opens_on_the_network_tab_and_every_tab_has_an_address() {
             page.body
                 .contains("href=\"/settings\" aria-current=\"page\"")
         );
-        if tab != "network" {
+        if tab != "network" && tab != "keys" {
             assert!(page.body.contains("This section is not here yet."), "{tab}");
             assert!(!page.body.contains("name=\"public_url\""));
         }
     }
     let keys = server.get("/settings/keys", &owner).await;
-    assert!(keys.body.contains("href=\"/keys\""));
+    assert!(keys.body.contains("id=\"list-page\""));
+    assert!(keys.body.contains("action=\"/keys\""));
+    assert!(!keys.body.contains("This section is not here yet."));
 
     let missing = server.get("/settings/nothing", &owner).await;
     assert_eq!(missing.status, 404);
@@ -360,10 +363,10 @@ async fn an_address_from_the_start_flag_is_locked_with_the_reason() {
 }
 
 #[tokio::test]
-async fn only_the_owner_sees_settings_and_its_entry() {
+async fn a_member_sees_only_the_keys_tab() {
     let server = Server::start().await;
     let member = server.member().await;
-    for path in ["/settings", "/settings/network", "/settings/keys"] {
+    for path in ["/settings/network", "/settings/access", "/settings/users"] {
         let page = server.get(path, &member).await;
         assert_eq!(page.status, 403, "{path}: {}", page.body);
         assert!(
@@ -383,11 +386,85 @@ async fn only_the_owner_sees_settings_and_its_entry() {
     assert_eq!(posted.status, 403, "{}", posted.body);
     assert_eq!(server.store.public_url(), None);
 
-    let keys = server.get("/keys", &member).await;
-    assert_eq!(keys.status, 200);
-    assert!(!keys.body.contains("href=\"/settings\""));
-    let owner_keys = server.get("/keys", &server.owner).await;
-    assert!(owner_keys.body.contains("href=\"/settings\""));
+    let index = server.get("/settings", &member).await;
+    assert_eq!(index.status, 303);
+    assert!(index.head.contains("location: /settings/keys"));
+    let keys = server.get("/settings/keys", &member).await;
+    assert_eq!(keys.status, 200, "{}", keys.body);
+    // The sidebar entry leads a member to their keys; the bar holds only that tab.
+    assert!(
+        keys.body
+            .contains("href=\"/settings\" aria-current=\"page\"")
+    );
+    assert!(
+        keys.body
+            .contains("href=\"/settings/keys\" aria-current=\"page\">API keys</a>")
+    );
+    for (tab, _) in TABS.iter().filter(|(t, _)| *t != "keys") {
+        assert!(
+            !keys.body.contains(&format!("href=\"/settings/{tab}\"")),
+            "{tab}"
+        );
+    }
+    assert!(!keys.body.contains("href=\"/workers\""));
+}
+
+#[tokio::test]
+async fn the_old_keys_address_leads_to_the_tab_and_its_forms_still_work() {
+    let server = Server::start().await;
+    let owner = server.owner.clone();
+    for (old, new) in [
+        ("/keys", "/settings/keys"),
+        ("/keys?done=revoked", "/settings/keys?done=revoked"),
+        ("/keys?done=elsewhere", "/settings/keys"),
+    ] {
+        let resp = server.get(old, &owner).await;
+        assert_eq!(resp.status, 303, "{old}");
+        let location = format!("location: {new}");
+        assert!(resp.head.lines().any(|line| line == location), "{old}");
+    }
+    let page = server.get("/settings/keys", &owner).await;
+    assert!(!page.body.contains("href=\"/keys\""));
+    assert!(page.body.contains("action=\"/keys/agents\""));
+
+    // The forms on the tab keep their addresses and come back to the tab.
+    let made = server
+        .post(
+            "/keys",
+            &owner,
+            "user_id=1&name=laptop&scope=write&request_id=form-key-0401",
+        )
+        .await;
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert!(made.body.contains("id=\"fresh-key\""));
+    assert!(
+        made.body
+            .contains("href=\"/settings/keys\" aria-current=\"page\"")
+    );
+    let rotated = server
+        .post("/keys/1/rotate", &owner, "request_id=form-rot-0401")
+        .await;
+    assert_eq!(rotated.status, 200, "{}", rotated.body);
+    assert!(rotated.body.contains("id=\"fresh-key\""));
+    let revoked = server
+        .post("/keys/1/revoke", &owner, "request_id=form-rev-0401")
+        .await;
+    assert_eq!(revoked.status, 303);
+    assert!(
+        revoked
+            .head
+            .contains("location: /settings/keys?done=revoked")
+    );
+    let agent = server
+        .post(
+            "/keys/agents",
+            &owner,
+            "name=helper&request_id=form-agt-0401",
+        )
+        .await;
+    assert_eq!(agent.status, 303);
+    assert!(agent.head.contains("location: /settings/keys?done=agent"));
+    assert_eq!(server.number("SELECT COUNT(*) FROM api_key").await, 1);
 }
 
 #[tokio::test]

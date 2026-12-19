@@ -1,4 +1,4 @@
-//! The keys page: API keys with their create, rotate and revoke forms and, for
+//! The API keys tab of Settings: keys with their create, rotate and revoke forms and, for
 //! the owner, the form that makes an agent user. The owner sees every person's
 //! and agent's keys, a member only their own; agent users have no page at all.
 //!
@@ -103,13 +103,26 @@ pub(super) struct PageQuery {
     done: Option<String>,
 }
 
+/// `GET /keys`: the page moved into Settings; the notice code goes along.
+pub(super) async fn moved(Query(query): Query<PageQuery>) -> Response {
+    match query
+        .done
+        .as_deref()
+        .filter(|code| notice_text(Some(code)).is_some())
+    {
+        Some(code) => back(code),
+        None => Redirect::to(PAGE).into_response(),
+    }
+}
+
+/// `GET /settings/keys`.
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
-    Query(query): Query<PageQuery>,
+    done: Option<String>,
 ) -> PageResult {
     let loaded = store
-        .read(move |c| load(c, &principal, query.done.as_deref()))
+        .read(move |c| load(c, &principal, done.as_deref()))
         .await;
     match loaded {
         Ok(data) => Ok(ok(super::keys_view::page(&data))),
@@ -120,8 +133,11 @@ pub(super) async fn page(
     }
 }
 
+/// Where the page lives; the forms keep posting to `/keys/...`.
+const PAGE: &str = "/settings/keys";
+
 fn back(done: &str) -> Response {
-    Redirect::to(&format!("/keys?done={done}")).into_response()
+    Redirect::to(&format!("{PAGE}?done={done}")).into_response()
 }
 
 /// The page again with the reason.

@@ -9390,6 +9390,11 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   margin: 0 0 var(--space-3);
 }
 
+/* A tab with its own head (API keys) keeps the tools beside its heading. */
+.settings-panel .page-title h2 {
+  margin: 0;
+}
+
 .settings-group + .settings-group {
   margin-top: var(--space-5);
   padding-top: var(--space-4);

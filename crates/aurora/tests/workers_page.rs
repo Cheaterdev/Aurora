@@ -420,7 +420,7 @@ async fn only_the_owner_sees_the_page() {
     let member = server.member().await;
     let page = server.get("/workers", &member).await;
     assert_eq!(page.status, 403, "{}", page.body);
-    let keys = server.get("/keys", &member).await;
+    let keys = server.get("/settings/keys", &member).await;
     assert_eq!(keys.status, 200);
     assert!(!keys.body.contains("href=\"/workers\""));
     for path in ["/workers/pairing-codes", "/workers/1/revoke"] {

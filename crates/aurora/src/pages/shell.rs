@@ -21,9 +21,13 @@ struct Entry {
 }
 
 /// The entries only the owner sees, by address.
-const OWNER_ONLY: [&str; 2] = ["/workers", "/settings"];
+const OWNER_ONLY: [&str; 1] = ["/workers"];
 
-const GLOBAL: [Entry; 12] = [
+/// The entries only people see: a member's Settings holds their API keys,
+/// which an agent user has no page for.
+const PEOPLE_ONLY: [&str; 1] = ["/settings"];
+
+const GLOBAL: [Entry; 11] = [
     Entry {
         name: "Inbox",
         path: "/inbox",
@@ -65,12 +69,6 @@ const GLOBAL: [Entry; 12] = [
         path: "/workers",
         icon: ICON_WORKERS,
         pages: &["workers"],
-    },
-    Entry {
-        name: "API keys",
-        path: "/keys",
-        icon: listing::ICON_KEY,
-        pages: &["keys"],
     },
     Entry {
         name: "MCP",
@@ -171,7 +169,14 @@ const ICON_SETTINGS: &str =
 
 /// Whether the person of the frame sees this entry.
 fn shown(frame: &Frame<'_>, entry: &Entry) -> bool {
-    !OWNER_ONLY.contains(&entry.path) || frame.user.is_some_and(|user| user.role == Role::Owner)
+    let role = frame.user.map(|user| user.role);
+    if OWNER_ONLY.contains(&entry.path) {
+        return role == Some(Role::Owner);
+    }
+    if PEOPLE_ONLY.contains(&entry.path) {
+        return role.is_some_and(|role| role != Role::Agent);
+    }
+    true
 }
 
 /// Decoration only: the name beside it is what is read out.

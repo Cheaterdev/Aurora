@@ -195,11 +195,15 @@ async fn a_secret_is_shown_once_and_stored_nowhere() {
     // The same form again makes nothing and shows nothing.
     let again = server.post("/keys", &owner, form).await;
     assert_eq!(again.status, 303);
-    assert!(again.head.contains("location: /keys?done=repeated"));
+    assert!(
+        again
+            .head
+            .contains("location: /settings/keys?done=repeated")
+    );
     assert!(!again.head.contains(&secret) && !again.body.contains(&secret));
     assert_eq!(server.number("SELECT COUNT(*) FROM api_key").await, 1);
 
-    let listed = server.get("/keys?done=repeated", &owner).await;
+    let listed = server.get("/settings/keys?done=repeated", &owner).await;
     assert_eq!(listed.status, 200);
     assert!(listed.body.contains("laptop") && listed.body.contains(&secret[..8]));
     assert!(!listed.body.contains(&secret));
@@ -261,7 +265,7 @@ async fn rotate_and_revoke_change_which_secret_works() {
         .await;
     assert_eq!(revoked.status, 303);
     assert_eq!(works(&second).await, 401);
-    let listed = server.get("/keys", &owner).await;
+    let listed = server.get("/settings/keys", &owner).await;
     assert!(listed.body.contains("data-revoked=\"true\""));
     assert!(!listed.body.contains("/keys/1/rotate"));
 
@@ -285,7 +289,7 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
         )
         .await;
 
-    let page = server.get("/keys", &member).await;
+    let page = server.get("/settings/keys", &member).await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(!page.body.contains("ownerkey") && !page.body.contains("botkey"));
     assert!(!page.body.contains("action=\"/keys/agents\""));
@@ -320,7 +324,7 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
     assert_eq!(own.status, 200, "{}", own.body);
     assert!(own.body.contains("fresh-key"));
 
-    let all = server.get("/keys", &owner).await;
+    let all = server.get("/settings/keys", &owner).await;
     for name in ["ownerkey", "botkey", "mine"] {
         assert!(all.body.contains(name), "{name}");
     }
@@ -344,7 +348,7 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
     let read = send(
         server.addr,
         "GET",
-        "/keys",
+        "/settings/keys",
         &[("Authorization", &bearer)],
         "",
     )
@@ -379,6 +383,11 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
     )
     .await;
     assert_eq!(foreign.status, 403);
-    assert_eq!(send(server.addr, "GET", "/keys", &[], "").await.status, 303);
+    assert_eq!(
+        send(server.addr, "GET", "/settings/keys", &[], "")
+            .await
+            .status,
+        303
+    );
     assert_eq!(server.number("SELECT COUNT(*) FROM api_key").await, 3);
 }

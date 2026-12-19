@@ -1,13 +1,14 @@
-//! Markup of the keys page (see `keys.rs`). Every value is escaped by maud.
+//! Markup of the API keys tab of Settings (see `keys.rs`). Every value is escaped by maud.
 
 use aurora_store::auth::{ApiKey, Role, Scope, User};
 use maud::{Markup, html};
 
 use super::forms::flash;
 use super::keys::{Fresh, Holder, PageData};
+use super::settings::PEOPLE_TAB;
 use super::time::{ago, utc_iso, utc_text};
-use super::view::{Frame, layout, picker_field};
-use super::{listing, shell};
+use super::view::picker_field;
+use super::{listing, settings_view, shell};
 
 fn when(now: i64, time: i64) -> Markup {
     html! {
@@ -353,9 +354,20 @@ fn filter_menu() -> Markup {
     )
 }
 
+/// The tab's own head: its heading, the counts and the tools.
+fn head(summary: Markup, tools: Markup) -> Markup {
+    html! {
+        div.page-head {
+            div.page-title {
+                h2 #settings-tab-heading { "API keys" }
+                p.meta { (summary) }
+            }
+            div.page-tools { (tools) }
+        }
+    }
+}
+
 pub fn page(data: &PageData) -> Markup {
-    let mut frame = Frame::new("API keys", "keys");
-    frame.user = Some(&data.user);
     let keys = data.holders.iter().flat_map(|h| &h.keys);
     let revoked = keys.clone().filter(|k| k.revoked.is_some()).count();
     let active = keys.count() - revoked;
@@ -375,11 +387,13 @@ pub fn page(data: &PageData) -> Markup {
             }
         }
     };
-    layout(
-        &frame,
+    settings_view::frame(
+        &data.user,
+        PEOPLE_TAB,
+        data.owner,
         html! {
-            section.page.projects-page.list-page.narrow-page #list-page {
-                (listing::head("API keys", Some(summary), tools))
+            section.projects-page.list-page #list-page {
+                (head(summary, tools))
                 (listing::about("A key lets a program act as one user", html! {
                     "A read key can only look. A secret is shown once, when the key is made or rotated. "
                     "Agents that Aurora starts get their own key for each run and need none of these."
