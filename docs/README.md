@@ -28,6 +28,7 @@ extension system.
 |---|---|
 | [install.md](install.md) | What Aurora is, requirements, build, first start, data folder, backup, upgrade |
 | [configuration.md](configuration.md) | One table of every option and variable; every subcommand with exit codes |
+| [settings.md](settings.md) | The Settings page: Network, Access, Users, API keys, MCP and Appearance tabs, who can open each, and the old addresses |
 | [operations.md](operations.md) | `aurora check`, TLS and rate limits, password reset, backup and restore, retention, runner, crash tests, service |
 | [agents.md](agents.md) | Agents, the runner, contexts, completion, troubleshooting |
 | [api.md](api.md) | The REST API |

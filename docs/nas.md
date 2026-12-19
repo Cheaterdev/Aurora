@@ -309,8 +309,8 @@ A new database has no user, and every page redirects to `/setup` until an
 owner exists. Anyone who reaches the port can do that step, so do it right
 after the first start: open `http://tower:8787/setup`, enter a name and a
 password, press **Create owner**. The rest is as in
-[install.md](install.md#create-the-first-owner): API keys under **API keys**,
-people and agent users added by the owner.
+[install.md](install.md#create-the-first-owner): API keys, users and the
+public address under **Settings** (see [settings.md](settings.md)).
 
 If the owner password is lost, stop the container and set a new one with the
 same image:
@@ -329,7 +329,8 @@ reachable from anywhere else, put it behind HTTPS:
 * Use the reverse proxy you already run on Unraid (Nginx Proxy Manager, SWAG,
   Traefik, Caddy). Forward a host name such as `aurora.example.com` to
   `http://<NAS address>:8787` and let the proxy get and renew the certificate.
-* Set `AURORA_PUBLIC_URL` to the `https://` address people use. With it the
+* Set `AURORA_PUBLIC_URL` to the `https://` address people use, or save it in
+  **Settings › Network** (the variable wins when both are set). With it the
   session cookie is marked `Secure` and agent runs are given the right address.
   People sign in again once after the change.
 * If every request comes through the proxy, set `AURORA_TRUST_PROXY=1`, so
@@ -353,7 +354,8 @@ server stays on the NAS, use a **worker**: the `aurora-worker` program on the
 PC asks the server for runs and runs them there. The full guide is
 [workers.md](workers.md); in short:
 
-1. Give the server the address the PC reaches it at, in `AURORA_PUBLIC_URL`.
+1. Give the server the address the PC reaches it at, in `AURORA_PUBLIC_URL`
+   or in **Settings › Network**.
    The agents on the PC call the server's MCP endpoint at that address, and a
    server without it hands no runs to workers. Preferably the `https://`
    address of the reverse proxy above, with a certificate from a public

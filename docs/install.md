@@ -111,12 +111,14 @@ the database and removes the `.running` marker.
 
 ### API keys
 
-Open **API keys** in the sidebar (`/keys`). A key acts as one user and has the
-scope `write` or `read` (look only).
+Open **Settings** in the sidebar, tab **API keys** (`/settings/keys`; the old
+address `/keys` redirects there). A key acts as one user and has the scope
+`write` or `read` (look only).
 
 * The owner creates agent users there, creates keys for any person or agent,
-  and rotates or revokes them. A member manages only their own keys. Agent
-  users cannot open the page.
+  and rotates or revokes them. A member opens Settings too, but sees only the
+  API keys and Appearance tabs and manages only their own keys. Agent users
+  cannot open Settings.
 * Each key is listed with its first characters, scope and last use.
 * The secret is shown once, in the answer to "Create key" or "Rotate"; only its
   hash is stored. If it is lost, rotate the key.
@@ -125,6 +127,8 @@ scope `write` or `read` (look only).
 
 Agents that Aurora starts itself need no key from you: each run gets its own.
 The same actions are in the REST API (`/api/v1/users`, `/api/v1/keys`).
+The owner's list of users is the **Users** tab; every tab is described in
+[settings.md](settings.md).
 
 ## The data folder
 
@@ -191,4 +195,5 @@ reference machine, see the table in [README.md](README.md).
 
 The default is plain HTTP on localhost. Before you listen on another address,
 read [security.md](security.md) and set up TLS (`--tls-cert`, `--tls-key`) or a
-reverse proxy, and set `--public-url` to the address people use.
+reverse proxy, and set the public address people use: `--public-url`, or
+**Settings › Network** (the flag wins over the saved address).

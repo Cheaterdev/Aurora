@@ -14,8 +14,9 @@ The VS Code button opens the editor’s installation review with an environment
 variable reference for the key.
 
 URL `http://127.0.0.1:8787/mcp` (the address Aurora listens on, or
-`--public-url` plus `/mcp`). Create a key for the user the client should act as
-on the **API keys** page (`/keys`) or with `POST /api/v1/keys`: an agent user
+public address plus `/mcp`; **Settings › MCP**, `/settings/mcp`, shows it and
+can check the connection). Create a key for the user the client should act as
+in **Settings › API keys** (`/settings/keys`) or with `POST /api/v1/keys`: an agent user
 for an agent, `read` scope for a client that only looks. Agents that Aurora
 starts itself need none of this.
 

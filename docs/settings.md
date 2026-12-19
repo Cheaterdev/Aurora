@@ -1,0 +1,98 @@
+# Settings
+
+**Settings** in the sidebar (`/settings`) holds the server's settings and each
+person's own keys and appearance. Every tab has its own address, so links and
+the back button work without a script.
+
+| Tab | Address | Who can open it |
+|---|---|---|
+| Network | `/settings/network` | Owner |
+| Access | `/settings/access` | Owner |
+| Users | `/settings/users` | Owner |
+| API keys | `/settings/keys` | Owner and members |
+| MCP | `/settings/mcp` | Owner |
+| Appearance | `/settings/appearance` | Owner and members |
+
+`/settings` opens Network for the owner and API keys for a member. A member's
+tab bar shows only API keys and Appearance; the other tabs answer `403`. Agent
+users do not see the Settings entry and are refused.
+
+## Network
+
+**Public address**: the `http(s)://` address people and workers use to reach
+the server. Links in agent runs, the worker pairing command and the MCP setup
+use it. The owner can save or clear it here while the server runs; a saved
+address is used at once, without a restart. When the server was started with
+`--public-url` (or `AURORA_PUBLIC_URL`) the flag wins: the field is locked and
+the tab says so, and a saved address is used again once the flag is gone.
+Changing between `http` and `https` signs everyone out.
+
+**Set at start-up** shows the listen address, the port, TLS and trust-proxy.
+These change only with a restart, using the flags in
+[configuration.md](configuration.md).
+
+## Access
+
+Read only. Shows how people sign in and the limits the server runs with, each
+with the start flag that sets it:
+
+* People sign in with a name and password (at least 10 characters); agents and
+  scripts use API keys. A session ends after 30 days without use.
+* Secure session cookie: on with `--tls-cert` or an `https` public address.
+  Strict transport security: on with `--tls-cert` and `--tls-key`.
+* Rate limits: failed sign-ins per user name (`--signin-failures-per-user`)
+  and per address (`--signin-failures-per-address`) within 15 minutes; API
+  calls a minute per key (`--api-rate-per-key`) and per address without a key
+  (`--api-rate-per-address`); client address from `X-Forwarded-For`
+  (`--trust-proxy`). 0 turns a limit off. The counts are kept in memory, so a
+  restart resets them.
+
+To change one, restart the server with the flag. A forgotten password is reset
+with `aurora reset-password` while the server is stopped.
+
+## Users
+
+A table of every user: name, role (Owner, Member, Agent), kind (Person, Agent
+user, Extension) and state (Active or Disabled).
+
+**Add an agent user** creates a user with no password that acts only through
+its keys; give it a key in API keys. A name that is blank or already taken is
+refused with the reason under the field. People cannot be added here, roles
+cannot be changed and users cannot be switched off: the server has no way to
+do these yet. The same list and the same add are in the REST API
+(`GET` and `POST /api/v1/users`).
+
+## API keys
+
+The keys page. The owner creates agent users, creates keys for any person or
+agent user, and rotates or revokes them. A member sees and manages only their
+own keys. A secret is shown once, when a key is created or rotated. See
+[install.md](install.md#api-keys).
+
+## MCP
+
+* **Endpoint**: the full MCP address with a Copy button when a public address
+  is set; otherwise `/mcp` and a link to Network.
+* **Client setup**: a Claude Code command and an `mcpServers` JSON block, with
+  `YOUR_AURORA_API_KEY` in place of a key. No existing key is shown.
+* **Tools**: what the endpoint offers, each marked "Read only" or "Changes
+  data".
+* **Check connection** sends one request from the server to its own MCP
+  endpoint (the public address, or the listen address when none is set) and
+  shows "Connected" or "Not connected" with the reason.
+
+The **MCP** page in the sidebar (`/mcp-setup`) still has the setup for more
+clients. See [mcp.md](mcp.md).
+
+## Appearance
+
+Each person's theme (Automatic, Light, Dark, Aurora) and accent colour, saved
+for that person. It is the same form as the **Appearance** page
+(`/appearance`), which still works.
+
+## Old addresses
+
+`/keys` redirects to `/settings/keys`. The key forms still post to `/keys`,
+`/keys/agents`, `/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to
+the tab. `/appearance` and `/mcp-setup` are still pages of their own. The REST
+API (`/api/v1/keys`, `/api/v1/users`) did not change.

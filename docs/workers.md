@@ -39,10 +39,12 @@ works through home routers and a reverse proxy without any change.
 ## What you need
 
 * An Aurora server reachable from the PC, with a **public URL**
-  (`--public-url`, or `AURORA_PUBLIC_URL` in the container). A server without
-  one hands no runs to workers: the agent on the PC calls the server's MCP
-  endpoint at that address directly, with its run key. The Workers page warns
-  "No public address is set" until it is set.
+  (`--public-url`, or `AURORA_PUBLIC_URL` in the container, or saved by the
+  owner in **Settings › Network**; the flag wins when both are set). A server
+  without one hands no runs to workers: the agent on the PC calls the server's
+  MCP endpoint at that address directly, with its run key. Until it is set the
+  Workers page warns "No public address is set. Runs are not handed to workers
+  until the server has one. Set it in Settings › Network."
 * Preferably HTTPS for that address (see [Security](#security)). A plain
   `http://` address on the home network works only with `--allow-http`.
 * On the PC: the tools the agents use (`claude`, `git`, ...), installed and
@@ -368,7 +370,7 @@ Start with `aurora-worker status`, the worker's log
 | `pair`: `the server refused the pairing (HTTP 401)` | The code is unknown, used or expired. Make a new one. Five wrong codes from one address in 15 minutes give `429` for a while. |
 | `pair`: `HTTP 409` | A worker that is not revoked already has the name. Use `--name`, or revoke the old one. |
 | Log: `the server refused the worker key (HTTP 401 ...)` and the worker stops | The worker was revoked. Pair it again with a new code. |
-| Log: `the server says: this server has no public URL ...` | Set `--public-url` / `AURORA_PUBLIC_URL` on the server and restart it. |
+| Log: `the server says: this server has no public URL ...` | Save the address in **Settings › Network** (used at once), or set `--public-url` / `AURORA_PUBLIC_URL` on the server and restart it. |
 | Worker Online but runs wait | Read **Why runs wait** on the Workers page: a missing tool, a paused worker, the agent or project not accepted, or every slot busy. Check that the agent has `"placement": "worker"` and the right `tool`. |
 | A tool shows Missing | It is not on `PATH` or in the usual folders for your account. Give its program under **Tool paths**. Note the task's `PATH` is the one you sign in with. |
 | A tool shows Broken | Its `--version` failed or took more than 10 seconds. Run it yourself in PowerShell. |
