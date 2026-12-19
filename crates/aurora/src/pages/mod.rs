@@ -162,6 +162,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             post(settings::save_network),
         )
         .route("/settings/mcp/check", post(settings::check_mcp))
+        .route("/settings/users/agents", post(settings::create_agent_user))
         .route("/mcp-setup/install", post(mcp_setup::install::install))
         .route("/notifications", post(notifications::mark_read))
         .route("/inbox/act", post(inbox_actions::act))

@@ -3,7 +3,8 @@
 //! script. Every tab is the owner's except API keys, where each person
 //! manages their own keys (see `keys.rs`). Network holds the public address,
 //! which the owner can save or clear while the server runs, and the start-up
-//! values that only a restart changes. Tabs without content hold a
+//! values that only a restart changes. Users lists every user and adds agent
+//! users, which is all the users API does. Tabs without content hold a
 //! placeholder. The rules live in `aurora_store::settings`.
 
 use std::net::SocketAddr;
@@ -11,14 +12,14 @@ use std::net::SocketAddr;
 use aurora_store::auth::{self as store_auth, Principal, Role, User};
 use aurora_store::request_log::{RequestKey, Run};
 use aurora_store::settings::PublicAddress;
-use aurora_store::{Rejection, Store, StoreError};
+use aurora_store::{Rejection, Store, StoreError, now_millis};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
 
-use super::contexts::fresh_request_id;
+use super::contexts::{apply, fresh_request_id};
 use super::{PageResult, html_response, not_found, ok, view};
 use crate::routes::ApiError;
 
@@ -77,20 +78,33 @@ pub struct McpData {
     pub checked: Option<super::mcp_check::Checked>,
 }
 
+pub struct UsersData {
+    /// Every user, as `GET /api/v1/users` lists them.
+    pub users: Vec<User>,
+    /// What the owner typed when it was refused, to show it again.
+    pub typed: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<&'static str>,
+    pub request_id: String,
+}
+
 pub struct PageData {
     pub user: User,
     /// One of the first parts of [`TABS`].
     pub tab: &'static str,
     /// Only for the Network tab.
     pub network: Option<NetworkData>,
+    /// Only for the Users tab.
+    pub users: Option<UsersData>,
     /// Only for the MCP tab.
     pub mcp: Option<McpData>,
 }
 
-fn notice_text(code: Option<&str>) -> Option<&'static str> {
-    Some(match code? {
-        "saved" => "The public address was saved. It is used from now on.",
-        "cleared" => "The public address was cleared.",
+fn notice_text(tab: &str, code: Option<&str>) -> Option<&'static str> {
+    Some(match (tab, code?) {
+        ("network", "saved") => "The public address was saved. It is used from now on.",
+        ("network", "cleared") => "The public address was cleared.",
+        ("users", "agent") => "The agent user was created. Give it a key in API keys.",
         _ => return None,
     })
 }
@@ -129,9 +143,20 @@ async fn load(
         facts,
         typed: None,
         error: None,
-        notice: notice_text(done),
+        notice: notice_text(tab, done),
         request_id: fresh_request_id(),
     });
+    let users = if tab == "users" {
+        Some(UsersData {
+            users: store.read(store_auth::list_users).await?,
+            typed: None,
+            error: None,
+            notice: notice_text(tab, done),
+            request_id: fresh_request_id(),
+        })
+    } else {
+        None
+    };
     let mcp = (tab == "mcp").then(|| McpData {
         endpoint: super::mcp_setup::shell_safe_public(store).map(|url| format!("{url}/mcp")),
         tools: crate::mcp::offered_tools(),
@@ -142,6 +167,7 @@ async fn load(
         user,
         tab,
         network,
+        users,
         mcp,
     })
 }
@@ -282,6 +308,50 @@ pub(super) async fn check_mcp(
         });
     }
     Ok(ok(super::settings_view::page(&data)))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AgentUserForm {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    request_id: String,
+}
+
+/// `POST /settings/users/agents`: add an agent user, the one kind of user the
+/// API can add. A refusal shows the tab again with the reason under the field.
+pub(super) async fn create_agent_user(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    facts: Option<Extension<ServerFacts>>,
+    Form(form): Form<AgentUserForm>,
+) -> PageResult {
+    if !principal.is_owner() {
+        return Ok(denied(&store, principal).await);
+    }
+    let name = form.name.clone();
+    let result = apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[b"create-agent-user", form.name.as_bytes()],
+        move |tx| store_auth::create_agent_user(tx, now_millis(), &principal, &name).map(drop),
+    )
+    .await;
+    let err = match result {
+        Ok(()) => return Ok(Redirect::to("/settings/users?done=agent").into_response()),
+        Err(err) => err,
+    };
+    let status = err.status();
+    if status == StatusCode::FORBIDDEN {
+        return Ok(denied(&store, principal).await);
+    }
+    let mut data = load(&store, principal, "users", facts_of(facts), None).await?;
+    if let Some(users) = data.users.as_mut() {
+        users.typed = Some(form.name);
+        users.error = Some(capitalized(err.message()));
+    }
+    Ok(html_response(status, super::settings_view::page(&data)))
 }
 
 async fn refused(

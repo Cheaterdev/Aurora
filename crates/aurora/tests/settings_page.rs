@@ -199,7 +199,7 @@ async fn settings_opens_on_the_network_tab_and_every_tab_has_an_address() {
             page.body
                 .contains("href=\"/settings\" aria-current=\"page\"")
         );
-        if !["network", "keys", "mcp"].contains(&tab) {
+        if !["network", "users", "keys", "mcp"].contains(&tab) {
             assert!(page.body.contains("This section is not here yet."), "{tab}");
             assert!(!page.body.contains("name=\"public_url\""));
         }
@@ -465,6 +465,116 @@ async fn the_old_keys_address_leads_to_the_tab_and_its_forms_still_work() {
     assert_eq!(agent.status, 303);
     assert!(agent.head.contains("location: /settings/keys?done=agent"));
     assert_eq!(server.number("SELECT COUNT(*) FROM api_key").await, 1);
+}
+
+#[tokio::test]
+async fn the_users_tab_lists_every_user_without_secrets() {
+    let server = Server::start().await;
+    let _member = server.member().await;
+    let secret = server
+        .store
+        .write(|tx| {
+            let agent = auth::create_agent_user(tx, now_millis(), &OWNER, "helper")?;
+            tx.execute("UPDATE user SET disabled = 1 WHERE id = ?1", [agent.id])?;
+            Ok(auth::create_key(tx, now_millis(), &OWNER, 1, "laptop", Scope::Write)?.key)
+        })
+        .await
+        .unwrap();
+    let page = server.get("/settings/users", &server.owner).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.head.contains("cache-control: no-store"));
+    assert!(!page.body.contains("This section is not here yet."));
+    assert!(page.body.contains("3 users"));
+    let table = &page.body[page.body.find("id=\"users-table\"").unwrap()..];
+    let table = &table[..table.find("</table>").unwrap()];
+    for (name, role, kind, state) in [
+        ("owner", "Owner", "Person", "Active"),
+        ("member", "Member", "Person", "Active"),
+        ("helper", "Agent", "Agent user", "Disabled"),
+    ] {
+        let row = &table[table.find(&format!("<span>{name}</span>")).expect(name)..];
+        let row = &row[..row.find("</tr>").unwrap()];
+        assert!(row.contains(&format!("<td>{role}</td>")), "{name}: {row}");
+        assert!(row.contains(&format!("<td>{kind}</td>")), "{name}: {row}");
+        assert!(row.contains(&format!(">{state}</span>")), "{name}: {row}");
+    }
+    assert!(table.contains("(you)"));
+    assert!(!page.body.contains(secret.as_str()));
+    assert!(!page.body.contains("password_hash"));
+    // Only what the API does: no role or switch-off controls.
+    assert!(!page.body.contains("name=\"role\""));
+    assert!(page.body.contains("action=\"/settings/users/agents\""));
+}
+
+#[tokio::test]
+async fn the_owner_adds_an_agent_user_once_per_request_id() {
+    let server = Server::start().await;
+    let body = "name=ci-bot&request_id=form-usr-0501";
+    let made = server
+        .post("/settings/users/agents", &server.owner, body)
+        .await;
+    assert_eq!(made.status, 303, "{}", made.body);
+    assert!(made.head.contains("location: /settings/users?done=agent"));
+    let again = server
+        .post("/settings/users/agents", &server.owner, body)
+        .await;
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert_eq!(
+        server
+            .number("SELECT COUNT(*) FROM user WHERE name = 'ci-bot' AND kind = 'agent'")
+            .await,
+        1
+    );
+    let page = server
+        .get("/settings/users?done=agent", &server.owner)
+        .await;
+    assert!(page.body.contains("The agent user was created."));
+    assert!(page.body.contains("<span>ci-bot</span>"));
+
+    // The same name again, under a new request id: the reason under the field.
+    let taken = server
+        .post(
+            "/settings/users/agents",
+            &server.owner,
+            "name=ci-bot&request_id=form-usr-0502",
+        )
+        .await;
+    assert_eq!(taken.status, 409, "{}", taken.body);
+    assert!(taken.body.contains("id=\"agent-user-name-error\""));
+    assert!(taken.body.contains("A user named ci-bot already exists"));
+    let input = tag_of(&taken.body, "agent-user-name");
+    assert!(input.contains("value=\"ci-bot\""), "{input}");
+    assert!(input.contains("aria-invalid=\"true\""), "{input}");
+
+    let blank = server
+        .post(
+            "/settings/users/agents",
+            &server.owner,
+            "name=+&request_id=form-usr-0503",
+        )
+        .await;
+    assert_eq!(blank.status, 422, "{}", blank.body);
+    assert!(blank.body.contains("id=\"agent-user-name-error\""));
+}
+
+#[tokio::test]
+async fn only_the_owner_may_add_a_user() {
+    let server = Server::start().await;
+    let member = server.member().await;
+    let resp = server
+        .post(
+            "/settings/users/agents",
+            &member,
+            "name=sneaky&request_id=form-usr-0601",
+        )
+        .await;
+    assert_eq!(resp.status, 403, "{}", resp.body);
+    assert_eq!(
+        server
+            .number("SELECT COUNT(*) FROM user WHERE name = 'sneaky'")
+            .await,
+        0
+    );
 }
 
 #[tokio::test]

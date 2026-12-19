@@ -9486,4 +9486,24 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   margin: 0;
 }
 
+/* Users tab: at 390px the table scrolls sideways inside its container. */
+.settings-users {
+  margin: var(--space-2) 0;
+}
+
+.settings-users th[scope="row"] {
+  font-weight: 500;
+}
+
+.settings-user {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.settings-user .avatar {
+  flex: none;
+}
+
 } /* @layer app-overrides */

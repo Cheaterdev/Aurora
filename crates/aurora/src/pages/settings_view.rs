@@ -5,11 +5,11 @@ use aurora_store::settings::AddressSource;
 use maud::{Markup, html};
 
 use super::forms::{empty_box, field_error, flash, label_text};
-use aurora_store::auth::User;
+use aurora_store::auth::{Role, User};
 
-use super::settings::{McpData, NetworkData, PageData, TABS, visible_tabs};
+use super::settings::{McpData, NetworkData, PageData, TABS, UsersData, visible_tabs};
 use super::view::{Frame, layout};
-use super::{listing, shell};
+use super::{keys_view, listing, shell};
 
 fn tab_bar(current: &str, owner: bool) -> Markup {
     html! {
@@ -322,6 +322,111 @@ fn mcp(data: &McpData) -> Markup {
     }
 }
 
+fn role_word(role: Role) -> &'static str {
+    match role {
+        Role::Owner => "Owner",
+        Role::Member => "Member",
+        Role::Agent => "Agent",
+    }
+}
+
+fn kind_word(kind: &str) -> &'static str {
+    match kind {
+        "human" => "Person",
+        "extension" => "Extension",
+        _ => "Agent user",
+    }
+}
+
+fn users_table(viewer: &User, data: &UsersData) -> Markup {
+    html! {
+        section.settings-group aria-labelledby="users-list-heading" {
+            h3 #users-list-heading { (listing::count(data.users.len(), "user", "users")) }
+            div.settings-users {
+                div.table-wrap {
+                table.table #users-table {
+                    caption.sr-only { "Every user of this server" }
+                    thead {
+                        tr {
+                            th scope="col" { "Name" }
+                            th scope="col" { "Role" }
+                            th scope="col" { "Kind" }
+                            th scope="col" { "State" }
+                        }
+                    }
+                    tbody {
+                        @for user in &data.users {
+                            tr data-user-id=(user.id) {
+                                th scope="row" {
+                                    span.settings-user {
+                                        (keys_view::avatar(user))
+                                        span { (user.name) }
+                                        @if user.id == viewer.id { span.meta { "(you)" } }
+                                    }
+                                }
+                                td { (role_word(user.role)) }
+                                td { (kind_word(&user.kind)) }
+                                td {
+                                    @if user.disabled {
+                                        span.badge data-variant="secondary" { "Disabled" }
+                                    } @else {
+                                        span.badge data-variant="outline" { "Active" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+            p.hint {
+                "Roles cannot be changed and users cannot be switched off here: the server has no "
+                "way to do either yet. Keys for a user are made in "
+                a href="/settings/keys" { "API keys" } "."
+            }
+        }
+    }
+}
+
+fn agent_user_form(data: &UsersData) -> Markup {
+    let described = if data.error.is_some() {
+        "agent-user-name-hint agent-user-name-error"
+    } else {
+        "agent-user-name-hint"
+    };
+    html! {
+        section.settings-group aria-labelledby="add-agent-user-heading" {
+            h3 #add-agent-user-heading { "Add an agent user" }
+            form.settings-form method="post" action="/settings/users/agents" data-busy="Adding\u{2026}" {
+                input type="hidden" name="request_id" value=(data.request_id);
+                div.field {
+                    label.label for="agent-user-name" { (label_text("Name", true)) }
+                    input.input #agent-user-name type="text" name="name" required maxlength="100"
+                        value=(data.typed.as_deref().unwrap_or("")) placeholder="ci-bot"
+                        autocomplete="off" spellcheck="false" aria-describedby=(described)
+                        aria-invalid=[data.error.is_some().then_some("true")];
+                    p.hint #agent-user-name-hint {
+                        "An agent user has no password and acts only through its keys. People "
+                        "cannot be added here."
+                    }
+                    (field_error("agent-user-name", data.error.as_deref()))
+                }
+                div.row.settings-actions {
+                    button.btn type="submit" { "Add agent user" }
+                }
+            }
+        }
+    }
+}
+
+fn users(viewer: &User, data: &UsersData) -> Markup {
+    html! {
+        (flash(data.notice, None))
+        (users_table(viewer, data))
+        (agent_user_form(data))
+    }
+}
+
 /// The tabs whose cards have not landed yet, with the page that does the
 /// job meanwhile.
 fn placeholder(tab: &str) -> Markup {
@@ -369,6 +474,8 @@ pub fn page(data: &PageData) -> Markup {
             h2 #settings-tab-heading { (name) }
             @if let Some(network_data) = &data.network {
                 (network(network_data))
+            } @else if let Some(users_data) = &data.users {
+                (users(&data.user, users_data))
             } @else if let Some(mcp_data) = &data.mcp {
                 (mcp(mcp_data))
             } @else {
