@@ -235,7 +235,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         "reduce motion",
         r#"<button class="btn" data-variant="primary" type="submit">Save changes</button>"#,
         r#"<button class="btn" data-variant="outline" type="reset">Cancel</button>"#,
-        r#"href="/appearance" aria-current="page""#,
+        r#"href="/settings/appearance""#,
         r#"class="appearance-layout""#,
         r#"id="appearance-preview-heading">Live preview"#,
         r#"class="aurora-sparkles" aria-hidden="true" data-sparkle-field"#,

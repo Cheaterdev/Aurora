@@ -81,14 +81,15 @@ own keys. A secret is shown once, when a key is created or rotated. See
   endpoint (the public address, or the listen address when none is set) and
   shows "Connected" or "Not connected" with the reason.
 
-The **MCP** page in the sidebar (`/mcp-setup`) still has the setup for more
-clients. See [mcp.md](mcp.md).
+The **MCP setup** page (`/mcp-setup`), linked from this tab and no longer in
+the sidebar, still has the setup for more clients. See [mcp.md](mcp.md).
 
 ## Appearance
 
 Each person's theme (Automatic, Light, Dark, Aurora) and accent colour, saved
-for that person. It is the same form as the **Appearance** page
-(`/appearance`), which still works.
+for that person. The menu under a person's name opens this tab. It is the same
+form as the old **Appearance** page (`/appearance`), which still works but is
+no longer in the sidebar.
 
 ## Old addresses
 

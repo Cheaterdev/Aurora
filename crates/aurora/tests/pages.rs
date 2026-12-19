@@ -1162,7 +1162,7 @@ async fn unreadable_addresses_show_not_found_in_the_shell() {
             "{path}"
         );
         assert!(
-            resp.body.contains(r#"href="/appearance""#),
+            resp.body.contains(r#"href="/settings/appearance""#),
             "{path}: no shell"
         );
     }
@@ -1170,7 +1170,7 @@ async fn unreadable_addresses_show_not_found_in_the_shell() {
     let out = get(server.addr, "/nowhere", None).await;
     assert_eq!(out.status, 404);
     assert!(out.body.contains("There is nothing at this address."));
-    assert!(!out.body.contains(r#"href="/appearance""#));
+    assert!(!out.body.contains(r#"href="/settings/appearance""#));
 
     // Programs keep the bare answer.
     for path in ["/api/v1/nowhere", "/mcp/nowhere"] {
@@ -2868,10 +2868,9 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/dashboards",
         "/agents",
         "/workers",
-        "/mcp-setup",
         "/notifications",
-        "/appearance",
         "/settings",
+        "/settings/appearance",
         "/search",
     ];
     let project = [
@@ -2925,10 +2924,11 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
                 "{path}: a name in text: {link}"
             );
         }
-        // One sidebar entry for each address but the skip link's and the search.
+        // One sidebar entry for each address but the skip link's, the search
+        // and the user menu's Appearance.
         assert_eq!(
             shell.matches("<a class=\"rail-link").count(),
-            expected.len() - 2,
+            expected.len() - 3,
             "{path}"
         );
     }
@@ -3008,8 +3008,8 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
 
     let guide = get(server.addr, "/mcp-setup", Some(&cookie)).await;
     assert_eq!(guide.status, 200);
+    assert!(!guide.body.contains(r#"href="/mcp-setup""#));
     for part in [
-        r#"href="/mcp-setup" aria-current="page""#,
         r#"data-mcp-setup="http://127.0.0.1:8787/mcp" data-mcp-browser-origin"#,
         r#"class="page projects-page list-page narrow-page mcp-setup""#,
         r#"class="item-group""#,

@@ -8,8 +8,9 @@ event.
 
 ## Connecting
 
-Open the **MCP** tab (`/mcp-setup`) in Aurora for setup instructions for
-Claude Code, Codex, VS Code, Gemini CLI and other Streamable HTTP clients.
+The **MCP setup** page (`/mcp-setup`, linked from **Settings › MCP**) has setup
+instructions for Claude Code, Codex, VS Code, Gemini CLI and other Streamable
+HTTP clients.
 The VS Code button opens the editor’s installation review with an environment
 variable reference for the key.
 

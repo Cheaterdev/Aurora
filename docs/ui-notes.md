@@ -206,8 +206,8 @@ links here.
 
 ## Themes
 
-Each person chooses on **Appearance** (`/appearance`, in the sidebar and in the
-menu under their name):
+Each person chooses on **Settings › Appearance** (`/settings/appearance`, also
+in the menu under their name):
 
 The look is the component library's own (Basecoat, the neutral black, white and
 grey of shadcn): its variables `--background`, `--foreground`, `--card`,
@@ -226,7 +226,7 @@ the site's own: the status colours (`--success`, the search `--mark`, the graph'
 boxes and the state colours of cards and chips), readable in both sets. Shadows
 are the library's quiet one (`--shadow`).
 
-Each person chooses on **Appearance** (`/appearance`):
+Each person chooses on **Settings › Appearance** (`/settings/appearance`):
 
 - a theme: `auto` (the default, follows the system between `light` and `dark`),
   `light`, `dark` or `aurora` (dark with an animated accent line). `graphite` is

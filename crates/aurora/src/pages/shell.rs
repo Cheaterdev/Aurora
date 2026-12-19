@@ -27,7 +27,7 @@ const OWNER_ONLY: [&str; 1] = ["/workers"];
 /// which an agent user has no page for.
 const PEOPLE_ONLY: [&str; 1] = ["/settings"];
 
-const GLOBAL: [Entry; 11] = [
+const GLOBAL: [Entry; 9] = [
     Entry {
         name: "Inbox",
         path: "/inbox",
@@ -71,22 +71,10 @@ const GLOBAL: [Entry; 11] = [
         pages: &["workers"],
     },
     Entry {
-        name: "MCP",
-        path: "/mcp-setup",
-        icon: ICON_MCP,
-        pages: &["mcp-setup"],
-    },
-    Entry {
         name: "Notifications",
         path: "/notifications",
         icon: listing::ICON_BELL,
         pages: &["notifications"],
-    },
-    Entry {
-        name: "Appearance",
-        path: "/appearance",
-        icon: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 3v18 M12 8h7.5 M12 12h9 M12 16h7.5",
-        pages: &["appearance"],
     },
     Entry {
         name: "Settings",
@@ -417,7 +405,7 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
                 details.user-menu {
                     summary.btn data-variant="ghost" title=(user.name) { (user.name) }
                     div.menu {
-                        a.btn href="/appearance" data-variant="ghost" { "Appearance" }
+                        a.btn href="/settings/appearance" data-variant="ghost" { "Appearance" }
                         button.btn type="button" data-variant="ghost" data-action="sign-out" { "Sign out" }
                     }
                 }
