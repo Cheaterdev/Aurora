@@ -205,6 +205,7 @@ fn mcp_endpoint(data: &McpData) -> Markup {
                     }
                 }
             }
+            @if data.owner {
             form.settings-form.settings-check method="post" action="/settings/mcp/check" data-busy="Checking\u{2026}" {
                 div.row.settings-actions {
                     button.btn type="submit" data-variant="outline" aria-describedby="mcp-check-hint" {
@@ -220,6 +221,7 @@ fn mcp_endpoint(data: &McpData) -> Markup {
                         None => "This server's own address is not known, so the check cannot run.",
                     }
                 }
+            }
             }
             @if let Some(checked) = &data.checked {
                 @if checked.ok {
@@ -259,8 +261,8 @@ fn mcp_clients(data: &McpData) -> Markup {
         }
     });
     html! {
-        section.settings-group aria-labelledby="mcp-clients-heading" {
-            h3 #mcp-clients-heading { "Client setup" }
+        section.settings-group aria-labelledby="mcp-config-heading" {
+            h3 #mcp-config-heading { "Client setup" }
             p.hint {
                 "Replace " code { (KEY_PLACEHOLDER) } " with a key from "
                 a href="/settings/keys" { "API keys" }
@@ -276,7 +278,6 @@ fn mcp_clients(data: &McpData) -> Markup {
                 "Merge this into the client's MCP settings file. Some clients name the field "
                 code { "servers" } " instead of " code { "mcpServers" } "."
             }, &format!("{generic:#}"), "Copy JSON"))
-            p.hint { "More clients and a key generator are on the " a href="/mcp-setup" { "MCP page" } "." }
         }
     }
 }
@@ -317,6 +318,7 @@ fn mcp_tools(data: &McpData) -> Markup {
 fn mcp(data: &McpData) -> Markup {
     html! {
         (mcp_endpoint(data))
+        (super::mcp_setup::panel(data.public.as_deref(), data.local_install))
         (mcp_clients(data))
         (mcp_tools(data))
     }
@@ -516,6 +518,7 @@ fn access(data: &AccessData) -> Markup {
 pub(super) fn frame(user: &User, tab: &str, owner: bool, panel: Markup) -> Markup {
     let mut frame = Frame::new("Settings", "settings");
     frame.user = Some(user);
+    frame.sky = tab == "appearance";
     layout(
         &frame,
         html! {
@@ -538,7 +541,7 @@ pub fn page(data: &PageData) -> Markup {
     frame(
         &data.user,
         data.tab,
-        true,
+        data.owner,
         html! {
             h2 #settings-tab-heading { (name) }
             @if let Some(network_data) = &data.network {

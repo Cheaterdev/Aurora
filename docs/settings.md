@@ -10,11 +10,11 @@ the back button work without a script.
 | Access | `/settings/access` | Owner |
 | Users | `/settings/users` | Owner |
 | API keys | `/settings/keys` | Owner and members |
-| MCP | `/settings/mcp` | Owner |
+| MCP | `/settings/mcp` | Owner and members |
 | Appearance | `/settings/appearance` | Owner and members |
 
 `/settings` opens Network for the owner and API keys for a member. A member's
-tab bar shows only API keys and Appearance; the other tabs answer `403`. Agent
+tab bar shows only API keys, MCP and Appearance; the other tabs answer `403`. Agent
 users do not see the Settings entry and are refused.
 
 ## Network
@@ -73,27 +73,34 @@ own keys. A secret is shown once, when a key is created or rotated. See
 
 * **Endpoint**: the full MCP address with a Copy button when a public address
   is set; otherwise `/mcp` and a link to Network.
+* **Connect a client**: the server URL (the browser's own address when no
+  public address is set), the client environment, a setup guide for Claude
+  Code, Codex, VS Code (with **Open in VS Code**), Gemini CLI and other
+  clients, and **Generate API key**. The new key's secret is shown once, ready
+  to paste into Codex or Claude Code. For the owner in a browser on the
+  server's own machine, **Set up & open** writes the configuration for them.
 * **Client setup**: a Claude Code command and an `mcpServers` JSON block, with
   `YOUR_AURORA_API_KEY` in place of a key. No existing key is shown.
 * **Tools**: what the endpoint offers, each marked "Read only" or "Changes
   data".
-* **Check connection** sends one request from the server to its own MCP
-  endpoint (the public address, or the listen address when none is set) and
-  shows "Connected" or "Not connected" with the reason.
+* **Check connection** (owner only) sends one request from the server to its
+  own MCP endpoint (the public address, or the listen address when none is
+  set) and shows "Connected" or "Not connected" with the reason.
 
-The **MCP setup** page (`/mcp-setup`), linked from this tab and no longer in
-the sidebar, still has the setup for more clients. See [mcp.md](mcp.md).
+See [mcp.md](mcp.md).
 
 ## Appearance
 
 Each person's theme (Automatic, Light, Dark, Aurora) and accent colour, saved
-for that person. The menu under a person's name opens this tab. It is the same
-form as the old **Appearance** page (`/appearance`), which still works but is
-no longer in the sidebar.
+for that person. The menu under a person's name opens this tab. Choosing
+Aurora lights up the whole page with northern lights while you preview it,
+before you save.
 
 ## Old addresses
 
-`/keys` redirects to `/settings/keys`. The key forms still post to `/keys`,
+`/keys` redirects to `/settings/keys`, `/mcp-setup` to `/settings/mcp` and
+`/appearance` to `/settings/appearance`. The key forms still post to `/keys`,
 `/keys/agents`, `/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to
-the tab. `/appearance` and `/mcp-setup` are still pages of their own. The REST
-API (`/api/v1/keys`, `/api/v1/users`) did not change.
+the tab; the appearance form still posts to `/appearance` and the one-click
+MCP setup to `/mcp-setup/install`. The REST API (`/api/v1/keys`,
+`/api/v1/users`) did not change.

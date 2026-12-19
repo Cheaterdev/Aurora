@@ -5443,7 +5443,8 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   min-width: 0;
 }
 
-.list-page .item h2 {
+.list-page .item h2,
+.mcp-setup .item h4 {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -6089,7 +6090,8 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   margin-bottom: var(--space-2);
 }
 
-.holder-head h2 {
+.holder-head h2,
+.mcp-setup .holder-head h4 {
   margin: 0;
   font-size: 0.9375rem;
   font-weight: 600;

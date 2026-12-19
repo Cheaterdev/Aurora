@@ -60,7 +60,7 @@ const STATUSES: [InitiativeStatus; 5] = [
 pub struct Frame<'a> {
     pub title: &'a str,
     /// `board`, `issue`, `run`, `runs`, `dashboard`,`initiatives`, `initiative`, `documents`, `document`, `history`,
-    /// `revision`, `home`, `appearance`, `sign-in` or `setup`; the script picks its behaviour from it.
+    /// `revision`, `home`, `settings`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
     pub project: Option<&'a Project>,
@@ -72,6 +72,10 @@ pub struct Frame<'a> {
     pub run_id: Option<i64>,
     /// Links about the page as a whole, shown in the top bar.
     pub actions: Option<Markup>,
+    /// Draw the full-page northern lights and sparkles whatever the saved
+    /// theme, so previewing Aurora lights up the page; the stylesheet shows
+    /// them only while the page's theme is Aurora.
+    pub sky: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -88,6 +92,7 @@ impl<'a> Frame<'a> {
             document_id: None,
             run_id: None,
             actions: None,
+            sky: false,
         }
     }
 }
@@ -123,7 +128,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 data-run-id=[frame.run_id] {
                 a.skip href="#main" { "Skip to content" }
                 div.app {
-                    @if chosen.theme == aurora_store::preferences::Theme::Aurora || frame.page == "appearance" {
+                    @if chosen.theme == aurora_store::preferences::Theme::Aurora || frame.sky {
                         canvas.aurora-sky.aurora-sky-page data-northern-lights aria-hidden="true" {}
                     }
                     (shell::sidebar(frame))

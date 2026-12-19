@@ -2795,9 +2795,9 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/dashboards",
         "/agents",
         "/notifications",
-        "/appearance",
+        "/settings/appearance",
         "/settings/keys",
-        "/mcp-setup",
+        "/settings/mcp",
         "/search?q=a",
         "/p/WEB",
         "/p/WEB/initiatives",
@@ -3006,12 +3006,15 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
             .starts_with("/sign-in")
     );
 
-    let guide = get(server.addr, "/mcp-setup", Some(&cookie)).await;
+    let old = get(server.addr, "/mcp-setup", Some(&cookie)).await;
+    assert_eq!(old.status, 303);
+    assert_eq!(old.header("location").unwrap(), "/settings/mcp");
+    let guide = get(server.addr, "/settings/mcp", Some(&cookie)).await;
     assert_eq!(guide.status, 200);
     assert!(!guide.body.contains(r#"href="/mcp-setup""#));
     for part in [
         r#"data-mcp-setup="http://127.0.0.1:8787/mcp" data-mcp-browser-origin"#,
-        r#"class="page projects-page list-page narrow-page mcp-setup""#,
+        r#"class="settings-group projects-page list-page mcp-setup""#,
         r#"class="item-group""#,
         r#"data-dialog="mcp-codex" aria-controls="mcp-codex""#,
         r#"data-dialog="mcp-create-key" aria-controls="mcp-create-key""#,
@@ -3051,7 +3054,7 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
     assert_eq!(status, 201);
     assert_eq!(key["scope"], "read");
     let secret = key["key"].as_str().unwrap();
-    let refreshed = get(server.addr, "/mcp-setup", Some(&cookie)).await;
+    let refreshed = get(server.addr, "/settings/mcp", Some(&cookie)).await;
     assert!(!refreshed.body.contains(secret));
     server.shutdown().await;
 }

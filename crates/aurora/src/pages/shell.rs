@@ -413,7 +413,7 @@ pub(super) fn top_bar(frame: &Frame<'_>, theme: Theme) -> Markup {
             @if theme == Theme::Aurora {
                 div.aurora-line aria-hidden="true" {}
             }
-            @if theme == Theme::Aurora || frame.page == "appearance" {
+            @if theme == Theme::Aurora || frame.sky {
                 (sparkles(64))
             }
         }

@@ -1,36 +1,36 @@
+//! MCP client setup, shown in Settings › MCP (see `settings_view.rs`);
+//! `/mcp-setup` only redirects there. `install` is the one-click setup.
+
 use aurora_store::Store;
-use aurora_store::auth::{Principal, User, get_user};
+use aurora_store::auth::Principal;
 use axum::Extension;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::ConnectInfo;
 use axum::http::HeaderMap;
+use axum::response::Redirect;
 use maud::{Markup, html};
 use serde_json::json;
 
 use super::listing;
 use super::shell;
-use super::view::{Frame, layout};
-use super::{PageResult, ok};
 use crate::shield::Peer;
 
 pub(super) mod install;
 
 const LOCAL: &str = "http://127.0.0.1:8787";
 
-pub(super) async fn page(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    peer: Option<Extension<ConnectInfo<Peer>>>,
-    headers: HeaderMap,
-) -> PageResult {
-    let local_install = principal.is_owner() && install::is_local(peer.as_ref(), &headers);
-    let user = store
-        .read(move |conn| get_user(conn, principal.user_id))
-        .await?;
-    Ok(ok(view(
-        &user,
-        shell_safe_public(&store).as_deref(),
-        local_install,
-    )))
+/// `GET /mcp-setup`: the setup moved to Settings › MCP.
+pub(super) async fn page() -> Redirect {
+    Redirect::to("/settings/mcp")
+}
+
+/// Whether the one-click install is offered: only the owner, and only in a
+/// browser on the machine that runs the server.
+pub(super) fn local_install(
+    principal: &Principal,
+    peer: Option<&Extension<ConnectInfo<Peer>>>,
+    headers: &HeaderMap,
+) -> bool {
+    principal.is_owner() && install::is_local(peer, headers)
 }
 
 /// The public address when it may go into a shell command. The endpoint goes
@@ -63,7 +63,7 @@ fn row(hue: usize, icon: &str, title: &str, summary: Markup, actions: Markup) ->
         article.item data-variant="outline" {
             figure { (listing::tile(hue, icon)) }
             section {
-                h2 { (title) }
+                h4 { (title) }
                 p.meta { (summary) }
             }
             aside { (actions) }
@@ -199,9 +199,10 @@ fn key_setup(local_install: bool) -> Markup {
     )
 }
 
-fn view(user: &User, public: Option<&str>, local_install: bool) -> Markup {
-    let mut frame = Frame::new("MCP", "mcp-setup");
-    frame.user = Some(user);
+/// The client setup of Settings › MCP: the server URL, a guide per client and
+/// the key generator. Without a public address the script puts the browser's
+/// own origin into the snippets.
+pub(super) fn panel(public: Option<&str>, local_install: bool) -> Markup {
     let endpoint = format!("{}/mcp", public.unwrap_or(LOCAL));
     let claude = format!(
         "claude mcp add --transport http aurora '{endpoint}' --header 'Authorization: Bearer ${{AURORA_API_KEY}}'"
@@ -226,24 +227,26 @@ fn view(user: &User, public: Option<&str>, local_install: bool) -> Markup {
         }
     });
 
-    layout(
-        &frame,
-        html! {
-            section.page.projects-page.list-page.narrow-page.mcp-setup
+    html! {
+            section.settings-group.projects-page.list-page.mcp-setup aria-labelledby="mcp-setup-heading"
                 data-mcp-setup=(endpoint) data-mcp-browser-origin[public.is_none()] {
-                (listing::head("MCP", Some(html! {
-                    "Connect an external assistant to Aurora’s projects and issues."
-                }), html! {
-                    a.btn href="/settings/keys" data-variant="outline" {
-                        "Manage keys"
+                div.page-head {
+                    div.page-title {
+                        h3 #mcp-setup-heading { "Connect a client" }
+                        p.meta { "Connect an external assistant to Aurora’s projects and issues." }
                     }
-                    button.btn data-variant="primary" type="button" data-action="open-dialog"
-                        data-dialog="mcp-create-key" aria-controls="mcp-create-key" aria-haspopup="dialog" {
-                        (shell::icon(listing::ICON_KEY)) "Generate API key"
+                    div.page-tools {
+                        a.btn href="/settings/keys" data-variant="outline" {
+                            "Manage keys"
+                        }
+                        button.btn data-variant="primary" type="button" data-action="open-dialog"
+                            data-dialog="mcp-create-key" aria-controls="mcp-create-key" aria-haspopup="dialog" {
+                            (shell::icon(listing::ICON_KEY)) "Generate API key"
+                        }
                     }
-                }))
+                }
                 section.list-section aria-labelledby="mcp-connection-heading" {
-                    header.holder-head { h2 #mcp-connection-heading { "Connection" } }
+                    header.holder-head { h4 #mcp-connection-heading { "Connection" } }
                     div.item-group {
                         (row(0, shell::ICON_MCP, "Server URL", html! {
                             code #mcp-endpoint data-mcp-snippet { (endpoint) }
@@ -255,7 +258,7 @@ fn view(user: &User, public: Option<&str>, local_install: bool) -> Markup {
                     }
                 }
                 section.list-section aria-labelledby="mcp-clients-heading" {
-                    header.holder-head { h2 #mcp-clients-heading { "Clients" } }
+                    header.holder-head { h4 #mcp-clients-heading { "Clients" } }
                     div.item-group {
                         (row(4, listing::ICON_TERMINAL, "Claude Code", html! { "Add Aurora from your project folder." },
                             setup_button("mcp-claude", "Claude Code")))
@@ -322,6 +325,5 @@ fn view(user: &User, public: Option<&str>, local_install: bool) -> Markup {
                         }
                     }, html! { (copy("mcp-auth-header", "Copy header")) }))
             }
-        },
-    )
+    }
 }

@@ -412,11 +412,12 @@ async fn a_member_sees_only_the_keys_and_appearance_tabs() {
         keys.body
             .contains("href=\"/settings/appearance\">Appearance</a>")
     );
+    assert!(keys.body.contains("href=\"/settings/mcp\">MCP</a>"));
     let appearance = server.get("/settings/appearance", &member).await;
     assert_eq!(appearance.status, 200, "{}", appearance.body);
     for (tab, _) in TABS
         .iter()
-        .filter(|(t, _)| !["keys", "appearance"].contains(t))
+        .filter(|(t, _)| !["keys", "mcp", "appearance"].contains(t))
     {
         assert!(
             !keys.body.contains(&format!("href=\"/settings/{tab}\"")),
@@ -780,8 +781,13 @@ async fn the_check_reports_a_failure_in_plain_words() {
 async fn only_the_owner_may_run_the_check() {
     let server = Server::start().await;
     let member = server.member().await;
+    // A member sets up their own clients on the tab but gets no check form.
     let page = server.get("/settings/mcp", &member).await;
-    assert_eq!(page.status, 403, "{}", page.body);
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("action=\"/settings/mcp/check\""));
+    assert!(page.body.contains("data-dialog=\"mcp-create-key\""));
+    assert!(page.body.contains("Open in VS Code"));
+    assert!(!page.body.contains("install-mcp-client"));
     let posted = server.post("/settings/mcp/check", &member, "").await;
     assert_eq!(posted.status, 403, "{}", posted.body);
     assert!(!posted.body.contains("mcp-check-result"));
@@ -895,7 +901,7 @@ async fn the_appearance_tab_saves_a_person_s_own_theme_once_per_request_id() {
         tab.body
             .contains("<form method=\"post\" action=\"/appearance\"")
     );
-    assert!(tab.body.contains("name=\"back\" value=\"settings\""));
+    assert!(!tab.body.contains("name=\"back\""));
     assert_eq!(tab.body.matches("<h1").count(), 1);
     for theme in ["auto", "light", "dark", "aurora"] {
         assert!(
@@ -959,8 +965,12 @@ async fn the_appearance_tab_saves_a_person_s_own_theme_once_per_request_id() {
     assert!(bad.body.contains("theme must be one of"));
     assert_eq!(server.number(events).await, 1);
 
-    // The Appearance page keeps working and still comes back to itself.
+    // A form without `back`, as the old page sent, also comes back to the tab.
     let page_form = "theme=light&request_id=form-look-1503";
     let from_page = server.post("/appearance", &member, page_form).await;
-    assert!(from_page.head.contains("location: /appearance?done=saved"));
+    assert!(
+        from_page
+            .head
+            .contains("location: /settings/appearance?done=saved")
+    );
 }

@@ -191,8 +191,13 @@ impl Server {
 #[tokio::test]
 async fn the_default_is_auto_and_signed_out_pages_follow_the_cookie() {
     let server = Server::start().await;
-    let page = server.get("/appearance", &server.cookie).await;
+    let old = server.get("/appearance", &server.cookie).await;
+    assert_eq!(old.status, 303);
+    assert_eq!(old.header("location"), Some("/settings/appearance"));
+    let page = server.get("/settings/appearance", &server.cookie).await;
     assert_eq!(page.status, 200);
+    // The full-page northern lights are there to preview Aurora before saving.
+    assert!(page.body.contains("aurora-sky aurora-sky-page"));
     assert_eq!(page.theme(), "auto");
     assert!(!page.body.contains("aurora-line"), "off by default");
     assert!(page.body.contains(r#"content="light dark""#));
@@ -223,7 +228,7 @@ async fn the_default_is_auto_and_signed_out_pages_follow_the_cookie() {
 #[tokio::test]
 async fn the_form_saves_without_the_script_and_every_page_follows() {
     let server = Server::start().await;
-    let form = server.get("/appearance", &server.cookie).await;
+    let form = server.get("/settings/appearance", &server.cookie).await;
     for part in [
         r#"<form method="post" action="/appearance""#,
         "<fieldset",
@@ -283,7 +288,10 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         .choose(&server.cookie, "theme=aurora&request_id=appearance-a")
         .await;
     assert_eq!(saved.status, 303, "{}", saved.body);
-    assert_eq!(saved.header("location"), Some("/appearance?done=saved"));
+    assert_eq!(
+        saved.header("location"),
+        Some("/settings/appearance?done=saved")
+    );
     let cookie = saved.header("set-cookie").unwrap();
     assert!(
         cookie.starts_with("aurora_theme=aurora; Path=/;"),
@@ -291,7 +299,9 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
     );
     assert!(cookie.contains("SameSite=Lax"), "{cookie}");
 
-    let after = server.get("/appearance?done=saved", &server.cookie).await;
+    let after = server
+        .get("/settings/appearance?done=saved", &server.cookie)
+        .await;
     assert!(after.body.contains("Your appearance was saved."));
     let checked = after
         .body
@@ -308,7 +318,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         "/dashboards",
         "/agents",
         "/search?q=x",
-        "/appearance",
+        "/settings/appearance",
         // A page that could not be found is still drawn in the person's theme.
         "/p/NONE",
     ] {
@@ -341,7 +351,10 @@ async fn a_repeated_form_changes_nothing_and_each_person_has_their_own_theme() {
             .starts_with("aurora_theme=light;"),
         "the cookie follows what is stored"
     );
-    assert_eq!(server.get("/appearance", &owner).await.theme(), "light");
+    assert_eq!(
+        server.get("/settings/appearance", &owner).await.theme(),
+        "light"
+    );
     assert_eq!(server.changes().await, 2);
     // The same id with something else is refused.
     let other = server
@@ -352,7 +365,10 @@ async fn a_repeated_form_changes_nothing_and_each_person_has_their_own_theme() {
     assert!(!other.body.contains("error-summary"), "not about a field");
 
     let member = server.member_cookie().await;
-    assert_eq!(server.get("/appearance", &member).await.theme(), "auto");
+    assert_eq!(
+        server.get("/settings/appearance", &member).await.theme(),
+        "auto"
+    );
     assert_eq!(
         server
             .choose(&member, "theme=aurora&request_id=appearance-one")
@@ -360,8 +376,14 @@ async fn a_repeated_form_changes_nothing_and_each_person_has_their_own_theme() {
             .status,
         303
     );
-    assert_eq!(server.get("/appearance", &member).await.theme(), "aurora");
-    assert_eq!(server.get("/appearance", &owner).await.theme(), "light");
+    assert_eq!(
+        server.get("/settings/appearance", &member).await.theme(),
+        "aurora"
+    );
+    assert_eq!(
+        server.get("/settings/appearance", &owner).await.theme(),
+        "light"
+    );
     server.shutdown().await;
 }
 
@@ -427,7 +449,7 @@ async fn every_theme_and_accent_can_be_chosen_and_stays_after_signing_out() {
             let class = if dark { r#" class="dark""# } else { "" };
             let expected =
                 format!(r#"<html lang="en"{class} data-theme="{theme}" data-accent="{accent}">"#);
-            let page = server.get("/appearance", &owner).await;
+            let page = server.get("/settings/appearance", &owner).await;
             assert!(page.body.contains(&expected), "{expected}");
             // Signed out, the browser's cookies give the same page.
             let signed_out = server.get("/sign-in", &cookies.join("; ")).await;

@@ -1,7 +1,8 @@
 //! The Settings page: one address per tab (`/settings/network`,
 //! `/settings/access`, ...), so links and the back button work without a
-//! script. Every tab is the owner's except API keys and Appearance, which
-//! belong to each person (see `keys.rs` and `appearance.rs`). Network holds
+//! script. Every tab is the owner's except API keys, MCP and Appearance, which
+//! belong to each person (see `keys.rs`, `mcp_setup.rs` and `appearance.rs`);
+//! on MCP only the owner may check the connection. Network holds
 //! the public address, which the owner can save or clear while the server
 //! runs, and the start-up values that only a restart changes. Access shows
 //! how people sign in and the rate limits; all of them are start flags, so it
@@ -15,8 +16,8 @@ use aurora_store::auth::{self as store_auth, Principal, Role, User};
 use aurora_store::request_log::{RequestKey, Run};
 use aurora_store::settings::PublicAddress;
 use aurora_store::{Rejection, Store, StoreError, now_millis};
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
@@ -24,7 +25,7 @@ use serde::Deserialize;
 use super::contexts::{apply, fresh_request_id};
 use super::{PageResult, html_response, not_found, ok, view};
 use crate::routes::ApiError;
-use crate::shield::{Limits, Shield};
+use crate::shield::{Limits, Peer, Shield};
 
 /// What the server was started with that the Network tab shows; a restart
 /// is the only way to change any of it.
@@ -53,8 +54,8 @@ pub const TABS: [(&str, &str); 6] = [
 pub const PEOPLE_TAB: &str = "keys";
 
 /// The tabs every person may open, about their own things. The rest are the
-/// owner's.
-pub const PEOPLE_TABS: [&str; 2] = [PEOPLE_TAB, "appearance"];
+/// owner's. A member's MCP tab leaves out what only the owner may do.
+pub const PEOPLE_TABS: [&str; 3] = [PEOPLE_TAB, "mcp", "appearance"];
 
 /// The tabs this person sees in the tab bar.
 pub fn visible_tabs(owner: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
@@ -82,6 +83,13 @@ pub struct McpData {
     pub check_target: Option<String>,
     /// The result after the owner pressed "Check connection".
     pub checked: Option<super::mcp_check::Checked>,
+    /// The owner may run the check; a member sees no check form.
+    pub owner: bool,
+    /// The public address, when safe for a shell command, for the client
+    /// setup (see `mcp_setup::panel`).
+    pub public: Option<String>,
+    /// The one-click install is offered (see `mcp_setup::local_install`).
+    pub local_install: bool,
 }
 
 /// What the Access tab shows: the sign-in rules and rate limits the server
@@ -127,6 +135,8 @@ pub struct UsersData {
 
 pub struct PageData {
     pub user: User,
+    /// Shows the owner's tabs.
+    pub owner: bool,
     /// One of the first parts of [`TABS`].
     pub tab: &'static str,
     /// Only for the Network tab.
@@ -196,14 +206,21 @@ async fn load(
     } else {
         None
     };
-    let mcp = (tab == "mcp").then(|| McpData {
-        endpoint: super::mcp_setup::shell_safe_public(store).map(|url| format!("{url}/mcp")),
-        tools: crate::mcp::offered_tools(),
-        check_target: super::mcp_check::target(store.public_url().as_deref(), &facts),
-        checked: None,
+    let mcp = (tab == "mcp").then(|| {
+        let public = super::mcp_setup::shell_safe_public(store);
+        McpData {
+            endpoint: public.as_ref().map(|url| format!("{url}/mcp")),
+            tools: crate::mcp::offered_tools(),
+            check_target: super::mcp_check::target(store.public_url().as_deref(), &facts),
+            checked: None,
+            owner: principal.is_owner(),
+            public,
+            local_install: false,
+        }
     });
     Ok(PageData {
         user,
+        owner: principal.is_owner(),
         tab,
         network,
         access: None,
@@ -236,11 +253,14 @@ pub(super) struct PageQuery {
 }
 
 /// `GET /settings/{tab}`.
+#[allow(clippy::too_many_arguments)] // axum extractors, one per argument
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     facts: Option<Extension<ServerFacts>>,
     shield: Option<Extension<Arc<Shield>>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
     Path(tab): Path<String>,
     Query(query): Query<PageQuery>,
 ) -> PageResult {
@@ -260,7 +280,9 @@ pub(super) async fn page(
                 .unwrap_or_else(IntoResponse::into_response),
         );
     }
-    if !principal.is_owner() {
+    // Members set up their own MCP clients; agents have no use for the page.
+    let member_mcp = tab == "mcp" && principal.role == Role::Member;
+    if !principal.is_owner() && !member_mcp {
         return Ok(denied(&store, principal).await);
     }
     let mut data = load(
@@ -271,6 +293,9 @@ pub(super) async fn page(
         query.done.as_deref(),
     )
     .await?;
+    if let Some(mcp) = data.mcp.as_mut() {
+        mcp.local_install = super::mcp_setup::local_install(&principal, peer.as_ref(), &headers);
+    }
     if tab == "access" {
         data.access = Some(match shield {
             Some(Extension(shield)) => AccessData::of(&shield),
@@ -347,12 +372,15 @@ pub(super) async fn check_mcp(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     facts: Option<Extension<ServerFacts>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
 ) -> PageResult {
     if !principal.is_owner() {
         return Ok(denied(&store, principal).await);
     }
     let mut data = load(&store, principal, "mcp", facts_of(facts), None).await?;
     if let Some(mcp) = data.mcp.as_mut() {
+        mcp.local_install = super::mcp_setup::local_install(&principal, peer.as_ref(), &headers);
         mcp.checked = Some(match mcp.check_target.clone() {
             Some(url) => super::mcp_check::check(url).await,
             None => super::mcp_check::Checked {
