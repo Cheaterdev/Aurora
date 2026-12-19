@@ -21,9 +21,9 @@ struct Entry {
 }
 
 /// The entries only the owner sees, by address.
-const OWNER_ONLY: [&str; 1] = ["/workers"];
+const OWNER_ONLY: [&str; 2] = ["/workers", "/settings"];
 
-const GLOBAL: [Entry; 11] = [
+const GLOBAL: [Entry; 12] = [
     Entry {
         name: "Inbox",
         path: "/inbox",
@@ -89,6 +89,12 @@ const GLOBAL: [Entry; 11] = [
         path: "/appearance",
         icon: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 3v18 M12 8h7.5 M12 12h9 M12 16h7.5",
         pages: &["appearance"],
+    },
+    Entry {
+        name: "Settings",
+        path: "/settings",
+        icon: ICON_SETTINGS,
+        pages: &["settings"],
     },
 ];
 
@@ -159,6 +165,9 @@ const LOGO: &str = "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z";
 pub(super) const ICON_MCP: &str = "M8 3v4 M16 3v4 M6 7h12v4a6 6 0 0 1-12 0z M12 17v4";
 /// A screen on a stand: a machine that runs agents.
 pub(super) const ICON_WORKERS: &str = "M3 4h18v12H3z M8 20h8 M12 16v4";
+/// Three sliders: settings.
+const ICON_SETTINGS: &str =
+    "M4 6h9 M17 6h3 M15 4v4 M4 12h3 M11 12h9 M9 10v4 M4 18h11 M19 18h1 M17 16v4";
 
 /// Whether the person of the frame sees this entry.
 fn shown(frame: &Frame<'_>, entry: &Entry) -> bool {

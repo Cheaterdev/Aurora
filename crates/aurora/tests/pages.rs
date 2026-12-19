@@ -2872,6 +2872,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/mcp-setup",
         "/notifications",
         "/appearance",
+        "/settings",
         "/search",
     ];
     let project = [

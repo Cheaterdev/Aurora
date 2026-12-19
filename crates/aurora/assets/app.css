@@ -9349,4 +9349,96 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   }
 }
 
+/* ---- settings ---- */
+
+/* The tabs are links, one address each; at 390px they scroll sideways
+   rather than wrap into a second row. */
+.settings-tabs {
+  display: flex;
+  gap: var(--space-1);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--space-4);
+  scrollbar-width: thin;
+}
+
+.settings-tabs a {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
+  padding: 0 12px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.settings-tabs a:hover {
+  color: var(--foreground);
+}
+
+.settings-tabs a[aria-current="page"] {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+
+.settings-panel > h2 {
+  margin: 0 0 var(--space-3);
+}
+
+.settings-group + .settings-group {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.settings-group > h3 {
+  margin: 0 0 var(--space-2);
+  font-size: 1rem;
+}
+
+.settings-group .settings-locked {
+  margin-bottom: var(--space-3);
+}
+
+.settings-form .field {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-form .field .hint {
+  margin: 0;
+}
+
+.settings-form input:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.settings-actions {
+  margin-top: var(--space-3);
+}
+
+.settings-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+}
+
+.settings-facts > div {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+
+.settings-facts dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
 } /* @layer app-overrides */

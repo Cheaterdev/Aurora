@@ -513,7 +513,12 @@ pub fn page(data: &PageData) -> Markup {
                     div.alert role="note" {
                         (shell::icon(listing::ICON_WARN))
                         h2 { "No public address is set" }
-                        section { p { "Runs are not handed to workers until the server has one." } }
+                        section {
+                            p {
+                                "Runs are not handed to workers until the server has one. Set it in "
+                                a href="/settings/network" { "Settings \u{203a} Network" } "."
+                            }
+                        }
                     }
                 }
                 (flash(data.notice, data.error.as_deref()))

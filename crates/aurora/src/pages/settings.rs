@@ -1,0 +1,244 @@
+//! The Settings page (owner only): one address per tab (`/settings/network`,
+//! `/settings/access`, ...), so links and the back button work without a
+//! script. Network is the first tab with content: the public address, which
+//! the owner can save or clear while the server runs, and the start-up
+//! values that only a restart changes. The other tabs hold a placeholder
+//! until their cards land. The rules live in `aurora_store::settings`.
+
+use std::net::SocketAddr;
+
+use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::request_log::{RequestKey, Run};
+use aurora_store::settings::PublicAddress;
+use aurora_store::{Rejection, Store, StoreError};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::{Extension, Form};
+use serde::Deserialize;
+
+use super::contexts::fresh_request_id;
+use super::{PageResult, html_response, not_found, ok, view};
+use crate::routes::ApiError;
+
+/// What the server was started with that the Network tab shows; a restart
+/// is the only way to change any of it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ServerFacts {
+    /// The address the server listens on; `None` when it is not known (a
+    /// router built without a listener).
+    pub listen: Option<SocketAddr>,
+    /// This server does TLS itself.
+    pub tls: bool,
+    /// `X-Forwarded-For` is believed.
+    pub trust_proxy: bool,
+}
+
+/// The tabs, in order: the address after `/settings/` and the name.
+pub const TABS: [(&str, &str); 6] = [
+    ("network", "Network"),
+    ("access", "Access"),
+    ("users", "Users"),
+    ("keys", "API keys"),
+    ("mcp", "MCP"),
+    ("appearance", "Appearance"),
+];
+
+pub struct NetworkData {
+    pub address: PublicAddress,
+    pub facts: ServerFacts,
+    /// What the owner typed when it was refused, to show it again.
+    pub typed: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<&'static str>,
+    pub request_id: String,
+}
+
+pub struct PageData {
+    pub user: User,
+    /// One of the first parts of [`TABS`].
+    pub tab: &'static str,
+    /// Only for the Network tab.
+    pub network: Option<NetworkData>,
+}
+
+fn notice_text(code: Option<&str>) -> Option<&'static str> {
+    Some(match code? {
+        "saved" => "The public address was saved. It is used from now on.",
+        "cleared" => "The public address was cleared.",
+        _ => return None,
+    })
+}
+
+/// The normal refusal page, inside the person's frame.
+async fn denied(store: &Store, principal: Principal) -> Response {
+    let err = ApiError::from(StoreError::from(Rejection::Forbidden(
+        "only the owner can change server settings".into(),
+    )));
+    let user = store
+        .read(move |c| store_auth::get_user(c, principal.user_id))
+        .await
+        .ok();
+    html_response(
+        err.status(),
+        view::message("Refused", err.message(), user.as_ref()),
+    )
+}
+
+fn tab_of(name: &str) -> Option<&'static str> {
+    TABS.iter().map(|(tab, _)| *tab).find(|tab| *tab == name)
+}
+
+async fn load(
+    store: &Store,
+    principal: Principal,
+    tab: &'static str,
+    facts: ServerFacts,
+    done: Option<&str>,
+) -> Result<PageData, StoreError> {
+    let user = store
+        .read(move |c| store_auth::get_user(c, principal.user_id))
+        .await?;
+    let network = (tab == "network").then(|| NetworkData {
+        address: store.public_address(),
+        facts,
+        typed: None,
+        error: None,
+        notice: notice_text(done),
+        request_id: fresh_request_id(),
+    });
+    Ok(PageData { user, tab, network })
+}
+
+fn facts_of(facts: Option<Extension<ServerFacts>>) -> ServerFacts {
+    facts.map(|Extension(facts)| facts).unwrap_or_default()
+}
+
+/// `GET /settings`: the first tab.
+pub(super) async fn index(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+) -> Response {
+    if !principal.is_owner() {
+        return denied(&store, principal).await;
+    }
+    Redirect::to("/settings/network").into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct PageQuery {
+    done: Option<String>,
+}
+
+/// `GET /settings/{tab}`.
+pub(super) async fn page(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    facts: Option<Extension<ServerFacts>>,
+    Path(tab): Path<String>,
+    Query(query): Query<PageQuery>,
+) -> PageResult {
+    let Some(tab) = tab_of(&tab) else {
+        return Ok(not_found(None));
+    };
+    if !principal.is_owner() {
+        return Ok(denied(&store, principal).await);
+    }
+    let data = load(
+        &store,
+        principal,
+        tab,
+        facts_of(facts),
+        query.done.as_deref(),
+    )
+    .await?;
+    Ok(ok(super::settings_view::page(&data)))
+}
+
+#[derive(Deserialize)]
+pub(super) struct NetworkForm {
+    #[serde(default)]
+    public_url: String,
+    /// `save` or `clear`.
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    request_id: String,
+}
+
+/// `POST /settings/network/public-address`: save or clear the public address. A refusal
+/// shows the tab again with the reason under the field and what was typed.
+pub(super) async fn save_network(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    facts: Option<Extension<ServerFacts>>,
+    Form(form): Form<NetworkForm>,
+) -> PageResult {
+    if !principal.is_owner() {
+        return Ok(denied(&store, principal).await);
+    }
+    let clear = form.action == "clear";
+    let value = (!clear).then(|| form.public_url.clone());
+    let request = match Some(form.request_id.as_str()).filter(|id| !id.is_empty()) {
+        Some(id) => {
+            let what: &[u8] = if clear { b"clear" } else { b"save" };
+            match RequestKey::new(
+                principal.user_id,
+                id,
+                &[b"settings-public-url", what, form.public_url.as_bytes()],
+            ) {
+                Ok(key) => Some(key),
+                Err(rejection) => {
+                    let err = ApiError::from(StoreError::from(rejection));
+                    return refused(&store, principal, facts_of(facts), &form, err).await;
+                }
+            }
+        }
+        None => None,
+    };
+    match store.set_public_url(principal, value, request).await {
+        Ok(Run::Fresh(_) | Run::Replayed(_)) => {
+            let cleared = clear || form.public_url.trim().is_empty();
+            let done = if cleared { "cleared" } else { "saved" };
+            Ok(Redirect::to(&format!("/settings/network?done={done}")).into_response())
+        }
+        Err(err) => {
+            refused(
+                &store,
+                principal,
+                facts_of(facts),
+                &form,
+                ApiError::from(err),
+            )
+            .await
+        }
+    }
+}
+
+async fn refused(
+    store: &Store,
+    principal: Principal,
+    facts: ServerFacts,
+    form: &NetworkForm,
+    err: ApiError,
+) -> PageResult {
+    let status = err.status();
+    if status == StatusCode::FORBIDDEN {
+        return Ok(denied(store, principal).await);
+    }
+    let mut data = load(store, principal, "network", facts, None).await?;
+    if let Some(network) = data.network.as_mut() {
+        network.typed = Some(form.public_url.clone());
+        network.error = Some(capitalized(err.message()));
+    }
+    Ok(html_response(status, super::settings_view::page(&data)))
+}
+
+/// "the public address must ..." reads as a sentence on the page.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}

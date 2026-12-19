@@ -240,6 +240,11 @@ pub async fn serve_secure(
     let checks = Checks::default();
     // Held worker polls answer at once, for the same reason.
     let polls = worker_runs::Polls::default();
+    let facts = pages::ServerFacts {
+        listen: listener.local_addr().ok(),
+        tls: tls.is_some(),
+        trust_proxy: settings.trust_proxy,
+    };
     let app = with_layers(
         app_routes_with(
             store.clone(),
@@ -250,6 +255,7 @@ pub async fn serve_secure(
             Arc::new(Shield::new(settings).with_public_url(store.live_public_url())),
             Arc::new(webhook_policy),
         )
+        .layer(axum::Extension(facts))
         .with_state(store.clone()),
     );
     let shutdown = async move {

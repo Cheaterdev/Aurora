@@ -39,6 +39,8 @@ mod mcp_setup;
 mod notifications;
 mod project_contexts;
 mod runs_view;
+mod settings;
+mod settings_view;
 mod shell;
 mod stream;
 mod theme;
@@ -69,6 +71,7 @@ use serde::Deserialize;
 use crate::auth::{self, CSRF_HEADER};
 use crate::shield::Guard;
 
+pub use settings::ServerFacts;
 pub use stream::{Live, LiveControl};
 
 /// Everything is same-origin; no inline script or style.
@@ -87,6 +90,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/appearance", get(appearance::page))
         .route("/keys", get(keys::page))
         .route("/workers", get(workers::page))
+        .route("/settings", get(settings::index))
+        .route("/settings/{tab}", get(settings::page))
         .route("/mcp-setup", get(mcp_setup::page))
         .route("/notifications", get(notifications::page))
         .route("/inbox", get(inbox::page))
@@ -151,6 +156,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         ));
     let forms = Router::new()
         .route("/appearance", post(appearance::save))
+        .route(
+            "/settings/network/public-address",
+            post(settings::save_network),
+        )
         .route("/mcp-setup/install", post(mcp_setup::install::install))
         .route("/notifications", post(notifications::mark_read))
         .route("/inbox/act", post(inbox_actions::act))
