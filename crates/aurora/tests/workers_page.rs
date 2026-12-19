@@ -295,6 +295,54 @@ async fn a_pairing_code_is_shown_once() {
 }
 
 #[tokio::test]
+async fn the_pairing_command_follows_the_stored_public_address_without_a_restart() {
+    let server = Server::start().await;
+    let owner = server.owner.clone();
+    let command = |body: &str| text_of(body, "pairing-command").to_string();
+
+    server
+        .store
+        .set_public_url(OWNER, Some("http://tracker.example:8787/".into()), None)
+        .await
+        .unwrap();
+    let page = server.get("/workers", &owner).await;
+    assert!(!page.body.contains("No public address is set"));
+    let made = server
+        .post(
+            "/workers/pairing-codes",
+            &owner,
+            "request_id=form-pair-0101",
+        )
+        .await;
+    assert_eq!(made.status, 200, "{}", made.body);
+    let code = text_of(&made.body, "pairing-code").to_string();
+    assert_eq!(
+        command(&made.body),
+        format!("aurora-worker pair http://tracker.example:8787 {code}")
+    );
+
+    server
+        .store
+        .set_public_url(OWNER, None, None)
+        .await
+        .unwrap();
+    let page = server.get("/workers", &owner).await;
+    assert!(page.body.contains("No public address is set"));
+    let made = server
+        .post(
+            "/workers/pairing-codes",
+            &owner,
+            "request_id=form-pair-0102",
+        )
+        .await;
+    let code = text_of(&made.body, "pairing-code").to_string();
+    assert_eq!(
+        command(&made.body),
+        format!("aurora-worker pair http://localhost {code}")
+    );
+}
+
+#[tokio::test]
 async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
     let server = Server::start().await;
     let owner = server.owner.clone();

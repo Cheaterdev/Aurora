@@ -177,17 +177,18 @@ impl Default for RunnerOptions {
 pub struct RunnerConfig {
     /// The server's data folder: runs get `runs/<id>/` under it.
     pub data_dir: PathBuf,
-    /// What the agent is told the server's address is (no trailing slash).
-    pub base_url: String,
+    /// The listening address (no trailing slash): what the agent is told the
+    /// server's address is when no public address is in effect.
+    pub listen_url: String,
     pub options: RunnerOptions,
     /// The size cap of one run's transcript file; see [`crate::transcript`].
     pub transcript_max_bytes: u64,
 }
 
 impl RunnerConfig {
-    /// The data folder is the database's folder; the address is the public
-    /// URL if one is configured, else the listening address (a wildcard host
-    /// becomes loopback).
+    /// The data folder is the database's folder; the fallback address is the
+    /// listening address (a wildcard host becomes loopback). The public
+    /// address is read from the store at each run start, so it can change.
     pub fn for_server(store: &Store, listen: SocketAddr, options: RunnerOptions) -> RunnerConfig {
         let data_dir = transcript::data_dir(store);
         let ip = if listen.ip().is_unspecified() {
@@ -201,12 +202,9 @@ impl RunnerConfig {
         } else {
             listen.ip().to_string()
         };
-        let base_url = store
-            .public_url()
-            .map_or_else(|| format!("http://{ip}:{}", listen.port()), str::to_string);
         RunnerConfig {
             data_dir,
-            base_url,
+            listen_url: format!("http://{ip}:{}", listen.port()),
             options,
             transcript_max_bytes: transcript::DEFAULT_MAX_BYTES,
         }
@@ -706,7 +704,7 @@ impl Runner {
             created,
             comment_id,
             actor,
-            self.inner.store.public_url(),
+            self.inner.store.public_url().as_deref(),
         )
     }
 }
@@ -1482,7 +1480,12 @@ impl Runner {
             Ok(args) => args,
             Err(why) => return fail(why),
         };
-        let mcp = adapter::mcp(adapter, &args, &self.inner.config.base_url, key);
+        let base_url = self
+            .inner
+            .store
+            .public_url()
+            .unwrap_or_else(|| self.inner.config.listen_url.clone());
+        let mcp = adapter::mcp(adapter, &args, &base_url, key);
         let launch = Launch {
             run_id,
             issue: started_run.issue.clone(),
@@ -1495,7 +1498,7 @@ impl Runner {
             tree,
             context_dir,
             data_dir: self.inner.config.data_dir.clone(),
-            base_url: self.inner.config.base_url.clone(),
+            base_url,
             secret: key.to_string(),
         };
         let resume_args = |session: &Option<String>| match (session, provider) {
@@ -2011,7 +2014,7 @@ impl Runner {
                 workdir: run.worktree_path.as_deref(),
                 branch: run.branch.as_deref(),
                 run_id: Some(run_id),
-                public_url: self.inner.store.public_url(),
+                public_url: self.inner.store.public_url().as_deref(),
                 override_template: None,
             },
             Some(&layer),

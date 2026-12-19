@@ -3550,6 +3550,9 @@ the name and the number of sessions ended, never the password),
 `user.preference_changed` (no project; a person changed how the pages look for
 them on the Appearance page; the payload has whichever of `theme`, `accent` and
 `glass` changed),
+`setting.changed` (no project; an owner stored or cleared a server setting such
+as the public address; the payload has `key`, `from` and `to`, `null` when
+unset),
 `agent.created|updated|deleted` (no project; the payload never carries the
 command, arguments, instructions or working directory),
 `extension.registered|updated|disabled|enabled|deleted` (no project; never a

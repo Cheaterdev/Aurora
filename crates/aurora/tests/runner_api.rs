@@ -45,6 +45,7 @@ impl Reply {
 struct Server {
     addr: std::net::SocketAddr,
     owner: String,
+    store: Store,
     db: PathBuf,
     data: PathBuf,
     _dir: tempfile::TempDir,
@@ -105,7 +106,7 @@ impl Server {
         let (stop, stopped) = oneshot::channel::<()>();
         let done = tokio::spawn(aurora::serve_with(
             listener,
-            store,
+            store.clone(),
             async {
                 let _ = stopped.await;
             },
@@ -115,6 +116,7 @@ impl Server {
         Server {
             addr,
             owner,
+            store,
             data: dir.path().to_path_buf(),
             db,
             _dir: dir,
@@ -319,6 +321,81 @@ async fn assigning_an_issue_starts_a_run_with_the_prompt_and_its_own_key() {
             .is_dir(),
         "a folder per run"
     );
+}
+
+#[tokio::test]
+async fn each_new_run_gets_the_public_address_in_effect_when_it_starts() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    for _ in 0..2 {
+        server
+            .owner(
+                "POST",
+                "/projects/AA/issues",
+                Some(json!({"title": "Fix the widget"})),
+            )
+            .await;
+    }
+    let (_, user, _) = server.agent(&fake_agent(), &[]).await;
+    let owner = aurora_store::auth::Principal {
+        user_id: 1,
+        role: aurora_store::auth::Role::Owner,
+        scope: aurora_store::auth::Scope::Write,
+    };
+    let listen = format!("http://{}", server.addr);
+    let stored = "http://aurora.example:8787";
+    // Issue n's finished run: (AURORA_URL, first message).
+    let run_of = |number: i64| {
+        let server = &server;
+        async move {
+            server.assign(number, user).await;
+            let started = Instant::now();
+            loop {
+                let runs = server.runs().await;
+                let found = runs
+                    .iter()
+                    .find(|r| r["issue"] == format!("AA-{number}"))
+                    .filter(|r| !matches!(r["status"].as_str(), Some("starting" | "running")))
+                    .cloned();
+                if let Some(run) = found {
+                    let run = server
+                        .owner("GET", &format!("/runs/{}", run["id"]), None)
+                        .await;
+                    let url = tail(&run)
+                        .lines()
+                        .find_map(|line| line.strip_prefix("AURORA_URL="))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    return (url, run["message"].as_str().unwrap().to_string());
+                }
+                assert!(started.elapsed() < Duration::from_secs(30), "{runs:?}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+
+    let (url, message) = run_of(1).await;
+    assert_eq!(url, listen);
+    assert!(!message.contains(stored), "{message}");
+
+    server
+        .store
+        .set_public_url(owner, Some(format!("{stored}/")), None)
+        .await
+        .unwrap();
+    let (url, message) = run_of(2).await;
+    assert_eq!(url, stored);
+    assert!(message.contains(&format!("{stored}/p/AA/2")), "{message}");
+
+    server
+        .store
+        .set_public_url(owner, None, None)
+        .await
+        .unwrap();
+    let (url, message) = run_of(3).await;
+    assert_eq!(url, listen);
+    assert!(!message.contains(stored), "{message}");
 }
 
 #[tokio::test]

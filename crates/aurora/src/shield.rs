@@ -343,6 +343,8 @@ struct Summary {
 
 pub struct Shield {
     settings: Settings,
+    /// The public address in effect; an https one makes cookies `Secure` too.
+    public_url: Option<aurora_store::settings::LiveUrl>,
     signin_users: Mutex<Bounded<String, Failures>>,
     signin_addresses: Mutex<Bounded<IpAddr, Failures>>,
     api_subjects: Mutex<Bounded<Subject, Bucket>>,
@@ -376,6 +378,7 @@ impl Shield {
         let cap = settings.max_tracked;
         Shield {
             settings,
+            public_url: None,
             signin_users: Mutex::new(Bounded::new(cap)),
             signin_addresses: Mutex::new(Bounded::new(cap)),
             api_subjects: Mutex::new(Bounded::new(cap)),
@@ -391,8 +394,26 @@ impl Shield {
         &self.settings
     }
 
+    /// Follows the public address in effect, so saving an https address makes
+    /// new session cookies `Secure` without a restart.
+    pub fn with_public_url(mut self, public_url: aurora_store::settings::LiveUrl) -> Shield {
+        self.public_url = Some(public_url);
+        self
+    }
+
+    /// Whether session cookies get `Secure` and the `__Host-` prefix now: the
+    /// settings say so (TLS here, or an https start flag), or the public
+    /// address in effect is https.
+    pub fn secure_cookies(&self) -> bool {
+        self.settings.secure_cookies
+            || self.public_url.as_ref().is_some_and(|live| {
+                live.current()
+                    .is_some_and(|url| url.starts_with("https://"))
+            })
+    }
+
     pub fn cookie_name(&self) -> &'static str {
-        session_cookie_name(self.settings.secure_cookies)
+        session_cookie_name(self.secure_cookies())
     }
 
     /// The address the limits count a request against; see the module docs.

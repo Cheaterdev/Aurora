@@ -66,6 +66,7 @@ pub mod retention;
 pub mod run_list;
 pub mod runs;
 pub mod search;
+pub mod settings;
 pub mod snapshot;
 pub mod webhooks;
 pub mod why_blocked;
@@ -179,9 +180,10 @@ pub struct OpenOptions {
     /// How long request ids are remembered; `None` means
     /// [`request_log::DEFAULT_RETENTION`].
     pub request_retention: Option<Duration>,
-    /// The server's public base URL (`http://host:port`, no trailing slash),
-    /// used for absolute links in prompt messages. Validate with
-    /// [`normalize_public_url`] first; `None` means links stay relative.
+    /// The server's public base URL from the start flag (`http://host:port`,
+    /// no trailing slash); it wins over the stored setting. Validate with
+    /// [`normalize_public_url`] first; `None` means the stored setting, if
+    /// any, is used (see [`settings`]).
     pub public_url: Option<String>,
     /// The caller has just created the `.running` marker itself (an offline
     /// command that claims the data file first), so a marker on disk is not a
@@ -263,7 +265,7 @@ struct Inner {
     report: OpenReport,
     marker: PathBuf,
     request_retention: Duration,
-    public_url: Option<String>,
+    public_url: settings::LiveUrl,
     sender: Mutex<Option<mpsc::Sender<WriteJob>>>,
     /// The writer returns whether its final checkpoint succeeded.
     writer: Mutex<Option<JoinHandle<bool>>>,
@@ -407,6 +409,7 @@ impl Store {
             report.backup = Some(taken);
         }
         let schema_version = migrations::migrate(&mut conn, migration_list, current)?;
+        let public_url = load_public_url(&conn, public_url)?;
 
         let (sender, mut receiver) = mpsc::channel::<WriteJob>(WRITE_QUEUE_DEPTH);
         let writer = std::thread::Builder::new()
@@ -454,9 +457,51 @@ impl Store {
         self.inner.request_retention
     }
 
-    /// The configured public base URL, without a trailing slash.
-    pub fn public_url(&self) -> Option<&str> {
-        self.inner.public_url.as_deref()
+    /// The public base URL in effect now, without a trailing slash: the start
+    /// flag, else the stored setting. Read it at each use; it can change.
+    pub fn public_url(&self) -> Option<String> {
+        self.inner.public_url.current()
+    }
+
+    /// The public address with where it comes from, for the settings page.
+    pub fn public_address(&self) -> settings::PublicAddress {
+        self.inner.public_url.address()
+    }
+
+    /// A handle that always answers the address in effect, for parts of the
+    /// server that do not hold the store.
+    pub fn live_public_url(&self) -> settings::LiveUrl {
+        self.inner.public_url.clone()
+    }
+
+    /// Stores (or with `None` or a blank value clears) the public address, as
+    /// [`settings::set`] does, under the request id `request` if one is given:
+    /// a repeated id changes nothing and answers [`request_log::Run::Replayed`].
+    /// A fresh reply's body is the stored value as JSON (`null` when cleared).
+    pub async fn set_public_url(
+        &self,
+        actor: auth::Principal,
+        value: Option<String>,
+        request: Option<request_log::RequestKey>,
+    ) -> Result<request_log::Run, StoreError> {
+        let now = now_millis();
+        let retention = self.inner.request_retention;
+        let (run, at_event, stored) = self
+            .write(move |tx| {
+                let run = request_log::run(tx, request.as_ref(), now, retention, || {
+                    let stored =
+                        settings::set(tx, now, &actor, settings::PUBLIC_URL, value.as_deref())?;
+                    Ok(request_log::Reply::new(
+                        200,
+                        serde_json::to_string(&stored)?,
+                    ))
+                })?;
+                let at_event = events::latest_event_id(tx)?;
+                Ok((run, at_event, settings::get(tx, settings::PUBLIC_URL)?))
+            })
+            .await?;
+        self.inner.public_url.observe(at_event, stored);
+        Ok(run)
     }
 
     /// Deletes one batch (at most [`request_log::PURGE_BATCH`]) of expired
@@ -626,6 +671,27 @@ impl Store {
             }
         }
     }
+}
+
+/// The live public address: the start flag and the stored value. A database
+/// opened at an older version (crash tests) has no settings table yet.
+fn load_public_url(
+    conn: &Connection,
+    flag: Option<String>,
+) -> Result<settings::LiveUrl, StoreError> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(settings::LiveUrl::new(flag, 0, None));
+    }
+    Ok(settings::LiveUrl::new(
+        flag,
+        events::latest_event_id(conn)?,
+        settings::get(conn, settings::PUBLIC_URL)?,
+    ))
 }
 
 /// `true` when the WAL was fully checkpointed and truncated.
@@ -1165,6 +1231,8 @@ mod tests_run_list;
 mod tests_runs;
 #[cfg(test)]
 mod tests_search;
+#[cfg(test)]
+mod tests_settings;
 #[cfg(test)]
 mod tests_triage;
 #[cfg(test)]

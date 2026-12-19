@@ -32,7 +32,7 @@ pub(super) async fn page(
         url.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~:/[]%".contains(&b))
     });
-    Ok(ok(view(&user, public, local_install)))
+    Ok(ok(view(&user, public.as_deref(), local_install)))
 }
 
 fn copy(id: &str, label: &str) -> Markup {

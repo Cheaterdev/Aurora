@@ -348,7 +348,7 @@ pub(crate) async fn poll(
     let key = idem::request_key();
     let address = guard.ip.to_string();
     let body = Arc::new(body);
-    let server_url = store.public_url().map(str::to_string);
+    let server_url = store.public_url();
     let wait = Duration::from_secs(body.wait_secs).min(MAX_WAIT);
     let free = store
         .read(move |c| remote_runs::free_slots(c, worker_id))

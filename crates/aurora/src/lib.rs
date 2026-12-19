@@ -100,13 +100,14 @@ async fn health(State(store): State<Store>) -> Json<Health> {
 fn app_routes(store: Store) -> Router<Store> {
     // Nothing stops these streams; only `serve` can end them at shutdown.
     let (live, _control) = Live::start(store.clone());
+    let shield = Shield::default().with_public_url(store.live_public_url());
     app_routes_with(
         store,
         live,
         None,
         Checks::default(),
         worker_runs::Polls::default(),
-        Arc::default(),
+        Arc::new(shield),
         Arc::default(),
     )
 }
@@ -246,7 +247,7 @@ pub async fn serve_secure(
             runner,
             checks.clone(),
             polls.clone(),
-            Arc::new(Shield::new(settings)),
+            Arc::new(Shield::new(settings).with_public_url(store.live_public_url())),
             Arc::new(webhook_policy),
         )
         .with_state(store.clone()),

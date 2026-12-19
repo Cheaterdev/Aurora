@@ -144,8 +144,9 @@ pub(super) fn server_address(store: &Store, headers: &HeaderMap) -> String {
         text.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~:/[]".contains(&b))
     };
-    store
-        .public_url()
+    let public = store.public_url();
+    public
+        .as_deref()
         .filter(plain)
         .or_else(|| {
             headers

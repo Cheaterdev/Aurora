@@ -407,6 +407,37 @@ async fn an_https_public_url_alone_makes_cookies_secure_and_plain_http_keeps_the
 }
 
 #[tokio::test]
+async fn a_stored_https_address_makes_new_cookies_secure_without_a_restart() {
+    let owner = aurora_store::auth::Principal {
+        user_id: 1,
+        role: aurora_store::auth::Role::Owner,
+        scope: aurora_store::auth::Scope::Write,
+    };
+    let server = Server::start(Settings::default()).await;
+    server.setup().await;
+    let cookie = |reply: &Reply| reply.header("set-cookie").unwrap().to_string();
+
+    server
+        .store
+        .set_public_url(owner, Some("https://tracker.example".into()), None)
+        .await
+        .unwrap();
+    let set = cookie(&server.sign_in("Ada", PASSWORD, &[]).await);
+    assert!(set.starts_with("__Host-aurora_session="), "{set}");
+    assert!(set.contains("; Secure"), "{set}");
+
+    server
+        .store
+        .set_public_url(owner, None, None)
+        .await
+        .unwrap();
+    let set = cookie(&server.sign_in("Ada", PASSWORD, &[]).await);
+    assert!(set.starts_with("aurora_session="), "{set}");
+    assert!(!set.contains("Secure"), "{set}");
+    server.finish().await;
+}
+
+#[tokio::test]
 async fn pages_carry_security_headers_and_hsts_only_with_tls() {
     let plain = Server::start(Settings::default()).await;
     let page = plain.send("GET", "/sign-in", &[], None).await;

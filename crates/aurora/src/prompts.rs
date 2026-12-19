@@ -113,7 +113,7 @@ pub(crate) async fn preview(
         ))
         .into());
     }
-    let public_url = store.public_url().map(str::to_string);
+    let public_url = store.public_url();
     let rendered = store
         .read(move |c| {
             let request = PromptRequest {

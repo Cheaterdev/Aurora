@@ -554,7 +554,7 @@ fn session_cookie(
     max_age_secs: i64,
 ) -> Result<HeaderValue, ApiError> {
     let name = shield.cookie_name();
-    let secure = if shield.settings().secure_cookies {
+    let secure = if shield.secure_cookies() {
         "; Secure"
     } else {
         ""
