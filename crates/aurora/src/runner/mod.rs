@@ -101,7 +101,7 @@ use aurora_store::{Store, StoreError, now_millis};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use crate::gitwork::{Evidence, Git};
+use crate::gitwork::{self, Evidence, Git, PrepareRequest, Provider, Source};
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 pub(crate) use capture::{SharedTail, Sink, Tail, pump};
 
@@ -1178,21 +1178,25 @@ impl Runner {
         if !self.is_planned_path(run_id, target) {
             return Err("the planned folder is not under this server's data folder".to_string());
         }
-        let base = self
+        let request = PrepareRequest {
+            source: Source::Local {
+                repo: PathBuf::from(&target.repo),
+            },
+            path: PathBuf::from(&target.path),
+            branch: target.branch.clone(),
+            base: target.base_ref.clone(),
+        };
+        let made = self
             .inner
             .git
-            .create_worktree(
-                Path::new(&target.repo),
-                Path::new(&target.path),
-                &target.branch,
-                target.base_ref.as_deref(),
-            )
-            .await?;
+            .prepare(&request, gitwork::TIMEOUT)
+            .await
+            .map_err(|err| err.message)?;
         let recorded = self
             .inner
             .store
             .write_background(move |tx| {
-                runs::set_worktree_base(tx, run_id, &base.name, &base.commit)
+                runs::set_worktree_base(tx, run_id, &made.base_name, made.base.as_str())
             })
             .await;
         recorded.map_err(|err| format!("could not record the working copy: {err}"))?;
@@ -1221,14 +1225,19 @@ impl Runner {
         if !path.exists() {
             return Some(WorktreeEnd::none("the working copy was not created"));
         }
-        let found = match self
-            .inner
-            .git
-            .inspect(path, target.base_commit.as_deref())
-            .await
-        {
-            Ok(found) => found,
-            Err(why) => {
+        let base = gitwork::base_revision(target.base_commit.as_deref());
+        let inspected = match &base {
+            Ok(base) => self
+                .inner
+                .git
+                .changes(path, base, gitwork::TIMEOUT)
+                .await
+                .map_err(|err| err.message),
+            Err(why) => Err(why.clone()),
+        };
+        let (found, base) = match (inspected, base) {
+            (Ok(found), Ok(base)) => (found, base),
+            (Err(why), _) | (_, Err(why)) => {
                 tracing::warn!(run = run_id, %why, "could not inspect the working copy; keeping it");
                 let why = crate::gitwork::scrub(&why, &target.repo);
                 return Some(WorktreeEnd::kept(
@@ -1240,10 +1249,10 @@ impl Runner {
             }
         };
         let evidence = found.evidence();
-        if found.has_changes {
+        if found.has_changes() {
             return Some(
-                WorktreeEnd::kept(true, found.changed_files, found.ahead, None)
-                    .with_files(found.files, false)
+                WorktreeEnd::kept(true, found.changed_files(), evidence.commit_count, None)
+                    .with_files(found.files(), false)
                     .with_evidence(evidence),
             );
         }
@@ -1264,16 +1273,20 @@ impl Runner {
         match self
             .inner
             .git
-            .remove_worktree(
-                Path::new(&target.repo),
+            .release(
+                &Source::Local {
+                    repo: PathBuf::from(&target.repo),
+                },
                 path,
                 &target.branch,
-                target.base_commit.as_deref(),
+                &base,
+                gitwork::TIMEOUT,
             )
             .await
         {
             Ok(()) => Some(WorktreeEnd::removed().with_evidence(evidence)),
-            Err(why) => {
+            Err(err) => {
+                let why = err.message;
                 tracing::warn!(run = run_id, %why, "could not remove the working copy; keeping it");
                 let why = crate::gitwork::scrub(&why, &target.repo);
                 Some(

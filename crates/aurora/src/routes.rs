@@ -31,7 +31,7 @@ use serde_json::json;
 
 use crate::auth::Access;
 use crate::completion::{self, Checks};
-use crate::gitwork::Git;
+use crate::gitwork::{self, Git, Provider};
 use crate::ideas;
 use crate::{
     agents, areas, auth, automations, contexts, dashboards, extensions, idem, inbox, markdown,
@@ -1101,8 +1101,12 @@ async fn check_repository_patch(
         && !blank(path)
     {
         let given = path.as_deref().unwrap_or_default().trim().to_string();
-        let top = git.check_repository(&given).await.map_err(invalid)?;
-        patch.repo_path = Some(Some(top));
+        let top = git
+            .check_repository(&given, gitwork::TIMEOUT)
+            .await
+            .map_err(|err| invalid(err.message))?;
+        // The provider refuses a top folder that is not UTF-8.
+        patch.repo_path = Some(Some(top.to_string_lossy().into_owned()));
     }
     let repo = match &patch.repo_path {
         Some(path) if blank(path) => None,
@@ -1131,7 +1135,10 @@ async fn check_repository_patch(
                 "set repo_path or repo_url before base_branch: there is no repository to take it from".into(),
             ));
         };
-        git.check_branch(FsPath::new(repo), base).await.map_err(|why| {
+        git.check_base(FsPath::new(repo), base, gitwork::TIMEOUT)
+            .await
+            .map_err(|err| {
+            let why = err.message;
             if patch.base_branch.is_some() {
                 invalid(why)
             } else {

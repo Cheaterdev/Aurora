@@ -110,7 +110,7 @@ async fn a_missing_git_is_reported_in_plain_words() {
     let missing = Git::with_program("aurora-no-such-git-program");
     let dir = tempfile::tempdir().unwrap();
     let why = missing
-        .check_repository(dir.path().to_str().unwrap())
+        .repository_top(dir.path().to_str().unwrap())
         .await
         .unwrap_err();
     assert_eq!(why, GIT_MISSING);
@@ -120,16 +120,13 @@ async fn a_missing_git_is_reported_in_plain_words() {
 async fn a_repository_is_checked_before_a_project_keeps_it() {
     let dir = tempfile::tempdir().unwrap();
     let repo = make_repo(&dir.path().join("repo"));
-    let top = git()
-        .check_repository(repo.to_str().unwrap())
-        .await
-        .unwrap();
+    let top = git().repository_top(repo.to_str().unwrap()).await.unwrap();
     assert_eq!(Path::new(&top), repo);
 
     // A subfolder names its repository's top level.
     let sub = repo.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
-    let top = git().check_repository(sub.to_str().unwrap()).await.unwrap();
+    let top = git().repository_top(sub.to_str().unwrap()).await.unwrap();
     assert_eq!(Path::new(&top), repo);
 
     let plain_dir = dir.path().join("plain");
@@ -153,7 +150,7 @@ async fn a_repository_is_checked_before_a_project_keeps_it() {
         (empty.display().to_string(), "no commits"),
     ];
     for (path, expect) in cases {
-        let why = git().check_repository(&path).await.unwrap_err();
+        let why = git().repository_top(&path).await.unwrap_err();
         assert!(why.contains(expect), "{path}: {why}");
     }
 }

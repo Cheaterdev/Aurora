@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::Access;
-use crate::gitwork::Git;
+use crate::gitwork::{self, Git, Provider};
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiQuery, ApiResult};
 use crate::runner::{Runner, StartRequest};
@@ -117,9 +117,9 @@ async fn check_base_branch(
         ));
     }
     Git::system()
-        .check_branch(std::path::Path::new(&repo), branch)
+        .check_base(std::path::Path::new(&repo), branch, gitwork::TIMEOUT)
         .await
-        .map_err(|why| invalid(crate::gitwork::scrub(&why, &repo)))
+        .map_err(|err| invalid(gitwork::scrub(&err.message, &repo)))
 }
 
 fn runner_missing() -> ApiError {

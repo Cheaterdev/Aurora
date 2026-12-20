@@ -1,8 +1,11 @@
 # Version control
 
-Where Aurora uses git today, and the provider interface that source control
-will go behind (`crates/aurora-exec/src/vcs`). Nothing uses the interface
-yet, so behaviour is unchanged.
+Where Aurora uses git, and the provider interface source control sits behind
+(`crates/aurora-exec/src/vcs`). The git provider is the `Git` type
+(`crates/aurora-exec/src/git`, the trait implementation in `provider.rs`);
+the runner, a worker and the project settings call it only through
+`vcs::Provider`. The tables below were taken before that move; the "Who
+calls it" rows now go through the trait methods named in the last table.
 
 ## How the inventory was made
 
@@ -87,7 +90,7 @@ build time; nothing in the interface is platform specific.
 | Prepare a working copy for a run | `prepare(PrepareRequest, limit) -> Prepared { base_name, base }` | used (`resolve_base` + `create_worktree`, `sync_clone` for a `Source::Remote`) |
 | List changed files | `changes(copy, base, limit) -> Changes` | used (`inspect`) |
 | Diff between two revisions | `diff(copy, from, to, max_bytes, limit) -> Diff` | new (today only `diff --name-only` inside `inspect`) |
-| Fetch a revision | `fetch(source, revision, limit)` | partly used (a worker fetches the whole clone); fetching one revision is new |
+| Fetch a revision | `fetch(source, Option<revision>, limit)` | used with `None` (a worker fetches the whole clone); fetching one revision is new |
 | Publish | `publish(copy, branch, revision, limit) -> RevisionId` | new (Aurora never pushes today) |
 | Update | `update(copy, base, limit) -> Integration` | new |
 | Integrate | `integrate(repo, target, expected, revision, limit) -> Integration` | new (today a person merges by hand from the hint on the run page) |
@@ -98,6 +101,12 @@ build time; nothing in the interface is platform specific.
 are used today, so the interface has them; otherwise the git code could not
 move behind it without a side door.
 
+`fetch` takes an optional revision: `None` is a worker's whole-clone fetch
+(clone into the cache when missing, else fetch), a revision is also checked
+to be present afterwards (fetched by id from the remote when no branch has
+it). The git provider does not yet publish, update, integrate or detect
+conflicts; those return `ErrorKind::Unsupported` and change nothing.
+
 Types: `RevisionId` (opaque, validated), `ChangedFile { path, status }` with
 `FileStatus` (added, modified, deleted, renamed/copied with the old path, type
 changed, untracked), `Conflict { kind, files }` (files sorted, never empty),
@@ -107,15 +116,20 @@ retryable), `Changes`, `Diff`, `Integration` (integrated at a revision, or
 conflicts and nothing changed), `Source` (local repository, or remote address
 with a cache folder), `PrepareRequest`, `Prepared`.
 
-### Notes for the git provider
+### The git provider
 
-* `prepare` must accept a repeat: today `create_worktree` refuses a folder or
-  branch that exists. The provider should return the same `Prepared` when the
-  copy at `path` is on `branch` at the recorded base and untouched, and refuse
-  anything else.
-* `Changes` keeps what `Inspection` has: `recorded` is the base-to-head file
-  list, `unrecorded` the status list (untracked ones as `FileStatus::Untracked`),
-  so `changed_files`, `untracked`, `uncommitted` and `files` can be derived and
-  `RepoEvidence` stays the same.
-* Today's per-repository lock, output caps, environment and error scrubbing
-  stay inside the provider.
+* A call's `limit` is one deadline for every git command the call runs.
+  Cleanup after a failed `prepare` (a half-made worktree and its branch) runs
+  on its own time, so a call that ran out still leaves nothing behind.
+* `prepare` accepts a repeat: when the copy at `path` is on `branch`, the
+  branch is at the resolved base and the copy has no changes, it returns the
+  same `Prepared`; anything else there is refused and left alone.
+* `Changes` keeps what the old inspection had: `recorded` is the base-to-head
+  file list, `unrecorded` the status list (untracked ones as
+  `FileStatus::Untracked`); `changed_files`, `untracked`, `uncommitted` and
+  `files` are derived from it, so `RepoEvidence` and a worker's report are
+  unchanged.
+* The per-repository lock, output caps, environment and error scrubbing stay
+  inside the provider. Error kinds: a missing git is `Missing`, a timeout is
+  `Timeout`, an existing folder or branch is `Refused`, a copy with work is
+  `Refused` on release.

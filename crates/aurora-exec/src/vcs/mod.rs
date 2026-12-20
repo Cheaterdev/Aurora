@@ -3,8 +3,9 @@
 //! `docs/version-control.md` for the inventory it was drawn from and which
 //! operations are used today.
 //!
-//! Nothing implements or calls this yet except the tests; the git provider
-//! behind it is the next step. The rules every implementation keeps:
+//! [`crate::git::Git`] is the git provider; the runner, a worker and the
+//! project settings reach git only through this trait. The rules every
+//! implementation keeps:
 //!
 //! * **Plain types in and out.** Paths, strings, revision ids, lists; no
 //!   provider handle leaks out.
@@ -199,6 +200,8 @@ pub enum ErrorKind {
     Unavailable,
     /// The tool ran and failed for another reason.
     Failed,
+    /// This provider does not do this operation (yet); nothing was done.
+    Unsupported,
 }
 
 /// A provider's error: a kind and a message fit to show a person. A message
@@ -282,6 +285,46 @@ impl Changes {
     pub fn has_changes(&self) -> bool {
         self.moved || self.ahead > 0 || !self.unrecorded.is_empty()
     }
+
+    /// Files changed and not recorded, untracked ones included (a rename
+    /// counts once).
+    pub fn changed_files(&self) -> i64 {
+        i64::try_from(self.unrecorded.len()).unwrap_or(i64::MAX)
+    }
+
+    /// How many of [`Changes::changed_files`] the provider does not track.
+    pub fn untracked(&self) -> i64 {
+        let count = self
+            .unrecorded
+            .iter()
+            .filter(|file| file.status == FileStatus::Untracked)
+            .count();
+        i64::try_from(count).unwrap_or(i64::MAX)
+    }
+
+    /// Every path touched and not recorded (both names of a rename), sorted,
+    /// without repeats.
+    pub fn uncommitted(&self) -> Vec<String> {
+        sorted_paths(&self.unrecorded)
+    }
+
+    /// Every path that differs from the base, recorded or not, sorted,
+    /// without repeats.
+    pub fn files(&self) -> Vec<String> {
+        let mut all: Vec<ChangedFile> = self.unrecorded.clone();
+        all.extend(self.recorded.iter().cloned());
+        sorted_paths(&all)
+    }
+}
+
+fn sorted_paths(files: &[ChangedFile]) -> Vec<String> {
+    let mut out: Vec<String> = files
+        .iter()
+        .flat_map(|file| file.paths().into_iter().map(str::to_string))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The difference between two revisions.
@@ -353,13 +396,15 @@ pub trait Provider: Send + Sync {
         limit: Duration,
     ) -> impl Future<Output = Result<Diff, ProviderError>> + Send;
 
-    /// Makes `revision` present in the local repository (from its remote when
-    /// needed). Used today only as the whole-clone fetch of a worker. A
-    /// repeat when it is present already does nothing.
+    /// Brings the local repository of `source` up to date with its remote
+    /// (for a [`Source::Remote`], cloned into its cache when not there yet)
+    /// and checks that `revision`, when given, is then present. `None` is a
+    /// worker's whole-clone fetch, used today; a [`Source::Local`] has no
+    /// remote to fetch and is only checked. A repeat does no harm.
     fn fetch(
         &self,
         source: &Source,
-        revision: &RevisionId,
+        revision: Option<&RevisionId>,
         limit: Duration,
     ) -> impl Future<Output = Result<(), ProviderError>> + Send;
 

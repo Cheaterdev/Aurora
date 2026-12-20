@@ -3,11 +3,11 @@
 //!
 //! Layout under the worker's working folder:
 //!
-//! * `repos/<KEY>`: a bare clone of the project's clone address, fetched
-//!   before every run ([`Git::sync_clone`]);
+//! * `repos/<KEY>`: a clone of the project's clone address, fetched before
+//!   every run ([`Provider::fetch`]);
 //! * `worktrees/<run id>`: the run's worktree on its own branch
 //!   (`aurora/<KEY>-<n>-run<id>`, named by the server), made with the same
-//!   [`Git::create_worktree`] the server's own runs use.
+//!   [`Provider::prepare`] the server's own runs use.
 //!
 //! The rules are the server's: a worktree is removed at the end only when it
 //! has no changes; anything else is kept for a person. Nothing is ever
@@ -22,7 +22,8 @@
 
 use std::path::{Path, PathBuf};
 
-use aurora_exec::git::{Base, Git, Inspection, scrub};
+use aurora_exec::git::{Base, Git, scrub};
+use aurora_exec::vcs::{Changes, PrepareRequest, Provider, ProviderError, RevisionId, Source};
 use serde_json::{Value, json};
 
 /// What a run's spec says about its working copy.
@@ -88,19 +89,32 @@ pub fn worktree_dir(work_dir: &Path, run_id: i64) -> PathBuf {
 pub async fn make(git: &Git, sync: &Git, work_dir: &Path, spec: &CopySpec) -> Result<Made, String> {
     let repo = clone_dir(work_dir, &spec.project)?;
     let path = worktree_dir(work_dir, spec.run_id);
-    let hide = |why: String| hide_paths(&why, work_dir, &repo, &path);
-    sync.sync_clone(&spec.clone_url, &repo)
+    let hide = |why: ProviderError| hide_paths(&why.message, work_dir, &repo, &path);
+    let remote = Source::Remote {
+        url: spec.clone_url.clone(),
+        cache: repo.clone(),
+    };
+    sync.fetch(&remote, None, sync.timeout())
         .await
         .map_err(|why| format!("could not clone or fetch {}: {}", spec.clone_url, hide(why)))?;
-    let base = git
-        .create_worktree(&repo, &path, &spec.branch, spec.base_branch.as_deref())
+    let request = PrepareRequest {
+        source: Source::Local { repo: repo.clone() },
+        path: path.clone(),
+        branch: spec.branch.clone(),
+        base: spec.base_branch.clone(),
+    };
+    let made = git
+        .prepare(&request, git.timeout())
         .await
         .map_err(|why| format!("could not make the working copy: {}", hide(why)))?;
     Ok(Made {
         repo,
         path,
         branch: spec.branch.clone(),
-        base,
+        base: Base {
+            name: made.base_name,
+            commit: made.base.to_string(),
+        },
     })
 }
 
@@ -124,17 +138,17 @@ pub fn failed_report(why: &str) -> Value {
     json!({ "state": "none", "note": why })
 }
 
-fn evidence(found: &Inspection) -> Value {
+fn evidence(found: &Changes) -> Value {
     json!({
-        "head": found.head,
+        "head": found.head.as_str(),
         "head_moved": found.moved,
         "commit_count": found.ahead,
-        "last_commit": (found.ahead > 0).then(|| found.head.clone()),
+        "last_commit": (found.ahead > 0).then(|| found.head.as_str()),
         "last_subject": found.subject,
-        "uncommitted": found.uncommitted,
-        "uncommitted_count": found.changed_files,
+        "uncommitted": found.uncommitted(),
+        "uncommitted_count": found.changed_files(),
         "uncommitted_cut": false,
-        "untracked_count": found.untracked,
+        "untracked_count": found.untracked(),
     })
 }
 
@@ -152,33 +166,44 @@ pub async fn end_report(git: &Git, made: &Made) -> Value {
     if !made.path.exists() {
         return json!({ "state": "none", "note": "the working copy was not there any more" });
     }
-    let found = match git.inspect(&made.path, Some(&made.base.commit)).await {
-        Ok(found) => found,
+    let base = match RevisionId::new(made.base.commit.as_str()) {
+        Ok(base) => base,
         Err(why) => {
-            return kept_unsure(format!("could not inspect the working copy: {}", hide(why)));
+            return kept_unsure(format!(
+                "could not inspect the working copy: {}",
+                hide(why.message)
+            ));
         }
     };
-    if found.has_changes {
+    let found = match git.changes(&made.path, &base, git.timeout()).await {
+        Ok(found) => found,
+        Err(why) => {
+            return kept_unsure(format!(
+                "could not inspect the working copy: {}",
+                hide(why.message)
+            ));
+        }
+    };
+    if found.has_changes() {
         return json!({
             "state": "kept",
             "has_changes": true,
-            "changed_files": found.changed_files,
+            "changed_files": found.changed_files(),
             "ahead": found.ahead,
-            "files": found.files,
+            "files": found.files(),
             "evidence": evidence(&found),
         });
     }
+    let source = Source::Local {
+        repo: made.repo.clone(),
+    };
     match git
-        .remove_worktree(
-            &made.repo,
-            &made.path,
-            &made.branch,
-            Some(&made.base.commit),
-        )
+        .release(&source, &made.path, &made.branch, &base, git.timeout())
         .await
     {
         Ok(()) => json!({ "state": "removed", "evidence": evidence(&found) }),
         Err(why) => {
+            let why = why.message;
             let mut report =
                 kept_unsure(format!("could not remove the working copy: {}", hide(why)));
             report["evidence"] = evidence(&found);

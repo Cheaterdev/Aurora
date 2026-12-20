@@ -1,0 +1,358 @@
+//! [`Git`] as a [`Provider`]: the operations of the interface, made of the
+//! git calls of this module. A call's `limit` bounds every git command it
+//! runs (one deadline for the whole call); cleanup after a failed call gets
+//! its own time, so a call that ran out still removes what it made.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use std::ffi::OsString;
+
+use super::{COULD_NOT_START, GIT_MISSING, Git, TIMED_OUT, is_sha};
+use crate::vcs::{
+    ChangedFile, Changes, Conflict, Diff, ErrorKind, Integration, PrepareRequest, Prepared,
+    Provider, ProviderError, RevisionId, Source,
+};
+
+/// The error kind of a message of this module: a missing git and a timeout
+/// are told by their wording, anything else is `otherwise`.
+fn error(message: String, otherwise: ErrorKind) -> ProviderError {
+    let kind = if message == GIT_MISSING || message.starts_with(COULD_NOT_START) {
+        ErrorKind::Missing
+    } else if message.contains(TIMED_OUT) {
+        ErrorKind::Timeout
+    } else {
+        otherwise
+    };
+    ProviderError::new(kind, message)
+}
+
+fn checking(message: String) -> ProviderError {
+    let kind = if message.contains("does not exist") {
+        ErrorKind::NotFound
+    } else {
+        ErrorKind::Invalid
+    };
+    error(message, kind)
+}
+
+fn making(message: String) -> ProviderError {
+    let kind = if message.contains("already exists") {
+        ErrorKind::Refused
+    } else if message.contains("does not exist") {
+        ErrorKind::NotFound
+    } else {
+        ErrorKind::Failed
+    };
+    error(message, kind)
+}
+
+fn unsupported(what: &str) -> ProviderError {
+    ProviderError::new(
+        ErrorKind::Unsupported,
+        format!("{what} is not supported by the git provider yet"),
+    )
+}
+
+/// The repository the working copies of `source` belong to.
+fn repository(source: &Source) -> &Path {
+    match source {
+        Source::Local { repo } => repo,
+        Source::Remote { cache, .. } => cache,
+    }
+}
+
+/// Patch text cut at `max_bytes`, on a character boundary.
+fn cut(raw: &[u8], max_bytes: usize, capped: bool) -> (String, bool) {
+    let text = String::from_utf8_lossy(raw);
+    if text.len() <= max_bytes {
+        return (text.into_owned(), capped);
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+impl Git {
+    /// A repeat of `prepare`: the copy at `path` is the one asked for when it
+    /// is on `branch`, at the base, with no changes. Read only.
+    async fn already_prepared(
+        &self,
+        repo: &Path,
+        request: &PrepareRequest,
+    ) -> Result<Prepared, String> {
+        let taken = || format!("{} already exists", request.path.display());
+        let base = self.resolve_base(repo, request.base.as_deref()).await?;
+        let on = self
+            .run(argv![
+                "-C",
+                &request.path,
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "HEAD"
+            ])
+            .await?;
+        if !on.success || on.text() != request.branch {
+            return Err(taken());
+        }
+        let branch = self
+            .commit_of(repo, &format!("refs/heads/{}", request.branch))
+            .await?;
+        if branch.as_deref() != Some(base.commit.as_str()) {
+            return Err(taken());
+        }
+        let found = self.changes_of(&request.path, &base.commit).await?;
+        if found.has_changes() {
+            return Err(taken());
+        }
+        let revision = RevisionId::new(base.commit).map_err(|err| err.message)?;
+        Ok(Prepared {
+            base_name: base.name,
+            base: revision,
+        })
+    }
+
+    async fn fetch_source(&self, source: &Source) -> Result<(), String> {
+        match source {
+            Source::Local { .. } => Ok(()),
+            Source::Remote { url, cache } => self.sync_clone(url, cache).await,
+        }
+    }
+
+    async fn has_commit(&self, repo: &Path, revision: &RevisionId) -> Result<bool, String> {
+        Ok(self
+            .commit_of(repo, revision.as_str())
+            .await?
+            .is_some_and(|found| found == revision.as_str()))
+    }
+}
+
+impl Provider for Git {
+    async fn check_repository(
+        &self,
+        repo: &str,
+        limit: Duration,
+    ) -> Result<PathBuf, ProviderError> {
+        self.bounded(limit)
+            .repository_top(repo)
+            .await
+            .map(PathBuf::from)
+            .map_err(checking)
+    }
+
+    async fn check_base(
+        &self,
+        repo: &Path,
+        name: &str,
+        limit: Duration,
+    ) -> Result<(), ProviderError> {
+        self.bounded(limit)
+            .check_branch(repo, name)
+            .await
+            .map_err(checking)
+    }
+
+    async fn prepare(
+        &self,
+        request: &PrepareRequest,
+        limit: Duration,
+    ) -> Result<Prepared, ProviderError> {
+        let git = self.bounded(limit);
+        git.fetch_source(&request.source)
+            .await
+            .map_err(|why| error(why, ErrorKind::Unavailable))?;
+        let repo = repository(&request.source);
+        if request.path.exists() {
+            return git.already_prepared(repo, request).await.map_err(making);
+        }
+        let base = git
+            .create_worktree(
+                repo,
+                &request.path,
+                &request.branch,
+                request.base.as_deref(),
+            )
+            .await
+            .map_err(making)?;
+        let revision = RevisionId::new(base.commit)?;
+        Ok(Prepared {
+            base_name: base.name,
+            base: revision,
+        })
+    }
+
+    async fn changes(
+        &self,
+        copy: &Path,
+        base: &RevisionId,
+        limit: Duration,
+    ) -> Result<Changes, ProviderError> {
+        self.bounded(limit)
+            .changes_of(copy, base.as_str())
+            .await
+            .map_err(|why| error(why, ErrorKind::Failed))
+    }
+
+    async fn diff(
+        &self,
+        copy: &Path,
+        from: &RevisionId,
+        to: &RevisionId,
+        max_bytes: usize,
+        limit: Duration,
+    ) -> Result<Diff, ProviderError> {
+        let git = self.bounded(limit);
+        let failed = |why: String| error(why, ErrorKind::Failed);
+        for revision in [from, to] {
+            if !git.has_commit(copy, revision).await.map_err(failed)? {
+                return Err(ProviderError::new(
+                    ErrorKind::NotFound,
+                    format!("the revision {revision} is not in the repository"),
+                ));
+            }
+        }
+        let names = git
+            .ok(argv![
+                "-C",
+                copy,
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "-z",
+                from.as_str(),
+                to.as_str()
+            ])
+            .await
+            .map_err(failed)?;
+        let files: Vec<ChangedFile> = super::name_status_entries(&names.stdout).map_err(failed)?;
+        let patch = git
+            .ok(argv![
+                "-C",
+                copy,
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                from.as_str(),
+                to.as_str()
+            ])
+            .await
+            .map_err(failed)?;
+        let capped = patch.stdout.len() >= super::MAX_STDOUT;
+        let (patch, truncated) = cut(&patch.stdout, max_bytes, capped);
+        Ok(Diff {
+            files,
+            patch,
+            truncated,
+        })
+    }
+
+    async fn fetch(
+        &self,
+        source: &Source,
+        revision: Option<&RevisionId>,
+        limit: Duration,
+    ) -> Result<(), ProviderError> {
+        let git = self.bounded(limit);
+        git.fetch_source(source)
+            .await
+            .map_err(|why| error(why, ErrorKind::Unavailable))?;
+        let Some(revision) = revision else {
+            return Ok(());
+        };
+        let repo = repository(source);
+        let failed = |why: String| error(why, ErrorKind::Failed);
+        if git.has_commit(repo, revision).await.map_err(failed)? {
+            return Ok(());
+        }
+        // A revision no branch points at; servers that allow it hand it out.
+        if matches!(source, Source::Remote { .. }) && is_sha(revision.as_str()) {
+            let _ = git
+                .run(argv![
+                    "-C",
+                    repo,
+                    "fetch",
+                    "--quiet",
+                    "origin",
+                    revision.as_str()
+                ])
+                .await
+                .map_err(failed)?;
+            if git.has_commit(repo, revision).await.map_err(failed)? {
+                return Ok(());
+            }
+        }
+        Err(ProviderError::new(
+            ErrorKind::NotFound,
+            format!("the revision {revision} is not in the repository"),
+        ))
+    }
+
+    async fn publish(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &RevisionId,
+        _: Duration,
+    ) -> Result<RevisionId, ProviderError> {
+        Err(unsupported("publishing"))
+    }
+
+    async fn update(
+        &self,
+        _: &Path,
+        _: &RevisionId,
+        _: Duration,
+    ) -> Result<Integration, ProviderError> {
+        Err(unsupported("updating a working copy"))
+    }
+
+    async fn integrate(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &RevisionId,
+        _: &RevisionId,
+        _: Duration,
+    ) -> Result<Integration, ProviderError> {
+        Err(unsupported("integrating"))
+    }
+
+    async fn conflicts(
+        &self,
+        _: &Path,
+        _: &RevisionId,
+        _: &RevisionId,
+        _: Duration,
+    ) -> Result<Vec<Conflict>, ProviderError> {
+        Err(unsupported("detecting conflicts"))
+    }
+
+    async fn release(
+        &self,
+        source: &Source,
+        copy: &Path,
+        branch: &str,
+        base: &RevisionId,
+        limit: Duration,
+    ) -> Result<(), ProviderError> {
+        self.bounded(limit)
+            .remove_worktree(repository(source), copy, branch, Some(base.as_str()))
+            .await
+            .map_err(|why| {
+                let kind = if why.contains("kept") || why.contains("left alone") {
+                    ErrorKind::Refused
+                } else {
+                    ErrorKind::Failed
+                };
+                error(why, kind)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

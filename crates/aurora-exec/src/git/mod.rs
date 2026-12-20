@@ -33,6 +33,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::OwnedMutexGuard;
 
+use crate::vcs::{ChangedFile, Changes, FileStatus, RevisionId};
+
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 mod platform;
@@ -48,10 +50,16 @@ const REMOVE_ATTEMPTS: u32 = 4;
 
 /// The message of a missing git, shown as it is.
 pub const GIT_MISSING: &str = "git was not found on PATH";
+/// In the message of a git command that ran out of time.
+const TIMED_OUT: &str = "did not finish within";
+const COULD_NOT_START: &str = "could not start git";
 
 macro_rules! argv {
     ($($arg:expr),* $(,)?) => { vec![$(OsString::from($arg)),*] };
 }
+
+// After `argv!`, which it uses.
+mod provider;
 
 /// The branch a working copy starts from, resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +93,97 @@ pub struct Inspection {
     pub untracked: i64,
 }
 
-/// Untracked entries of `git status --porcelain=v1 -z` output.
-fn count_untracked(raw: &[u8]) -> i64 {
-    raw.split(|byte| *byte == 0)
-        .filter(|part| part.starts_with(b"?? "))
-        .map(|_| 1)
-        .sum()
+impl From<&Changes> for Inspection {
+    fn from(found: &Changes) -> Inspection {
+        Inspection {
+            changed_files: found.changed_files(),
+            ahead: i64::try_from(found.ahead).unwrap_or(i64::MAX),
+            has_changes: found.has_changes(),
+            files: found.files(),
+            head: found.head.to_string(),
+            moved: found.moved,
+            subject: found.subject.clone(),
+            uncommitted: found.uncommitted(),
+            untracked: found.untracked(),
+        }
+    }
+}
+
+/// The message when a working copy's base revision is not known.
+pub const BASE_NOT_RECORDED: &str = "the commit the working copy started from is not recorded";
+
+fn changed(path: &[u8], status: FileStatus) -> Result<ChangedFile, String> {
+    ChangedFile::new(String::from_utf8_lossy(path).into_owned(), status).map_err(|err| err.message)
+}
+
+/// The entries of `git status --porcelain=v1 -z` output; a rename or copy is
+/// one entry with its old path.
+fn status_entries(raw: &[u8]) -> Result<Vec<ChangedFile>, String> {
+    let mut out = Vec::new();
+    let mut parts = raw.split(|byte| *byte == 0).filter(|part| !part.is_empty());
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let (x, y, path) = (entry[0], entry[1], &entry[3..]);
+        let mut old = || {
+            parts
+                .next()
+                .map(|old| String::from_utf8_lossy(old).into_owned())
+                .unwrap_or_default()
+        };
+        let status = if x == b'?' {
+            FileStatus::Untracked
+        } else if matches!(x, b'R') || matches!(y, b'R') {
+            FileStatus::Renamed { from: old() }
+        } else if matches!(x, b'C') || matches!(y, b'C') {
+            FileStatus::Copied { from: old() }
+        } else {
+            letter_status(if y == b' ' { x } else { y })
+        };
+        out.push(changed(path, status)?);
+    }
+    Ok(out)
+}
+
+fn letter_status(letter: u8) -> FileStatus {
+    match letter {
+        b'A' => FileStatus::Added,
+        b'D' => FileStatus::Deleted,
+        b'T' => FileStatus::TypeChanged,
+        _ => FileStatus::Modified,
+    }
+}
+
+/// The entries of `git diff --name-status -z` output.
+fn name_status_entries(raw: &[u8]) -> Result<Vec<ChangedFile>, String> {
+    let mut out = Vec::new();
+    let mut parts = raw.split(|byte| *byte == 0).filter(|part| !part.is_empty());
+    while let Some(code) = parts.next() {
+        let Some(&letter) = code.first() else {
+            continue;
+        };
+        let Some(first) = parts.next() else {
+            break;
+        };
+        let file = match letter {
+            b'R' | b'C' => {
+                let Some(new) = parts.next() else {
+                    break;
+                };
+                let from = String::from_utf8_lossy(first).into_owned();
+                let status = if letter == b'R' {
+                    FileStatus::Renamed { from }
+                } else {
+                    FileStatus::Copied { from }
+                };
+                changed(new, status)?
+            }
+            _ => changed(first, letter_status(letter))?,
+        };
+        out.push(file);
+    }
+    Ok(out)
 }
 
 struct Output {
@@ -105,11 +198,15 @@ impl Output {
     }
 }
 
-/// The git command line, with its program and time limit.
+/// The git command line, with its program and time limit: the git provider
+/// of [`crate::vcs::Provider`] (see `provider.rs`). Outside this crate it is
+/// used only through that trait.
 #[derive(Debug, Clone)]
 pub struct Git {
     program: OsString,
     timeout: Duration,
+    /// Set for a provider call: no git command of the call runs past it.
+    deadline: Option<tokio::time::Instant>,
 }
 
 type LockMap = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
@@ -244,6 +341,7 @@ impl Git {
         Git {
             program: program.into(),
             timeout: TIMEOUT,
+            deadline: None,
         }
     }
 
@@ -252,7 +350,50 @@ impl Git {
         self
     }
 
+    /// The time limit this instance was made with: what a caller passes as
+    /// the `limit` of a provider call.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// For one provider call: every git command it runs ends by `limit` from now.
+    fn bounded(&self, limit: Duration) -> Git {
+        Git {
+            program: self.program.clone(),
+            timeout: limit,
+            deadline: Some(tokio::time::Instant::now() + limit),
+        }
+    }
+
+    /// For cleaning up after a failed call: its own time, so a call that ran
+    /// out still removes what it made.
+    fn unbounded(&self) -> Git {
+        Git {
+            program: self.program.clone(),
+            timeout: self.timeout,
+            deadline: None,
+        }
+    }
+
+    fn timed_out(&self, args: &[OsString]) -> String {
+        let limit = if self.timeout < Duration::from_secs(1) {
+            format!("{} ms", self.timeout.as_millis())
+        } else {
+            format!("{} s", self.timeout.as_secs())
+        };
+        format!("git {} {TIMED_OUT} {limit}", describe(args))
+    }
+
     async fn run(&self, args: Vec<OsString>) -> Result<Output, String> {
+        let wait = match self.deadline {
+            Some(deadline) => deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(self.timeout),
+            None => self.timeout,
+        };
+        if wait.is_zero() {
+            return Err(self.timed_out(&args));
+        }
         let mut command = Command::new(&self.program);
         command.args(platform::config_args()).args(&args);
         command
@@ -268,7 +409,7 @@ impl Git {
             if err.kind() == std::io::ErrorKind::NotFound {
                 GIT_MISSING.to_string()
             } else {
-                format!("could not start git: {err}")
+                format!("{COULD_NOT_START}: {err}")
             }
         })?;
         let stdout = child.stdout.take();
@@ -281,7 +422,7 @@ impl Git {
             );
             (out, err, status)
         };
-        match tokio::time::timeout(self.timeout, work).await {
+        match tokio::time::timeout(wait, work).await {
             Ok((out, err, status)) => {
                 let status = status.map_err(|err| format!("could not wait for git: {err}"))?;
                 Ok(Output {
@@ -292,11 +433,7 @@ impl Git {
             }
             Err(_) => {
                 let _ = child.kill().await;
-                Err(format!(
-                    "git {} did not finish within {} s",
-                    describe(&args),
-                    self.timeout.as_secs()
-                ))
+                Err(self.timed_out(&args))
             }
         }
     }
@@ -321,7 +458,7 @@ impl Git {
     /// Checks that `path` is an absolute path to a local git repository with a
     /// working tree and at least one commit, and returns its top-level folder
     /// (canonical, in the platform's own spelling): what the project stores.
-    pub async fn check_repository(&self, path: &str) -> Result<String, String> {
+    pub(crate) async fn repository_top(&self, path: &str) -> Result<String, String> {
         let given = Path::new(path);
         if !given.is_absolute() {
             return Err("repo_path must be an absolute path".to_string());
@@ -369,7 +506,7 @@ impl Git {
 
     /// Checks that `name` is a valid branch name that exists in `repo`
     /// (locally or as `origin/<name>`).
-    pub async fn check_branch(&self, repo: &Path, name: &str) -> Result<(), String> {
+    pub(crate) async fn check_branch(&self, repo: &Path, name: &str) -> Result<(), String> {
         if name.starts_with('-') || name.contains(['\0', '\n', '\r']) {
             return Err(format!("{name:?} is not a valid branch name"));
         }
@@ -402,7 +539,7 @@ impl Git {
     /// temporary name and renamed into place, so a failed one leaves nothing
     /// behind that looks like a clone. Git's own credentials apply (the
     /// account's credential manager or SSH keys); nothing here passes one.
-    pub async fn sync_clone(&self, url: &str, dest: &Path) -> Result<(), String> {
+    pub(crate) async fn sync_clone(&self, url: &str, dest: &Path) -> Result<(), String> {
         if url.starts_with('-') || url.chars().any(char::is_control) {
             return Err("the clone address is not valid".to_string());
         }
@@ -508,7 +645,7 @@ impl Git {
     /// The base a run starts from: `configured` when given, else the
     /// repository's default (`origin/HEAD`, the branch checked out, `main`,
     /// `master`, in that order).
-    pub async fn resolve_base(
+    pub(crate) async fn resolve_base(
         &self,
         repo: &Path,
         configured: Option<&str>,
@@ -564,7 +701,7 @@ impl Git {
     /// resolved base. One at a time per repository. Refuses (touching nothing)
     /// a folder or branch that already exists; when git itself fails, what
     /// this call created is removed again, best effort.
-    pub async fn create_worktree(
+    pub(crate) async fn create_worktree(
         &self,
         repo: &Path,
         path: &Path,
@@ -609,28 +746,37 @@ impl Git {
     /// After a failed `worktree add`: what it left is ours (the folder and the
     /// branch did not exist before), and has no changes.
     async fn discard_half_made(&self, repo: &Path, path: &Path, branch: &str) {
-        let _ = self
+        // A call that ran out of time still cleans up.
+        let git = self.unbounded();
+        let _ = git
             .run(argv!["-C", repo, "worktree", "remove", "--force", path])
             .await;
         if path.exists() && is_run_worktree(path) {
             let _ = delete_folder(path).await;
         }
-        let _ = self.run(argv!["-C", repo, "worktree", "prune"]).await;
-        let _ = self.run(argv!["-C", repo, "branch", "-D", branch]).await;
+        let _ = git.run(argv!["-C", repo, "worktree", "prune"]).await;
+        let _ = git.run(argv!["-C", repo, "branch", "-D", branch]).await;
     }
 
     // ---- looking at a worktree ----
 
     /// What the worktree at `path` holds beyond `base_commit`. An error when
     /// git could not say (the caller keeps the worktree then).
-    pub async fn inspect(
+    pub(crate) async fn inspect(
         &self,
         path: &Path,
         base_commit: Option<&str>,
     ) -> Result<Inspection, String> {
         let Some(base) = base_commit else {
-            return Err("the commit the working copy started from is not recorded".to_string());
+            return Err(BASE_NOT_RECORDED.to_string());
         };
+        let found = self.changes_of(path, base).await?;
+        Ok(Inspection::from(&found))
+    }
+
+    /// What the worktree at `path` holds beyond `base`, as the provider
+    /// interface says it.
+    pub(crate) async fn changes_of(&self, path: &Path, base: &str) -> Result<Changes, String> {
         let status = self
             .ok(argv![
                 "-C",
@@ -641,7 +787,7 @@ impl Git {
                 "--untracked-files=all"
             ])
             .await?;
-        let changed_files = count_status(&status.stdout);
+        let unrecorded = status_entries(&status.stdout)?;
         let counted = self
             .ok(argv![
                 "-C",
@@ -660,9 +806,7 @@ impl Git {
             .await?
             .text();
         let moved = head != base;
-        let mut uncommitted = status_paths(&status.stdout);
-        uncommitted.sort();
-        uncommitted.dedup();
+        let head = RevisionId::new(head).map_err(|err| format!("git rev-parse HEAD: {err}"))?;
         // A failure here only loses the subject line, not the inspection.
         let subject = if ahead > 0 {
             self.ok(argv!["-C", path, "log", "-1", "--format=%s", "HEAD"])
@@ -672,7 +816,7 @@ impl Git {
         } else {
             None
         };
-        let mut files = uncommitted.clone();
+        let mut recorded = Vec::new();
         if ahead > 0 || moved {
             // A failure here only loses the file list, not the inspection.
             if let Ok(diff) = self
@@ -680,7 +824,7 @@ impl Git {
                     "-C",
                     path,
                     "diff",
-                    "--name-only",
+                    "--name-status",
                     "--no-renames",
                     "-z",
                     base,
@@ -688,26 +832,16 @@ impl Git {
                 ])
                 .await
             {
-                files.extend(
-                    diff.stdout
-                        .split(|byte| *byte == 0)
-                        .filter(|part| !part.is_empty())
-                        .map(|part| String::from_utf8_lossy(part).into_owned()),
-                );
+                recorded = name_status_entries(&diff.stdout)?;
             }
         }
-        files.sort();
-        files.dedup();
-        Ok(Inspection {
-            changed_files,
-            ahead,
-            has_changes: changed_files > 0 || ahead > 0 || moved,
-            files,
+        Ok(Changes {
             head,
+            ahead: u64::try_from(ahead).unwrap_or_default(),
             moved,
             subject,
-            uncommitted,
-            untracked: count_untracked(&status.stdout),
+            recorded,
+            unrecorded,
         })
     }
 
@@ -719,7 +853,7 @@ impl Git {
     /// refuses unclean state; if that fails, a fresh inspection must still find
     /// it clean before a lingering folder is deleted. An error leaves whatever
     /// remains for a person.
-    pub async fn remove_worktree(
+    pub(crate) async fn remove_worktree(
         &self,
         repo: &Path,
         path: &Path,

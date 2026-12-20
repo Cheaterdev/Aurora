@@ -85,6 +85,7 @@ fn only_timeouts_and_unreachable_remotes_are_worth_retrying() {
         ErrorKind::Stale,
         ErrorKind::Unavailable,
         ErrorKind::Failed,
+        ErrorKind::Unsupported,
     ] {
         let error = ProviderError::new(kind, "said");
         assert_eq!(error.is_retryable(), retry.contains(&kind), "{kind:?}");
@@ -182,7 +183,12 @@ impl Provider for Fake {
         })
     }
 
-    async fn fetch(&self, _: &Source, _: &RevisionId, _: Duration) -> Result<(), ProviderError> {
+    async fn fetch(
+        &self,
+        _: &Source,
+        _: Option<&RevisionId>,
+        _: Duration,
+    ) -> Result<(), ProviderError> {
         Ok(())
     }
 
@@ -269,7 +275,7 @@ async fn walk<P: Provider + 'static>(provider: std::sync::Arc<P>) -> Result<(), 
     provider
         .diff(&copy, &made.base, &found.head, 1024, limit)
         .await?;
-    provider.fetch(&source, &made.base, limit).await?;
+    provider.fetch(&source, Some(&made.base), limit).await?;
     let sent = provider
         .publish(&copy, &request.branch, &found.head, limit)
         .await?;
