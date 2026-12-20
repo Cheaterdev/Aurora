@@ -9354,8 +9354,9 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 /* ---- settings ---- */
 
 /* The tabs are links, one address each; at 390px they scroll sideways
-   rather than wrap into a second row. */
-.settings-tabs {
+   rather than wrap into a second row. A task's tabs look the same. */
+.settings-tabs,
+.issue-tabs {
   display: flex;
   gap: var(--space-1);
   overflow-x: auto;
@@ -9364,7 +9365,8 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   scrollbar-width: thin;
 }
 
-.settings-tabs a {
+.settings-tabs a,
+.issue-tabs a {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -9379,13 +9381,132 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   white-space: nowrap;
 }
 
-.settings-tabs a:hover {
+.settings-tabs a:hover,
+.issue-tabs a:hover {
   color: var(--foreground);
 }
 
-.settings-tabs a[aria-current="page"] {
+.settings-tabs a[aria-current="page"],
+.issue-tabs a[aria-current="page"] {
   color: var(--foreground);
   border-bottom-color: var(--primary);
+}
+
+/* ---- a task's changes ---- */
+
+.changes-page,
+.diff-file {
+  min-width: 0;
+}
+
+.change-revisions {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.change-revision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.change-revision[aria-current="true"] {
+  border-color: var(--primary);
+}
+
+.change-revision-name {
+  font-weight: 500;
+}
+
+.change-revision .meta {
+  flex-basis: 100%;
+}
+
+.change-subject,
+.diff-path {
+  overflow-wrap: anywhere;
+}
+
+.change-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.diff-file {
+  margin-top: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.diff-file > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target);
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+
+.diff-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+
+.diff-note {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+/* A long line scrolls sideways inside its file's box; the page keeps its
+   width, at 390px too. */
+.diff-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  border-top: 1px solid var(--border);
+}
+
+.diff {
+  margin: 0;
+  padding: var(--space-2) 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 1.5;
+  white-space: pre;
+  tab-size: 4;
+}
+
+/* Each line is at least as wide as the box, so its tint runs to the edge;
+   the line break after it stays in the text for copying. */
+.diff span {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: 100%;
+  padding: 0 var(--space-3);
+}
+
+.diff [data-kind="add"] {
+  background: oklch(0.75 0.15 150 / 0.14);
+}
+
+.diff [data-kind="del"] {
+  background: oklch(0.70 0.17 25 / 0.14);
+}
+
+.diff [data-kind="hunk"],
+.diff [data-kind="note"] {
+  color: var(--muted-foreground);
 }
 
 .settings-panel > h2 {

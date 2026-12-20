@@ -575,6 +575,28 @@ pub fn load_initiative(
     })
 }
 
+/// The task's Changes tab: the task, its change and the project's repository.
+pub struct ChangesData {
+    pub user: User,
+    pub project: Project,
+    pub issue: Issue,
+    pub change: Option<aurora_store::changes::Change>,
+}
+
+pub fn load_changes(
+    conn: &Connection,
+    user_id: i64,
+    key: &str,
+    number: i64,
+) -> Result<ChangesData, StoreError> {
+    Ok(ChangesData {
+        user: auth::get_user(conn, user_id)?,
+        project: projects::get_project(conn, key)?,
+        issue: issues::get_issue(conn, key, number)?.issue,
+        change: aurora_store::changes::for_issue(conn, key, number)?,
+    })
+}
+
 pub fn load_issue(
     conn: &Connection,
     user_id: i64,

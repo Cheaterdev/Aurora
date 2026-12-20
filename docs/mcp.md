@@ -190,6 +190,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
 | `get_issue_areas` | ISSUE | yes | - |
 | `get_change` | ISSUE | yes | issues.read |
+| `get_change_files` | ISSUE, revision | yes | issues.read |
+| `get_change_diff` | ISSUE, from, to | yes | issues.read |
 | `get_blocks` | ISSUE, or **run** | yes | - |
 | `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
@@ -450,6 +452,19 @@ latest run that kept changes did against them (`state` `match`, `mismatch` or
 `GET /projects/{key}/issues/{number}/change` answers (`{"change": ...}`,
 `null` when the task has none). The summary names the state, the identifier
 and the number of revisions.
+
+### `get_change_files`
+
+`issue` or `project` and `number`; optional `revision` (the newest when left
+out). The files the revision changed against its run's base, as
+`GET /projects/{key}/issues/{number}/change/files` answers (`{"files": ...}`).
+
+### `get_change_diff`
+
+`issue` or `project` and `number`; optional `from` (a revision id or `base`,
+the default) and `to` (a revision id, the newest by default). The diff per
+file, as `GET /projects/{key}/issues/{number}/change/diff` answers
+(`{"diff": ...}`). The summary gives the number of files and lines.
 
 ### `set_issue_areas`
 

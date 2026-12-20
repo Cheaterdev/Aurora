@@ -74,7 +74,7 @@ available to extensions in version 1).
 | permission | allows |
 |------------|--------|
 | `events.read` | its own feed: `GET /extensions/self/events` and `POST /extensions/self/ack`. Which events arrive also depends on the read permissions below |
-| `issues.read` | read projects, columns, issue types, labels, issues, an issue's history, links and change (`GET /projects/{key}/issues/{number}/change`, `get_change`). Delivers issue, project, column, issue type, label, link, gate and change events |
+| `issues.read` | read projects, columns, issue types, labels, issues, an issue's history, links and change (`GET /projects/{key}/issues/{number}/change`, its `files` and `diff`, `get_change`, `get_change_files`, `get_change_diff`). Delivers issue, project, column, issue type, label, link, gate and change events |
 | `issues.write` | create, edit, move, archive and unarchive issues |
 | `comments.read` | read comments. Delivers comment events |
 | `comments.write` | add comments; edit and delete the extension's own |

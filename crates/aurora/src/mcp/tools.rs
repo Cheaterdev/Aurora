@@ -661,6 +661,34 @@ fn build_specs() -> Vec<Spec> {
             object(issue_props(), &[]),
         ),
         read_spec(
+            "get_change_files",
+            "The files one revision of the issue's change changed against the base its run started from: path, status (added, modified, deleted, renamed with the old path, copied, type_changed), lines added and removed (null for a binary file). The newest revision when none is named. Read only.",
+            object(
+                with(
+                    issue_props(),
+                    vec![(
+                        "revision",
+                        string("Revision id from get_change; the newest when left out"),
+                    )],
+                ),
+                &[],
+            ),
+        ),
+        read_spec(
+            "get_change_diff",
+            "The unified diff between two revisions of the issue's change, per file: path, status, lines added and removed, and the file's hunks. from is a revision id or \"base\" (the default: the base the run of to started from); to is a revision id (the newest by default). A binary file, a file too large to show and text past the size limit carry a note instead of hunks. Read only.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("from", string("Revision id, or \"base\" (the default)")),
+                        ("to", string("Revision id; the newest when left out")),
+                    ],
+                ),
+                &[],
+            ),
+        ),
+        read_spec(
             "get_blocks",
             "Why work is blocked: every block the execution gates hold now on an issue (its queued runs, its pending workflow links, and its assigned agent moving it) or on one queued run. Each block has the plain reason, the owning part, whether it clears by itself, and who may lift it. Name the issue, or pass run.",
             object(
@@ -2415,6 +2443,8 @@ async fn run(
         "unlink_issues" => unlink_issues(store, p, args, key).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
         "get_change" => get_change(store, args).await,
+        "get_change_files" => get_change_files(store, args).await,
+        "get_change_diff" => get_change_diff(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
         "get_inbox" => get_inbox(store, access, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
@@ -3398,6 +3428,62 @@ async fn get_change(store: &Store, mut args: Args) -> Outcome {
         ),
     };
     done(summary, json!({ "change": change }))
+}
+
+fn diff_summary(diff: &crate::gitwork::diff::ChangeDiff) -> String {
+    format!(
+        "{} file(s), +{} \u{2212}{}{}",
+        diff.files.len(),
+        diff.added,
+        diff.removed,
+        if diff.truncated {
+            ", some content left out for size"
+        } else {
+            ""
+        }
+    )
+}
+
+async fn get_change_files(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let revision = args.opt_str("revision")?;
+    args.finish()?;
+    let loaded = crate::gitwork::diff::load(store, &target.key, target.number)
+        .await
+        .map_err(describe)?;
+    let files = loaded
+        .files(revision.as_deref())
+        .await
+        .map_err(|err| err.message())?;
+    let label = format!("{}-{}", target.key, target.number);
+    done(
+        format!("{label} revision {}: {}", files.to, diff_summary(&files)),
+        json!({ "files": files }),
+    )
+}
+
+async fn get_change_diff(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let from = args.opt_str("from")?;
+    let to = args.opt_str("to")?;
+    args.finish()?;
+    let loaded = crate::gitwork::diff::load(store, &target.key, target.number)
+        .await
+        .map_err(describe)?;
+    let diff = loaded
+        .between(from.as_deref(), to.as_deref())
+        .await
+        .map_err(|err| err.message())?;
+    let label = format!("{}-{}", target.key, target.number);
+    done(
+        format!(
+            "{label} {}..{}: {}",
+            diff.from_label,
+            diff.to,
+            diff_summary(&diff)
+        ),
+        json!({ "diff": diff }),
+    )
 }
 
 async fn get_blocks(store: &Store, access: &Access, mut args: Args) -> Outcome {

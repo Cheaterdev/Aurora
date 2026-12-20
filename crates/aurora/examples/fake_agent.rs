@@ -10,6 +10,8 @@
 //! * `--comment <text>`   call the server's MCP `add_comment` tool on
 //!   `AURORA_ISSUE` with `AURORA_API_KEY`, to prove the per-run key works
 //! * `--touch <file>`     write a small file (relative to the working folder)
+//! * `--copy <path>`      copy the file at `path` into the working folder,
+//!   under its own name
 //! * `--triage <folder>`  call the MCP `triage_issue` tool with the arguments in
 //!   `<folder>/<AURORA_ISSUE>.json`, after waiting its `sleep_seconds`; do
 //!   nothing when there is no such file or nothing else in it
@@ -336,6 +338,17 @@ fn main() {
                 Ok(()) => println!("TOUCHED: {value}"),
                 Err(why) => println!("TOUCH-FAILED: {why}"),
             },
+            "--copy" => {
+                let source = std::path::Path::new(&value);
+                let copied = source
+                    .file_name()
+                    .ok_or_else(|| "no file name".to_string())
+                    .and_then(|name| std::fs::copy(source, name).map_err(|e| e.to_string()));
+                match copied {
+                    Ok(_) => println!("COPIED: {value}"),
+                    Err(why) => println!("COPY-FAILED: {why}"),
+                }
+            }
             "--commit" => {
                 println!("COMMIT: {}", commit());
                 at += 1;

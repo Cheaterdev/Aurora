@@ -115,6 +115,10 @@ pub struct Revision {
     pub files: Vec<String>,
     pub files_cut: bool,
     pub subject: Option<String>,
+    /// The revision the run started from (its base), when recorded.
+    pub base: Option<String>,
+    /// A worker made it, so its revisions may be on that worker only.
+    pub remote: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -340,13 +344,17 @@ fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
             .unwrap_or_default(),
         files_cut: row.get(6)?,
         subject: row.get(7)?,
+        base: row.get(8)?,
+        remote: row.get(9)?,
     })
 }
 
 fn revisions(conn: &Connection, change_id: i64) -> Result<Vec<Revision>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, revision, run_id, created, files_changed, files, files_cut, subject
-         FROM change_revision WHERE change_id = ?1 ORDER BY id",
+        "SELECT v.id, v.revision, v.run_id, v.created, v.files_changed, v.files, v.files_cut,
+                v.subject, r.base_commit, r.worker_id IS NOT NULL
+         FROM change_revision v LEFT JOIN run r ON r.id = v.run_id
+         WHERE v.change_id = ?1 ORDER BY v.id",
     )?;
     let rows = stmt.query_map([change_id], revision_row)?;
     Ok(rows.collect::<Result<_, _>>()?)

@@ -133,6 +133,11 @@ fn project(addr: &str, owner: &str, key: &str, repo: &Path) {
 
 /// An agent of `project` that writes `file` and commits; (agent id, its key).
 fn agent(addr: &str, owner: &str, name: &str, project: &str, file: &str) -> (i64, String) {
+    agent_with(addr, owner, name, project, &["--touch", file, "--commit"])
+}
+
+/// An agent of `project` run with `args`; (agent id, its key).
+fn agent_with(addr: &str, owner: &str, name: &str, project: &str, args: &[&str]) -> (i64, String) {
     let made = ok(
         addr,
         owner,
@@ -140,7 +145,7 @@ fn agent(addr: &str, owner: &str, name: &str, project: &str, file: &str) -> (i64
         "/api/v1/agents",
         Some(
             json!({"name": name, "command": fake_agent().display().to_string(),
-                    "args": ["--touch", file, "--commit"], "projects": [project],
+                    "args": args, "projects": [project],
                     "create_key": true}),
         ),
     );
@@ -268,6 +273,277 @@ fn runs_add_revisions_to_the_tasks_change_and_rest_and_mcp_read_it() {
 
     assert_checks_green(&db, "after two runs");
     server.kill();
+}
+
+/// The page at `path` read with `key`, as a browser would get it.
+fn page(addr: &str, key: &str, path: &str) -> String {
+    let reply = request(addr, key, "GET", path, None, None).expect("answered");
+    assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+    reply.body
+}
+
+fn file<'a>(list: &'a Value, path: &str) -> &'a Value {
+    list.as_array()
+        .and_then(|files| files.iter().find(|f| f["path"] == path))
+        .unwrap_or_else(|| panic!("{path} is not in {list}"))
+}
+
+/// Two runs give two revisions; the files of each, the diff between them,
+/// a binary and an oversized file, and a file with hostile content, through
+/// REST, MCP and the task's Changes tab.
+#[test]
+fn the_diff_between_two_revisions_through_rest_mcp_and_the_changes_tab() {
+    let repo = make_repo();
+    let fixtures = tempfile::tempdir().expect("temp dir");
+    let hostile = fixtures.path().join("hostile.html");
+    std::fs::write(
+        &hostile,
+        "<script>alert(\"x\")</script>\n<img src=x onerror=alert(1)>\n",
+    )
+    .expect("write");
+    let blob = fixtures.path().join("blob.bin");
+    std::fs::write(&blob, [0u8, 159, 146, 150, 0, 1, 2, 255]).expect("write");
+    let big = fixtures.path().join("big.txt");
+    let text: String = (0..50_000).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(&big, text).expect("write");
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("aurora.db");
+    let owner = bootstrap(&db);
+    let mut server = Server::spawn(&db, None);
+    server
+        .wait_ready(READY)
+        .unwrap_or_else(|why| panic!("the server did not start: {why}"));
+    let a = server.addr.clone();
+    project(&a, &owner, "AA", repo.path());
+    project(&a, &owner, "BB", repo.path());
+    let (_, other_key) = agent(&a, &owner, "other", "BB", "x.txt");
+
+    let empty = page(&a, &owner, "/p/AA/1/changes");
+    assert!(empty.contains("No change yet"), "{empty}");
+    let (status, _) = call(
+        &a,
+        &owner,
+        "GET",
+        "/api/v1/projects/AA/issues/1/change/diff",
+        None,
+    );
+    assert_eq!(status, 404, "no change yet");
+
+    let hostile_arg = hostile.display().to_string();
+    let (first, _) = agent_with(
+        &a,
+        &owner,
+        "first",
+        "AA",
+        &["--copy", &hostile_arg, "--touch", "one.txt", "--commit"],
+    );
+    let (blob_arg, big_arg) = (blob.display().to_string(), big.display().to_string());
+    let (second, _) = agent_with(
+        &a,
+        &owner,
+        "second",
+        "AA",
+        &[
+            "--copy", &blob_arg, "--copy", &big_arg, "--touch", "two.txt", "--commit",
+        ],
+    );
+    start(&a, &owner, first, "AA-1");
+    wait_for(
+        "first run",
+        &db,
+        "SELECT COUNT(*) FROM run WHERE status = 'succeeded'",
+        1,
+    );
+    start(&a, &owner, second, "AA-1");
+    wait_for(
+        "second run",
+        &db,
+        "SELECT COUNT(*) FROM run WHERE status = 'succeeded'",
+        2,
+    );
+
+    let change = ok(
+        &a,
+        &owner,
+        "GET",
+        "/api/v1/projects/AA/issues/1/change",
+        None,
+    )["change"]
+        .clone();
+    let revisions = change["revisions"].as_array().expect("revisions");
+    assert_eq!(revisions.len(), 2, "{change}");
+    let (r1, r2) = (
+        revisions[0]["revision"].as_str().expect("id").to_string(),
+        revisions[1]["revision"].as_str().expect("id").to_string(),
+    );
+    assert!(revisions[0]["base"].is_string(), "{change}");
+    assert_eq!(revisions[0]["remote"], false);
+
+    // The files of each revision against its run's base.
+    let base = "/api/v1/projects/AA/issues/1/change";
+    let newest = ok(&a, &owner, "GET", &format!("{base}/files"), None)["files"].clone();
+    assert_eq!(newest["to"], r2.as_str());
+    assert_eq!(newest["from_label"], "base");
+    let two = file(&newest["files"], "two.txt");
+    assert_eq!(
+        (
+            two["status"].clone(),
+            two["added"].clone(),
+            two["removed"].clone()
+        ),
+        (json!("added"), json!(1), json!(0))
+    );
+    assert!(two.get("patch").is_none(), "a summary has no patch: {two}");
+    let bin = file(&newest["files"], "blob.bin");
+    assert_eq!(
+        (bin["binary"].clone(), bin["added"].clone()),
+        (json!(true), Value::Null)
+    );
+    assert_eq!(file(&newest["files"], "big.txt")["added"], 50_000);
+    let older = ok(
+        &a,
+        &owner,
+        "GET",
+        &format!("{base}/files?revision={r1}"),
+        None,
+    )["files"]
+        .clone();
+    let names: Vec<&str> = older["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(names, ["hostile.html", "one.txt"]);
+
+    // The diff between the two revisions.
+    let diff = ok(
+        &a,
+        &owner,
+        "GET",
+        &format!("{base}/diff?from={r1}&to={r2}"),
+        None,
+    )["diff"]
+        .clone();
+    assert_eq!(
+        (diff["from"].clone(), diff["to"].clone()),
+        (json!(r1), json!(r2))
+    );
+    // Both runs wrote the same text, so the provider sees a move.
+    let moved = file(&diff["files"], "two.txt");
+    assert_eq!(
+        (moved["status"].clone(), moved["from"].clone()),
+        (json!("renamed"), json!("one.txt"))
+    );
+    let gone = file(&diff["files"], "hostile.html");
+    assert_eq!(gone["status"], "deleted");
+    assert!(
+        gone["patch"]
+            .as_str()
+            .is_some_and(|p| p.contains("-<script>")),
+        "{gone}"
+    );
+    let bin = file(&diff["files"], "blob.bin");
+    assert_eq!(
+        (bin["note"].clone(), bin.get("patch")),
+        (json!("binary"), None)
+    );
+    let large = file(&diff["files"], "big.txt");
+    assert_eq!(
+        (large["note"].clone(), large.get("patch")),
+        (json!("too_large"), None)
+    );
+    assert_eq!(large["added"], 50_000, "the counts stay whole");
+    assert_eq!(diff["truncated"], true);
+    let again = ok(
+        &a,
+        &owner,
+        "GET",
+        &format!("{base}/diff?from={r1}&to={r2}"),
+        None,
+    )["diff"]
+        .clone();
+    assert_eq!(again, diff, "a repeat gives the same");
+
+    let (status, _) = call(
+        &a,
+        &owner,
+        "GET",
+        &format!("{base}/diff?from=nope&to={r2}"),
+        None,
+    );
+    assert_eq!(status, 422);
+
+    let read = tool(
+        &a,
+        &owner,
+        "get_change_diff",
+        json!({"issue": "AA-1", "from": r1, "to": r2}),
+    );
+    assert_eq!(read["isError"], false, "{read}");
+    assert_eq!(read["structuredContent"]["diff"], diff);
+    let read = tool(
+        &a,
+        &owner,
+        "get_change_files",
+        json!({"issue": "AA-1", "revision": r1}),
+    );
+    assert_eq!(read["structuredContent"]["files"], older);
+
+    // Another project's key reads neither.
+    let (status, _) = call(&a, &other_key, "GET", &format!("{base}/diff"), None);
+    assert!(matches!(status, 403 | 404), "{status}");
+    let refused = tool(&a, &other_key, "get_change_diff", json!({"issue": "AA-1"}));
+    assert_eq!(refused["isError"], true, "{refused}");
+
+    // The task page links its Changes tab; the tab shows both revisions,
+    // the summary and the diff, with the file text escaped.
+    let task = page(&a, &owner, "/p/AA/1");
+    assert!(task.contains("href=\"/p/AA/1/changes\""), "the tab link");
+    let tab = page(&a, &owner, &format!("/p/AA/1/changes?from={r1}&to={r2}"));
+    for want in [
+        "Revision 1",
+        "Revision 2",
+        "hostile.html",
+        "two.txt",
+        "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;",
+        "Binary file, not shown.",
+        "Too large to show here.",
+        "class=\"diff-scroll\"",
+        "<details class=\"diff-file\"",
+        "method=\"get\"",
+    ] {
+        assert!(tab.contains(want), "{want} missing");
+    }
+    for unwanted in ["<script>alert", "<img src=x", " style=\""] {
+        assert!(!tab.contains(unwanted), "{unwanted} present");
+    }
+    let default = page(&a, &owner, "/p/AA/1/changes");
+    assert!(
+        default.contains("From the base of the run to revision 2"),
+        "{default}"
+    );
+
+    assert_checks_green(&db, "after the diffs");
+    server.kill();
+}
+
+/// The diff's box scrolls sideways and the page does not widen, at 390px
+/// as at full width: nothing in the rules for it depends on the width.
+#[test]
+fn the_diff_scrolls_inside_its_box_at_any_width() {
+    let css = include_str!("../assets/app.css").replace('\r', "");
+    let rule = |marker: &str| {
+        let at = css.find(marker).unwrap_or_else(|| panic!("{marker}"));
+        css[at..at + css[at..].find('}').expect("closes")].to_string()
+    };
+    let scroll = rule("\n.diff-scroll {");
+    assert!(scroll.contains("overflow-x: auto") && scroll.contains("max-width: 100%"));
+    assert!(rule("\n.diff {").contains("white-space: pre"));
+    assert!(rule("\n.changes-page,\n.diff-file {").contains("min-width: 0"));
+    assert!(rule("\n\n.diff-file {").contains("overflow: hidden"));
+    assert!(rule("\n.settings-tabs,\n.issue-tabs {").contains("overflow-x: auto"));
 }
 
 /// Killed after the change and its revision are written and before their

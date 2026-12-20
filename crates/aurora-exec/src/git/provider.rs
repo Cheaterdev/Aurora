@@ -10,8 +10,8 @@ use std::ffi::OsString;
 
 use super::{COULD_NOT_START, GIT_MISSING, Git, TIMED_OUT, is_sha};
 use crate::vcs::{
-    ChangedFile, Changes, Conflict, Diff, ErrorKind, Integration, PrepareRequest, Prepared,
-    Provider, ProviderError, RevisionId, Source,
+    ChangedFile, Changes, Conflict, Diff, ErrorKind, Integration, LineCount, PrepareRequest,
+    Prepared, Provider, ProviderError, RevisionId, Source,
 };
 
 /// The error kind of a message of this module: a missing git and a timeout
@@ -73,6 +73,34 @@ fn cut(raw: &[u8], max_bytes: usize, capped: bool) -> (String, bool) {
         end -= 1;
     }
     (text[..end].to_string(), true)
+}
+
+/// The entries of `git diff --numstat -z`: `added\tremoved\tpath\0`, or for a
+/// move `added\tremoved\t\0old\0new\0`; `-` for both counts of a binary file.
+fn numstat_entries(raw: &[u8]) -> Vec<LineCount> {
+    let count = |text: &[u8]| std::str::from_utf8(text).ok()?.parse::<u64>().ok();
+    let mut out = Vec::new();
+    let mut parts = raw.split(|byte| *byte == 0);
+    while let Some(entry) = parts.next() {
+        let mut fields = entry.splitn(3, |byte| *byte == b'\t');
+        let (Some(added), Some(removed), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            let _old = parts.next();
+            parts.next().unwrap_or_default()
+        } else {
+            path
+        };
+        out.push(LineCount {
+            path: String::from_utf8_lossy(path).into_owned(),
+            added: count(added),
+            removed: count(removed),
+        });
+    }
+    out
 }
 
 impl Git {
@@ -214,13 +242,15 @@ impl Provider for Git {
                 ));
             }
         }
+        // The three calls share their options, so they list the files in the
+        // same order and agree on what was moved.
         let names = git
             .ok(argv![
                 "-C",
                 copy,
                 "diff",
                 "--name-status",
-                "--no-renames",
+                "--find-renames",
                 "-z",
                 from.as_str(),
                 to.as_str()
@@ -228,6 +258,21 @@ impl Provider for Git {
             .await
             .map_err(failed)?;
         let files: Vec<ChangedFile> = super::name_status_entries(&names.stdout).map_err(failed)?;
+        let numbers = git
+            .ok(argv![
+                "-C",
+                copy,
+                "diff",
+                "--numstat",
+                "--find-renames",
+                "--no-textconv",
+                "-z",
+                from.as_str(),
+                to.as_str()
+            ])
+            .await
+            .map_err(failed)?;
+        let counts = numstat_entries(&numbers.stdout);
         let patch = git
             .ok(argv![
                 "-C",
@@ -236,7 +281,7 @@ impl Provider for Git {
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
-                "--no-renames",
+                "--find-renames",
                 from.as_str(),
                 to.as_str()
             ])
@@ -246,6 +291,7 @@ impl Provider for Git {
         let (patch, truncated) = cut(&patch.stdout, max_bytes, capped);
         Ok(Diff {
             files,
+            counts,
             patch,
             truncated,
         })

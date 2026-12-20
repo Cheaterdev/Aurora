@@ -577,6 +577,16 @@ fn api_tables() -> (Table, Table) {
             get(issue_change),
         )
         .route(
+            "/projects/{key}/issues/{number}/change/files",
+            &["GET"],
+            get(issue_change_files),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/diff",
+            &["GET"],
+            get(issue_change_diff),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -1815,6 +1825,67 @@ async fn issue_change(
         .read(move |c| aurora_store::changes::for_issue(c, &key, number))
         .await?;
     Ok(Json(json!({ "change": change })).into_response())
+}
+
+impl From<gitwork::diff::DiffError> for ApiError {
+    fn from(err: gitwork::diff::DiffError) -> Self {
+        use gitwork::diff::DiffError;
+        let err = match err {
+            DiffError::Store(store) => return ApiError::from(store),
+            other => other,
+        };
+        let status = match &err {
+            DiffError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            DiffError::NoChange => StatusCode::NOT_FOUND,
+            DiffError::UnknownRevision(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            DiffError::NoBase | DiffError::NoRepository | DiffError::Unavailable(_) => {
+                StatusCode::CONFLICT
+            }
+            DiffError::Failed(_) => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        ApiError::new(status, err.message())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeFilesQuery {
+    revision: Option<String>,
+}
+
+/// The files a revision of the task's change changed against its run's
+/// base (the newest revision when none is named), with lines added and
+/// removed.
+async fn issue_change_files(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiQuery(query): ApiQuery<ChangeFilesQuery>,
+) -> ApiResult<Response> {
+    let loaded = gitwork::diff::load(&store, &key, number).await?;
+    let files = loaded.files(query.revision.as_deref()).await?;
+    Ok(Json(json!({ "files": files })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeDiffQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+/// The diff between two revisions of the task's change: `from` a revision
+/// or `base` (the default, the base of `to`'s run), `to` a revision (the
+/// newest by default).
+async fn issue_change_diff(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiQuery(query): ApiQuery<ChangeDiffQuery>,
+) -> ApiResult<Response> {
+    let loaded = gitwork::diff::load(&store, &key, number).await?;
+    let diff = loaded
+        .between(query.from.as_deref(), query.to.as_deref())
+        .await?;
+    Ok(Json(json!({ "diff": diff })).into_response())
 }
 
 // ---- links ----

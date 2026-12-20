@@ -155,6 +155,56 @@ async fn diff_between_two_commits_lists_the_files_and_cuts_the_patch() {
 }
 
 #[tokio::test]
+async fn diff_counts_lines_marks_binary_files_and_finds_a_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = make_repo(&dir.path().join("repo"));
+    std::fs::write(repo.join("keep.txt"), "a\nb\nc\nd\ne\nf\n").unwrap();
+    let first = rev(&commit(&repo, "first"));
+    std::fs::rename(repo.join("keep.txt"), repo.join("moved.txt")).unwrap();
+    std::fs::write(repo.join("README.md"), "one\ntwo\n").unwrap();
+    std::fs::write(repo.join("blob.bin"), [0u8, 1, 2, 0, 255, 0]).unwrap();
+    let second = rev(&commit(&repo, "second"));
+
+    let diff = git()
+        .diff(&repo, &first, &second, 1 << 20, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.files,
+        [
+            file("README.md", FileStatus::Modified),
+            file("blob.bin", FileStatus::Added),
+            file(
+                "moved.txt",
+                FileStatus::Renamed {
+                    from: "keep.txt".into()
+                }
+            ),
+        ]
+    );
+    let counts: Vec<(&str, Option<u64>, Option<u64>)> = diff
+        .counts
+        .iter()
+        .map(|c| (c.path.as_str(), c.added, c.removed))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("README.md", Some(2), Some(1)),
+            ("blob.bin", None, None),
+            ("moved.txt", Some(0), Some(0)),
+        ]
+    );
+    assert!(diff.counts[1].binary());
+    assert!(diff.patch.contains("Binary files"), "{}", diff.patch);
+    assert!(
+        diff.patch.contains("rename from keep.txt"),
+        "{}",
+        diff.patch
+    );
+}
+
+#[tokio::test]
 async fn fetch_clones_a_remote_and_brings_a_new_revision() {
     let dir = tempfile::tempdir().unwrap();
     let origin = make_repo(&dir.path().join("origin"));

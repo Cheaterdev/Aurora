@@ -89,7 +89,7 @@ build time; nothing in the interface is platform specific.
 | Check a base line | `check_base(repo, name, limit)` | used (`check_branch`) |
 | Prepare a working copy for a run | `prepare(PrepareRequest, limit) -> Prepared { base_name, base }` | used (`resolve_base` + `create_worktree`, `sync_clone` for a `Source::Remote`) |
 | List changed files | `changes(copy, base, limit) -> Changes` | used (`inspect`) |
-| Diff between two revisions | `diff(copy, from, to, max_bytes, limit) -> Diff` | new (today only `diff --name-only` inside `inspect`) |
+| Diff between two revisions | `diff(copy, from, to, max_bytes, limit) -> Diff` | used (a task's changed files and diffs) |
 | Fetch a revision | `fetch(source, Option<revision>, limit)` | used with `None` (a worker fetches the whole clone); fetching one revision is new |
 | Publish | `publish(copy, branch, revision, limit) -> RevisionId` | new (Aurora never pushes today) |
 | Update | `update(copy, base, limit) -> Integration` | new |
@@ -165,6 +165,31 @@ A task has a stored change that does not depend on the provider: the
 * Read: `GET /projects/{key}/issues/{number}/change` and the MCP tool
   `get_change`, under the same access as the task (`issues.read` for an
   extension).
+
+### Changed files and diffs
+
+`crates/aurora/src/gitwork/diff.rs`, read only, through `Provider::diff` in
+the project's repository on the server (`repo_path`; a local run's commits
+are there because its worktree shares the repository).
+
+* The files of a revision are its diff against the base its run started
+  from; the diff of a pair is `from` (a revision of the change, or `base`:
+  the base of `to`'s run) to `to`. `GET .../change/files`, `GET
+  .../change/diff`, MCP `get_change_files`, `get_change_diff`, and the
+  task's Changes tab (`/p/{key}/{number}/changes`, a plain GET form for the
+  pair, a collapsible block per file without script).
+* The provider finds moves (`--find-renames` for the file list, the line
+  counts and the patch alike, so they agree); line counts come from
+  `--numstat`, `null` for a binary file.
+* Limits: the patch is asked for at most 2 MiB; one file's hunks over
+  256 KiB, a binary file, and a file the cut falls in or after carry a note
+  instead of text. The counts are never cut.
+* Revisions never change, so a computed pair is kept in memory (the newest
+  64 pairs, keyed by repository and both revision ids); errors are not kept.
+* A worker's run has its commits on the worker only; its diff answers that
+  the revision is not in the repository (`409`), and the tab says so.
+* File text is returned as stored; the page escapes it (maud), and the API
+  leaves escaping to whoever shows it.
 
 Events (entity `change`, with the project; actor the agent's user at a run's
 end), delivered to extensions with `issues.read`:

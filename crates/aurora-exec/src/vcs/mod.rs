@@ -331,10 +331,28 @@ fn sorted_paths(files: &[ChangedFile]) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
     pub files: Vec<ChangedFile>,
-    /// The patch text, cut at the caller's limit.
+    /// Lines added and removed per file, by the file's (new) path; never cut.
+    pub counts: Vec<LineCount>,
+    /// The patch text, cut at the caller's limit. Its files come in the
+    /// order of `files`.
     pub patch: String,
     /// `patch` was cut.
     pub truncated: bool,
+}
+
+/// Lines added and removed in one file of a [`Diff`]; both `None` for a file
+/// the provider holds as binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineCount {
+    pub path: String,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+impl LineCount {
+    pub fn binary(&self) -> bool {
+        self.added.is_none() && self.removed.is_none()
+    }
 }
 
 /// The result of [`Provider::integrate`].
@@ -385,8 +403,8 @@ pub trait Provider: Send + Sync {
         limit: Duration,
     ) -> impl Future<Output = Result<Changes, ProviderError>> + Send;
 
-    /// The difference between two revisions, the patch cut at `max_bytes`.
-    /// New. Read only.
+    /// The difference between two revisions, the patch cut at `max_bytes`;
+    /// a moved file is one entry ([`FileStatus::Renamed`]). Read only.
     fn diff(
         &self,
         copy: &Path,

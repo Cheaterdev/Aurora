@@ -18,6 +18,7 @@ mod assets;
 mod automations;
 mod automations_view;
 mod blocks;
+mod changes_view;
 mod claude_form;
 mod contexts;
 mod contexts_view;
@@ -151,6 +152,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/runs/{id}", get(run_page))
         .route("/p/{key}/runs/{id}/live", get(run_fragment))
         .route("/p/{key}/{number}", get(issue_page))
+        .route("/p/{key}/{number}/changes", get(changes_page))
         .route("/p/{key}/{number}/runs", get(runs_fragment))
         .route("/p/{key}/{number}/activity", get(activity_fragment))
         .route("/p/{key}/{number}/comments", get(comments_fragment))
@@ -988,6 +990,41 @@ async fn issue_page(
         .await?;
     issue.link_answer = query.link;
     Ok(ok(view::issue_page(&issue)))
+}
+
+#[derive(Deserialize)]
+struct ChangesQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn changes_page(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Query(query): Query<ChangesQuery>,
+) -> PageResult {
+    let data = store
+        .read(move |c| data::load_changes(c, principal.user_id, &key, number))
+        .await?;
+    let has_revisions = data
+        .change
+        .as_ref()
+        .is_some_and(|c| !c.revisions.is_empty());
+    let diff = if has_revisions {
+        let loaded = crate::gitwork::diff::Loaded {
+            change: data.change.clone(),
+            repo: data.project.repo_path.clone(),
+        };
+        Some(
+            loaded
+                .between(query.from.as_deref(), query.to.as_deref())
+                .await,
+        )
+    } else {
+        None
+    };
+    Ok(ok(changes_view::changes_page(&data, diff.as_ref())))
 }
 
 async fn runs_fragment(

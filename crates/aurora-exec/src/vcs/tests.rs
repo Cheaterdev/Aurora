@@ -178,6 +178,7 @@ impl Provider for Fake {
     ) -> Result<Diff, ProviderError> {
         Ok(Diff {
             files: Vec::new(),
+            counts: Vec::new(),
             patch: String::new(),
             truncated: false,
         })

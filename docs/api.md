@@ -350,6 +350,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/unarchive` | Writer | issues.write |
 | GET | `/projects/{key}/issues/{number}/events` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/change` | Any | issues.read |
+| GET | `/projects/{key}/issues/{number}/change/files` | Any | issues.read |
+| GET | `/projects/{key}/issues/{number}/change/diff` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
@@ -1405,10 +1407,37 @@ being worked on (`open` or `published`), else the newest:
 revisions}`. `provider` is `git`, `identifier` the branch of the run that
 started the change, `state` one of `open`, `published`, `integrated`,
 `abandoned`. `revisions`, oldest first, never change once written:
-`{id, revision, run_id, created, files_changed, files, files_cut, subject}`
+`{id, revision, run_id, created, files_changed, files, files_cut, subject,
+base, remote}`
 (`revision` is the provider's id, for git the commit; `files` the paths the
-run changed, at most 500). Read only: the end of a run with a new commit is
-the only writer. See `docs/version-control.md`.
+run changed, at most 500; `base` the revision the run started from, `null`
+when not recorded; `remote` true when a worker made it). Read only: the end
+of a run with a new commit is the only writer. See `docs/version-control.md`.
+
+### `GET /api/v1/projects/{key}/issues/{number}/change/diff`
+
+Query (both optional) `from`, a revision id of the change or `base` (the
+default: the base of `to`'s run), and `to`, a revision id (the newest by
+default). `{"diff": {from, from_label, to, files, added, removed,
+truncated}}`: `from` the revision diffed from, `from_label` `base` or the id
+asked for. Each file is `{path, from?, status, added, removed, binary, note,
+patch?}`: `status` `added`, `modified`, `deleted`, `renamed` or `copied`
+(with the old path in `from`) or `type_changed`; `added` and `removed` are
+line counts, `null` for a binary file; `patch` is the file's unified hunks
+(from its first `@@`), as text in the repository: escape it before showing.
+`note` says why there is no `patch`: `binary`, `too_large` (over 256 KiB) or
+`cut` (the whole diff is cut at 2 MiB); `truncated` is true when any file was
+left out for size. Computed through the provider in the project's
+repository on the server, read only, and kept per revision pair. `404`
+without a change, `422` for a revision not in the change, `409` when the
+project has no repository on the server or the repository does not have
+the revision (a worker's run; its commits stay on that worker), `503` when
+the provider fails.
+
+### `GET /api/v1/projects/{key}/issues/{number}/change/files`
+
+Query `revision` (optional, the newest by default). `{"files": ...}`: the
+diff of the revision against its run's base, as above without any `patch`.
 
 ## Links
 
