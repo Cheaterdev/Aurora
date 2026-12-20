@@ -224,8 +224,43 @@ They are not on the task's own activity list (`GET
 Joining a task's change into the project's base branch on the server.
 Off by default and never started by Aurora itself. The store's half is
 `aurora_store::integration` (migration 79), the whole request
-`crate::gitwork::integrate::integrate` in the server; no API route, MCP tool
-or page calls it yet.
+`crate::gitwork::integrate` in the server (`integrate_logged` for a caller
+with a request id of the request log: the API, MCP and the page).
+
+**The flow.**
+
+1. The owner turns on "allow integration" for the project: the Repository
+   tab of the project's settings, or `PUT /projects/{key}/integration`
+   `{"allowed": true}`.
+2. A run on a task commits work; the task's change gets a revision (see "A
+   task's change").
+3. A person, or a coordinator agent, asks to integrate the change: the
+   Integrate button on the task's Changes tab, `POST
+   /projects/{key}/issues/{number}/change/integrate` with an
+   `Idempotency-Key`, or the MCP tool `integrate_change` with a
+   `request_id`. The request id is required everywhere.
+4. The gates are asked; the provider joins the newest revision into the base
+   branch, or finds conflicts and changes nothing.
+5. The answer is recorded: the change becomes `integrated` with the branch's
+   new revision, or stays open with the conflicting files. `GET
+   .../change`, the MCP tool `get_change` and the Changes tab show the
+   newest attempt.
+
+**Who may ask.** A person (owner or member, with a key that may write), or a
+registered agent with the role `coordinator` that works in the project
+(`integration::may_integrate`, checked in the store's `begin`, so every
+surface and a repeat alike). Any other agent and every extension get
+`403`. The Integrate button is drawn only for someone who may, while the
+setting is on and the change is worked on; otherwise the tab says why.
+
+**Answers.** API: `200` `{integration}` (integrated, or conflict),
+`409` `{error, blocks}` when a gate blocks it, `503` `{error, integration}`
+when the provider failed. MCP: the attempt, or an error result with the
+reason for a block or a failure. The page goes back to the tab after a
+recorded attempt, and shows the reason above the button otherwise. A
+repeat with the same request id answers as the first time (the request
+log), a blocked one included, so a blocked repeat records no second gate
+decision; a failed one is not kept and goes ahead again.
 
 * **Setting.** A project allows it with "allow integration"
   (`project.allow_integration`, default off), changed by the owner only

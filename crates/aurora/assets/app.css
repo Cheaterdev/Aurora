@@ -9434,6 +9434,22 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   overflow-wrap: anywhere;
 }
 
+.change-attempt > p {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.change-conflicts {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-4);
+}
+
+.change-integrate {
+  margin-bottom: var(--space-4);
+}
+
 .change-pair {
   display: flex;
   flex-wrap: wrap;

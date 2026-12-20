@@ -335,6 +335,43 @@ struct World {
     hook_delivery: i64,
     /// The plan version of the workflow `flow-plan`.
     plan_version: String,
+    /// The repository of project INT, whose task 1 has a change to integrate
+    /// (integration allowed).
+    _int_repo: tempfile::TempDir,
+}
+
+/// Project INT with task 1, whose change has one revision in a real
+/// repository, and "allow integration" on.
+async fn integration_world(s: &Server) -> tempfile::TempDir {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "INT", "name": "Integration"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/INT/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/INT/issues",
+        Some(json!({"title": "Integrate me"})),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) =
+        common::change::repository(&dir.path().join("repo"), "aurora/INT-1-run1", false);
+    common::change::seed(&s.store, 1, "INT", 1, "int-bot", &repo, work).await;
+    s.ok(
+        "PUT",
+        "/api/v1/projects/INT/integration",
+        Some(json!({"allowed": true})),
+    )
+    .await;
+    dir
 }
 
 async fn build_world(s: &Server) -> World {
@@ -905,7 +942,9 @@ async fn build_world(s: &Server) -> World {
     assert_eq!(paired.status, 201, "{}", paired.body);
     let worker_revoke = paired.json()["worker"]["id"].as_i64().unwrap();
     let (worker_key, remote_started, remote_finish) = remote_world(s).await;
+    let int_repo = integration_world(s).await;
     World {
+        _int_repo: int_repo,
         worker_revoke,
         worker_key,
         remote_started,
@@ -1802,6 +1841,19 @@ fn samples(w: &World) -> Vec<Sample> {
             200,
         )
         .body(json!({"route_agents": true}), json!({"route_people": false})),
+        sample(
+            "PUT",
+            "/projects/{key}/integration",
+            "/projects/TRK/integration",
+            200,
+        )
+        .body(json!({"allowed": true}), json!({"allowed": false})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/integrate",
+            "/projects/INT/issues/1/change/integrate",
+            200,
+        ),
         sample(
             "PATCH",
             "/projects/{key}/issues/{number}/readiness",
@@ -2923,6 +2975,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "link_issues",
             json!({"issue": "TRK-5", "to": 6, "kind": "relates"}),
             json!({"issue": "TRK-5", "to": 6, "kind": "blocks"}),
+        ),
+        (
+            "integrate_change",
+            json!({"issue": "INT-1"}),
+            json!({"project": "INT", "number": 1}),
         ),
         (
             "set_issue_areas",

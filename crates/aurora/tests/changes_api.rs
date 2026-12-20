@@ -180,7 +180,10 @@ fn runs_add_revisions_to_the_tasks_change_and_rest_and_mcp_read_it() {
     project(&a, &owner, "BB", repo.path());
 
     let path = "/api/v1/projects/AA/issues/1/change";
-    assert_eq!(ok(&a, &owner, "GET", path, None), json!({"change": null}));
+    assert_eq!(
+        ok(&a, &owner, "GET", path, None),
+        json!({"change": null, "integration": null, "integration_allowed": false})
+    );
     let none = tool(&a, &owner, "get_change", json!({"issue": "AA-1"}));
     assert_eq!(none["isError"], false, "{none}");
     assert_eq!(none["structuredContent"]["change"], Value::Null);
@@ -621,7 +624,7 @@ fn a_crash_between_the_change_and_its_events_leaves_no_half_state() {
             "/api/v1/projects/AA/issues/1/change",
             None
         ),
-        json!({"change": null})
+        json!({"change": null, "integration": null, "integration_allowed": false})
     );
     assert_checks_green(&db, "after the restart");
     server.kill();

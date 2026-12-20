@@ -52,6 +52,8 @@ pub struct BoardData {
     pub notes: aurora_store::notes::NotesInfo,
     /// The documents that can be pinned (not archived), flat.
     pub documents: Vec<DocumentSummary>,
+    /// The project's "allow integration" setting.
+    pub integration_allowed: bool,
     /// The runs that are running now, newest first.
     pub running: Vec<Run>,
     /// The server's time, which the elapsed times of the running runs count from.
@@ -523,6 +525,10 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         removals: aurora_store::removal::open_cards(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
         documents: documents::list_documents(conn, key, false)?,
+        integration_allowed: {
+            let id = projects::get_project(conn, key)?.id;
+            aurora_store::integration::allowed(conn, id)?
+        },
         running: runs::list_runs(
             conn,
             &RunFilter {
@@ -581,19 +587,39 @@ pub struct ChangesData {
     pub project: Project,
     pub issue: Issue,
     pub change: Option<aurora_store::changes::Change>,
+    /// The newest attempt to integrate the change.
+    pub integration: Option<aurora_store::integration::Attempt>,
+    /// The project allows integration.
+    pub integration_allowed: bool,
+    /// The reader may ask to integrate.
+    pub may_integrate: bool,
+    /// Why the last press of Integrate did nothing, shown above the button.
+    pub notice: Option<String>,
 }
 
 pub fn load_changes(
     conn: &Connection,
-    user_id: i64,
+    principal: &Principal,
     key: &str,
     number: i64,
 ) -> Result<ChangesData, StoreError> {
+    use aurora_store::integration;
+    let project = projects::get_project(conn, key)?;
+    let change = aurora_store::changes::for_issue(conn, key, number)?;
+    let latest = match &change {
+        Some(change) => integration::latest(conn, change.id)?,
+        None => None,
+    };
     Ok(ChangesData {
-        user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
+        user: auth::get_user(conn, principal.user_id)?,
+        integration_allowed: integration::allowed(conn, project.id)?,
+        may_integrate: principal.scope.allows_writes()
+            && integration::may_integrate(conn, principal, project.id)?,
         issue: issues::get_issue(conn, key, number)?.issue,
-        change: aurora_store::changes::for_issue(conn, key, number)?,
+        project,
+        change,
+        integration: latest,
+        notice: None,
     })
 }
 

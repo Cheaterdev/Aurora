@@ -192,6 +192,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_change` | ISSUE | yes | issues.read |
 | `get_change_files` | ISSUE, revision | yes | issues.read |
 | `get_change_diff` | ISSUE, from, to | yes | issues.read |
+| `integrate_change` | ISSUE, **request_id** | no | - |
 | `get_blocks` | ISSUE, or **run** | yes | - |
 | `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
@@ -449,9 +450,24 @@ latest run that kept changes did against them (`state` `match`, `mismatch` or
 ### `get_change`
 
 `issue` or `project` and `number`. The task's change with its revisions, as
-`GET /projects/{key}/issues/{number}/change` answers (`{"change": ...}`,
-`null` when the task has none). The summary names the state, the identifier
-and the number of revisions.
+`GET /projects/{key}/issues/{number}/change` answers (`{"change",
+"integration", "integration_allowed"}`; `change` is `null` when the task has
+none, `integration` the newest attempt to integrate it). The summary names
+the state, the identifier and the number of revisions.
+
+### `integrate_change`
+
+`issue` or `project` and `number`; `request_id` is **required**. Integrates
+the task's change into the project's base branch on the server, as `POST
+/projects/{key}/issues/{number}/change/integrate` does: for a person or a
+coordinator agent of the project only, never for another agent or an
+extension. The answer is `{"integration": ...}`; the summary says
+"Integrated into <branch> at <revision>", or "Not integrated: n file(s)
+conflict ..." with the files (nothing changed). A gate that blocks it (the
+project's "allow integration" setting is off) is an error result with the
+reason, and so is a provider failure; the same `request_id` answers a
+blocked call the same again, and tries a failed one again. The same call
+repeated never integrates twice.
 
 ### `get_change_files`
 

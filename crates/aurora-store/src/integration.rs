@@ -94,6 +94,30 @@ pub fn allowed(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
     on.ok_or_else(|| not_found("project"))
 }
 
+/// The refusal for a caller that may not integrate.
+pub const NOT_ALLOWED: &str =
+    "only a person or a coordinator agent of this project can integrate a change";
+
+/// Whether `actor` may ask to integrate a change of the project: a person
+/// (owner or member), or a registered agent with the role `coordinator` that
+/// works in the project. Any other agent, and an extension, may not.
+pub fn may_integrate(
+    conn: &Connection,
+    actor: &Principal,
+    project_id: i64,
+) -> Result<bool, StoreError> {
+    if actor.role != crate::auth::Role::Agent {
+        return Ok(true);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent a
+             JOIN agent_project ap ON ap.agent_id = a.id AND ap.project_id = ?2
+             WHERE a.user_id = ?1 AND a.role = 'coordinator')",
+        params![actor.user_id, project_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Turns the project's "allow integration" setting on or off; the owner
 /// only. One `project.updated` event `{allow_integration}` when it changed;
 /// `false` and nothing written when it was so already.
@@ -285,7 +309,8 @@ pub fn target_of(
 }
 
 /// Starts (or resumes) the request `request_id` to integrate the change of
-/// the task `key`-`number` into the project's base branch. Errors: no task
+/// the task `key`-`number` into the project's base branch. Errors: a caller
+/// that may not ([`may_integrate`]; forbidden, a repeat too), no task
 /// or change (not found), an id that is not a request id, a change that is
 /// no longer worked on (conflict), no repository or no base branch to
 /// integrate into (invalid).
@@ -299,6 +324,9 @@ pub fn begin(
 ) -> Result<Begun, StoreError> {
     crate::request_log::validate_id(request_id)?;
     let project = get_project(tx, key)?;
+    if !may_integrate(tx, actor, project.id)? {
+        return Err(Rejection::Forbidden(NOT_ALLOWED.to_string()).into());
+    }
     let change = changes::for_issue(tx, key, number)?.ok_or_else(|| not_found("change"))?;
     let earlier: Option<Attempt> = tx
         .query_row(

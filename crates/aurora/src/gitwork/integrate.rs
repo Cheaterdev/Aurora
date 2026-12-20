@@ -24,6 +24,7 @@ use aurora_store::auth::Principal;
 use aurora_store::failpoints::{self, Point};
 use aurora_store::gates::Blocked;
 use aurora_store::integration::{self, Attempt, Begun, Outcome, Plan};
+use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::{Store, StoreError, now_millis};
 
 use super::{Provider, RevisionId, scrub};
@@ -71,6 +72,82 @@ pub async fn integrate<P: Provider>(
         .write(move |tx| integration::finish(tx, now_millis(), Some(actor.user_id), id, outcome))
         .await?;
     Ok(Answer::Recorded(attempt))
+}
+
+/// What a caller answers for an [`Answer`]: the body the request log keeps
+/// for a repeat. A success, or a refusal marked [`Reply::kept`], is recorded
+/// under the request id; anything else (a failed attempt) is not, so the
+/// same request id tries again.
+pub type Render = fn(&Answer) -> Result<Reply, StoreError>;
+
+/// What [`begin_logged`] found.
+enum Step {
+    Answered(Run),
+    Go(Plan),
+}
+
+/// [`integrate`] for a caller with a request id of the request log (the API,
+/// MCP and the page), with the usual time limit for each provider call: the
+/// id is the attempt's request id too. The same
+/// request again gets the first answer and changes nothing, a blocked one
+/// included (its refusal is recorded with the gate's decision, in one
+/// transaction); the same id with another request is refused by the log.
+pub async fn integrate_logged<P: Provider>(
+    store: &Store,
+    provider: &P,
+    actor: Principal,
+    key: &str,
+    number: i64,
+    request: RequestKey,
+    render: Render,
+) -> Result<Run, StoreError> {
+    let plan = match begin_logged(store, actor, key, number, request.clone(), render).await? {
+        Step::Answered(run) => return Ok(run),
+        Step::Go(plan) => plan,
+    };
+    let outcome = ask(provider, &plan, super::TIMEOUT).await;
+    failpoints::hit(Point::IntegrationAfterProvider);
+    let id = plan.attempt.id;
+    let now = now_millis();
+    let retention = store.request_retention();
+    store
+        .write(move |tx| {
+            request_log::run(tx, Some(&request), now, retention, || {
+                let attempt = integration::finish(tx, now, Some(actor.user_id), id, outcome)?;
+                render(&Answer::Recorded(attempt))
+            })
+        })
+        .await
+}
+
+async fn begin_logged(
+    store: &Store,
+    actor: Principal,
+    key: &str,
+    number: i64,
+    request: RequestKey,
+    render: Render,
+) -> Result<Step, StoreError> {
+    let key = key.to_string();
+    let now = now_millis();
+    let retention = store.request_retention();
+    store
+        .write(move |tx| {
+            if let Some(replayed) = request_log::claim(tx, &request, now, retention)? {
+                return Ok(Step::Answered(Run::Replayed(replayed)));
+            }
+            let answer = match integration::begin(tx, now, &actor, &key, number, request.id())? {
+                Begun::Go(plan) => return Ok(Step::Go(plan)),
+                Begun::Done(attempt) => Answer::Recorded(attempt),
+                Begun::Blocked(blocks) => Answer::Blocked(blocks),
+            };
+            let reply = render(&answer)?;
+            if (200..300).contains(&reply.status) || reply.keep {
+                request_log::record(tx, &request, now, &reply)?;
+            }
+            Ok(Step::Answered(Run::Fresh(reply)))
+        })
+        .await
 }
 
 /// The provider's answer to `plan`, with every message scrubbed of the

@@ -4,9 +4,12 @@
 //! maud's escaping.
 
 use aurora_store::changes::{Change, Revision};
+use aurora_store::integration::{Attempt, AttemptState};
 use maud::{Markup, html};
 
+use super::contexts::fresh_request_id;
 use super::data::ChangesData;
+use super::forms;
 use super::runs_view::diffstat;
 use super::time::when_tag;
 use super::view::{Frame, layout};
@@ -219,6 +222,93 @@ fn diff_part(change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
     }
 }
 
+/// The newest attempt to integrate, the reason the last press did nothing,
+/// and the Integrate button: a plain form post, drawn only for someone who
+/// may integrate, while the project allows it and the change is worked on.
+fn integration_part(data: &ChangesData, change: &Change) -> Markup {
+    let key = data.project.key.as_str();
+    let number = data.issue.number;
+    let can_press = data.may_integrate
+        && data.integration_allowed
+        && change.state.is_active()
+        && !change.revisions.is_empty();
+    html! {
+        section aria-labelledby="change-integration" {
+            h2 #change-integration { "Integration" }
+            @if let Some(attempt) = &data.integration {
+                (attempt_part(change, attempt))
+            }
+            (forms::flash(None, data.notice.as_deref()))
+            @if can_press {
+                form.change-integrate method="post"
+                    action={ "/p/" (key) "/" (number) "/changes/integrate" } {
+                    input type="hidden" name="request_id" value=(fresh_request_id());
+                    p.hint {
+                        "Joins the newest revision into the project's base branch on this server. "
+                        "When a file conflicts, nothing changes and the files are listed here."
+                    }
+                    button.btn type="submit" { "Integrate" }
+                }
+            } @else if !data.integration_allowed {
+                p.hint {
+                    "Integration is off for this project. The owner can turn it on in the project's settings."
+                }
+            } @else if !data.may_integrate && change.state.is_active() {
+                p.hint { "Only a person or a coordinator agent can integrate a change." }
+            }
+        }
+    }
+}
+
+fn attempt_part(change: &Change, attempt: &Attempt) -> Markup {
+    let revision = html! {
+        "revision " (ordinal(change, &attempt.revision).unwrap_or(0))
+        " (" code title=(attempt.revision) { (short(&attempt.revision)) } ")"
+    };
+    html! {
+        div.change-attempt data-state=(attempt.state.as_str()) {
+            @match attempt.state {
+                AttemptState::Integrated => {
+                    p {
+                        span.badge { "integrated" } " "
+                        (revision) " into " code { (attempt.target) } ", "
+                        (when_tag(attempt.updated)) "."
+                    }
+                    p.meta {
+                        "The branch is now at "
+                        code title=[attempt.result.as_deref()] {
+                            (attempt.result.as_deref().map_or("", short))
+                        } "."
+                    }
+                }
+                AttemptState::Conflict => {
+                    p {
+                        span.badge data-variant="destructive" { "conflict" } " "
+                        (revision) " was not integrated into " code { (attempt.target) }
+                        ": " (attempt.files.len()) " file(s) conflict. Nothing changed. "
+                        (when_tag(attempt.updated))
+                    }
+                    ul.change-conflicts aria-label="Conflicting files" {
+                        @for file in &attempt.files {
+                            li { span.diff-path { (file) } }
+                        }
+                    }
+                }
+                AttemptState::Failed | AttemptState::Pending => {
+                    p {
+                        span.badge data-variant="secondary" { (attempt.state.as_str()) } " "
+                        (revision) " was not integrated into " code { (attempt.target) } ". "
+                        (when_tag(attempt.updated))
+                    }
+                    @if let Some(message) = &attempt.message {
+                        p.meta { (message) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `diff` is `None` when the task has no change or no revision yet.
 pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
     let key = data.project.key.as_str();
@@ -251,6 +341,7 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
                             span.badge data-variant="secondary" { (change.state.as_str()) }
                             " " (change.provider) " " code { (change.identifier) }
                         }
+                        (integration_part(data, change))
                         section aria-labelledby="change-revisions" {
                             h2 #change-revisions { "Revisions" }
                             ol.change-revisions {

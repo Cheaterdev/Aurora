@@ -1464,6 +1464,30 @@ fn repository_form(project: &Project) -> Markup {
     }
 }
 
+/// "Allow integration". Owner only: the caller does not build it for anyone
+/// else.
+fn integration_form(allowed: bool) -> Markup {
+    html! {
+        form.settings-form data-form="integration-settings" {
+            h3 { "Integration" }
+            p.hint {
+                "When this is on, a person or a coordinator agent can integrate a task's change: "
+                "Aurora joins its newest revision into the base branch of the repository on this server. "
+                "It never happens by itself, and a change with conflicting files is left as it is. "
+                "Off by default."
+            }
+            div.field {
+                label.label.switch-line {
+                    input.input type="checkbox" role="switch" name="allowed" checked[allowed];
+                    "Allow integration"
+                }
+            }
+            button.btn data-variant="outline" type="submit" { "Save integration" }
+            p.field-msg role="alert" {}
+        }
+    }
+}
+
 /// One line, the library's Alert, while a document is pinned. Pinning and
 /// unpinning are in the settings sheet.
 fn coordinator_notes_line(data: &BoardData) -> Markup {
@@ -1609,7 +1633,10 @@ fn settings_sheet(data: &BoardData) -> Markup {
                         }))
                         @if owner {
                             (settings_panel("notes", false, pin_notes_form(data)))
-                            (settings_panel("repository", false, repository_form(&data.project)))
+                            (settings_panel("repository", false, html! {
+                                (repository_form(&data.project))
+                                (integration_form(data.integration_allowed))
+                            }))
                         }
                     }
                 }

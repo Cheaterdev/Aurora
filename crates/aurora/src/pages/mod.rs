@@ -180,6 +180,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/workers/pairing-codes", post(workers::create_pairing_code))
         .route("/workers/{id}/settings", post(workers::save_settings))
         .route("/workers/{id}/revoke", post(workers::revoke))
+        .route(
+            "/p/{key}/{number}/changes/integrate",
+            post(integrate_submit),
+        )
         .route("/p/{key}/ideas", post(ideas::create))
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
@@ -1004,9 +1008,26 @@ async fn changes_page(
     Path((key, number)): Path<(String, i64)>,
     Query(query): Query<ChangesQuery>,
 ) -> PageResult {
-    let data = store
-        .read(move |c| data::load_changes(c, principal.user_id, &key, number))
+    changes_response(&store, principal, key, number, query, None).await
+}
+
+/// The Changes tab, with `notice` (status, text) above the Integrate button
+/// when the last press did nothing.
+async fn changes_response(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    query: ChangesQuery,
+    notice: Option<(StatusCode, String)>,
+) -> PageResult {
+    let mut data = store
+        .read(move |c| data::load_changes(c, &principal, &key, number))
         .await?;
+    let status = notice
+        .as_ref()
+        .map_or(StatusCode::OK, |(status, _)| *status);
+    data.notice = notice.map(|(_, text)| text);
     let has_revisions = data
         .change
         .as_ref()
@@ -1024,7 +1045,84 @@ async fn changes_page(
     } else {
         None
     };
-    Ok(ok(changes_view::changes_page(&data, diff.as_ref())))
+    Ok(html_response(
+        status,
+        changes_view::changes_page(&data, diff.as_ref()),
+    ))
+}
+
+#[derive(Deserialize)]
+struct IntegrateForm {
+    request_id: String,
+}
+
+/// The Integrate button: a plain form post with the request id the page was
+/// drawn with, so pressing it twice integrates once. Back to the tab when
+/// the attempt was recorded (integrated, conflict); the tab with the reason
+/// otherwise.
+async fn integrate_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<IntegrateForm>,
+) -> PageResult {
+    let plain = || ChangesQuery {
+        from: None,
+        to: None,
+    };
+    let request = match aurora_store::request_log::RequestKey::new(
+        principal.user_id,
+        &form.request_id,
+        &[
+            b"page-integrate",
+            key.as_bytes(),
+            number.to_string().as_bytes(),
+        ],
+    ) {
+        Ok(request) => request,
+        Err(why) => {
+            let err = crate::routes::ApiError::from(StoreError::from(why));
+            let notice = (err.status(), err.message().to_string());
+            return changes_response(&store, principal, key, number, plain(), Some(notice)).await;
+        }
+    };
+    let run = crate::gitwork::integrate::integrate_logged(
+        &store,
+        &crate::gitwork::Git::system(),
+        principal,
+        &key,
+        number,
+        request,
+        crate::routes::integration_reply,
+    )
+    .await;
+    let (status, body) = match run {
+        Ok(aurora_store::request_log::Run::Fresh(reply)) => (reply.status, Some(reply.body)),
+        Ok(aurora_store::request_log::Run::Replayed(replayed)) => (replayed.status, replayed.body),
+        Err(StoreError::Rejected(Rejection::NotFound(_))) => return Err(PageError::NotFound),
+        Err(err) => {
+            let err = crate::routes::ApiError::from(err);
+            let notice = (err.status(), err.message().to_string());
+            return changes_response(&store, principal, key, number, plain(), Some(notice)).await;
+        }
+    };
+    if status == 200 {
+        return Ok(Redirect::to(&format!("/p/{key}/{number}/changes")).into_response());
+    }
+    let why = body
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .and_then(|value| value["error"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "The change was not integrated.".to_string());
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT);
+    changes_response(
+        &store,
+        principal,
+        key,
+        number,
+        plain(),
+        Some((status, format!("Not integrated: {why}"))),
+    )
+    .await
 }
 
 async fn runs_fragment(

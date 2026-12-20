@@ -587,6 +587,16 @@ fn api_tables() -> (Table, Table) {
             get(issue_change_diff),
         )
         .route(
+            "/projects/{key}/issues/{number}/change/integrate",
+            &["POST"],
+            post(integrate_change),
+        )
+        .route(
+            "/projects/{key}/integration",
+            &["GET", "PUT"],
+            get(get_integration_setting).put(put_integration_setting),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -1816,15 +1826,134 @@ async fn issue_events(
     Ok(Json(json!({ "events": list })).into_response())
 }
 
-/// The task's change with its revisions; `null` when it has none.
+/// The task's change with its revisions (`null` when it has none), the
+/// newest attempt to integrate it (`null` when none) and whether the project
+/// allows integration.
 async fn issue_change(
     State(store): State<Store>,
     Path((key, number)): Path<(String, i64)>,
 ) -> ApiResult<Response> {
-    let change = store
-        .read(move |c| aurora_store::changes::for_issue(c, &key, number))
+    let view = store.read(move |c| change_view(c, &key, number)).await?;
+    Ok(Json(view).into_response())
+}
+
+/// `{change, integration, integration_allowed}`, as `GET .../change` and the
+/// MCP tool `get_change` answer.
+pub(crate) fn change_view(
+    conn: &aurora_store::rusqlite::Connection,
+    key: &str,
+    number: i64,
+) -> Result<serde_json::Value, StoreError> {
+    use aurora_store::integration;
+    let project = projects::get_project(conn, key)?;
+    let change = aurora_store::changes::for_issue(conn, key, number)?;
+    let latest = match &change {
+        Some(change) => integration::latest(conn, change.id)?,
+        None => None,
+    };
+    Ok(json!({
+        "change": change,
+        "integration": latest,
+        "integration_allowed": integration::allowed(conn, project.id)?,
+    }))
+}
+
+/// The answer to a request to integrate, as the API sends it: `200` with
+/// `{integration}` once integrated or stopped at a conflict, `409` with
+/// `{error, blocks}` when a gate blocks it (kept under the request id), `503`
+/// with `{error, integration}` when the provider failed (not kept, so the
+/// same request id tries again).
+pub(crate) fn integration_reply(
+    answer: &gitwork::integrate::Answer,
+) -> Result<aurora_store::request_log::Reply, StoreError> {
+    use aurora_store::integration::AttemptState;
+    use aurora_store::request_log::Reply;
+    use gitwork::integrate::Answer;
+    Ok(match answer {
+        Answer::Blocked(blocks) => {
+            let reason = blocks
+                .iter()
+                .map(|b| b.block.reason.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            Reply::kept(
+                StatusCode::CONFLICT.as_u16(),
+                json!({ "error": reason, "blocks": blocks }).to_string(),
+            )
+        }
+        Answer::Recorded(attempt) if attempt.state == AttemptState::Failed => Reply::new(
+            StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+            json!({
+                "error": attempt.message.as_deref().unwrap_or("the integration failed"),
+                "integration": attempt,
+            })
+            .to_string(),
+        ),
+        Answer::Recorded(attempt) => Reply::new(
+            StatusCode::OK.as_u16(),
+            json!({ "integration": attempt }).to_string(),
+        ),
+    })
+}
+
+/// Integrates the task's change into the project's base branch: for a person
+/// or a coordinator agent, under a request id (`Idempotency-Key`, required).
+async fn integrate_change(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let Some(request) = idem::request_key() else {
+        return Err(invalid(
+            "integrating needs a request id: send the Idempotency-Key header".into(),
+        ));
+    };
+    let run = gitwork::integrate::integrate_logged(
+        &store,
+        &Git::system(),
+        actor,
+        &key,
+        number,
+        request,
+        integration_reply,
+    )
+    .await?;
+    aurora_store::failpoints::hit(aurora_store::failpoints::Point::AfterCommitBeforeResponse);
+    Ok(idem::respond(run))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntegrationSetting {
+    allowed: bool,
+}
+
+/// Whether the project allows integration: `{allowed}`.
+async fn get_integration_setting(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let allowed = store
+        .read(move |c| {
+            let project = projects::get_project(c, &key)?;
+            aurora_store::integration::allowed(c, project.id)
+        })
         .await?;
-    Ok(Json(json!({ "change": change })).into_response())
+    Ok(Json(json!({ "allowed": allowed })).into_response())
+}
+
+/// Turns "allow integration" on or off (the owner only); answers `{allowed}`.
+async fn put_integration_setting(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<IntegrationSetting>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::integration::set_allowed(tx, now_millis(), &actor, &key, body.allowed)?;
+        Ok(json!({ "allowed": body.allowed }))
+    })
+    .await
 }
 
 impl From<gitwork::diff::DiffError> for ApiError {

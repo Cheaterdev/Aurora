@@ -2226,6 +2226,14 @@
         form.elements.base_branch.value = saved.base_branch || '';
         message($('.field-msg', form), 'Saved', 'saved');
       });
+    },
+    'integration-settings': function (form) {
+      return api('PUT', '/projects/' + encodeURIComponent(project) + '/integration', {
+        allowed: form.elements.allowed.checked
+      }).then(function (saved) {
+        form.elements.allowed.checked = saved.allowed;
+        message($('.field-msg', form), 'Saved', 'saved');
+      });
     }
   };
 

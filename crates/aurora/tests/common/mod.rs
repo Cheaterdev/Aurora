@@ -3,6 +3,7 @@
 use aurora_store::Store;
 use sha2::{Digest, Sha256};
 
+pub mod change;
 pub mod harness;
 
 /// A fixed key for tests that are not about authentication.

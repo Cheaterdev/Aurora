@@ -312,6 +312,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}/completion-policy` | Owner | - |
 | GET | `/projects/{key}/intake` | Any | - |
 | PATCH | `/projects/{key}/intake` | Owner | - |
+| GET | `/projects/{key}/integration` | Any | - |
+| PUT | `/projects/{key}/integration` | Owner | - |
 | GET | `/projects/{key}/columns` | Any | issues.read |
 | POST | `/projects/{key}/columns` | Writer | - |
 | PUT | `/projects/{key}/columns/order` | Writer | - |
@@ -352,6 +354,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/change` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/change/files` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/change/diff` | Any | issues.read |
+| POST | `/projects/{key}/issues/{number}/change/integrate` | Person, or a coordinator agent of the project | - |
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
@@ -942,6 +945,17 @@ Owner only (`403` otherwise). Only the fields present change.
 
 `200` with the settings, `403`, `404`, `422`. A change writes `intake.updated`.
 
+### `GET /api/v1/projects/{key}/integration`
+
+`{"allowed": bool}`: whether the project allows integrating a task's change
+into its base branch (see `POST .../change/integrate`). Off by default.
+
+### `PUT /api/v1/projects/{key}/integration`
+
+Owner only (`403` otherwise). Body `{"allowed": bool}`; `200` with
+`{"allowed"}`. A change writes `project.updated` `{allow_integration}`; the
+same value again writes nothing. It takes a request id.
+
 ## Removal gate
 
 While `review_removals` is on, archiving a card, or moving it into a `canceled`
@@ -1400,8 +1414,15 @@ see Events.
 
 ### `GET /api/v1/projects/{key}/issues/{number}/change`
 
-`{"change": {...}}`, or `{"change": null}` when the task has none (also for
-a task whose runs all predate changes; they are not backfilled). The change
+`{"change", "integration", "integration_allowed"}`. `change` is `null` when
+the task has none (also for a task whose runs all predate changes; they are
+not backfilled). `integration` is the newest attempt to integrate the change
+(`null` when none): `{id, change_id, request_id, requested_by, target,
+revision, state, result, files, message, created, updated}`, `state` one of
+`integrated` (`result` is the target branch's new revision), `conflict`
+(`files` the conflicting paths, sorted, at most 500; nothing changed),
+`failed` (`message` says why) or `pending` (cut off; the same request id
+finishes it). `integration_allowed` is the project's setting. The change
 being worked on (`open` or `published`), else the newest:
 `{id, project, number, provider, identifier, state, created, updated,
 revisions}`. `provider` is `git`, `identifier` the branch of the run that
@@ -1438,6 +1459,33 @@ the provider fails.
 
 Query `revision` (optional, the newest by default). `{"files": ...}`: the
 diff of the revision against its run's base, as above without any `patch`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/integrate`
+
+Integrates the task's change into the project's base branch on the server:
+the newest revision is joined to the branch (moved forward, or a merge
+commit), or nothing changes and the conflicting files are recorded. Never
+done by Aurora itself. No body. A person, or a registered agent with the
+role `coordinator` that works in the project; any other agent and every
+extension get `403`.
+
+The request id (`Idempotency-Key`) is **required** (`422` without one): it
+names the attempt, and the same request again answers what the first did
+and never merges twice.
+
+* `200` `{"integration": {...}}` (the attempt as in `GET .../change`) with
+  state `integrated` or `conflict`.
+* `409` `{"error", "blocks"}` when a gate blocks it, for example the
+  project's "allow integration" setting is off (`integration_setting`).
+  Nothing changes but the gate's decision; the same request id answers the
+  same again. `blocks` are as in `GET .../blocks`.
+* `503` `{"error", "integration"}` when the provider failed (state
+  `failed`). Not kept: the same request id tries again.
+* `404` without a change, `409` for a change that is no longer worked on,
+  `422` (invalid) when the project has no repository on the server, no base
+  branch, or no revision to integrate.
+
+See `docs/version-control.md`.
 
 ## Links
 

@@ -657,8 +657,15 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_change",
-            "The issue's change: its work as version control holds it (provider, identifier such as the branch, state open, published, integrated or abandoned) with its revisions oldest first (revision id, the run that made it, when, files changed). The one being worked on, else the newest; null when the issue has none.",
+            "The issue's change: its work as version control holds it (provider, identifier such as the branch, state open, published, integrated or abandoned) with its revisions oldest first (revision id, the run that made it, when, files changed). The one being worked on, else the newest; null when the issue has none. Also `integration`, the newest attempt to integrate it (state integrated with the resulting revision in result, conflict with the files involved, failed with a message; null when none), and `integration_allowed`, the project's setting.",
             object(issue_props(), &[]),
+        ),
+        write_spec(
+            "integrate_change",
+            "Integrate the issue's change into the project's base branch on the server: the newest revision is joined to the branch (forward, or a merge commit), or nothing changes and the conflicting files are reported. For a person or a coordinator agent of the project only, and only when the project allows integration; a gate that blocks it is an error with its reason, and nothing changes. request_id is required: the same call again returns the first answer and never merges twice; after a failure the same request_id tries again.",
+            object(issue_props(), &["request_id"]),
+            false,
+            true,
         ),
         read_spec(
             "get_change_files",
@@ -2443,6 +2450,7 @@ async fn run(
         "unlink_issues" => unlink_issues(store, p, args, key).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
         "get_change" => get_change(store, args).await,
+        "integrate_change" => integrate_change(store, p, args, key).await,
         "get_change_files" => get_change_files(store, args).await,
         "get_change_diff" => get_change_diff(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
@@ -3414,20 +3422,110 @@ async fn get_change(store: &Store, mut args: Args) -> Outcome {
     args.finish()?;
     let (key, number) = (target.key, target.number);
     let label = format!("{key}-{number}");
-    let change = store
-        .read(move |c| aurora_store::changes::for_issue(c, &key, number))
+    let view = store
+        .read(move |c| crate::routes::change_view(c, &key, number))
         .await
         .map_err(describe)?;
-    let summary = match &change {
-        None => format!("{label} has no change"),
-        Some(change) => format!(
+    let change = &view["change"];
+    let summary = if change.is_null() {
+        format!("{label} has no change")
+    } else {
+        format!(
             "{label}: {} change {} with {} revision(s)",
-            change.state.as_str(),
-            change.identifier,
-            change.revisions.len()
-        ),
+            change["state"].as_str().unwrap_or_default(),
+            change["identifier"].as_str().unwrap_or_default(),
+            change["revisions"].as_array().map_or(0, Vec::len)
+        )
     };
-    done(summary, json!({ "change": change }))
+    done(summary, view)
+}
+
+/// The body a replay reads back: `{summary, data}` like every write tool,
+/// with the status the API would answer (`409` blocked, `503` failed).
+fn integration_tool_reply(answer: &crate::gitwork::integrate::Answer) -> Result<Reply, StoreError> {
+    use crate::gitwork::integrate::Answer;
+    use aurora_store::integration::AttemptState;
+    let api = crate::routes::integration_reply(answer)?;
+    let (summary, data) = match answer {
+        Answer::Blocked(blocks) => (
+            format!(
+                "Not integrated: {}",
+                blocks
+                    .iter()
+                    .map(|b| b.block.reason.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            json!({ "blocks": blocks }),
+        ),
+        Answer::Recorded(attempt) => {
+            let summary = match attempt.state {
+                AttemptState::Integrated => format!(
+                    "Integrated into {} at {}",
+                    attempt.target,
+                    attempt.result.as_deref().unwrap_or_default()
+                ),
+                AttemptState::Conflict => format!(
+                    "Not integrated: {} file(s) conflict with {}: {}",
+                    attempt.files.len(),
+                    attempt.target,
+                    attempt.files.join(", ")
+                ),
+                AttemptState::Failed | AttemptState::Pending => format!(
+                    "Not integrated: {}",
+                    attempt
+                        .message
+                        .as_deref()
+                        .unwrap_or("the integration failed")
+                ),
+            };
+            (summary, json!({ "integration": attempt }))
+        }
+    };
+    Ok(Reply {
+        body: json!({ "summary": summary, "data": data }).to_string(),
+        ..api
+    })
+}
+
+async fn integrate_change(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let request = request
+        .ok_or("integrate_change needs a request_id, so that a repeat never integrates twice")?;
+    let run = crate::gitwork::integrate::integrate_logged(
+        store,
+        &crate::gitwork::Git::system(),
+        p,
+        &target.key,
+        target.number,
+        request,
+        integration_tool_reply,
+    )
+    .await
+    .map_err(describe)?;
+    failpoints::hit(Point::AfterCommitBeforeResponse);
+    let (status, body, replayed) = match run {
+        Run::Fresh(reply) => (reply.status, Some(reply.body), false),
+        Run::Replayed(replayed) => (replayed.status, replayed.body, true),
+    };
+    let stored: Value = body
+        .and_then(|body| serde_json::from_str(&body).ok())
+        .ok_or("internal error; try again")?;
+    let summary = stored["summary"].as_str().unwrap_or_default().to_string();
+    if status != 200 {
+        return Err(summary);
+    }
+    Ok(Done {
+        summary,
+        data: stored["data"].clone(),
+        replayed,
+    })
 }
 
 fn diff_summary(diff: &crate::gitwork::diff::ChangeDiff) -> String {
