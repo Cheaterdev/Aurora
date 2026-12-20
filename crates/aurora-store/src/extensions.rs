@@ -406,6 +406,8 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "change.created",
     "change.revision_added",
     "change.state_changed",
+    "change.integrated",
+    "change.conflicted",
     "gate.decided",
     "gate.overridden",
 ];

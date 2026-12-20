@@ -6,6 +6,7 @@
 use aurora_store::outcome::RepoEvidence;
 
 pub mod diff;
+pub mod integrate;
 
 pub use aurora_exec::git::{BASE_NOT_RECORDED, Git, TIMEOUT, scrub};
 pub use aurora_exec::vcs::{Changes, PrepareRequest, Provider, RevisionId, Source};

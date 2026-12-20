@@ -18,6 +18,7 @@ fn owner_text(owner: Owner) -> &'static str {
         Owner::Intake => "intake readiness",
         Owner::Completion => "the completion policy",
         Owner::Agent => "the agent's settings",
+        Owner::VersionControl => "version control",
     }
 }
 
@@ -51,6 +52,9 @@ fn about(block: &ActiveBlock, key: &str) -> Markup {
         },
         About::Move { column, agent, .. } => html! {
             (agent) " moving it to " (column)
+        },
+        About::Integration { target, .. } => html! {
+            "Integrating its change into " (target)
         },
     }
 }

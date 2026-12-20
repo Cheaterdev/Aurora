@@ -970,7 +970,10 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "project.areas_changed"
         | "run.hold_overridden"
         | "gate.decided"
-        | "gate.overridden" => {}
+        | "gate.overridden"
+        // The state an integration moves is in `change.state_changed`.
+        | "change.integrated"
+        | "change.conflicted" => {}
         // Ideas are not modelled here.
         "idea.created"
         | "idea.updated"

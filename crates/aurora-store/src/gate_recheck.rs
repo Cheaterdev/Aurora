@@ -122,7 +122,8 @@ fn open_subjects(
             )?;
             rows.collect::<Result<_, _>>()?
         }
-        Operation::MoveCard => Vec::new(),
+        // Asked when they are tried, like a move; nothing waits on them.
+        Operation::MoveCard | Operation::Integrate => Vec::new(),
     };
     Ok(subjects)
 }

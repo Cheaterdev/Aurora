@@ -56,7 +56,7 @@ impl RequestKey {
     }
 }
 
-fn validate_id(id: &str) -> Result<(), Rejection> {
+pub(crate) fn validate_id(id: &str) -> Result<(), Rejection> {
     let length_ok = (MIN_ID_LEN..=MAX_ID_LEN).contains(&id.len());
     let chars_ok = id
         .bytes()

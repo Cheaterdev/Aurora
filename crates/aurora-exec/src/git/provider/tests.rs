@@ -333,7 +333,7 @@ async fn release_keeps_a_copy_with_work_and_a_repeat_after_removal_does_nothing(
 }
 
 #[tokio::test]
-async fn publishing_updating_integrating_and_conflicts_are_not_supported_yet() {
+async fn publishing_and_updating_are_not_supported_yet() {
     let dir = tempfile::tempdir().unwrap();
     let repo = make_repo(&dir.path().join("repo"));
     let head = rev(&sh(&repo, &["rev-parse", "HEAD"]));
@@ -343,14 +343,6 @@ async fn publishing_updating_integrating_and_conflicts_are_not_supported_yet() {
             .await
             .unwrap_err(),
         git().update(&repo, &head, LIMIT).await.unwrap_err(),
-        git()
-            .integrate(&repo, "main", &head, &head, LIMIT)
-            .await
-            .unwrap_err(),
-        git()
-            .conflicts(&repo, &head, &head, LIMIT)
-            .await
-            .unwrap_err(),
     ];
     for why in kinds {
         assert_eq!(why.kind, ErrorKind::Unsupported, "{why}");

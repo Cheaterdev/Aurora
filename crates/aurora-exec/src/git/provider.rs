@@ -16,7 +16,7 @@ use crate::vcs::{
 
 /// The error kind of a message of this module: a missing git and a timeout
 /// are told by their wording, anything else is `otherwise`.
-fn error(message: String, otherwise: ErrorKind) -> ProviderError {
+pub(super) fn error(message: String, otherwise: ErrorKind) -> ProviderError {
     let kind = if message == GIT_MISSING || message.starts_with(COULD_NOT_START) {
         ErrorKind::Missing
     } else if message.contains(TIMED_OUT) {
@@ -150,7 +150,11 @@ impl Git {
         }
     }
 
-    async fn has_commit(&self, repo: &Path, revision: &RevisionId) -> Result<bool, String> {
+    pub(super) async fn has_commit(
+        &self,
+        repo: &Path,
+        revision: &RevisionId,
+    ) -> Result<bool, String> {
         Ok(self
             .commit_of(repo, revision.as_str())
             .await?
@@ -357,25 +361,38 @@ impl Provider for Git {
         Err(unsupported("updating a working copy"))
     }
 
+    async fn tip(
+        &self,
+        repo: &Path,
+        name: &str,
+        limit: Duration,
+    ) -> Result<RevisionId, ProviderError> {
+        self.bounded(limit).branch_tip(repo, name).await
+    }
+
     async fn integrate(
         &self,
-        _: &Path,
-        _: &str,
-        _: &RevisionId,
-        _: &RevisionId,
-        _: Duration,
+        repo: &Path,
+        target: &str,
+        expected: &RevisionId,
+        revision: &RevisionId,
+        limit: Duration,
     ) -> Result<Integration, ProviderError> {
-        Err(unsupported("integrating"))
+        self.bounded(limit)
+            .integrate_into(repo, target, expected, revision)
+            .await
     }
 
     async fn conflicts(
         &self,
-        _: &Path,
-        _: &RevisionId,
-        _: &RevisionId,
-        _: Duration,
+        repo: &Path,
+        ours: &RevisionId,
+        theirs: &RevisionId,
+        limit: Duration,
     ) -> Result<Vec<Conflict>, ProviderError> {
-        Err(unsupported("detecting conflicts"))
+        self.bounded(limit)
+            .conflicts_between(repo, ours, theirs)
+            .await
     }
 
     async fn release(

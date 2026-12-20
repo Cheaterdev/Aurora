@@ -27,6 +27,7 @@ without changing what it does.
 | `start_run` | A run is created for an agent on a card and starts, or waits in the queue and is promoted later. Triggers: assignment, mention, manual start, an automation's `start_agent`, a workflow's `start_node` or `delegate`. |
 | `follow_link` | The workflow engine acts on a due firing of a link: start a node's run, delegate, comment, move, create a card. |
 | `move_card` | A card enters a column: a person, an agent or a workflow link moves it, or it is created there. |
+| `integrate` | A task's change is joined into the project's base branch (see `docs/version-control.md`). Its subject is the change. The gate `integration_setting` (owner `version_control`, permanent, lifted by nobody) blocks it while the project does not allow integration, which is the default. |
 
 Of the rules on moving a card, intake readiness and confirmation are gates of
 `move_card`; the completion policy's blockers and check rules are not moved
@@ -113,12 +114,14 @@ than decide whether a card's work may proceed. They are not planned as gates.
 
 The interface lives in `crates/aurora-store/src/gates.rs`.
 
-- **Input:** an operation (`start_run`, `follow_link`, `move_card`) and a
-  subject: a card, a run, a workflow firing, or a move (a card, the column it
-  leaves, the column it enters and who moves it), each with its project.
+- **Input:** an operation (`start_run`, `follow_link`, `move_card`,
+  `integrate`) and a subject: a card, a run, a workflow firing, a move (a
+  card, the column it leaves, the column it enters and who moves it), or a
+  task's change, each with its project.
 - **Output:** *allow*, or *block* with:
   - `reason`: one plain sentence for the person looking at the card or run;
-  - `owner`: `runner`, `areas`, `workflow`, `intake`, `completion` or `agent`;
+  - `owner`: `runner`, `areas`, `workflow`, `intake`, `completion`, `agent`
+    or `version_control`;
   - `lasting`: `temporary` (clears by itself) or `permanent`;
   - `lift`: `nobody`, `person`, or a person or an agent holding a named right.
 - A gate implements the `Gate` trait (`name`, `guards`, `check`). It only
@@ -130,8 +133,8 @@ The interface lives in `crates/aurora-store/src/gates.rs`.
 
 ## The decision event
 
-`gates::record` writes a `gate.decided` event on the subject (`issue`, `run`
-or `workflow_firing`), in the caller's transaction, so a decision commits with
+`gates::record` writes a `gate.decided` event on the subject (`issue`, `run`,
+`workflow_firing` or `change`), in the caller's transaction, so a decision commits with
 the change it belongs to or not at all:
 
 ```json
@@ -271,6 +274,9 @@ be told now; it writes nothing. On a card it asks about:
   column (`move_card`). Moves are not recorded, so this is the only way to see
   what would stop them. A person's moves are not asked about: a person who
   moves the card is told the reason at once.
+- integrating the card's change (`integrate`), once an attempt was blocked
+  (its last recorded decision is a block); before anyone tries, nothing is
+  listed, so a project that never integrates shows nothing.
 
 On a run it asks about starting it while it is queued; a run that started has
 nothing listed. Rules that are not gates yet (see the inventory) are not in

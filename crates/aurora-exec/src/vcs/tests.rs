@@ -212,6 +212,10 @@ impl Provider for Fake {
         Ok(Integration::Integrated(base.clone()))
     }
 
+    async fn tip(&self, _: &Path, _: &str, _: Duration) -> Result<RevisionId, ProviderError> {
+        Ok(self.base.clone())
+    }
+
     async fn integrate(
         &self,
         _: &Path,
@@ -282,6 +286,7 @@ async fn walk<P: Provider + 'static>(provider: std::sync::Arc<P>) -> Result<(), 
         .await?;
     assert_eq!(sent, found.head);
     provider.update(&copy, &made.base, limit).await?;
+    assert_eq!(provider.tip(&top, "main", limit).await?, made.base);
     let joined = provider
         .integrate(&top, "main", &made.base, &found.head, limit)
         .await?;

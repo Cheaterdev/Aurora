@@ -93,8 +93,9 @@ build time; nothing in the interface is platform specific.
 | Fetch a revision | `fetch(source, Option<revision>, limit)` | used with `None` (a worker fetches the whole clone); fetching one revision is new |
 | Publish | `publish(copy, branch, revision, limit) -> RevisionId` | new (Aurora never pushes today) |
 | Update | `update(copy, base, limit) -> Integration` | new |
-| Integrate | `integrate(repo, target, expected, revision, limit) -> Integration` | new (today a person merges by hand from the hint on the run page) |
-| Detect conflicts | `conflicts(repo, ours, theirs, limit) -> Vec<Conflict>` | new |
+| Read a line's newest revision | `tip(repo, name, limit) -> RevisionId` | used (integration) |
+| Integrate | `integrate(repo, target, expected, revision, limit) -> Integration` | used (integration; a person may still merge by hand from the hint on the run page) |
+| Detect conflicts | `conflicts(repo, ours, theirs, limit) -> Vec<Conflict>` | implemented; integrate finds conflicts itself |
 | Release a working copy | `release(source, copy, branch, base, limit)` | used (`remove_worktree`) |
 
 `check_repository`, `check_base` and `release` are not in the card's list but
@@ -104,8 +105,8 @@ move behind it without a side door.
 `fetch` takes an optional revision: `None` is a worker's whole-clone fetch
 (clone into the cache when missing, else fetch), a revision is also checked
 to be present afterwards (fetched by id from the remote when no branch has
-it). The git provider does not yet publish, update, integrate or detect
-conflicts; those return `ErrorKind::Unsupported` and change nothing.
+it). The git provider does not yet publish or update; those return
+`ErrorKind::Unsupported` and change nothing.
 
 Types: `RevisionId` (opaque, validated), `ChangedFile { path, status }` with
 `FileStatus` (added, modified, deleted, renamed/copied with the old path, type
@@ -133,6 +134,23 @@ with a cache folder), `PrepareRequest`, `Prepared`.
   inside the provider. Error kinds: a missing git is `Missing`, a timeout is
   `Timeout`, an existing folder or branch is `Refused`, a copy with work is
   `Refused` on release.
+* `conflicts` and `integrate` touch no working copy
+  (`crates/aurora-exec/src/git/integrate.rs`): conflicts come from `git
+  merge-tree --write-tree --name-only -z` (only objects are written), each
+  with its kind and every file involved. `integrate` works on a local branch
+  (`refs/heads/<target>`), one at a time per repository:
+  1. the work already in the branch (a repeat): the branch's revision;
+  2. the branch checked out in any working tree of the repository, the main
+     one included: `Refused`, nothing moved (that tree would fall behind its
+     own branch);
+  3. the branch not at `expected`: `Stale`;
+  4. a branch behind the work moves forward to it; otherwise a merge commit
+     (author and committer `Aurora`, both parents) is made from the
+     merge-tree result, or the conflicts are returned and nothing changes;
+  5. the branch moves with one `git update-ref <ref> <new> <expected>`, a
+     compare-and-swap git applies through a lock file and a rename: a crash
+     or a timeout leaves it old or new. A lock left by a killed git makes the
+     call fail (`Failed`) with the branch where it was.
 
 ## A task's change
 
@@ -158,7 +176,7 @@ A task has a stored change that does not depend on the provider: the
   that left only uncommitted work adds nothing. A repeated or late settle of
   the same run writes nothing, because a working copy is settled once.
   `changes::set_state` moves a change between states for the operations
-  that will publish, integrate or abandon it; nothing calls it yet.
+  that publish, integrate or abandon it; only integration calls it so far.
 * Each run still gets its own branch, so the revisions of a change made by
   later runs are on those runs' branches, not on the change's identifier.
 * Runs that ended before migration 78 have no change; nothing is backfilled.
@@ -200,3 +218,47 @@ end), delivered to extensions with `issues.read`:
 
 They are not on the task's own activity list (`GET
 /projects/{key}/issues/{number}/events` lists events of entity `issue`).
+
+### Integrating a change
+
+Joining a task's change into the project's base branch on the server.
+Off by default and never started by Aurora itself. The store's half is
+`aurora_store::integration` (migration 79), the whole request
+`crate::gitwork::integrate::integrate` in the server; no API route, MCP tool
+or page calls it yet.
+
+* **Setting.** A project allows it with "allow integration"
+  (`project.allow_integration`, default off), changed by the owner only
+  through `integration::set_allowed`; a `project.updated` event
+  `{allow_integration}` records it.
+* **Gate.** The operation `integrate` (subject: the change) goes through the
+  execution gates. The gate `integration_setting` blocks it while the setting
+  is off. A blocked attempt records only the gate's decision and changes
+  nothing; "why is this blocked" on the task lists the block from then on,
+  asked live, so it goes away once the setting is on.
+* **Target.** The project's base branch, else the branch the run of the
+  newest revision started from. The newest revision of the change is what is
+  integrated. The project's repository must be on this server; a worker's
+  revision is not there and fails as not found.
+* **Repeat-safe by request id.** One attempt per change and request id
+  (`change_integration`). A repeat of one integrated or stopped at a conflict
+  answers as recorded; a repeat of one `pending` (cut off by a crash) or
+  `failed` goes ahead again with the same attempt, without asking the gates
+  again (the branch may have moved already). The provider answers a repeat
+  with the branch's revision once it holds the work, so there is never a
+  second merge.
+* **Outcome**, recorded with its events in one transaction:
+  integrated (the change becomes `integrated`; the attempt keeps the
+  branch's new revision), conflict (the change stays open; the attempt keeps
+  the files, at most 500), or failed (the attempt keeps the provider's
+  message, the repository's folder scrubbed). A branch that moved between
+  reading it and moving it is read again, up to three times.
+* **Crash.** A kill after the branch moved and before the outcome is
+  recorded leaves the attempt `pending` and the branch at its new revision;
+  the same request finishes it (failpoints `integration_after_provider`,
+  `integration_mid_finish`).
+
+Events (entity `change`): `change.integrated` `{issue_id, number,
+request_id, target, revision, result}` with `change.state_changed`, and
+`change.conflicted` `{issue_id, number, request_id, target, revision,
+files}`.

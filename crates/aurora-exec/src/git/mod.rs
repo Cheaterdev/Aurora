@@ -58,7 +58,8 @@ macro_rules! argv {
     ($($arg:expr),* $(,)?) => { vec![$(OsString::from($arg)),*] };
 }
 
-// After `argv!`, which it uses.
+// After `argv!`, which they use.
+mod integrate;
 mod provider;
 
 /// The branch a working copy starts from, resolved.
@@ -507,6 +508,17 @@ impl Git {
     /// Checks that `name` is a valid branch name that exists in `repo`
     /// (locally or as `origin/<name>`).
     pub(crate) async fn check_branch(&self, repo: &Path, name: &str) -> Result<(), String> {
+        self.check_branch_name(repo, name).await?;
+        match self.branch_commit(repo, name).await? {
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "the branch {name} does not exist in the repository"
+            )),
+        }
+    }
+
+    /// Checks that `name` is a valid branch name (whether or not it exists).
+    async fn check_branch_name(&self, repo: &Path, name: &str) -> Result<(), String> {
         if name.starts_with('-') || name.contains(['\0', '\n', '\r']) {
             return Err(format!("{name:?} is not a valid branch name"));
         }
@@ -517,12 +529,7 @@ impl Git {
         if !valid.success || valid.text() != name {
             return Err(format!("{name:?} is not a valid branch name"));
         }
-        match self.branch_commit(repo, name).await? {
-            Some(_) => Ok(()),
-            None => Err(format!(
-                "the branch {name} does not exist in the repository"
-            )),
-        }
+        Ok(())
     }
 
     // ---- a worker's own clone ----

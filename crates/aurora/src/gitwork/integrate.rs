@@ -1,0 +1,109 @@
+//! Integrating a task's change into the project's base branch: the store's
+//! request ([`aurora_store::integration`]) around the provider's
+//! [`Provider::integrate`]. Nothing in Aurora calls [`integrate`] by itself;
+//! a person or a coordinator asks for it through the API.
+//!
+//! 1. [`aurora_store::integration::begin`] asks the gates and records the
+//!    attempt as `pending` under the request id (or answers a repeat).
+//! 2. The provider reads the base branch's revision and joins the change's
+//!    newest revision into it in one compare-and-swap step; a branch that
+//!    moved in between is read again (at most [`ATTEMPTS`] times).
+//! 3. [`aurora_store::integration::finish`] records the outcome with its
+//!    events.
+//!
+//! A crash between 2 and 3 leaves the attempt `pending` and the branch at
+//! its old or new revision; the same request again finishes it, because the
+//! provider answers a repeat with the branch's revision once it holds the
+//! work.
+
+use std::path::Path;
+use std::time::Duration;
+
+use aurora_exec::vcs::{ErrorKind, Integration};
+use aurora_store::auth::Principal;
+use aurora_store::failpoints::{self, Point};
+use aurora_store::gates::Blocked;
+use aurora_store::integration::{self, Attempt, Begun, Outcome, Plan};
+use aurora_store::{Store, StoreError, now_millis};
+
+use super::{Provider, RevisionId, scrub};
+
+/// How many times a base branch that moved meanwhile is read again.
+pub const ATTEMPTS: usize = 3;
+
+/// What became of a request to integrate.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// The attempt as recorded: integrated, at a conflict, or failed (its
+    /// message says why; the same request id tries again).
+    Recorded(Attempt),
+    /// A gate blocks it; nothing changed.
+    Blocked(Vec<Blocked>),
+}
+
+/// Integrates the change of the task `key`-`number` for `actor`, under
+/// `request_id`, with `limit` for each provider call. Errors are the store's
+/// refusals (no change, a bad request id, no repository, a change no longer
+/// worked on); what the provider says is recorded in the attempt instead.
+pub async fn integrate<P: Provider>(
+    store: &Store,
+    provider: &P,
+    actor: Principal,
+    key: &str,
+    number: i64,
+    request_id: &str,
+    limit: Duration,
+) -> Result<Answer, StoreError> {
+    let key = key.to_string();
+    let request = request_id.to_string();
+    let begun = store
+        .write(move |tx| integration::begin(tx, now_millis(), &actor, &key, number, &request))
+        .await?;
+    let plan = match begun {
+        Begun::Done(attempt) => return Ok(Answer::Recorded(attempt)),
+        Begun::Blocked(blocks) => return Ok(Answer::Blocked(blocks)),
+        Begun::Go(plan) => plan,
+    };
+    let outcome = ask(provider, &plan, limit).await;
+    failpoints::hit(Point::IntegrationAfterProvider);
+    let id = plan.attempt.id;
+    let attempt = store
+        .write(move |tx| integration::finish(tx, now_millis(), Some(actor.user_id), id, outcome))
+        .await?;
+    Ok(Answer::Recorded(attempt))
+}
+
+/// The provider's answer to `plan`, with every message scrubbed of the
+/// repository's folder (agents read attempts).
+async fn ask<P: Provider>(provider: &P, plan: &Plan, limit: Duration) -> Outcome {
+    let repo = Path::new(&plan.repo);
+    let failed = |message: &str| Outcome::Failed(scrub(message, &plan.repo));
+    let revision = match RevisionId::new(plan.attempt.revision.clone()) {
+        Ok(revision) => revision,
+        Err(err) => return failed(&err.message),
+    };
+    let target = plan.attempt.target.as_str();
+    for _ in 0..ATTEMPTS {
+        let expected = match provider.tip(repo, target, limit).await {
+            Ok(tip) => tip,
+            Err(err) => return failed(&err.message),
+        };
+        match provider
+            .integrate(repo, target, &expected, &revision, limit)
+            .await
+        {
+            Ok(Integration::Integrated(result)) => return Outcome::Integrated(result.to_string()),
+            Ok(Integration::Conflicts(conflicts)) => {
+                return Outcome::Conflicts(conflicts.into_iter().flat_map(|c| c.files).collect());
+            }
+            Err(err) if err.kind == ErrorKind::Stale => continue,
+            Err(err) => return failed(&err.message),
+        }
+    }
+    failed(&format!(
+        "the branch {target} kept moving while integrating; try again"
+    ))
+}
+
+#[cfg(test)]
+mod tests;

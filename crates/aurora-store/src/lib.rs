@@ -43,6 +43,7 @@ pub mod inbox;
 pub mod inbox_triage;
 pub mod initiatives;
 pub mod intake;
+pub mod integration;
 mod integrity;
 pub mod invariants;
 pub mod issues;
@@ -1206,6 +1207,8 @@ mod tests_inbox;
 mod tests_initiatives;
 #[cfg(test)]
 mod tests_intake;
+#[cfg(test)]
+mod tests_integration;
 #[cfg(test)]
 mod tests_invariants;
 #[cfg(test)]

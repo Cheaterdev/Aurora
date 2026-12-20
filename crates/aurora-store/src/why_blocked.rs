@@ -11,6 +11,8 @@
 //!   them; a person's moves are not asked about, because a person sees the
 //!   refusal and its reason when they move the card.
 //!
+//! - integrating the card's change, when an attempt to was blocked.
+//!
 //! On a run it asks about starting it, when it is queued.
 //!
 //! Only reads; nothing here is written or recorded.
@@ -41,6 +43,8 @@ pub enum About {
         agent_id: i64,
         agent: String,
     },
+    /// Integrating the card's change into this branch.
+    Integration { change_id: i64, target: String },
 }
 
 /// One block a gate holds now.
@@ -199,12 +203,62 @@ pub fn for_issue(conn: &Connection, key: &str, number: i64) -> Result<WhyBlocked
         }
     }
 
+    integration_blocks(conn, &mut blocks, project_id, issue_id)?;
+
     Ok(WhyBlocked {
         issue: format!("{key}-{number}"),
         project: key,
         run_id: None,
         blocks,
     })
+}
+
+/// Integrating the card's change, once an attempt was blocked: asked live, so
+/// a block that lifted since is not listed. Not asked before anyone tried, so
+/// a project that never integrates shows nothing.
+fn integration_blocks(
+    conn: &Connection,
+    blocks: &mut Vec<ActiveBlock>,
+    project_id: i64,
+    issue_id: i64,
+) -> Result<(), StoreError> {
+    let tried: Option<(i64, Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT c.id, p.base_branch,
+                    (SELECT v.run_id FROM change_revision v WHERE v.change_id = c.id
+                     ORDER BY v.id DESC LIMIT 1)
+             FROM change c JOIN project p ON p.id = c.project_id
+             WHERE c.issue_id = ?1 AND c.state IN ('open', 'published')
+               AND (SELECT json_extract(e.payload_json, '$.outcome') FROM event e
+                    WHERE e.entity_kind = 'change' AND e.entity_id = c.id AND e.kind = ?2
+                      AND json_extract(e.payload_json, '$.operation') = ?3
+                    ORDER BY e.id DESC LIMIT 1) = 'blocked'",
+            params![
+                issue_id,
+                gates::DECIDED_EVENT,
+                Operation::Integrate.as_str()
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((change_id, base, run_id)) = tried else {
+        return Ok(());
+    };
+    let target = match run_id {
+        Some(run_id) => crate::integration::target_of(conn, base.as_deref(), run_id)?,
+        None => base,
+    }
+    .unwrap_or_else(|| "the base branch".to_string());
+    add(
+        conn,
+        blocks,
+        Operation::Integrate,
+        Subject::Change {
+            project_id,
+            change_id,
+        },
+        &About::Integration { change_id, target },
+    )
 }
 
 /// The blocks on the run `run_id`. Not found: no such run.

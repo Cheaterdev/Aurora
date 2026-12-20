@@ -449,9 +449,24 @@ pub trait Provider: Send + Sync {
         limit: Duration,
     ) -> impl Future<Output = Result<Integration, ProviderError>> + Send;
 
+    /// The newest revision of the line `name` in `repo`: what a caller passes
+    /// as `expected` to [`Provider::integrate`]. [`ErrorKind::NotFound`] when
+    /// there is no such line. Read only.
+    fn tip(
+        &self,
+        repo: &Path,
+        name: &str,
+        limit: Duration,
+    ) -> impl Future<Output = Result<RevisionId, ProviderError>> + Send;
+
     /// Joins `revision` into the line `target`, only if `target` is still at
-    /// `expected`; else [`ErrorKind::Stale`] and nothing changes. New. A
-    /// repeat once `target` contains `revision` returns its current revision.
+    /// `expected`; else [`ErrorKind::Stale`] and nothing changes. A join that
+    /// would conflict changes nothing and returns the conflicts. The line
+    /// moves in one step, so a crash leaves it at `expected` or at the joined
+    /// revision, never in between. A line that a working copy has checked out
+    /// is [`ErrorKind::Refused`] (moving it would leave that copy behind its
+    /// own line). A repeat once `target` contains `revision` returns its
+    /// current revision.
     fn integrate(
         &self,
         repo: &Path,

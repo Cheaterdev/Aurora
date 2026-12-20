@@ -71,6 +71,7 @@ pub static REGISTRY: &[&dyn Gate] = &[
     &crate::workflow_engine::CreationCap::NOW,
     &crate::intake::IntakeReadiness,
     &crate::confirmation::NeedsPerson,
+    &crate::integration::IntegrationSetting,
 ];
 
 /// What is about to happen.
@@ -83,6 +84,8 @@ pub enum Operation {
     FollowLink,
     /// A card enters a column: it is moved, or created in it.
     MoveCard,
+    /// A task's change is joined into the project's base branch.
+    Integrate,
 }
 
 impl Operation {
@@ -91,6 +94,7 @@ impl Operation {
             Operation::StartRun => "start_run",
             Operation::FollowLink => "follow_link",
             Operation::MoveCard => "move_card",
+            Operation::Integrate => "integrate",
         }
     }
 }
@@ -121,6 +125,11 @@ pub enum Subject {
         to_column: i64,
         mover: Mover,
     },
+    /// A task's change (see [`crate::changes`]).
+    Change {
+        project_id: i64,
+        change_id: i64,
+    },
 }
 
 /// Who moves a card.
@@ -145,7 +154,8 @@ impl Subject {
             Subject::Issue { project_id, .. }
             | Subject::Run { project_id, .. }
             | Subject::Firing { project_id, .. }
-            | Subject::Move { project_id, .. } => project_id,
+            | Subject::Move { project_id, .. }
+            | Subject::Change { project_id, .. } => project_id,
         }
     }
 
@@ -155,6 +165,7 @@ impl Subject {
             Subject::Issue { issue_id, .. } | Subject::Move { issue_id, .. } => ("issue", issue_id),
             Subject::Run { run_id, .. } => ("run", run_id),
             Subject::Firing { firing_id, .. } => ("workflow_firing", firing_id),
+            Subject::Change { change_id, .. } => ("change", change_id),
         }
     }
 }
@@ -175,6 +186,8 @@ pub enum Owner {
     Completion,
     /// The agent's own settings: enabled, projects, budgets, usage limits.
     Agent,
+    /// Version control: the project's integration setting.
+    VersionControl,
 }
 
 /// Whether a block clears by itself.
@@ -427,6 +440,9 @@ fn card_of(conn: &Connection, subject: &Subject) -> Result<i64, StoreError> {
             "SELECT issue_id FROM workflow_firing WHERE id = ?1",
             firing_id,
         ),
+        Subject::Change { change_id, .. } => {
+            ("SELECT issue_id FROM change WHERE id = ?1", change_id)
+        }
     };
     conn.query_row(sql, [id], |r| r.get(0))
         .optional()?
