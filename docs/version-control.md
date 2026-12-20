@@ -1,8 +1,8 @@
 # Version control
 
 Where Aurora uses git today, and the provider interface that source control
-will go behind (`crates/aurora-exec/src/vcs`). Written for TRK-157; nothing
-uses the interface yet, so behaviour is unchanged.
+will go behind (`crates/aurora-exec/src/vcs`). Nothing uses the interface
+yet, so behaviour is unchanged.
 
 ## How the inventory was made
 
