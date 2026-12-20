@@ -1,13 +1,48 @@
 # Version control
 
-Where Aurora uses git, and the provider interface source control sits behind
-(`crates/aurora-exec/src/vcs`). The git provider is the `Git` type
-(`crates/aurora-exec/src/git`, the trait implementation in `provider.rs`);
-the runner, a worker and the project settings call it only through
-`vcs::Provider`. The tables below were taken before that move; the "Who
-calls it" rows now go through the trait methods named in the last table.
+How Aurora works with source control: the provider interface, a task's
+change and its revisions, the Changes tab, and integrating a change into the
+project's base branch. The sections from "How the inventory was made" to
+"Outside the product" list every place git runs or is assumed; they were
+taken before the git code moved behind the interface, so the "Who calls it"
+rows now go through the trait methods named in "The provider interface".
 
-## How the inventory was made
+## Concepts
+
+* **Provider.** The code that talks to one kind of source control, behind
+  the interface `aurora_exec::vcs::Provider`
+  (`crates/aurora-exec/src/vcs/mod.rs`). Git is the only provider: the `Git`
+  type (`crates/aurora-exec/src/git`, the trait implementation in
+  `provider.rs`). The runner, a worker, the project settings, the Changes tab
+  and integration call it only through the trait.
+* **Working copy.** The folder a run works in: a git worktree on its own
+  branch `aurora/<KEY>-<n>-run<id>`, made from the project's base branch (see
+  "Working copies" in [operations.md](operations.md) and the working folder in
+  [agents.md](agents.md)).
+* **Change.** The work of one task, kept by Aurora whatever the provider:
+  `{task, project, provider, identifier, state}`. A task has at most one
+  change being worked on.
+* **Revision.** One state of a change: the provider's revision id (for git, a
+  commit), written once and never changed.
+* **States** of a change: `open` (revisions are being added), `published`
+  (no operation publishes yet), `integrated` (joined into the base branch)
+  and `abandoned` (no operation abandons yet). `open` may become `published`;
+  `open` and `published` may become `integrated` or `abandoned`, which are
+  final.
+
+### How a run becomes a revision
+
+1. A run on a task gets a working copy made by `Provider::prepare` from the
+   project's base branch.
+2. The agent works and commits in it.
+3. When the run ends, the runner (or a worker's report) asks
+   `Provider::changes` what changed. If the head moved past the base, the
+   head is written as a new revision of the task's change, in the transaction
+   that ends the run; a task with no change being worked on gets a new
+   `open` change first. Uncommitted work alone adds nothing.
+4. A working copy with changes is kept; a clean one is released.
+
+The details are in "A task's change" below.
 
 Every tracked file (`git ls-files`, so `target/` and `.temp` files are out) was
 searched for running git (`"git"`, `Command::new(... git`, `GIT_*`, `.git`,
@@ -112,8 +147,8 @@ Types: `RevisionId` (opaque, validated), `ChangedFile { path, status }` with
 `FileStatus` (added, modified, deleted, renamed/copied with the old path, type
 changed, untracked), `Conflict { kind, files }` (files sorted, never empty),
 `ProviderError { kind, message }` with `ErrorKind` (missing, timeout, invalid,
-not found, refused, stale, unavailable, failed; timeout and unavailable are
-retryable), `Changes`, `Diff`, `Integration` (integrated at a revision, or
+not found, refused, stale, unavailable, failed, unsupported; timeout and
+unavailable are retryable), `Changes`, `Diff`, `Integration` (integrated at a revision, or
 conflicts and nothing changed), `Source` (local repository, or remote address
 with a cache folder), `PrepareRequest`, `Prepared`.
 
@@ -297,3 +332,89 @@ Events (entity `change`): `change.integrated` `{issue_id, number,
 request_id, target, revision, result}` with `change.state_changed`, and
 `change.conflicted` `{issue_id, number, request_id, target, revision,
 files}`.
+
+## API and MCP calls
+
+Paths are under `/api/v1`; the details are in [api.md](api.md) and
+[mcp.md](mcp.md).
+
+| REST | MCP | What it does | Who |
+|---|---|---|---|
+| `GET /projects/{key}/issues/{number}/change` | `get_change` | The task's change (being worked on, else the newest, else `null`), its revisions, the newest integration attempt and `integration_allowed` | anyone who may read the task; an extension with `issues.read` |
+| `GET /projects/{key}/issues/{number}/change/files?revision=` | `get_change_files` | The files a revision changed against its run's base | the same |
+| `GET /projects/{key}/issues/{number}/change/diff?from=&to=` | `get_change_diff` | The diff between two revisions, or from `base` | the same |
+| `POST /projects/{key}/issues/{number}/change/integrate` (`Idempotency-Key` required) | `integrate_change` (`request_id` required) | Integrate the change into the base branch | a person with a write key, or a coordinator agent of the project; never an extension |
+| `GET /projects/{key}/integration` | - | `{"allowed"}`: the project's "allow integration" setting | anyone who may read the project |
+| `PUT /projects/{key}/integration` | - | Turn "allow integration" on or off | the owner |
+
+Pages: the task's Changes tab `/p/{key}/{number}/changes` (its Integrate
+button posts to `/p/{key}/{number}/changes/integrate`), and "Allow
+integration" on the Repository tab of the project's settings.
+
+## Events emitted
+
+All of entity `change`, with the project's key, delivered to extensions with
+`issues.read` (see "Events in" in [extensions.md](extensions.md)).
+
+| Event | When | Payload |
+|---|---|---|
+| `change.created` | a run's end starts a new change | `issue_id`, `number`, `provider`, `identifier`, `state` |
+| `change.revision_added` | a run's end adds a revision | `issue_id`, `number`, `revision_id`, `revision`, `run_id`, `files_changed` |
+| `change.state_changed` | a change moves between states (so far only on integration) | `issue_id`, `number`, `from`, `to` |
+| `change.integrated` | an integration attempt joined the change (after `change.state_changed`) | `issue_id`, `number`, `request_id`, `target`, `revision`, `result` |
+| `change.conflicted` | an integration attempt found conflicts; nothing changed | `issue_id`, `number`, `request_id`, `target`, `revision`, `files` |
+
+The setting writes `project.updated` `{allow_integration}` (entity
+`project`). A failed attempt writes no event. The actor is the agent's user
+for events at a run's end and the person or agent who asked for an
+integration.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| One provider call (the git provider) | 60 s for all the git commands of the call (`git::TIMEOUT`); a worker's clone or fetch has 30 minutes |
+| A git command's output | 4 MiB standard output, 16 KiB error output |
+| Files listed for a revision | 500 (the count is kept whole) |
+| A diff's patch | 2 MiB; one file's part over 256 KiB, a binary file or a file past the cut carries a note instead of text |
+| Diffs kept in memory | the newest 64 pairs |
+| Conflicting files recorded for an attempt | 500 |
+| A failed attempt's message | 1000 characters |
+| Reading a moved branch again during integration | 3 times |
+
+## Not supported
+
+* Providers other than git. There is no Perforce (or other) provider yet.
+* Hosting repositories. Aurora works in a repository on the server's disk
+  (`repo_path`) or, on a worker, in a clone of an address the project names;
+  it serves no repository and never pushes (`publish` and `update` answer
+  `unsupported`).
+* Backfill. Runs that ended before the change tables existed have no change
+  and get none.
+* Diffs of a worker's revisions: their commits are on the worker, so the diff
+  answers `409`.
+* Integration into a branch that is checked out in a working tree of the
+  server's repository (refused), and integration Aurora starts by itself
+  (never; a person or a coordinator asks).
+
+## Writing another provider
+
+A new provider implements `aurora_exec::vcs::Provider`
+(`crates/aurora-exec/src/vcs/mod.rs`); each method's documentation says what
+it must do, how it is safe to repeat and which `ErrorKind` to answer with.
+
+* Keep everything specific to the tool inside the provider's own module,
+  with its platform code in a `platform` module chosen at build time, as
+  `crates/aurora-exec/src/git` does.
+* Callers store only `RevisionId`s. The provider's name is stored on the
+  change (`changes::GIT` is the only one today).
+* Every method takes a time limit for the whole call and must leave nothing
+  half made when it runs out.
+* An operation the tool cannot do answers `ErrorKind::Unsupported` and
+  changes nothing.
+* Examples to start from: the git provider
+  (`crates/aurora-exec/src/git/provider.rs`), the smallest implementation in
+  the interface's tests (`Fake` in `crates/aurora-exec/src/vcs/tests.rs`),
+  and the test double `Double` in
+  `crates/aurora/src/gitwork/integrate/tests.rs`, which drives integration
+  end to end without git.

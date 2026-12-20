@@ -1653,8 +1653,8 @@ column, with no active run of their own) could run at the same time:
 `{"can_run": [...], "must_wait": [...], "undeclared": [...]}`, each task
 `{key, title, areas, reason}`. Tasks are taken in board order. `can_run` tasks
 overlap no active or queued run of the repository and no task before them in
-`can_run`; `must_wait` tasks have a `reason` (`touches the same code as TRK-n`,
-or `blocked by TRK-n` for an open blocker); `undeclared` tasks declare no area,
+`can_run`; `must_wait` tasks have a `reason` (`touches the same code as DEMO-n`,
+or `blocked by DEMO-n` for an open blocker); `undeclared` tasks declare no area,
 so Aurora cannot tell what they touch and never holds them. At most 100 tasks
 per list. The same lists are the `parallel.*` prompt variables of an agent
 with a single context.
@@ -1669,8 +1669,9 @@ card with the person and the reason `Run anyway`, and the run's `gate.decided`
 event, `allowed`, both caused by it; see `docs/gates.md`). `409` for a run that is not queued, `404`.
 It takes a request id. Two working copies can still conflict when merged; the
 hold lowers the chance, it does not remove it, and Aurora never merges working
-copies itself: the issue page shows merging a kept working copy as the next step
-for a person.
+copies by itself: the issue page shows merging a kept working copy as the next
+step for a person, and where the project allows integration a person or a
+coordinator may ask for it (`POST .../change/integrate`).
 
 ## Comments
 
@@ -3480,7 +3481,7 @@ is oldest first; `position` is the 1-based place among all queued runs and
 `waiting_on` is `context` when another run of the run's agent context is going
 (`reason` is then `context busy`), else `area` when it touches the same code as
 an active run or an older queued run of the same repository (`reason` is
-`touches the same code as TRK-n`; `POST /runs/{id}/override-hold` releases it),
+`touches the same code as DEMO-n`; `POST /runs/{id}/override-hold` releases it),
 else `agent` when the run's agent is at its
 own `max_concurrent`, else `worker` when the agent is placed on a worker and no
 worker takes it now (`reason` says why: `no online worker with claude`, `every

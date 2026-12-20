@@ -18,6 +18,12 @@ GitHub is the only host supported. GitHub Apps and OAuth, GitLab, Bitbucket and
 posting status back to GitHub are future work; only the webhook-driven
 direction exists.
 
+This extension is not the server's own version control. Run worktrees and
+branches, a task's change and its revisions, the Changes tab and integrating a
+change into the base branch are built into Aurora and described in
+[version-control.md](version-control.md); `aurora-git` never runs git and does
+not read or write changes.
+
 ## Set it up
 
 ### 1. Register the extension in Aurora (a person with the owner role)

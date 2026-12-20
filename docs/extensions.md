@@ -157,6 +157,23 @@ The first answers:
 * There is no long-poll or push: poll, wait a moment when `events` is empty
   and `more` is `false`, poll again. (Webhooks are separate.)
 
+### Change events
+
+A task's change and its integration (see
+[version-control.md](version-control.md)). Entity `change`, delivered with
+`issues.read`.
+
+| Event | Payload |
+|---|---|
+| `change.created` | `issue_id`, `number`, `provider` (`git`), `identifier` (the branch of the run that started it), `state` (`open`) |
+| `change.revision_added` | `issue_id`, `number`, `revision_id` (Aurora's id of the revision), `revision` (the provider's revision id), `run_id`, `files_changed` |
+| `change.state_changed` | `issue_id`, `number`, `from`, `to` (`open`, `published`, `integrated`, `abandoned`) |
+| `change.integrated` | `issue_id`, `number`, `request_id`, `target` (the branch), `revision` (the revision integrated), `result` (the branch's new revision) |
+| `change.conflicted` | `issue_id`, `number`, `request_id`, `target`, `revision`, `files` (the conflicting files, at most 500) |
+
+Turning a project's "allow integration" on or off writes `project.updated`
+with the payload `{allow_integration}`.
+
 ### At-least-once delivery: be idempotent
 
 The cursor moves only when you acknowledge. If you crash, or the

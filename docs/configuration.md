@@ -112,7 +112,11 @@ starts (`AURORA_URL`, `AURORA_API_KEY`, `AURORA_RUN_ID`, `AURORA_ISSUE`,
 `AURORA_BRANCH`): see [agents.md](agents.md). The git extension reads
 `AURORA_URL`, `AURORA_EXTENSION_KEY`, `AURORA_GIT_WEBHOOK_SECRET`,
 `AURORA_GIT_LISTEN`, `AURORA_GIT_STATE` and `AURORA_GIT_CONFIG`: see
-[git-extension.md](git-extension.md). `AURORA_TEST_FAILPOINT` and the
+[git-extension.md](git-extension.md). The server and a worker run the `git` on
+`PATH`, or the program `AURORA_GIT` names (see
+[version-control.md](version-control.md)). A project's repository, base branch
+and "allow integration" are project settings, not options of the server (see
+[api.md](api.md)). `AURORA_TEST_FAILPOINT` and the
 `AURORA_*_HELPER_*` variables belong to the crash tests; do not set them (see
 [operations.md](operations.md#failpoints-development-and-tests-only)).
 
