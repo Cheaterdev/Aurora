@@ -30,6 +30,7 @@
 //! | `idea_planner_mid_attention`   | the workflow engine read a planner run's end: the idea's attention row and its event written, cursor not yet moved, `COMMIT` not yet issued | no attention row and no event; after the restart the run's end is read again and recorded once |
 //! | `gate_recheck_mid_step`        | the gate re-check read a batch of events: the new decisions written, cursor moved, `COMMIT` not yet issued | no new decision and the cursor where it was; after the restart each decision is written once |
 //! | `worker_mid_change`            | pairing, revoking or changing the settings of a worker: the change and its event written, `COMMIT` not yet issued | nothing of it: no worker, user or key (the code still unused), or the worker and its settings as they were; a retry applies once |
+//! | `change_mid_write`             | a run's end: the task's change and the new revision written, their events not yet, `COMMIT` not yet issued | nothing of the run's end: no change, no revision, no event; the run is `interrupted` on restart |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -79,10 +80,11 @@ pub enum Point {
     IdeaPlannerMidAttention,
     GateRecheckMidStep,
     WorkerMidChange,
+    ChangeMidWrite,
 }
 
 impl Point {
-    pub const ALL: [Point; 25] = [
+    pub const ALL: [Point; 26] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -108,6 +110,7 @@ impl Point {
         Point::IdeaPlannerMidAttention,
         Point::GateRecheckMidStep,
         Point::WorkerMidChange,
+        Point::ChangeMidWrite,
     ];
 
     pub fn name(self) -> &'static str {
@@ -137,6 +140,7 @@ impl Point {
             Point::IdeaPlannerMidAttention => "idea_planner_mid_attention",
             Point::GateRecheckMidStep => "gate_recheck_mid_step",
             Point::WorkerMidChange => "worker_mid_change",
+            Point::ChangeMidWrite => "change_mid_write",
         }
     }
 

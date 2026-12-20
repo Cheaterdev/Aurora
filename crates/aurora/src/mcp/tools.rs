@@ -656,6 +656,11 @@ fn build_specs() -> Vec<Spec> {
             object(issue_props(), &[]),
         ),
         read_spec(
+            "get_change",
+            "The issue's change: its work as version control holds it (provider, identifier such as the branch, state open, published, integrated or abandoned) with its revisions oldest first (revision id, the run that made it, when, files changed). The one being worked on, else the newest; null when the issue has none.",
+            object(issue_props(), &[]),
+        ),
+        read_spec(
             "get_blocks",
             "Why work is blocked: every block the execution gates hold now on an issue (its queued runs, its pending workflow links, and its assigned agent moving it) or on one queued run. Each block has the plain reason, the owning part, whether it clears by itself, and who may lift it. Name the issue, or pass run.",
             object(
@@ -2409,6 +2414,7 @@ async fn run(
         "link_issues" => link_issues(store, p, args, key).await,
         "unlink_issues" => unlink_issues(store, p, args, key).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
+        "get_change" => get_change(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
         "get_inbox" => get_inbox(store, access, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
@@ -3371,6 +3377,27 @@ async fn get_issue_areas(store: &Store, mut args: Args) -> Outcome {
         .map_err(describe)?;
     let (text, data) = areas_outcome(&check);
     Ok(made(text, data))
+}
+
+async fn get_change(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let label = format!("{key}-{number}");
+    let change = store
+        .read(move |c| aurora_store::changes::for_issue(c, &key, number))
+        .await
+        .map_err(describe)?;
+    let summary = match &change {
+        None => format!("{label} has no change"),
+        Some(change) => format!(
+            "{label}: {} change {} with {} revision(s)",
+            change.state.as_str(),
+            change.identifier,
+            change.revisions.len()
+        ),
+    };
+    done(summary, json!({ "change": change }))
 }
 
 async fn get_blocks(store: &Store, access: &Access, mut args: Args) -> Outcome {

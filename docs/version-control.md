@@ -133,3 +133,45 @@ with a cache folder), `PrepareRequest`, `Prepared`.
   inside the provider. Error kinds: a missing git is `Missing`, a timeout is
   `Timeout`, an existing folder or branch is `Refused`, a copy with work is
   `Refused` on release.
+
+## A task's change
+
+A task has a stored change that does not depend on the provider: the
+`change` and `change_revision` tables (migration 78), written by
+`aurora_store::changes`.
+
+* A change is `{task, project, provider, identifier, state}`. `provider` is
+  `git` (the only provider that makes working copies today), `identifier`
+  the branch of the run that started the change, `state` one of `open`,
+  `published`, `integrated`, `abandoned`. A task has at most one change that
+  is `open` or `published`; `integrated` and `abandoned` are final, and the
+  next run with work starts a new change.
+* A revision is never changed once written: the provider's revision id (the
+  commit the working copy ended on), the run that made it, the time the run
+  ended, the number and list of files the run changed (at most 500) and the
+  commit's subject. A run adds at most one revision; a change holds a
+  revision id at most once.
+* The only writer is the end of a run: when the runner or a worker settles a
+  working copy that has changes and whose head moved past the base, the
+  revision (and the change, when the task has none being worked on) is
+  written in the transaction that settles the run, with its events. A run
+  that left only uncommitted work adds nothing. A repeated or late settle of
+  the same run writes nothing, because a working copy is settled once.
+  `changes::set_state` moves a change between states for the operations
+  that will publish, integrate or abandon it; nothing calls it yet.
+* Each run still gets its own branch, so the revisions of a change made by
+  later runs are on those runs' branches, not on the change's identifier.
+* Runs that ended before migration 78 have no change; nothing is backfilled.
+* Read: `GET /projects/{key}/issues/{number}/change` and the MCP tool
+  `get_change`, under the same access as the task (`issues.read` for an
+  extension).
+
+Events (entity `change`, with the project; actor the agent's user at a run's
+end), delivered to extensions with `issues.read`:
+
+* `change.created` `{issue_id, number, provider, identifier, state}`
+* `change.revision_added` `{issue_id, number, revision_id, revision, run_id, files_changed}`
+* `change.state_changed` `{issue_id, number, from, to}`
+
+They are not on the task's own activity list (`GET
+/projects/{key}/issues/{number}/events` lists events of entity `issue`).

@@ -572,6 +572,11 @@ fn api_tables() -> (Table, Table) {
             get(issue_events),
         )
         .route(
+            "/projects/{key}/issues/{number}/change",
+            &["GET"],
+            get(issue_change),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -1799,6 +1804,17 @@ async fn issue_events(
         })
         .await?;
     Ok(Json(json!({ "events": list })).into_response())
+}
+
+/// The task's change with its revisions; `null` when it has none.
+async fn issue_change(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let change = store
+        .read(move |c| aurora_store::changes::for_issue(c, &key, number))
+        .await?;
+    Ok(Json(json!({ "change": change })).into_response())
 }
 
 // ---- links ----

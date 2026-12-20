@@ -136,6 +136,7 @@ use crate::StoreError;
 use crate::agents;
 use crate::areas;
 use crate::auth::{self, Principal, Role, Scope};
+use crate::changes;
 use crate::comments::{self, NewComment};
 use crate::contexts;
 use crate::gates;
@@ -2540,7 +2541,11 @@ fn apply_worktree_end(
             evidence
         ],
     )?;
-    Ok(changed > 0)
+    if changed == 0 {
+        return Ok(false);
+    }
+    changes::record_run_end(tx, run_id, end)?;
+    Ok(true)
 }
 
 /// Settles the working copy of a run that was finished before anyone looked at

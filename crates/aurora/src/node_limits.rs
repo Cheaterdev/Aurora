@@ -205,6 +205,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "list_contexts"
         | "get_context_rules"
         | "get_issue_areas"
+        | "get_change"
         | "get_blocks"
         | "get_inbox"
         | "get_area_map"

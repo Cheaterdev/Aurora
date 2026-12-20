@@ -15,6 +15,7 @@
 //! registered extensions (name, version, enabled, permissions),
 //! webhooks (project, name, enabled),
 //! dashboards (name, title),
+//! the changes of tasks (issue, state, which revisions, in order),
 //! the length of each project's rules text, the prompt template overrides
 //! of each agent (project, issue type, text length), whether a project has a
 //! repository path and a base branch (never their values), and each run's
@@ -112,6 +113,8 @@ pub struct Snapshot {
     pub webhooks: BTreeMap<i64, (i64, String, bool)>,
     /// dashboard id -> (name, title); the widgets are not compared
     pub dashboards: BTreeMap<i64, (String, String)>,
+    /// change id -> (issue id, state, revision ids oldest first)
+    pub changes: BTreeMap<i64, (i64, String, Vec<i64>)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -825,6 +828,29 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             }
             entry(&mut s.runs, e.entity_id, "run")?.3 = status;
         }
+        "change.created" => {
+            text(&p["provider"])?;
+            text(&p["identifier"])?;
+            s.changes.insert(
+                e.entity_id,
+                (int(&p["issue_id"])?, text(&p["state"])?, Vec::new()),
+            );
+        }
+        "change.revision_added" => {
+            let run = int(&p["run_id"])?;
+            entry(&mut s.runs, run, "run")?;
+            let revision = int(&p["revision_id"])?;
+            entry(&mut s.changes, e.entity_id, "change")?
+                .2
+                .push(revision);
+        }
+        "change.state_changed" => {
+            let change = entry(&mut s.changes, e.entity_id, "change")?;
+            if change.1 != text(&p["from"])? {
+                return Err(format!("change {} left a state it was not in", e.entity_id));
+            }
+            change.1 = text(&p["to"])?;
+        }
         "automation.created" => {
             s.automations.insert(
                 e.entity_id,
@@ -1332,6 +1358,22 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, document) = row?;
         s.notes.insert(id, document);
     }
+    let mut stmt = conn.prepare("SELECT id, issue_id, state FROM change")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, Vec::new())))
+    })?;
+    for row in rows {
+        let (id, change) = row?;
+        s.changes.insert(id, change);
+    }
+    let mut stmt = conn.prepare("SELECT change_id, id FROM change_revision ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (change, revision) = row?;
+        if let Some(entry) = s.changes.get_mut(&change) {
+            entry.2.push(revision);
+        }
+    }
     Ok(s)
 }
 
@@ -1467,6 +1509,7 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         &from_tables.dashboards,
         &mut out,
     );
+    diff_map("change", &from_log.changes, &from_tables.changes, &mut out);
     diff_map(
         "extension",
         &from_log.extensions,

@@ -15,6 +15,7 @@ pub mod areas;
 pub mod auth;
 pub mod automations;
 mod backup;
+pub mod changes;
 pub mod comments;
 pub mod completion;
 pub mod confirmation;
@@ -1165,6 +1166,8 @@ mod tests_areas;
 mod tests_auth;
 #[cfg(test)]
 mod tests_automations;
+#[cfg(test)]
+mod tests_changes;
 #[cfg(test)]
 mod tests_comments;
 #[cfg(test)]

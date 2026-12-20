@@ -109,8 +109,9 @@ pub fn is_permission(name: &str) -> bool {
 pub fn kind_permission(kind: &str) -> Option<&'static str> {
     let family = kind.split_once('.')?.0;
     match family {
-        // Gate events are about a card's work: its runs, firings and moves.
-        "issue" | "project" | "column" | "issue_type" | "label" | "link" | "gate" => {
+        // Gate events are about a card's work: its runs, firings and moves. A
+        // change is read like the task it belongs to.
+        "issue" | "project" | "column" | "issue_type" | "label" | "link" | "gate" | "change" => {
             Some("issues.read")
         }
         "comment" => Some("comments.read"),
@@ -402,6 +403,9 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "run.started",
     "run.finished",
     "run.limit_hit",
+    "change.created",
+    "change.revision_added",
+    "change.state_changed",
     "gate.decided",
     "gate.overridden",
 ];

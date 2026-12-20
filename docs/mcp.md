@@ -189,6 +189,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
 | `get_issue_areas` | ISSUE | yes | - |
+| `get_change` | ISSUE | yes | issues.read |
 | `get_blocks` | ISSUE, or **run** | yes | - |
 | `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
@@ -442,6 +443,13 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 latest run that kept changes did against them (`state` `match`, `mismatch` or
 `unchecked`, `outside`, `changed_files`), as `GET
 /projects/{key}/issues/{number}/areas`.
+
+### `get_change`
+
+`issue` or `project` and `number`. The task's change with its revisions, as
+`GET /projects/{key}/issues/{number}/change` answers (`{"change": ...}`,
+`null` when the task has none). The summary names the state, the identifier
+and the number of revisions.
 
 ### `set_issue_areas`
 

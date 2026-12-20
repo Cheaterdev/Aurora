@@ -349,6 +349,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/archive` | Writer | issues.write |
 | POST | `/projects/{key}/issues/{number}/unarchive` | Writer | issues.write |
 | GET | `/projects/{key}/issues/{number}/events` | Any | issues.read |
+| GET | `/projects/{key}/issues/{number}/change` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
@@ -1394,6 +1395,20 @@ Soft delete. `200` with the issue detail.
 Query `limit` (default 50, at most 500). `{"events": [...]}`: the newest
 events about the issue (changes, comments, links), oldest first. Event shape:
 see Events.
+
+### `GET /api/v1/projects/{key}/issues/{number}/change`
+
+`{"change": {...}}`, or `{"change": null}` when the task has none (also for
+a task whose runs all predate changes; they are not backfilled). The change
+being worked on (`open` or `published`), else the newest:
+`{id, project, number, provider, identifier, state, created, updated,
+revisions}`. `provider` is `git`, `identifier` the branch of the run that
+started the change, `state` one of `open`, `published`, `integrated`,
+`abandoned`. `revisions`, oldest first, never change once written:
+`{id, revision, run_id, created, files_changed, files, files_cut, subject}`
+(`revision` is the provider's id, for git the commit; `files` the paths the
+run changed, at most 500). Read only: the end of a run with a new commit is
+the only writer. See `docs/version-control.md`.
 
 ## Links
 
