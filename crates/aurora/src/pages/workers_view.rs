@@ -8,9 +8,8 @@ use maud::{Markup, html};
 
 use super::forms::{empty_box, flash, label_text};
 use super::time::{ago, utc_iso, utc_text};
-use super::view::{Frame, layout};
 use super::workers::{FreshCode, HistoryEntry, PageData, WorkerState, WorkerView};
-use super::{listing, shell};
+use super::{listing, settings_view, shell};
 
 fn when(now: i64, time: i64) -> Markup {
     html! {
@@ -487,8 +486,6 @@ fn code_dialog(fresh: &FreshCode, now: i64) -> Markup {
 }
 
 pub fn page(data: &PageData) -> Markup {
-    let mut frame = Frame::new("Workers", "workers");
-    frame.user = Some(&data.user);
     let count = |state: WorkerState| data.workers.iter().filter(|w| w.state() == state).count();
     let summary = html! {
         (count(WorkerState::Online)) " online · "
@@ -500,11 +497,14 @@ pub fn page(data: &PageData) -> Markup {
             (shell::icon(listing::ICON_PLUS)) "Add worker"
         }
     };
-    layout(
-        &frame,
+    settings_view::tab_page(
+        "Workers",
+        "workers",
+        &data.user,
+        "workers",
         html! {
-            section.page.list-page.narrow-page.workers-page #list-page {
-                (listing::head("Workers", Some(summary), tools))
+            section.list-page.workers-page #list-page {
+                (settings_view::tab_head("Workers", Some(summary), tools))
                 (listing::about("A worker runs agents on another machine", html! {
                     "It asks this server for runs, runs them with its own tools and sends the "
                     "results back. A worker is online when it asked within the last 30 seconds."

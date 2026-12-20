@@ -90,7 +90,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/search", get(search_page))
         .route("/appearance", get(appearance::page))
         .route("/keys", get(keys::moved))
-        .route("/workers", get(workers::page))
+        .route("/workers", get(workers::moved))
         .route("/settings", get(settings::index))
         .route("/settings/{tab}", get(settings::page))
         .route("/mcp-setup", get(mcp_setup::page))
@@ -102,7 +102,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/runs/live", get(run_list_fragment))
         .route("/dashboards", get(dashboards::list_page))
         .route("/dashboards/{name}", get(dashboards::view_page))
-        .route("/agents", get(agents_page))
+        .route(
+            "/agents",
+            get(|| async { Redirect::to("/settings/agents") }),
+        )
         .route("/agents/{id}", get(agent_page))
         .route("/agents/claude-args", post(claude_form::compose))
         .route("/agents/{id}/contexts", get(contexts::list_page))
@@ -721,6 +724,7 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
+/// `GET /settings/agents`; `/agents` sends here.
 async fn agents_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,

@@ -20,14 +20,12 @@ struct Entry {
     pages: &'static [&'static str],
 }
 
-/// The entries only the owner sees, by address.
-const OWNER_ONLY: [&str; 1] = ["/workers"];
-
 /// The entries only people see: a member's Settings holds their API keys,
 /// which an agent user has no page for.
 const PEOPLE_ONLY: [&str; 1] = ["/settings"];
 
-const GLOBAL: [Entry; 9] = [
+/// Agents and Workers are tabs of Settings, so their pages mark it.
+const GLOBAL: [Entry; 7] = [
     Entry {
         name: "Inbox",
         path: "/inbox",
@@ -59,18 +57,6 @@ const GLOBAL: [Entry; 9] = [
         pages: &["dashboards"],
     },
     Entry {
-        name: "Agents",
-        path: "/agents",
-        icon: listing::ICON_BOT,
-        pages: &["agents", "agent", "contexts"],
-    },
-    Entry {
-        name: "Workers",
-        path: "/workers",
-        icon: ICON_WORKERS,
-        pages: &["workers"],
-    },
-    Entry {
         name: "Notifications",
         path: "/notifications",
         icon: listing::ICON_BELL,
@@ -80,7 +66,7 @@ const GLOBAL: [Entry; 9] = [
         name: "Settings",
         path: "/settings",
         icon: ICON_SETTINGS,
-        pages: &["settings"],
+        pages: &["settings", "agents", "agent", "contexts", "workers"],
     },
 ];
 
@@ -158,9 +144,6 @@ const ICON_SETTINGS: &str =
 /// Whether the person of the frame sees this entry.
 fn shown(frame: &Frame<'_>, entry: &Entry) -> bool {
     let role = frame.user.map(|user| user.role);
-    if OWNER_ONLY.contains(&entry.path) {
-        return role == Some(Role::Owner);
-    }
     if PEOPLE_ONLY.contains(&entry.path) {
         return role.is_some_and(|role| role != Role::Agent);
     }

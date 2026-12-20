@@ -9397,6 +9397,12 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   margin: 0;
 }
 
+/* An agent's page under the Agents tab: its name takes the old h1's place. */
+.settings-panel .issue-head h2 {
+  margin: 0;
+  flex: 1;
+}
+
 .settings-group + .settings-group {
   margin-top: var(--space-5);
   padding-top: var(--space-4);

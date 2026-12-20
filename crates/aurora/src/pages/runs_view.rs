@@ -416,7 +416,7 @@ pub fn fragment(data: &RunListData) -> Markup {
                         h2 { "No runs yet." }
                         p {
                             "Start one from an issue or an "
-                            a href="/agents" { "agent's page" }
+                            a href="/settings/agents" { "agent's page" }
                             ". Runs show up here as they start."
                         }
                     }

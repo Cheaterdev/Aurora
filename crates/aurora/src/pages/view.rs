@@ -3266,8 +3266,6 @@ fn agent_window(
 }
 
 pub fn agents_page(data: &AgentsData) -> Markup {
-    let mut frame = Frame::new("Agents", "agents");
-    frame.user = Some(&data.user);
     let off = data.agents.iter().filter(|a| !a.enabled).count();
     let running: i64 = data.activity.iter().map(|a| a.0).sum();
     let summary = Some(if data.agents.is_empty() {
@@ -3300,11 +3298,14 @@ pub fn agents_page(data: &AgentsData) -> Markup {
         }
     };
     let activity_of = |n: usize| data.activity.get(n).copied().unwrap_or((0, 0));
-    layout(
-        &frame,
+    super::settings_view::tab_page(
+        "Agents",
+        "agents",
+        &data.user,
+        "agents",
         html! {
-            section.page.projects-page.list-page #list-page data-view="cards" {
-                (listing::head("Agents", summary, tools))
+            section.projects-page.list-page #list-page data-view="cards" {
+                (super::settings_view::tab_head("Agents", summary, tools))
                 @if data.agents.is_empty() && !data.owner {
                     (empty_box(html! { "Only the owner can create agents." }))
                 }
@@ -3602,21 +3603,22 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
 
 pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
     let agent = &data.agent;
-    let mut frame = Frame::new(&agent.name, "agent");
-    frame.user = Some(&data.user);
-    layout(
-        &frame,
+    super::settings_view::tab_page(
+        &agent.name,
+        "agent",
+        &data.user,
+        "agents",
         html! {
-            article.page.list-page data-agent-id=(agent.id) {
+            article.list-page data-agent-id=(agent.id) {
                 nav.breadcrumb.crumbs aria-label="Breadcrumb" {
                     ol {
-                        li { a href="/agents" { "Agents" } }
+                        li { a href="/settings/agents" { "Agents" } }
                         li aria-hidden="true" { "\u{a0}/\u{a0}" }
                         li { span aria-current="page" { (agent.name) } }
                     }
                 }
                 div.issue-head {
-                    h1 { (agent.name) }
+                    h2 #settings-tab-heading { (agent.name) }
                     @if !agent.enabled { span.badge data-variant="outline" { "disabled" } }
                     div.row.head-actions {
                         a.btn data-variant="outline" href={ "/agents/" (agent.id) "/contexts" } {

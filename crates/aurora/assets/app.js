@@ -752,7 +752,7 @@
     } else if (action === 'delete-agent') {
       if (!window.confirm('Delete this agent? Its user and keys stay; the registry entry goes.')) { return; }
       agentAction(button, function () { return api('DELETE', agentPath()); },
-        function () { location.href = '/agents'; });
+        function () { location.href = '/settings/agents'; });
     } else if (action === 'new-key') {
       agentAction(button, function () {
         return api('POST', '/keys', { name: 'agent key', user_id: Number(button.dataset.userId) });

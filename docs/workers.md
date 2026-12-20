@@ -8,7 +8,8 @@ runs, runs them with the PC's own tools, streams the output back and reports
 how each one ended.
 
 The worker is a separate command-line program, `aurora-worker`. It has no
-window or pages of its own: you manage it on the server's **Workers** page.
+window or pages of its own: you manage it on the server's **Workers** page,
+**Settings › Workers** (`/settings/workers`).
 
 This page covers setup, the Workers page, how a run finds a worker, what
 happens when the PC sleeps or signs out, troubleshooting and security. The
@@ -76,8 +77,8 @@ C:\Tools\Aurora\aurora-worker.exe --help
 
 ### 2. Make a pairing code on the server
 
-Sign in as the owner and open **Workers** in the menu (only the owner sees
-it). Press **Add worker**, then **Make a pairing code**. The dialog shows the
+Sign in as the owner and open **Settings**, then the **Workers** tab (only the
+owner sees it). Press **Add worker**, then **Make a pairing code**. The dialog shows the
 code and the ready command, each with a copy button:
 
 ```text
@@ -252,7 +253,8 @@ the worker's clone, or the agent pushes if its own instructions say so.
 
 ## The Workers page
 
-**Workers** (owner only) lists each worker with:
+**Settings › Workers** (`/settings/workers`, owner only; `/workers` redirects
+there) lists each worker with:
 
 * **Online**, **Offline** or **Paused**. Online means it polled in the last 30
   seconds.

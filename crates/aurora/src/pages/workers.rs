@@ -1,4 +1,4 @@
-//! The Workers page (owner only): the machines that run agents for this
+//! The Workers tab of Settings (owner only): the machines that run agents for this
 //! server, their state, tools and runs, their settings form, the history of
 //! `worker.*` events, why worker runs wait, a pairing code to add a worker,
 //! and revoking one. The rules live in `aurora_store::workers`.
@@ -208,12 +208,29 @@ pub(super) struct PageQuery {
     done: Option<String>,
 }
 
+/// Where the page lives; the forms keep posting to `/workers/...`, which the
+/// worker program's own addresses (under `/api/v1`) do not share.
+const PAGE: &str = "/settings/workers";
+
+/// `GET /workers`: the page moved into Settings; the notice code goes along.
+pub(super) async fn moved(Query(query): Query<PageQuery>) -> Response {
+    match query
+        .done
+        .as_deref()
+        .filter(|code| notice_text(Some(code)).is_some())
+    {
+        Some(code) => back(code, None),
+        None => Redirect::to(PAGE).into_response(),
+    }
+}
+
+/// `GET /settings/workers`.
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
-    Query(query): Query<PageQuery>,
+    done: Option<String>,
 ) -> PageResult {
-    match load_page(&store, principal, query.done).await {
+    match load_page(&store, principal, done).await {
         Ok(data) => Ok(ok(super::workers_view::page(&data))),
         Err(err @ StoreError::Rejected(Rejection::Forbidden(_))) => {
             Ok(ApiError::from(err).into_response())
@@ -224,7 +241,7 @@ pub(super) async fn page(
 
 fn back(done: &str, worker: Option<i64>) -> Response {
     let anchor = worker.map(|id| format!("#worker-{id}")).unwrap_or_default();
-    Redirect::to(&format!("/workers?done={done}{anchor}")).into_response()
+    Redirect::to(&format!("{PAGE}?done={done}{anchor}")).into_response()
 }
 
 /// The page again with the reason.

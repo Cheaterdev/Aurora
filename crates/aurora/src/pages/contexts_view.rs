@@ -7,18 +7,26 @@ use maud::{Markup, html};
 
 use super::contexts::{Action, ConfirmData, EditData, ListData, Row};
 use super::forms::{FieldError, error_summary, field_error, field_of, flash, label_text};
+use super::settings_view::{tab_head, tab_page};
 use super::time::{ago, utc_iso, utc_text};
-use super::view::{Frame, cost_text, layout};
+use super::view::cost_text;
 use super::{listing, shell};
+
+use aurora_store::auth::User;
 
 /// Rows for new rules at the end of the rules form.
 const SPARE_RULE_ROWS: usize = 2;
+
+/// The contexts pages open under Settings › Agents.
+fn in_settings(title: &str, user: &User, body: Markup) -> Markup {
+    tab_page(title, "contexts", user, "agents", body)
+}
 
 fn crumbs(agent_id: i64, agent_name: &str, context: Option<&str>) -> Markup {
     html! {
         nav.breadcrumb.crumbs aria-label="Breadcrumb" {
             ol {
-                li { a href="/agents" { "Agents" } }
+                li { a href="/settings/agents" { "Agents" } }
                 li aria-hidden="true" { "\u{a0}/\u{a0}" }
                 li { a href={ "/agents/" (agent_id) } { (agent_name) } }
                 li aria-hidden="true" { "\u{a0}/\u{a0}" }
@@ -342,18 +350,17 @@ fn context_row(row: &Row, now: i64) -> Markup {
 pub fn list(data: &ListData) -> Markup {
     let agent = &data.agent;
     let title = format!("Contexts of {}", agent.name);
-    let mut frame = Frame::new(&title, "contexts");
-    frame.user = Some(&data.user);
     let typed = data.rules_draft.is_none()
         && !(data.draft.name.is_empty() && data.draft.instructions.is_empty());
     let create_failed = data.error.is_some() && data.rules_draft.is_none();
     let (top, bad) = messages(data.notice, data.error.as_deref(), typed);
-    layout(
-        &frame,
+    in_settings(
+        &title,
+        &data.user,
         html! {
-            article.page.projects-page.list-page.narrow-page.contexts-page data-agent-id=(agent.id) {
+            article.projects-page.list-page.contexts-page data-agent-id=(agent.id) {
                 (crumbs(agent.id, &agent.name, None))
-                (listing::head("Contexts", Some(html! {
+                (tab_head("Contexts", Some(html! {
                     (listing::count(data.rows.len(), "context", "contexts")) " · "
                     (agent.context_mode) "-context agent"
                 }), html! {
@@ -408,8 +415,6 @@ pub fn edit(data: &EditData) -> Markup {
     let agent = &data.agent;
     let context = &data.row.context;
     let title = format!("{} \u{2013} {}", context.name, agent.name);
-    let mut frame = Frame::new(&title, "contexts");
-    frame.user = Some(&data.user);
     let archived = context.status == "archived";
     let (name, text) = match &data.draft {
         Some(draft) => (draft.name.as_str(), draft.instructions.as_str()),
@@ -418,12 +423,13 @@ pub fn edit(data: &EditData) -> Markup {
     let base = format!("/agents/{}/contexts/{}", agent.id, context.id);
     let deletable = archived || (context.last_used.is_none() && data.row.usage.runs == 0);
     let (top, bad) = messages(data.notice, data.error.as_deref(), data.draft.is_some());
-    layout(
-        &frame,
+    in_settings(
+        &title,
+        &data.user,
         html! {
-            article.page.projects-page.list-page.narrow-page.contexts-page data-agent-id=(agent.id) {
+            article.projects-page.list-page.contexts-page data-agent-id=(agent.id) {
                 (crumbs(agent.id, &agent.name, Some(&context.name)))
-                (listing::head(&context.name, Some(html! {
+                (tab_head(&context.name, Some(html! {
                     span.badge data-variant="outline" { (context.status) }
                     " " (instructions_state(context))
                     @if context.has_session { " · saved session" }
@@ -546,14 +552,13 @@ pub fn confirm(data: &ConfirmData) -> Markup {
             "Delete",
         ),
     };
-    let mut frame = Frame::new(title, "contexts");
-    frame.user = Some(&data.user);
     let back = format!("/agents/{}/contexts/{}", agent.id, context.id);
-    layout(
-        &frame,
+    in_settings(
+        title,
+        &data.user,
         html! {
             section.card-form.surface-card {
-                h1 { (title) }
+                h2 #settings-tab-heading { (title) }
                 p { strong { (context.name) } " of " (agent.name) }
                 p { (consequence) }
                 form method="post" action={ (back) "/" (data.action.word()) } data-busy="Working\u{2026}" {

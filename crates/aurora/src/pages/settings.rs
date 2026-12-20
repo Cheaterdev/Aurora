@@ -1,8 +1,10 @@
 //! The Settings page: one address per tab (`/settings/network`,
 //! `/settings/access`, ...), so links and the back button work without a
-//! script. Every tab is the owner's except API keys, MCP and Appearance, which
-//! belong to each person (see `keys.rs`, `mcp_setup.rs` and `appearance.rs`);
-//! on MCP only the owner may check the connection. Network holds
+//! script. Every tab is the owner's except API keys, Agents, MCP and
+//! Appearance, which every person opens (see `keys.rs`, the agents pages,
+//! `mcp_setup.rs` and `appearance.rs`); on MCP only the owner may check the
+//! connection. Agents and Workers are the old pages inside the tabs; their
+//! forms keep posting to `/agents/...` and `/workers/...`. Network holds
 //! the public address, which the owner can save or clear while the server
 //! runs, and the start-up values that only a restart changes. Access shows
 //! how people sign in and the rate limits; all of them are start flags, so it
@@ -41,11 +43,13 @@ pub struct ServerFacts {
 }
 
 /// The tabs, in order: the address after `/settings/` and the name.
-pub const TABS: [(&str, &str); 6] = [
+pub const TABS: [(&str, &str); 8] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
+    ("agents", "Agents"),
+    ("workers", "Workers"),
     ("mcp", "MCP"),
     ("appearance", "Appearance"),
 ];
@@ -53,9 +57,10 @@ pub const TABS: [(&str, &str); 6] = [
 /// The tab a person who is not the owner opens first: their own API keys.
 pub const PEOPLE_TAB: &str = "keys";
 
-/// The tabs every person may open, about their own things. The rest are the
-/// owner's. A member's MCP tab leaves out what only the owner may do.
-pub const PEOPLE_TABS: [&str; 3] = [PEOPLE_TAB, "mcp", "appearance"];
+/// The tabs every person may open. The rest are the owner's. A member's MCP
+/// tab leaves out what only the owner may do; a member sees the agents but
+/// cannot change them, as on the Agents page before it moved here.
+pub const PEOPLE_TABS: [&str; 4] = [PEOPLE_TAB, "agents", "mcp", "appearance"];
 
 /// The tabs this person sees in the tab bar.
 pub fn visible_tabs(owner: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
@@ -280,10 +285,17 @@ pub(super) async fn page(
                 .unwrap_or_else(IntoResponse::into_response),
         );
     }
+    // The Agents page as it was, with its own rules.
+    if tab == "agents" {
+        return super::agents_page(State(store), Extension(principal)).await;
+    }
     // Members set up their own MCP clients; agents have no use for the page.
     let member_mcp = tab == "mcp" && principal.role == Role::Member;
     if !principal.is_owner() && !member_mcp {
         return Ok(denied(&store, principal).await);
+    }
+    if tab == "workers" {
+        return super::workers::page(State(store), Extension(principal), query.done).await;
     }
     let mut data = load(
         &store,

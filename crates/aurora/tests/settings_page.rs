@@ -9,11 +9,13 @@ use aurora_store::{OpenOptions, Store, auth, now_millis};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const TABS: [(&str, &str); 6] = [
+const TABS: [(&str, &str); 8] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
+    ("agents", "Agents"),
+    ("workers", "Workers"),
     ("mcp", "MCP"),
     ("appearance", "Appearance"),
 ];
@@ -273,7 +275,7 @@ async fn the_owner_saves_the_address_and_the_pairing_command_uses_it_at_once() {
     assert!(page.body.contains("value=\"clear\""));
 
     // The Workers page and its pairing command follow without a restart.
-    let workers = server.get("/workers", &owner).await;
+    let workers = server.get("/settings/workers", &owner).await;
     assert!(!workers.body.contains("No public address is set"));
     let made = server
         .post(
@@ -318,7 +320,7 @@ async fn the_owner_saves_the_address_and_the_pairing_command_uses_it_at_once() {
     );
     assert_eq!(server.store.public_url(), None);
     assert_eq!(server.number(events).await, 2);
-    let workers = server.get("/workers", &owner).await;
+    let workers = server.get("/settings/workers", &owner).await;
     assert!(workers.body.contains("No public address is set"));
     assert!(workers.body.contains("href=\"/settings/network\""));
 }
@@ -417,14 +419,102 @@ async fn a_member_sees_only_the_keys_and_appearance_tabs() {
     assert_eq!(appearance.status, 200, "{}", appearance.body);
     for (tab, _) in TABS
         .iter()
-        .filter(|(t, _)| !["keys", "mcp", "appearance"].contains(t))
+        .filter(|(t, _)| !["keys", "agents", "mcp", "appearance"].contains(t))
     {
         assert!(
             !keys.body.contains(&format!("href=\"/settings/{tab}\"")),
             "{tab}"
         );
     }
-    assert!(!keys.body.contains("href=\"/workers\""));
+    assert!(!keys.body.contains("href=\"/settings/workers\""));
+}
+
+/// Agents and Workers moved into Settings: the old page addresses lead to the
+/// tabs, the pages under Agents open inside Settings, a member is shown no
+/// link that would be refused, and the worker program's addresses still answer.
+#[tokio::test]
+async fn agents_and_workers_are_tabs_and_their_old_addresses_lead_there() {
+    let server = Server::start().await;
+    let owner = server.owner.clone();
+    for (old, new) in [
+        ("/agents", "/settings/agents"),
+        ("/workers", "/settings/workers"),
+        ("/workers?done=saved", "/settings/workers?done=saved"),
+        ("/workers?done=elsewhere", "/settings/workers"),
+    ] {
+        let resp = server.get(old, &owner).await;
+        assert_eq!(resp.status, 303, "{old}");
+        let location = format!("location: {new}");
+        assert!(resp.head.lines().any(|line| line == location), "{old}");
+    }
+
+    // The sidebar no longer lists them; Settings is current on both tabs.
+    for tab in ["agents", "workers"] {
+        let page = server.get(&format!("/settings/{tab}"), &owner).await;
+        assert_eq!(page.status, 200, "{tab}: {}", page.body);
+        let rail = page.body.split_once("aria-label=\"Main\"").unwrap().1;
+        let rail = rail.split_once("</nav>").unwrap().0;
+        assert!(!rail.contains("href=\"/agents\""), "{tab}");
+        assert!(!rail.contains("href=\"/workers\""), "{tab}");
+        assert!(rail.contains("href=\"/settings\" aria-current=\"page\""));
+    }
+    let workers = server.get("/settings/workers", &owner).await;
+    assert!(workers.body.contains("action=\"/workers/pairing-codes\""));
+    assert!(workers.body.contains("data-dialog=\"add-worker\""));
+
+    // An agent's page and its contexts keep their addresses, inside Settings
+    // with the Agents tab marked.
+    let id = server
+        .store
+        .write(move |tx| {
+            let new = aurora_store::agents::NewAgent {
+                name: Some("bot".into()),
+                command: "claude".into(),
+                ..Default::default()
+            };
+            Ok(aurora_store::agents::create_agent(tx, now_millis(), &OWNER, new)?.id)
+        })
+        .await
+        .unwrap();
+    for path in [format!("/agents/{id}"), format!("/agents/{id}/contexts")] {
+        let page = server.get(&path, &owner).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(
+            page.body
+                .contains("href=\"/settings/agents\" aria-current=\"page\">Agents</a>"),
+            "{path}"
+        );
+        assert!(page.body.contains("id=\"settings-tab-heading\""), "{path}");
+        assert!(!page.body.contains("href=\"/agents\""), "{path}");
+    }
+
+    // A member opens Agents and is never offered Workers, which stays the owner's.
+    let member = server.member().await;
+    let agents = server.get("/settings/agents", &member).await;
+    assert_eq!(agents.status, 200, "{}", agents.body);
+    assert!(!agents.body.contains("href=\"/settings/workers\""));
+    assert!(!agents.body.contains("href=\"/settings/network\""));
+    assert_eq!(server.get("/settings/workers", &member).await.status, 403);
+    let detail = server.get(&format!("/agents/{id}"), &member).await;
+    assert_eq!(detail.status, 200, "{}", detail.body);
+    assert!(!detail.body.contains("href=\"/settings/workers\""));
+
+    // The worker program's addresses are untouched: pairing with a wrong code
+    // answers as it always has, not "not found".
+    let pair = send(
+        server.addr,
+        "POST",
+        "/api/v1/worker/pair",
+        &[("Content-Type", "application/json")],
+        r#"{"code":"ABCD-EFGH","name":"OFFICE-PC","version":"0.1.0"}"#,
+    )
+    .await;
+    assert_eq!(pair.status, 401, "{}", pair.body);
+    assert!(
+        pair.body.contains("unknown, used or expired"),
+        "{}",
+        pair.body
+    );
 }
 
 #[tokio::test]

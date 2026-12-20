@@ -212,7 +212,7 @@ fn row(body: &str, id: i64) -> &str {
 #[tokio::test]
 async fn no_workers_yet() {
     let server = Server::start().await;
-    let page = server.get("/workers", &server.owner).await;
+    let page = server.get("/settings/workers", &server.owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("No workers yet"));
     assert!(page.body.contains("0 online · 0 offline · 0 paused"));
@@ -220,10 +220,10 @@ async fn no_workers_yet() {
     assert!(page.body.contains("No public address is set"));
     assert!(page.body.contains("data-dialog=\"add-worker\""));
     assert!(!page.body.contains("pairing-ready"));
-    // The owner's nav holds the page, with the page marked current.
+    // The owner's Settings tab bar holds the page, with the tab marked current.
     assert!(
         page.body
-            .contains("href=\"/workers\" aria-current=\"page\"")
+            .contains("href=\"/settings/workers\" aria-current=\"page\"")
     );
 }
 
@@ -239,7 +239,7 @@ async fn online_offline_and_paused_workers() {
     server.seen(paused, now).await;
     server.pause(paused).await;
 
-    let page = server.get("/workers", &server.owner).await;
+    let page = server.get("/settings/workers", &server.owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("1 online · 1 offline · 1 paused"));
 
@@ -286,10 +286,14 @@ async fn a_pairing_code_is_shown_once() {
 
     let again = server.post("/workers/pairing-codes", &owner, form).await;
     assert_eq!(again.status, 303);
-    assert!(again.head.contains("location: /workers?done=repeated"));
+    assert!(
+        again
+            .head
+            .contains("location: /settings/workers?done=repeated")
+    );
     assert!(!again.body.contains(&code));
     assert_eq!(server.number("SELECT COUNT(*) FROM pairing_codes").await, 1);
-    let listed = server.get("/workers?done=repeated", &owner).await;
+    let listed = server.get("/settings/workers?done=repeated", &owner).await;
     assert!(listed.body.contains("shown only once"));
     assert!(!listed.body.contains(&code));
 }
@@ -305,7 +309,7 @@ async fn the_pairing_command_follows_the_stored_public_address_without_a_restart
         .set_public_url(OWNER, Some("http://tracker.example:8787/".into()), None)
         .await
         .unwrap();
-    let page = server.get("/workers", &owner).await;
+    let page = server.get("/settings/workers", &owner).await;
     assert!(!page.body.contains("No public address is set"));
     let made = server
         .post(
@@ -326,7 +330,7 @@ async fn the_pairing_command_follows_the_stored_public_address_without_a_restart
         .set_public_url(OWNER, None, None)
         .await
         .unwrap();
-    let page = server.get("/workers", &owner).await;
+    let page = server.get("/settings/workers", &owner).await;
     assert!(page.body.contains("No public address is set"));
     let made = server
         .post(
@@ -353,11 +357,9 @@ async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
                 &tool_paths=&custom_tools=&lease_secs=600&clone_urls=";
     let saved = server.post(&path, &owner, form).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
-    assert!(
-        saved
-            .head
-            .contains(&format!("location: /workers?done=saved#worker-{id}"))
-    );
+    assert!(saved.head.contains(&format!(
+        "location: /settings/workers?done=saved#worker-{id}"
+    )));
     let again = server.post(&path, &owner, form).await;
     assert_eq!(again.status, 303);
     assert_eq!(
@@ -366,7 +368,7 @@ async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
             .await,
         1
     );
-    let page = server.get("/workers?done=saved", &owner).await;
+    let page = server.get("/settings/workers?done=saved", &owner).await;
     let mine = row(&page.body, id);
     assert!(mine.contains("value=\"3\""));
     assert!(mine.contains("claude = 1"));
@@ -396,18 +398,21 @@ async fn revoking_asks_first_and_ends_the_worker() {
     let server = Server::start().await;
     let owner = server.owner.clone();
     let id = server.worker("OLD-PC").await;
-    let page = server.get("/workers", &owner).await;
+    let page = server.get("/settings/workers", &owner).await;
     assert!(page.body.contains(&format!("id=\"revoke-worker-{id}\"")));
     assert!(page.body.contains("This cannot be undone."));
 
     let path = format!("/workers/{id}/revoke");
     let done = server.post(&path, &owner, "request_id=form-rev-0001").await;
     assert_eq!(done.status, 303, "{}", done.body);
-    assert!(done.head.contains("location: /workers?done=revoked"));
+    assert!(
+        done.head
+            .contains("location: /settings/workers?done=revoked")
+    );
     let repeated = server.post(&path, &owner, "request_id=form-rev-0001").await;
     assert_eq!(repeated.status, 303);
 
-    let page = server.get("/workers?done=revoked", &owner).await;
+    let page = server.get("/settings/workers?done=revoked", &owner).await;
     assert!(page.body.contains("The worker was revoked."));
     assert!(page.body.contains("No workers yet"));
     assert!(page.body.contains("Revoked workers (1)"));
@@ -418,11 +423,11 @@ async fn revoking_asks_first_and_ends_the_worker() {
 async fn only_the_owner_sees_the_page() {
     let server = Server::start().await;
     let member = server.member().await;
-    let page = server.get("/workers", &member).await;
+    let page = server.get("/settings/workers", &member).await;
     assert_eq!(page.status, 403, "{}", page.body);
     let keys = server.get("/settings/keys", &member).await;
     assert_eq!(keys.status, 200);
-    assert!(!keys.body.contains("href=\"/workers\""));
+    assert!(!keys.body.contains("href=\"/settings/workers\""));
     for path in ["/workers/pairing-codes", "/workers/1/revoke"] {
         let resp = server.post(path, &member, "request_id=form-x-0001").await;
         assert_eq!(resp.status, 403, "{path}: {}", resp.body);

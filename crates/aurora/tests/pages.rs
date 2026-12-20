@@ -2694,11 +2694,11 @@ async fn the_agents_page_shows_the_housekeeping_panel_to_the_owner_and_escapes_n
     let stray = server._dir.path().join("worktrees").join("a&b'c");
     std::fs::create_dir_all(&stray).unwrap();
 
-    let anonymous = get(server.addr, "/agents", None).await;
+    let anonymous = get(server.addr, "/settings/agents", None).await;
     assert_ne!(anonymous.status, 200, "needs a session");
     assert!(!anonymous.body.contains("Housekeeping"));
 
-    let page = get(server.addr, "/agents", Some(&cookie)).await;
+    let page = get(server.addr, "/settings/agents", Some(&cookie)).await;
     assert_eq!(page.status, 200);
     assert!(page.body.contains("Housekeeping"), "{}", page.body);
     assert!(
@@ -2726,7 +2726,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         "/dashboard",
         "/runs",
         "/dashboards",
-        "/agents",
+        "/settings/agents",
         "/p/WEB",
         "/p/WEB/documents",
         "/p/WEB/initiatives",
@@ -2759,7 +2759,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
     }
 
     for (path, link) in [
-        ("/agents", "href=\"/agents\" aria-current=\"page\""),
+        ("/runs", "href=\"/runs\" aria-current=\"page\""),
         ("/p/WEB/documents", "/documents\" aria-current=\"page\""),
         ("/p/WEB/webhooks", "/webhooks\" aria-current=\"page\""),
         ("/p/WEB/automations", "/automations\" aria-current=\"page\""),
@@ -2793,7 +2793,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/dashboard",
         "/runs",
         "/dashboards",
-        "/agents",
+        "/settings/agents",
         "/notifications",
         "/settings/appearance",
         "/settings/keys",
@@ -2866,8 +2866,6 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/dashboard",
         "/runs",
         "/dashboards",
-        "/agents",
-        "/workers",
         "/notifications",
         "/settings",
         "/settings/appearance",

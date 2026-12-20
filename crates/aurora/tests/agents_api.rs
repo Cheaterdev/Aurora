@@ -1026,12 +1026,12 @@ async fn the_agent_pages_list_create_edit_and_escape() {
     let id = tricky["agent"]["id"].as_i64().unwrap();
     let owner = Some(server.owner.as_str());
 
-    // The nav link is on every page.
+    // The agents are a tab of Settings, which is on every page.
     let home = server.raw("GET", "/?list=1", owner, "").await;
     assert_eq!(home.status, 200);
-    assert!(home.body.contains("href=\"/agents\""), "no Agents link");
+    assert!(home.body.contains("href=\"/settings\""), "no Settings link");
 
-    let list = server.raw("GET", "/agents", owner, "").await;
+    let list = server.raw("GET", "/settings/agents", owner, "").await;
     assert_eq!(list.status, 200);
     assert_eq!(list.header("cache-control").as_deref(), Some("no-store"));
     assert!(list.body.contains("data-form=\"new-agent\""));
@@ -1108,7 +1108,9 @@ async fn the_agent_pages_list_create_edit_and_escape() {
     assert!(!seen.body.contains("textarea"));
     assert!(!seen.body.contains("data-form=\"edit-agent\""));
     assert!(!seen.body.contains("data-action=\"delete-agent\""));
-    let member_list = server.raw("GET", "/agents", Some(MEMBER_KEY), "").await;
+    let member_list = server
+        .raw("GET", "/settings/agents", Some(MEMBER_KEY), "")
+        .await;
     assert_eq!(member_list.status, 200);
     assert!(!member_list.body.contains("data-form=\"new-agent\""));
 
@@ -1221,7 +1223,7 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
 async fn the_page_script_and_styles_carry_the_agent_screens() {
     let server = Server::start().await;
     let owner = Some(server.owner.as_str());
-    let page = server.raw("GET", "/agents", owner, "").await;
+    let page = server.raw("GET", "/settings/agents", owner, "").await;
     let script = page
         .body
         .split("src=\"")

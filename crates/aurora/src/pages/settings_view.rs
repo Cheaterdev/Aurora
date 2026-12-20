@@ -516,7 +516,44 @@ fn access(data: &AccessData) -> Markup {
 /// The Settings frame around one tab's panel. The panel holds the
 /// `settings-tab-heading` the panel section is labelled by.
 pub(super) fn frame(user: &User, tab: &str, owner: bool, panel: Markup) -> Markup {
-    let mut frame = Frame::new("Settings", "settings");
+    framed(Frame::new("Settings", "settings"), user, tab, owner, panel)
+}
+
+/// A page that keeps its own title and script behaviour (`data-page`) inside
+/// the Settings frame, with `tab` marked: the Agents and Workers tabs and the
+/// agent and context pages under Agents. The owner's tabs follow the role.
+pub(super) fn tab_page(
+    title: &str,
+    page: &'static str,
+    user: &User,
+    tab: &str,
+    panel: Markup,
+) -> Markup {
+    let owner = user.role == Role::Owner;
+    framed(Frame::new(title, page), user, tab, owner, panel)
+}
+
+/// A tab's own head, as on API keys: the heading the panel is labelled by,
+/// a line under it and the tools beside it.
+pub(super) fn tab_head(title: &str, summary: Option<Markup>, tools: Markup) -> Markup {
+    html! {
+        div.page-head {
+            div.page-title {
+                h2 #settings-tab-heading { (title) }
+                @if let Some(summary) = summary { p.meta { (summary) } }
+            }
+            div.page-tools { (tools) }
+        }
+    }
+}
+
+fn framed<'a>(
+    mut frame: Frame<'a>,
+    user: &'a User,
+    tab: &str,
+    owner: bool,
+    panel: Markup,
+) -> Markup {
     frame.user = Some(user);
     frame.sky = tab == "appearance";
     layout(

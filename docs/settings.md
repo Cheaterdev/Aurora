@@ -1,8 +1,8 @@
 # Settings
 
-**Settings** in the sidebar (`/settings`) holds the server's settings and each
-person's own keys and appearance. Every tab has its own address, so links and
-the back button work without a script.
+**Settings** in the sidebar (`/settings`) holds the server's settings, the
+agents and workers, and each person's own keys and appearance. Every tab has
+its own address, so links and the back button work without a script.
 
 | Tab | Address | Who can open it |
 |---|---|---|
@@ -10,12 +10,14 @@ the back button work without a script.
 | Access | `/settings/access` | Owner |
 | Users | `/settings/users` | Owner |
 | API keys | `/settings/keys` | Owner and members |
+| Agents | `/settings/agents` | Owner and members |
+| Workers | `/settings/workers` | Owner |
 | MCP | `/settings/mcp` | Owner and members |
 | Appearance | `/settings/appearance` | Owner and members |
 
 `/settings` opens Network for the owner and API keys for a member. A member's
-tab bar shows only API keys, MCP and Appearance; the other tabs answer `403`. Agent
-users do not see the Settings entry and are refused.
+tab bar shows only API keys, Agents, MCP and Appearance; the other tabs answer
+`403`. Agent users do not see the Settings entry and are refused.
 
 ## Network
 
@@ -69,6 +71,22 @@ agent user, and rotates or revokes them. A member sees and manages only their
 own keys. A secret is shown once, when a key is created or rotated. See
 [install.md](install.md#api-keys).
 
+## Agents
+
+The agents page: every agent as a card or a row, with a filter, and for the
+owner **New agent** and **Housekeeping**. A member sees the agents but cannot
+create or change them. An agent's own page (`/agents/{id}`) and its contexts
+(`/agents/{id}/contexts`, `/agents/{id}/contexts/{context}`) keep their
+addresses and open inside Settings with the Agents tab marked. See
+[agents.md](agents.md).
+
+## Workers
+
+The workers page (owner only): each worker with its state, tools, runs,
+settings form and history, why worker runs wait, **Add worker** for a pairing
+code, and revoking a worker. When no public address is set it says so and
+links to Network. See [workers.md](workers.md).
+
 ## MCP
 
 * **Endpoint**: the full MCP address with a Copy button when a public address
@@ -98,9 +116,14 @@ before you save.
 
 ## Old addresses
 
-`/keys` redirects to `/settings/keys`, `/mcp-setup` to `/settings/mcp` and
-`/appearance` to `/settings/appearance`. The key forms still post to `/keys`,
+`/keys` redirects to `/settings/keys`, `/mcp-setup` to `/settings/mcp`,
+`/appearance` to `/settings/appearance`, `/agents` to `/settings/agents` and
+`/workers` to `/settings/workers`. The key forms still post to `/keys`,
 `/keys/agents`, `/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to
 the tab; the appearance form still posts to `/appearance` and the one-click
-MCP setup to `/mcp-setup/install`. The REST API (`/api/v1/keys`,
-`/api/v1/users`) did not change.
+MCP setup to `/mcp-setup/install`. The agent and context forms still post to
+`/agents/...`, and the worker forms to `/workers/pairing-codes`,
+`/workers/{id}/settings` and `/workers/{id}/revoke`, coming back to the
+Workers tab. The REST API (`/api/v1/keys`, `/api/v1/users`, `/api/v1/agents`,
+`/api/v1/workers/...`) and the worker program's addresses
+(`/api/v1/worker/...`) did not change.

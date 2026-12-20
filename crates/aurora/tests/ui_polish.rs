@@ -401,14 +401,14 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
 
     for (path, text) in [
         ("/?list=1", "No projects yet"),
-        ("/agents", "No agents yet."),
+        ("/settings/agents", "No agents yet."),
         ("/dashboards", "No dashboards yet."),
         ("/dashboard", "No agent is running right now."),
         ("/dashboard", "No run has ended yet."),
         ("/dashboard", "Nothing is waiting for a slot."),
         ("/dashboard", "No run ended in the last 24 hours."),
-        ("/workers", "No workers yet."),
-        ("/workers", "No run is waiting for a worker."),
+        ("/settings/workers", "No workers yet."),
+        ("/settings/workers", "No run is waiting for a worker."),
     ] {
         let resp = server.page(path).await;
         assert_eq!(resp.status, 200, "{path}");
@@ -421,7 +421,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         home.body
             .contains(r#"<dialog class="dialog" id="new-project""#)
     );
-    let agents = server.page("/agents").await;
+    let agents = server.page("/settings/agents").await;
     assert!(agents.body.contains(r#"data-dialog="new-agent""#));
     assert!(agents.body.contains(r#"id="new-agent""#));
 
@@ -499,10 +499,10 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/dashboard".to_string(),
         "/runs".to_string(),
         "/dashboards".to_string(),
-        "/agents".to_string(),
+        "/settings/agents".to_string(),
         format!("/agents/{agent}"),
         format!("/agents/{agent}/contexts"),
-        "/workers".to_string(),
+        "/settings/workers".to_string(),
         "/settings/network".to_string(),
         "/settings/access".to_string(),
         "/settings/users".to_string(),
@@ -1254,7 +1254,7 @@ async fn the_agent_form_sets_and_shows_the_role_and_only_an_owner_can_change_it(
     let member = server.member_cookie().await;
 
     // The new-agent form offers both roles, worker first and selected.
-    let html = server.page("/agents").await.body;
+    let html = server.page("/settings/agents").await.body;
     let all = tags(&html);
     let label = all
         .iter()
