@@ -97,8 +97,8 @@ links to Network. See [workers.md](workers.md).
   clients, and **Generate API key**. The new key's secret is shown once, ready
   to paste into Codex or Claude Code. For the owner in a browser on the
   server's own machine, **Set up & open** writes the configuration for them.
-* **Client setup**: a Claude Code command and an `mcpServers` JSON block, with
-  `YOUR_AURORA_API_KEY` in place of a key. No existing key is shown.
+  The guides carry `AURORA_API_KEY` or `YOUR_AURORA_API_KEY` in place of a
+  key; no existing key is shown.
 * **Tools**: what the endpoint offers, each marked "Read only" or "Changes
   data".
 * **Check connection** (owner only) sends one request from the server to its

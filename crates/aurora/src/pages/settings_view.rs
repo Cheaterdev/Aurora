@@ -161,27 +161,11 @@ fn network(data: &NetworkData) -> Markup {
     }
 }
 
-/// Stands in for the key in every configuration; an existing key's secret is
-/// never shown.
-const KEY_PLACEHOLDER: &str = "YOUR_AURORA_API_KEY";
-
 fn copy_button(target: &str, label: &str) -> Markup {
     html! {
         button.btn type="button" data-variant="outline" data-size="sm"
             data-action="copy-text" data-copy=(target) {
             (shell::icon(listing::ICON_COPY)) span data-copy-label=(label) { (label) }
-        }
-    }
-}
-
-fn config_block(id: &str, title: &str, about: Markup, text: &str, label: &str) -> Markup {
-    let heading = format!("{id}-heading");
-    html! {
-        div.settings-config aria-labelledby=(heading) role="group" {
-            h4 #(heading) { (title) }
-            p.hint { (about) }
-            pre.connect-text { code #(id) tabindex="0" aria-label={ (title) " configuration" } { (text) } }
-            div.row { (copy_button(id, label)) }
         }
     }
 }
@@ -243,45 +227,6 @@ fn mcp_endpoint(data: &McpData) -> Markup {
     }
 }
 
-fn mcp_clients(data: &McpData) -> Markup {
-    let endpoint = data
-        .endpoint
-        .clone()
-        .unwrap_or_else(|| "https://YOUR_AURORA_ADDRESS/mcp".into());
-    let claude = format!(
-        "claude mcp add --transport http aurora '{endpoint}' --header 'Authorization: Bearer {KEY_PLACEHOLDER}'"
-    );
-    let generic = serde_json::json!({
-        "mcpServers": {
-            "aurora": {
-                "type": "http",
-                "url": endpoint,
-                "headers": { "Authorization": format!("Bearer {KEY_PLACEHOLDER}") }
-            }
-        }
-    });
-    html! {
-        section.settings-group aria-labelledby="mcp-config-heading" {
-            h3 #mcp-config-heading { "Client setup" }
-            p.hint {
-                "Replace " code { (KEY_PLACEHOLDER) } " with a key from "
-                a href="/settings/keys" { "API keys" }
-                ". A key's secret is shown once, when it is made, so create a new one if you no longer have it."
-                @if data.endpoint.is_none() {
-                    " Replace " code { "YOUR_AURORA_ADDRESS" } " too, or set the public address first."
-                }
-            }
-            (config_block("mcp-tab-claude", "Claude Code", html! {
-                "Run this in your project folder, then use " code { "/mcp" } " in Claude Code to see the connection."
-            }, &claude, "Copy command"))
-            (config_block("mcp-tab-json", "Other clients (JSON)", html! {
-                "Merge this into the client's MCP settings file. Some clients name the field "
-                code { "servers" } " instead of " code { "mcpServers" } "."
-            }, &format!("{generic:#}"), "Copy JSON"))
-        }
-    }
-}
-
 /// The first sentence of a tool's description, for a short list.
 fn first_sentence(text: &str) -> &str {
     match text.find(". ") {
@@ -319,7 +264,6 @@ fn mcp(data: &McpData) -> Markup {
     html! {
         (mcp_endpoint(data))
         (super::mcp_setup::panel(data.public.as_deref(), data.local_install))
-        (mcp_clients(data))
         (mcp_tools(data))
     }
 }

@@ -730,22 +730,29 @@ async fn the_mcp_tab_without_a_public_address_shows_the_path_and_placeholders() 
     assert!(page.body.contains("id=\"mcp-tab-no-address\""));
     assert!(page.body.contains("href=\"/settings/network\""));
     assert!(page.body.contains("href=\"/settings/keys\""));
-    // Both configurations carry placeholders, never a key, and can be copied.
-    let claude = text_of(&page.body, "mcp-tab-claude");
+    // One client setup, carrying placeholders and never a key; the old
+    // "Client setup" section is gone.
+    assert_eq!(page.body.matches("id=\"mcp-setup-heading\"").count(), 1);
+    assert!(!page.body.contains("Client setup"));
+    assert!(!page.body.contains("id=\"mcp-tab-claude\""));
+    assert!(!page.body.contains("id=\"mcp-tab-json\""));
+    let claude = text_of(&page.body, "mcp-claude-command");
     assert!(claude.starts_with("claude mcp add --transport http aurora"));
-    assert!(claude.contains("https://YOUR_AURORA_ADDRESS/mcp"));
-    assert!(claude.contains("Bearer YOUR_AURORA_API_KEY"));
-    let generic = text_of(&page.body, "mcp-tab-json");
-    assert!(generic.contains("&quot;mcpServers&quot;"));
-    assert!(generic.contains("Bearer YOUR_AURORA_API_KEY"));
-    assert!(
-        page.body
-            .contains("data-action=\"copy-text\" data-copy=\"mcp-tab-claude\"")
-    );
-    assert!(
-        page.body
-            .contains("data-action=\"copy-text\" data-copy=\"mcp-tab-json\"")
-    );
+    assert!(claude.contains("Bearer ${AURORA_API_KEY}"));
+    assert!(text_of(&page.body, "mcp-auth-header").contains("Bearer YOUR_AURORA_API_KEY"));
+    for target in [
+        "mcp-claude-command",
+        "mcp-codex-command",
+        "mcp-gemini-json",
+        "mcp-auth-header",
+    ] {
+        assert!(
+            page.body
+                .contains(&format!("data-action=\"copy-text\" data-copy=\"{target}\"")),
+            "{target}"
+        );
+    }
+    assert!(page.body.contains("data-dialog=\"mcp-create-key\""));
     // The tools the endpoint offers, marked by what they do.
     let tools = page.body.split("id=\"mcp-tab-tools\"").nth(1).unwrap();
     assert!(tools.contains("<code>list_projects</code>"));
@@ -779,9 +786,8 @@ async fn the_mcp_tab_with_a_public_address_shows_the_full_address() {
     let endpoint = format!("{public}/mcp");
     assert_eq!(text_of(&page.body, "mcp-tab-endpoint"), endpoint);
     assert!(!page.body.contains("id=\"mcp-tab-no-address\""));
-    assert!(!page.body.contains("YOUR_AURORA_ADDRESS"));
-    assert!(text_of(&page.body, "mcp-tab-claude").contains(&format!("'{endpoint}'")));
-    assert!(text_of(&page.body, "mcp-tab-json").contains(&endpoint));
+    assert!(text_of(&page.body, "mcp-claude-command").contains(&format!("'{endpoint}'")));
+    assert_eq!(text_of(&page.body, "mcp-other-endpoint"), endpoint);
     assert!(page.body.contains("data-copy=\"mcp-tab-endpoint\""));
 
     // The check reaches this running server's endpoint at that address.
