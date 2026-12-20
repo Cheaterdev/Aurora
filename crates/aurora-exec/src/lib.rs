@@ -1,7 +1,7 @@
 //! Running an agent's process on this machine: building the command
 //! ([`spawn`]), starting it contained and killing its tree ([`platform`]),
 //! capturing its output ([`capture`]) and the git working copy it runs in
-//! ([`git`]). Shared by the server's runner and a remote worker, so nothing
+//! ([`git`]), behind the provider interface of [`vcs`]. Shared by the server's runner and a remote worker, so nothing
 //! here knows about the store, runs or events.
 
 pub mod capture;
@@ -11,6 +11,7 @@ pub mod git;
 #[cfg_attr(not(windows), path = "platform/other.rs")]
 pub mod platform;
 pub mod spawn;
+pub mod vcs;
 
 use std::path::PathBuf;
 

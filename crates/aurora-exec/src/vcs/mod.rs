@@ -1,0 +1,425 @@
+//! The version-control provider interface: what the runner and a worker need
+//! from a source-control system, independent of git. See
+//! `docs/version-control.md` for the inventory it was drawn from and which
+//! operations are used today.
+//!
+//! Nothing implements or calls this yet except the tests; the git provider
+//! behind it is the next step. The rules every implementation keeps:
+//!
+//! * **Plain types in and out.** Paths, strings, revision ids, lists; no
+//!   provider handle leaks out.
+//! * **Every call has a time limit**, passed in as `limit`. A call that runs
+//!   out returns [`ErrorKind::Timeout`] and leaves no half-made state that a
+//!   repeat of the same call cannot finish or undo.
+//! * **Every call is safe to repeat** with the same arguments: a repeat after
+//!   success returns the same result, a repeat after a failure or a crash
+//!   either finishes the work or fails the same way. Each method says what
+//!   that means for it.
+//! * **Revision ids are the only stable references.** Branch names go in to
+//!   say where to work; what comes back, and what a caller stores, is a
+//!   [`RevisionId`].
+//! * **Platform differences stay out of this module.** An implementation keeps
+//!   them in its own `platform` module chosen at build time (as `git` does),
+//!   and must work on Windows without WSL.
+
+use std::fmt;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Longest revision id accepted, in bytes.
+pub const MAX_REVISION_BYTES: usize = 256;
+
+/// A revision as the provider names it (for git, a full commit SHA). Opaque
+/// to the caller: compared and stored, never parsed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RevisionId(String);
+
+impl RevisionId {
+    /// Refuses an empty id, one longer than [`MAX_REVISION_BYTES`], one with
+    /// whitespace or control characters, and one starting with `-` (it would
+    /// read as an option on a command line).
+    pub fn new(id: impl Into<String>) -> Result<RevisionId, ProviderError> {
+        let id = id.into();
+        let valid = !id.is_empty()
+            && id.len() <= MAX_REVISION_BYTES
+            && !id.starts_with('-')
+            && !id.chars().any(|c| c.is_whitespace() || c.is_control());
+        if valid {
+            Ok(RevisionId(id))
+        } else {
+            Err(ProviderError::new(
+                ErrorKind::Invalid,
+                format!("{id:?} is not a revision id"),
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RevisionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// How a file differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    /// Moved from the path given.
+    Renamed {
+        from: String,
+    },
+    /// Copied from the path given.
+    Copied {
+        from: String,
+    },
+    /// Its kind changed (a file became a link, for example).
+    TypeChanged,
+    /// In the working copy and not known to the provider.
+    Untracked,
+}
+
+/// One file that differs, its path relative to the working copy's top
+/// folder with `/` between parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub status: FileStatus,
+}
+
+impl ChangedFile {
+    /// Refuses an empty path, an absolute one and one with a NUL; the same
+    /// for the old path of a rename or copy.
+    pub fn new(path: impl Into<String>, status: FileStatus) -> Result<ChangedFile, ProviderError> {
+        let path = path.into();
+        let from = match &status {
+            FileStatus::Renamed { from } | FileStatus::Copied { from } => Some(from.as_str()),
+            _ => None,
+        };
+        for candidate in std::iter::once(path.as_str()).chain(from) {
+            if !is_relative_path(candidate) {
+                return Err(ProviderError::new(
+                    ErrorKind::Invalid,
+                    format!("{candidate:?} is not a path inside the working copy"),
+                ));
+            }
+        }
+        Ok(ChangedFile { path, status })
+    }
+
+    /// Every path the change touches: the path, and the old one of a rename
+    /// or copy.
+    pub fn paths(&self) -> Vec<&str> {
+        let mut out = vec![self.path.as_str()];
+        if let FileStatus::Renamed { from } | FileStatus::Copied { from } = &self.status {
+            out.push(from.as_str());
+        }
+        out
+    }
+}
+
+fn is_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\0')
+        && !path.starts_with('/')
+        && !path.starts_with('\\')
+        // `C:...` on Windows.
+        && !(path.len() >= 2 && path.as_bytes()[1] == b':')
+}
+
+/// Why two lines of work cannot be joined without a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    /// Both changed the same part of a file.
+    Content,
+    /// Both added a file at the same path.
+    BothAdded,
+    /// One deleted a file the other changed.
+    DeletedAndChanged,
+    /// A rename on one side clashes with the other side.
+    Rename,
+    /// Anything else the provider reports.
+    Other,
+}
+
+/// One conflict and every file involved in it (more than one for a rename).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub kind: ConflictKind,
+    /// Sorted, without repeats, never empty.
+    pub files: Vec<String>,
+}
+
+impl Conflict {
+    pub fn new(kind: ConflictKind, files: Vec<String>) -> Result<Conflict, ProviderError> {
+        let mut files = files;
+        if let Some(bad) = files.iter().find(|path| !is_relative_path(path)) {
+            return Err(ProviderError::new(
+                ErrorKind::Invalid,
+                format!("{bad:?} is not a path inside the working copy"),
+            ));
+        }
+        files.sort();
+        files.dedup();
+        if files.is_empty() {
+            return Err(ProviderError::new(
+                ErrorKind::Invalid,
+                "a conflict names at least one file",
+            ));
+        }
+        Ok(Conflict { kind, files })
+    }
+}
+
+/// What went wrong, in terms a caller can act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The provider's tool is not installed or cannot be started.
+    Missing,
+    /// The call ran out of its time limit.
+    Timeout,
+    /// An argument was refused before anything ran.
+    Invalid,
+    /// A repository, branch or revision does not exist.
+    NotFound,
+    /// The call would lose work or overwrite something it did not make, so
+    /// nothing was done.
+    Refused,
+    /// The other side moved since the caller looked (an expected revision no
+    /// longer matches).
+    Stale,
+    /// A remote could not be reached or would not answer.
+    Unavailable,
+    /// The tool ran and failed for another reason.
+    Failed,
+}
+
+/// A provider's error: a kind and a message fit to show a person. A message
+/// never names a folder an agent must not learn; implementations scrub it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl ProviderError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> ProviderError {
+        ProviderError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// The same call may succeed later without anything else changing.
+    pub fn is_retryable(&self) -> bool {
+        matches!(self.kind, ErrorKind::Timeout | ErrorKind::Unavailable)
+    }
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+/// Where a run's working copy comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A repository on this machine (the server's own runs).
+    Local { repo: PathBuf },
+    /// A remote address, kept in a local cache folder (a worker's clone).
+    Remote { url: String, cache: PathBuf },
+}
+
+/// What [`Provider::prepare`] makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepareRequest {
+    pub source: Source,
+    /// The working copy's folder; the caller decides it.
+    pub path: PathBuf,
+    /// The run's own new line of work.
+    pub branch: String,
+    /// The line to start from; `None`: the repository's default.
+    pub base: Option<String>,
+}
+
+/// A working copy made for a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The name of the line it started from, as resolved.
+    pub base_name: String,
+    /// The revision it started from: what the caller stores.
+    pub base: RevisionId,
+}
+
+/// What a working copy holds beyond the revision it started from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
+    /// The revision checked out now.
+    pub head: RevisionId,
+    /// Revisions recorded beyond the base.
+    pub ahead: u64,
+    /// `head` is not the base (it may also have moved to another history).
+    pub moved: bool,
+    /// The one-line summary of `head`, when there are revisions beyond the base.
+    pub subject: Option<String>,
+    /// Files that differ between the base and `head`.
+    pub recorded: Vec<ChangedFile>,
+    /// Files changed in the folder and not recorded, untracked ones included.
+    pub unrecorded: Vec<ChangedFile>,
+}
+
+impl Changes {
+    pub fn has_changes(&self) -> bool {
+        self.moved || self.ahead > 0 || !self.unrecorded.is_empty()
+    }
+}
+
+/// The difference between two revisions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diff {
+    pub files: Vec<ChangedFile>,
+    /// The patch text, cut at the caller's limit.
+    pub patch: String,
+    /// `patch` was cut.
+    pub truncated: bool,
+}
+
+/// The result of [`Provider::integrate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Integration {
+    /// The target now contains the work, at this revision.
+    Integrated(RevisionId),
+    /// Nothing was changed; these must be resolved first.
+    Conflicts(Vec<Conflict>),
+}
+
+/// A source-control system as the runner sees it. Methods return futures
+/// that are `Send`, so a caller can run them on any task.
+pub trait Provider: Send + Sync {
+    /// Checks that `repo` is a usable repository and returns its canonical top
+    /// folder. Used today (project settings). Read only.
+    fn check_repository(
+        &self,
+        repo: &str,
+        limit: Duration,
+    ) -> impl Future<Output = Result<PathBuf, ProviderError>> + Send;
+
+    /// Checks that the line `name` exists in `repo`. Used today. Read only.
+    fn check_base(
+        &self,
+        repo: &Path,
+        name: &str,
+        limit: Duration,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send;
+
+    /// Makes the run's working copy on its own new line, from the base
+    /// (fetching a [`Source::Remote`] first). Used today. A repeat with the
+    /// same request returns the same [`Prepared`] when the copy is already
+    /// there on that branch at that base, untouched; anything else at `path`
+    /// or on `branch` is [`ErrorKind::Refused`] and left alone.
+    fn prepare(
+        &self,
+        request: &PrepareRequest,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Prepared, ProviderError>> + Send;
+
+    /// What the working copy holds beyond `base`. Used today (run end, the
+    /// changed files checked against declared areas). Read only.
+    fn changes(
+        &self,
+        copy: &Path,
+        base: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Changes, ProviderError>> + Send;
+
+    /// The difference between two revisions, the patch cut at `max_bytes`.
+    /// New. Read only.
+    fn diff(
+        &self,
+        copy: &Path,
+        from: &RevisionId,
+        to: &RevisionId,
+        max_bytes: usize,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Diff, ProviderError>> + Send;
+
+    /// Makes `revision` present in the local repository (from its remote when
+    /// needed). Used today only as the whole-clone fetch of a worker. A
+    /// repeat when it is present already does nothing.
+    fn fetch(
+        &self,
+        source: &Source,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send;
+
+    /// Sends the line `branch` of the working copy to its remote, expected at
+    /// `revision`, and returns the revision the remote now has. New. A repeat
+    /// once the remote has `revision` does nothing; a remote line that moved
+    /// elsewhere is [`ErrorKind::Stale`].
+    fn publish(
+        &self,
+        copy: &Path,
+        branch: &str,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<RevisionId, ProviderError>> + Send;
+
+    /// Brings the working copy's line up to date with `base` (the newest
+    /// revision of the line it started from), returning the new head, or the
+    /// conflicts and nothing changed. New. A repeat when `base` is in the
+    /// line already returns the current head.
+    fn update(
+        &self,
+        copy: &Path,
+        base: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Integration, ProviderError>> + Send;
+
+    /// Joins `revision` into the line `target`, only if `target` is still at
+    /// `expected`; else [`ErrorKind::Stale`] and nothing changes. New. A
+    /// repeat once `target` contains `revision` returns its current revision.
+    fn integrate(
+        &self,
+        repo: &Path,
+        target: &str,
+        expected: &RevisionId,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Integration, ProviderError>> + Send;
+
+    /// The conflicts joining `theirs` into `ours` would have, found without
+    /// touching any working copy. New. Read only.
+    fn conflicts(
+        &self,
+        repo: &Path,
+        ours: &RevisionId,
+        theirs: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Vec<Conflict>, ProviderError>> + Send;
+
+    /// Removes the working copy and its line, only when [`Provider::changes`]
+    /// finds none; else [`ErrorKind::Refused`] and it is kept. Used today. A
+    /// repeat once it is gone does nothing.
+    fn release(
+        &self,
+        source: &Source,
+        copy: &Path,
+        branch: &str,
+        base: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send;
+}
+
+#[cfg(test)]
+mod tests;

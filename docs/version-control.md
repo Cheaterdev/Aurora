@@ -1,0 +1,121 @@
+# Version control
+
+Where Aurora uses git today, and the provider interface that source control
+will go behind (`crates/aurora-exec/src/vcs`). Written for TRK-157; nothing
+uses the interface yet, so behaviour is unchanged.
+
+## How the inventory was made
+
+Every tracked file (`git ls-files`, so `target/` and `.temp` files are out) was
+searched for running git (`"git"`, `Command::new(... git`, `GIT_*`, `.git`,
+`worktree`), for calls of the `aurora_exec::git` methods (`check_repository`,
+`check_branch`, `sync_clone`, `resolve_base`, `create_worktree`, `inspect`,
+`remove_worktree`, `scrub`, `lock_repo`), and for code that assumes a git
+layout without running git (`worktrees/`, `aurora/` branch names, `branch`,
+`base_commit`, `base_ref`, `repo_path`). Each hit was read.
+
+Result: **product code runs git in exactly one place**, the `Git` type in
+`crates/aurora-exec/src/git`. Everything else either calls that type, stores
+what it returned, or assumes git's shape (a branch per run, a commit SHA as
+the base, a worktree folder, git commands shown to a person).
+
+## Where git runs
+
+| Place | What it does | Operation |
+|---|---|---|
+| `aurora-exec/src/git/mod.rs` `Git::run` / `Git::ok` | Starts `git` (or `AURORA_GIT`) with an argument vector, a 60 s limit, capped output, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C` | all |
+| `git/mod.rs` `check_repository` | `rev-parse --is-inside-work-tree`, `--show-toplevel`, `--verify HEAD` | check repository |
+| `git/mod.rs` `check_branch` | `check-ref-format --branch`, `rev-parse --verify` of `refs/heads/<b>` or `refs/remotes/origin/<b>` | check base |
+| `git/mod.rs` `sync_clone` | `clone --no-checkout` to `<name>.partial`, `update-ref` (detach HEAD, drop local branches), rename into place; or `remote set-url`, `fetch --prune`, `remote set-head --auto` | prepare (remote source) / fetch |
+| `git/mod.rs` `resolve_base` | `symbolic-ref origin/HEAD`, `symbolic-ref HEAD`, then `main`, `master`; `rev-parse` to a SHA | prepare |
+| `git/mod.rs` `create_worktree` | `worktree add -b <branch> <path> <base sha>`, serialised per repository (`lock_repo`); on failure `worktree remove --force`, `worktree prune`, `branch -D` | prepare |
+| `git/mod.rs` `inspect` | `status --porcelain=v1 -z --untracked-files=all`, `rev-list --count base..HEAD`, `rev-parse HEAD`, `log -1 --format=%s`, `diff --name-only --no-renames -z base HEAD` | list changed files |
+| `git/mod.rs` `remove_worktree` | `inspect`, `worktree remove` (no `--force`, retried), folder delete only for a clean `worktrees/<digits>`, `worktree prune`, `branch -D` | release |
+| `git/platform/{windows,other}.rs` | Hides the console window, `-c core.longpaths=true` on Windows, `\\?\` prefixes, git's forward slashes, case-insensitive lock keys | (platform) |
+
+## Who calls it
+
+| Place | What it does | Operation |
+|---|---|---|
+| `aurora/src/gitwork/mod.rs` | Re-exports `aurora_exec::git`; turns an `Inspection` into the store's `RepoEvidence` | list changed files |
+| `aurora/src/routes.rs` `check_repository_patch` | Project settings: checks `repo_path` (stores the canonical top folder) and `base_branch` | check repository, check base |
+| `aurora/src/runs.rs` `check_base_branch` | Checks a per-run base branch override | check base |
+| `aurora/src/runner/mod.rs` `make_worktree` | Makes the planned worktree, records base name and SHA (`set_worktree_base`) | prepare |
+| `runner/mod.rs` `settle` | Inspects at run end; removes when clean, keeps with evidence otherwise; scrubs the repository path from errors | list changed files, release |
+| `aurora-worker/src/copies.rs` `make` | Worker: `sync_clone` of the project's clone address into `repos/<KEY>`, then `create_worktree` in `worktrees/<run id>` | fetch, prepare |
+| `copies.rs` `end_report` | Worker: inspect, then remove when clean; reports to the server | list changed files, release |
+| `aurora-worker/src/job.rs` | Wires `copies` into a job (sync with a longer limit), passes the worktree and branch to `spawn` | prepare, release |
+| `aurora-worker/src/tools.rs` | Runs `git --version` as one of the known tools a worker reports | (tool check) |
+
+## Where a git shape is assumed without running git
+
+| Place | Assumption |
+|---|---|
+| `aurora-exec/src/spawn.rs` | A run's working folder is its worktree; `AURORA_BRANCH` is set to the run's branch |
+| `aurora-store/src/runs.rs` `branch_name`, `worktree_dir` | Branch `aurora/<KEY>-<n>-run<id>`, folder `<data>/worktrees/<run id>`, planned before git runs; columns `branch`, `base_ref`, `base_commit`, `worktree_state` |
+| `aurora-store/src/outcome.rs` `RepoEvidence` | Evidence is a head commit, commit count, last subject, uncommitted and untracked counts |
+| `aurora-store/src/areas.rs` | Changed paths of the latest run (from the inspection) are checked against an issue's declared areas |
+| `aurora-store/src/remote_runs.rs` | A worker's report carries `base_ref` and `base_commit` |
+| `aurora-store/src/workers.rs`, `pages/workers.rs` | Per-project clone addresses; credentials must stay on the worker |
+| `aurora-store/src/invariants.rs` `runs.worktrees` | Start-up check that run rows and worktree state agree |
+| `aurora/src/housekeeping.rs` | Lists `<data>/worktrees/` against the run rows (no git, deletes nothing) |
+| `aurora/src/pages/view.rs` | Project settings say "git repository" and "base branch"; a kept run shows `git fetch` / `git switch` / `git merge --no-ff` and the cleanup page shows `git worktree remove` / `branch -D` / `worktree prune`, all as text a person runs |
+| `aurora/examples/fake_agent.rs` | The test agent's `--commit` runs `git add -A` and `git commit` in its working folder |
+
+## Outside the product
+
+| Place | What it does |
+|---|---|
+| `crates/aurora-git` (extension) | Receives GitHub webhooks (push, pull request) and comments on / moves cards over the extension API. It never runs git and is not touched by this work. |
+| Tests: `aurora-exec/src/git/tests.rs`, `aurora/tests/{containment,runner_crash,transcript_api,worktree_api}.rs`, `aurora-worker/tests/copies.rs` | Make real repositories with `git init`, `commit`, `branch`, `rev-parse`, `worktree list` for setup and checks |
+| `scripts/build-linux.ps1`, `scripts/build-linux-tests.ps1` | `git rev-parse` and `git archive` to export the commit being built |
+| `scripts/linux-tests/needs-git.txt`, `run-tests.sh` | The tests that need git, skipped where git is missing |
+| `scripts/deploy-nas.ps1` | `git rev-parse` of the commit to deploy and `git show <tag>:Cargo.toml` for the version |
+
+## The provider interface
+
+`aurora_exec::vcs::Provider`. Plain types in and out, every method takes a
+time limit, every method is safe to repeat (each method's documentation says
+how), and revision ids (`RevisionId`) are the only references a caller stores.
+Platform differences stay in the provider's own `platform` module, chosen at
+build time; nothing in the interface is platform specific.
+
+| Operation | Method | Today |
+|---|---|---|
+| Check a repository | `check_repository(repo, limit) -> PathBuf` | used (`check_repository`) |
+| Check a base line | `check_base(repo, name, limit)` | used (`check_branch`) |
+| Prepare a working copy for a run | `prepare(PrepareRequest, limit) -> Prepared { base_name, base }` | used (`resolve_base` + `create_worktree`, `sync_clone` for a `Source::Remote`) |
+| List changed files | `changes(copy, base, limit) -> Changes` | used (`inspect`) |
+| Diff between two revisions | `diff(copy, from, to, max_bytes, limit) -> Diff` | new (today only `diff --name-only` inside `inspect`) |
+| Fetch a revision | `fetch(source, revision, limit)` | partly used (a worker fetches the whole clone); fetching one revision is new |
+| Publish | `publish(copy, branch, revision, limit) -> RevisionId` | new (Aurora never pushes today) |
+| Update | `update(copy, base, limit) -> Integration` | new |
+| Integrate | `integrate(repo, target, expected, revision, limit) -> Integration` | new (today a person merges by hand from the hint on the run page) |
+| Detect conflicts | `conflicts(repo, ours, theirs, limit) -> Vec<Conflict>` | new |
+| Release a working copy | `release(source, copy, branch, base, limit)` | used (`remove_worktree`) |
+
+`check_repository`, `check_base` and `release` are not in the card's list but
+are used today, so the interface has them; otherwise the git code could not
+move behind it without a side door.
+
+Types: `RevisionId` (opaque, validated), `ChangedFile { path, status }` with
+`FileStatus` (added, modified, deleted, renamed/copied with the old path, type
+changed, untracked), `Conflict { kind, files }` (files sorted, never empty),
+`ProviderError { kind, message }` with `ErrorKind` (missing, timeout, invalid,
+not found, refused, stale, unavailable, failed; timeout and unavailable are
+retryable), `Changes`, `Diff`, `Integration` (integrated at a revision, or
+conflicts and nothing changed), `Source` (local repository, or remote address
+with a cache folder), `PrepareRequest`, `Prepared`.
+
+### Notes for the git provider
+
+* `prepare` must accept a repeat: today `create_worktree` refuses a folder or
+  branch that exists. The provider should return the same `Prepared` when the
+  copy at `path` is on `branch` at the recorded base and untouched, and refuse
+  anything else.
+* `Changes` keeps what `Inspection` has: `recorded` is the base-to-head file
+  list, `unrecorded` the status list (untracked ones as `FileStatus::Untracked`),
+  so `changed_files`, `untracked`, `uncommitted` and `files` can be derived and
+  `RepoEvidence` stays the same.
+* Today's per-repository lock, output caps, environment and error scrubbing
+  stay inside the provider.
