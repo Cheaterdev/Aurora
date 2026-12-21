@@ -698,3 +698,93 @@ async fn a_kill_between_the_decision_and_its_event_leaves_nothing_of_it() {
     assert_eq!(events_of(&store, "review.decision_recorded").await.len(), 1);
     checks_green(&store).await;
 }
+
+/// The review requests in `user`'s inbox: (review, link) per signal.
+async fn requests_of(store: &Store, user: Option<i64>) -> Vec<(Option<i64>, Option<String>)> {
+    let items = store
+        .read(move |c| crate::inbox::items(c, 1_000, None, user))
+        .await
+        .unwrap();
+    let count = store
+        .read(move |c| crate::inbox::count(c, 1_000, user))
+        .await
+        .unwrap();
+    assert_eq!(count, items.len() as i64, "the count matches the list");
+    items
+        .iter()
+        .flat_map(|item| &item.signals)
+        .filter(|s| s.kind == crate::inbox::Kind::ReviewRequest)
+        .map(|s| (s.review_id, s.link.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_review_request_waits_in_the_requested_persons_inbox_until_settled() {
+    let w = world(None).await;
+    let first = open(&w.store, owner()).await.unwrap();
+    assert!(requests_of(&w.store, Some(MIA)).await.is_empty());
+
+    ask(&w.store, owner(), first.id, MIA).await.unwrap();
+    ask(&w.store, owner(), first.id, MIA).await.unwrap();
+    ask(&w.store, owner(), first.id, REX).await.unwrap();
+    let link = Some("/p/AA/1/changes#change-review".to_string());
+    assert_eq!(
+        requests_of(&w.store, Some(MIA)).await,
+        vec![(Some(first.id), link.clone())],
+        "once, however often asked"
+    );
+    let items = w
+        .store
+        .read(|c| crate::inbox::items(c, 1_000, None, Some(MIA)))
+        .await
+        .unwrap();
+    assert_eq!(items[0].kind, crate::inbox::Kind::ReviewRequest);
+    assert!(
+        items[0].reason.contains("asked you to review"),
+        "{}",
+        items[0].reason
+    );
+    assert!(
+        requests_of(&w.store, Some(NED)).await.is_empty(),
+        "only the asked person"
+    );
+    assert!(
+        requests_of(&w.store, Some(REX)).await.is_empty(),
+        "no item for an agent"
+    );
+    assert!(
+        requests_of(&w.store, None).await.is_empty(),
+        "personal, never shared"
+    );
+
+    run_with_commit(&w, 20, SECOND, None).await;
+    let all = list(&w.store).await;
+    let second = all[1].id;
+    assert_eq!(
+        requests_of(&w.store, Some(MIA)).await,
+        vec![(Some(second), link)],
+        "the newer revision replaces the old request, no duplicate"
+    );
+
+    decide(&w.store, member(MIA), second, Verdict::RequestChanges)
+        .await
+        .unwrap();
+    assert!(
+        requests_of(&w.store, Some(MIA)).await.is_empty(),
+        "gone on decision"
+    );
+    checks_green(&w.store).await;
+}
+
+#[tokio::test]
+async fn a_rejected_review_leaves_no_request() {
+    let w = world(None).await;
+    let review = open(&w.store, owner()).await.unwrap();
+    ask(&w.store, owner(), review.id, MIA).await.unwrap();
+    ask(&w.store, owner(), review.id, NED).await.unwrap();
+    assert_eq!(requests_of(&w.store, Some(NED)).await.len(), 1);
+    decide(&w.store, member(MIA), review.id, Verdict::Reject)
+        .await
+        .unwrap();
+    assert!(requests_of(&w.store, Some(NED)).await.is_empty());
+}

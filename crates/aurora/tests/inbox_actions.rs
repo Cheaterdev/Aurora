@@ -228,7 +228,7 @@ impl Server {
         let subject = subject.to_string();
         self.store
             .read(move |c| {
-                Ok(inbox::items(c, aurora_store::now_millis(), None)?
+                Ok(inbox::items(c, aurora_store::now_millis(), None, None)?
                     .iter()
                     .any(|i| i.subject.as_str() == subject && i.number == number))
             })
@@ -696,7 +696,7 @@ async fn an_item_is_assigned_and_put_aside_with_a_history() {
 
     let waiting = || {
         s.store
-            .read(|c| inbox::count(c, aurora_store::now_millis()))
+            .read(|c| inbox::count(c, aurora_store::now_millis(), None))
     };
     let before = waiting().await.unwrap();
     let bad = post(with(&[("until", "someday")]), "/inbox/defer").await;

@@ -136,7 +136,7 @@ async fn world(cards: i64) -> World {
 impl World {
     async fn items(&self) -> Vec<Item> {
         self.store
-            .read(|conn| inbox::items(conn, 1_000, None))
+            .read(|conn| inbox::items(conn, 1_000, None, None))
             .await
             .unwrap()
     }
@@ -703,7 +703,7 @@ async fn ranking_puts_the_most_blocked_work_first_then_age_and_count_matches() {
     .await;
     let ranked = || async {
         w.store
-            .read(|conn| inbox::ranked(conn, 1_000, None))
+            .read(|conn| inbox::ranked(conn, 1_000, None, None))
             .await
             .unwrap()
             .into_iter()
@@ -711,7 +711,11 @@ async fn ranking_puts_the_most_blocked_work_first_then_age_and_count_matches() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ranked().await, vec![(3, 2), (2, 1), (1, 0)]);
-    let count = w.store.read(|c| inbox::count(c, 1_000)).await.unwrap();
+    let count = w
+        .store
+        .read(|c| inbox::count(c, 1_000, None))
+        .await
+        .unwrap();
     assert_eq!(count, 3, "card 3's two signals count once");
 
     // A finished card ends the chain: card 5 no longer waits on card 3.
@@ -728,7 +732,7 @@ async fn only_allowed_projects_are_listed() {
     w.make_ready(1).await;
     let listed = |allowed: Option<Vec<String>>| {
         w.store
-            .read(move |conn| Ok(inbox::items(conn, 1_000, allowed.as_deref())?.len()))
+            .read(move |conn| Ok(inbox::items(conn, 1_000, allowed.as_deref(), None)?.len()))
     };
     assert_eq!(listed(None).await.unwrap(), 1);
     assert_eq!(listed(Some(vec![KEY.into()])).await.unwrap(), 1);
@@ -828,7 +832,7 @@ async fn the_query_stays_cheap_and_indexed_on_a_large_board() {
     let started = Instant::now();
     let items = w
         .store
-        .read(|conn| inbox::items(conn, 1_000_000, None))
+        .read(|conn| inbox::items(conn, 1_000_000, None, None))
         .await
         .unwrap();
     let took = started.elapsed();

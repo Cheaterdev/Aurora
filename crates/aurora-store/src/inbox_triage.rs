@@ -92,29 +92,31 @@ fn label_of(project: &str, subject: SubjectKind, number: i64) -> (String, String
     }
 }
 
-/// The item about this card or idea if one waits now.
+/// The item about this card or idea if one waits now, as `viewer` sees it.
 pub fn open_item(
     conn: &Connection,
     now: i64,
+    viewer: Option<i64>,
     project_key: &str,
     subject: SubjectKind,
     number: i64,
 ) -> Result<Option<Item>, StoreError> {
     let keys = [project_key.to_string()];
-    Ok(inbox::items(conn, now, Some(&keys))?
+    Ok(inbox::items(conn, now, Some(&keys), viewer)?
         .into_iter()
         .find(|item| item.subject == subject && item.number == number))
 }
 
-/// [`open_item`], or a conflict saying the item is gone.
+/// [`open_item`] as `actor` sees it, or a conflict saying the item is gone.
 fn waiting_item(
     conn: &Connection,
     now: i64,
+    actor: &Principal,
     project_key: &str,
     subject: SubjectKind,
     number: i64,
 ) -> Result<Item, StoreError> {
-    open_item(conn, now, project_key, subject, number)?.ok_or_else(|| {
+    open_item(conn, now, Some(actor.user_id), project_key, subject, number)?.ok_or_else(|| {
         let (label, _) = label_of(project_key, subject, number);
         conflict(format!("nothing about {label} waits for a person any more"))
     })
@@ -171,8 +173,9 @@ pub fn triaged(
     conn: &Connection,
     now: i64,
     allowed: Option<&[String]>,
+    viewer: Option<i64>,
 ) -> Result<Vec<Triaged>, StoreError> {
-    inbox::ranked(conn, now, allowed)?
+    inbox::ranked(conn, now, allowed, viewer)?
         .into_iter()
         .map(|ranked| {
             let Choice {
@@ -239,7 +242,7 @@ pub fn record(
     detail: &str,
 ) -> Result<Item, StoreError> {
     let project = get_project(tx, project_key)?;
-    let item = waiting_item(tx, now, project_key, subject, number)?;
+    let item = waiting_item(tx, now, actor, project_key, subject, number)?;
     write_entry(tx, now, actor, project.id, &item, action, detail)?;
     Ok(item)
 }
@@ -292,7 +295,7 @@ pub fn assign(
 ) -> Result<bool, StoreError> {
     person_only(actor, "assign an inbox item")?;
     let project = get_project(tx, project_key)?;
-    let item = waiting_item(tx, now, project_key, subject, number)?;
+    let item = waiting_item(tx, now, actor, project_key, subject, number)?;
     let to = match assignee {
         Some(id) => {
             let user = auth::get_user(tx, id)?;
@@ -362,7 +365,7 @@ pub fn defer(
         None => None,
     };
     let project = get_project(tx, project_key)?;
-    let item = waiting_item(tx, now, project_key, subject, number)?;
+    let item = waiting_item(tx, now, actor, project_key, subject, number)?;
     let before = choice(tx, now, &item)?;
     if before.deferred_until == until {
         return Ok(false);

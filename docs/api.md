@@ -3733,7 +3733,7 @@ for a person. Reading only; the actions, assignment and deferral are on the
 
 Read scope. The items of the `/inbox` page, with its filters as query
 parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
-`link_confirmation`, `workflow_limit`, `held`, `idea_questions`,
+`review_request`, `link_confirmation`, `workflow_limit`, `held`, `idea_questions`,
 `idea_breakdown`; an item matches when any of its signals has that kind). An
 empty value is no filter. The answer is `{"count", "items", "deferred"}`:
 
@@ -3749,8 +3749,11 @@ age_ms, reason, blocks, signals, blocked_cards, assignee, deferred_until}`.
 is `card` or `idea`; `label` is `KEY-n` or `KEY idea n`; `link` is the page of
 the card or idea; `since` (milliseconds) is the oldest signal's start and
 `age_ms` the time since. `signals` lists every cause, most pressing first, each
-`{kind, since, reason, blocks, run_id, firing_id}` (`run_id` for
-`needs_person`, `firing_id` for the two workflow kinds, else `null`).
+`{kind, since, reason, blocks, run_id, firing_id, review_id, link}` (`run_id`
+for `needs_person`, `firing_id` for the two workflow kinds, `review_id` and
+`link`, the card's change page, for `review_request`, else `null`). A
+`review_request` item is in the inbox of the requested person only: the key's
+own user.
 `blocked_cards` is how many open cards wait on the card through `blocks` links
 (0 for an idea). `assignee` is `null` or `{id, name}`; `deferred_until` is
 `null` or the instant (milliseconds, start of a UTC day) the item comes back.

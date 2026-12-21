@@ -850,7 +850,7 @@ fn build_specs() -> Vec<Spec> {
                     ("project", string("Only items of this project")),
                     (
                         "kind",
-                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "link_confirmation", "workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
+                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "review_request", "link_confirmation", "workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
                     ),
                 ],
                 &[],
@@ -2599,7 +2599,7 @@ async fn run(
         "get_change_files" => get_change_files(store, args).await,
         "get_change_diff" => get_change_diff(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
-        "get_inbox" => get_inbox(store, access, args).await,
+        "get_inbox" => get_inbox(store, p, access, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
         "get_area_map" => get_area_map(store, args).await,
         "list_project_contexts" => list_project_contexts(store, args).await,
@@ -4045,13 +4045,13 @@ async fn get_blocks(store: &Store, access: &Access, mut args: Args) -> Outcome {
     done(summary, data)
 }
 
-async fn get_inbox(store: &Store, access: &Access, mut args: Args) -> Outcome {
+async fn get_inbox(store: &Store, p: Principal, access: &Access, mut args: Args) -> Outcome {
     let filter = crate::inbox::Filter {
         project: args.opt_str("project")?,
         kind: args.opt_str("kind")?,
     };
     args.finish()?;
-    let inbox = crate::inbox::read(store, access, filter)
+    let inbox = crate::inbox::read(store, access, p.user_id, filter)
         .await
         .map_err(|err| err.message().to_string())?;
     let lines: Vec<String> = inbox

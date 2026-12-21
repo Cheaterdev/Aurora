@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 //! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
+//! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `link_confirmation` | a workflow link waits for confirmation on the card | Confirm or Reject |
 //! | `workflow_limit` | a "Waiting for a person" marker is open on the card | Dismiss, or a person changing the workflow |
 //! | `held` | the card carries the hold label of an enabled workflow | removing the label, disabling the workflow, unsetting its hold label |
@@ -19,6 +20,10 @@
 //! or canceled column. Several signals about the same card or idea collapse
 //! into one item; the item shows the most pressing one (the order of [`Kind`])
 //! and keeps the others in `signals`. Its age is that of its oldest signal.
+//!
+//! A `review_request` is personal: only the requested person sees it (the
+//! `viewer` of [`items`] and [`count`]); every other kind is shared. An agent
+//! asked to review gets no inbox item.
 //!
 //! Each source is one short index scan (see the migration `inbox`), so the
 //! cost grows with the number of open decisions, not with the number of cards.
@@ -44,6 +49,9 @@ pub enum Kind {
     Confirmation,
     /// A run ended asking a question or after being refused an action.
     NeedsPerson,
+    /// The viewer was asked to review the current revision of the card's
+    /// change and has not decided yet.
+    ReviewRequest,
     /// A workflow link waits for a person to confirm or reject it.
     LinkConfirmation,
     /// A workflow stopped at a limit and left a "Waiting for a person" marker.
@@ -58,9 +66,10 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
+        Kind::ReviewRequest,
         Kind::LinkConfirmation,
         Kind::WorkflowLimit,
         Kind::Held,
@@ -72,6 +81,7 @@ impl Kind {
         match self {
             Kind::Confirmation => "confirmation",
             Kind::NeedsPerson => "needs_person",
+            Kind::ReviewRequest => "review_request",
             Kind::LinkConfirmation => "link_confirmation",
             Kind::WorkflowLimit => "workflow_limit",
             Kind::Held => "held",
@@ -84,6 +94,7 @@ impl Kind {
         Some(match text {
             "confirmation" => Kind::Confirmation,
             "needs_person" => Kind::NeedsPerson,
+            "review_request" => Kind::ReviewRequest,
             "link_confirmation" => Kind::LinkConfirmation,
             "workflow_limit" => Kind::WorkflowLimit,
             "held" => Kind::Held,
@@ -133,6 +144,11 @@ pub struct Signal {
     pub run_id: Option<i64>,
     /// The workflow firing of `link_confirmation` and `workflow_limit`.
     pub firing_id: Option<i64>,
+    /// The review of `review_request`.
+    pub review_id: Option<i64>,
+    /// The page the signal is settled on, when it is not the item's own
+    /// page: the card's change for `review_request`.
+    pub link: Option<String>,
 }
 
 /// One card or idea that waits for a person.
@@ -185,7 +201,7 @@ const SIGNALS: &str = concat!(
             CASE WHEN ic.note = '' THEN 'an agent finished the card; a person must confirm it'
                  ELSE 'ready for confirmation: ' || ic.note END AS reason,
             'the card is not completed until a person confirms it' AS blocks,
-            NULL AS run_id, NULL AS firing_id
+            NULL AS run_id, NULL AS firing_id, NULL AS review_id, NULL AS for_user
      FROM issue_confirmation ic
      JOIN issue i ON i.id = ic.issue_id
      JOIN \"column\" c ON c.id = i.column_id
@@ -200,7 +216,7 @@ const SIGNALS: &str = concat!(
                 || CASE WHEN COALESCE(r.outcome_reason, '') = '' THEN ''
                         ELSE ': ' || r.outcome_reason END,
             'the agent does not go on with the card until someone answers',
-            r.id, NULL
+            r.id, NULL, NULL, NULL
      FROM run r
      JOIN issue i ON i.id = r.issue_id
      JOIN \"column\" c ON c.id = i.column_id
@@ -215,12 +231,36 @@ const SIGNALS: &str = concat!(
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
                          AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
      UNION ALL
+     SELECT 'review_request', p.key, 'card', i.number, i.title,
+            rr.requested,
+            CASE WHEN q.name IS NULL THEN 'you were asked to review the change'
+                 ELSE q.name || ' asked you to review the change' END
+                || CASE WHEN COALESCE(cr.subject, '') = '' THEN ''
+                        ELSE ': ' || cr.subject END,
+            'the change waits for your review decision',
+            NULL, NULL, rv.id, rr.user_id
+     FROM change ch
+     JOIN change_revision cr
+       ON cr.id = (SELECT MAX(x.id) FROM change_revision x WHERE x.change_id = ch.id)
+     JOIN review rv ON rv.revision_id = cr.id
+     JOIN review_reviewer rr ON rr.review_id = rv.id
+     LEFT JOIN user q ON q.id = rr.requested_by AND q.id <> rr.user_id
+     JOIN issue i ON i.id = ch.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE ch.state IN ('open', 'published') AND rv.state <> 'rejected'
+       AND rr.kind = 'person' AND ",
+    open_card!(),
+    "
+       AND NOT EXISTS (SELECT 1 FROM review_decision d
+                       WHERE d.review_id = rv.id AND d.actor_id = rr.user_id)
+     UNION ALL
      SELECT 'link_confirmation', p.key, 'card', i.number, i.title,
             COALESCE(f.decided, f.due, f.created),
             'workflow \"' || f.workflow_name || '\", link \"' || f.link_key
                 || '\" waits for confirmation',
             'the link does not act until a person confirms or rejects it',
-            NULL, f.id
+            NULL, f.id, NULL, NULL
      FROM workflow_firing f
      JOIN issue i ON i.id = f.issue_id
      JOIN \"column\" c ON c.id = i.column_id
@@ -234,7 +274,7 @@ const SIGNALS: &str = concat!(
             'workflow \"' || f.workflow_name || '\" is waiting for a person: ' || f.reason,
             'workflow \"' || f.workflow_name || '\" does not follow link \"' || f.link_key
                 || '\" on the card until a person dismisses the marker or changes the workflow',
-            NULL, f.id
+            NULL, f.id, NULL, NULL
      FROM workflow_firing f
      JOIN issue i ON i.id = f.issue_id
      JOIN \"column\" c ON c.id = i.column_id
@@ -251,7 +291,7 @@ const SIGNALS: &str = concat!(
                      i.updated),
             'the card carries the label \"' || l.name || '\", which holds it',
             'workflow \"' || w.name || '\" ignores the card until the label is removed',
-            NULL, NULL
+            NULL, NULL, NULL, NULL
      FROM workflow w
      JOIN label l ON l.id = w.hold_label
      JOIN issue_label il ON il.label_id = w.hold_label
@@ -270,7 +310,7 @@ const SIGNALS: &str = concat!(
              WHERE q.idea_id = d.id AND q.kind = 'question' AND q.status = 'open')
                 || ' open question(s) about the idea',
             'planning of the idea does not go on until the questions are answered',
-            NULL, NULL
+            NULL, NULL, NULL, NULL
      FROM idea d
      JOIN project p ON p.id = d.project_id
      WHERE d.stage = 'needs_answers'
@@ -280,7 +320,7 @@ const SIGNALS: &str = concat!(
                      d.updated),
             'a breakdown of the idea into tasks is proposed',
             'no cards are made for the idea until the breakdown is accepted or refused',
-            NULL, NULL
+            NULL, NULL, NULL, NULL
      FROM idea d
      JOIN project p ON p.id = d.project_id
      WHERE d.stage = 'breakdown_proposed'"
@@ -303,20 +343,27 @@ struct Row {
 
 /// Every open decision, one item per card or idea, oldest first. `allowed`
 /// limits them to those project keys (`None`: every project, an empty list:
-/// none).
+/// none). `viewer` adds the personal items of that user; `None` lists only
+/// the shared ones.
 pub fn items(
     conn: &Connection,
     now: i64,
     allowed: Option<&[String]>,
+    viewer: Option<i64>,
 ) -> Result<Vec<Item>, StoreError> {
-    let (filter, values): (String, Vec<Value>) = match allowed {
-        None => (String::new(), Vec::new()),
+    let mut filter = String::from(" WHERE (s.for_user IS NULL OR s.for_user IS ?)");
+    let mut values: Vec<Value> = vec![viewer.into()];
+    match allowed {
+        None => {}
         Some([]) => return Ok(Vec::new()),
-        Some(keys) => (
-            format!(" WHERE s.project IN ({})", vec!["?"; keys.len()].join(", ")),
-            keys.iter().map(|key| key.clone().into()).collect(),
-        ),
-    };
+        Some(keys) => {
+            filter.push_str(&format!(
+                " AND s.project IN ({})",
+                vec!["?"; keys.len()].join(", ")
+            ));
+            values.extend(keys.iter().map(|key| Value::from(key.clone())));
+        }
+    }
     let mut stmt = conn.prepare(&format!("SELECT * FROM ({SIGNALS}) s{filter}"))?;
     let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
         let kind_text: String = r.get(0)?;
@@ -342,6 +389,8 @@ pub fn items(
                 blocks: r.get(7)?,
                 run_id: r.get(8)?,
                 firing_id: r.get(9)?,
+                review_id: r.get(10)?,
+                link: None,
             },
         })
     })?;
@@ -360,6 +409,9 @@ pub fn items(
     let mut items: Vec<Item> = Vec::with_capacity(grouped.len());
     for ((project, subject, number), (title, mut signals)) in grouped {
         signals.sort_by_key(|s| (s.kind, s.since, s.run_id, s.firing_id));
+        for signal in signals.iter_mut().filter(|s| s.kind == Kind::ReviewRequest) {
+            signal.link = Some(format!("/p/{project}/{number}/changes#change-review"));
+        }
         let Some(first) = signals.first() else {
             continue;
         };
@@ -395,21 +447,22 @@ pub fn items(
     Ok(items)
 }
 
-/// How many items wait in every project: what [`items`] would list, less the
+/// How many items wait in every project for `viewer`: what [`items`] would list, less the
 /// ones put aside until a later day (see [`crate::inbox_triage`]), counted
 /// without building them.
-pub fn count(conn: &Connection, now: i64) -> Result<i64, StoreError> {
+pub fn count(conn: &Connection, now: i64, viewer: Option<i64>) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         &format!(
             "SELECT COUNT(*)
              FROM (SELECT project, subject, number, MIN(since) AS since
-                   FROM ({SIGNALS}) GROUP BY project, subject, number) s
+                   FROM ({SIGNALS}) WHERE for_user IS NULL OR for_user IS ?2
+                   GROUP BY project, subject, number) s
              WHERE NOT EXISTS (
                  SELECT 1 FROM inbox_triage t JOIN project p ON p.id = t.project_id
                  WHERE p.key = s.project AND t.subject = s.subject AND t.number = s.number
                    AND t.deferred_until > ?1 AND t.deferred >= s.since)"
         ),
-        [now],
+        rusqlite::params![now, viewer],
         |r| r.get(0),
     )?)
 }
@@ -457,10 +510,11 @@ pub fn ranked(
     conn: &Connection,
     now: i64,
     allowed: Option<&[String]>,
+    viewer: Option<i64>,
 ) -> Result<Vec<Ranked>, StoreError> {
     let mut stmt = conn.prepare_cached(BLOCKED_WORK)?;
     let mut ranked = Vec::new();
-    for item in items(conn, now, allowed)? {
+    for item in items(conn, now, allowed, viewer)? {
         let blocked_cards = match item.subject {
             SubjectKind::Card => {
                 stmt.query_row(rusqlite::params![item.project, item.number], |r| r.get(0))?

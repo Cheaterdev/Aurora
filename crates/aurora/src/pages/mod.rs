@@ -558,7 +558,7 @@ async fn in_their_frame(
         });
     // Pages are for people, who may read every project.
     let waiting = store
-        .read(|c| aurora_store::inbox::count(c, aurora_store::now_millis()))
+        .read(move |c| aurora_store::inbox::count(c, aurora_store::now_millis(), Some(user_id)))
         .await
         .unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the inbox could not be counted");

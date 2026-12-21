@@ -56,6 +56,7 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             listing::ICON_AT,
             3,
         ),
+        Kind::ReviewRequest => ("Review request", "Changes to review", listing::ICON_HAND, 5),
         Kind::LinkConfirmation => (
             "Link to confirm",
             "Workflow links to confirm",
@@ -296,6 +297,16 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                         (text_form(item, filter, "answer", html! {}, &format!("{base}-answer"),
                             "Answer", "Your answer (added to the card as a comment)",
                             "Post answer"))
+                    }
+                    Kind::ReviewRequest => {
+                        @for signal in item.signals.iter().filter(|s| s.kind == kind) {
+                            @if let Some(link) = &signal.link {
+                                a.btn data-variant="primary" data-size="sm" href=(link) {
+                                    "Review the change"
+                                    span.sr-only { " " (item.label) }
+                                }
+                            }
+                        }
                     }
                     Kind::LinkConfirmation => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {
@@ -678,7 +689,7 @@ pub(super) async fn render(
         .read(move |c| {
             let now = now_millis();
             // Pages are for people, who may read every project.
-            let all = inbox_triage::triaged(c, now, None)?;
+            let all = inbox_triage::triaged(c, now, None, Some(id))?;
             let projects = projects::list_projects(c)?
                 .into_iter()
                 .map(|p| (p.key, p.name))

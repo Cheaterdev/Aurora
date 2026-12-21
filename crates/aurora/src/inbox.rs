@@ -2,6 +2,7 @@
 //! page lists, with its filters, for the projects the caller may use. Only
 //! reads; the actions that settle an item stay on the page, with people.
 
+use aurora_store::auth::Principal;
 use aurora_store::inbox::Kind;
 use aurora_store::inbox_triage::{self, Triaged};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
@@ -38,9 +39,14 @@ fn given(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// The inbox as `access` may see it. `403` for a project the caller may not
-/// use, `422` for an unknown kind.
-pub(crate) async fn read(store: &Store, access: &Access, filter: Filter) -> ApiResult<Inbox> {
+/// The inbox as `access` may see it, with the personal items of `viewer`.
+/// `403` for a project the caller may not use, `422` for an unknown kind.
+pub(crate) async fn read(
+    store: &Store,
+    access: &Access,
+    viewer: i64,
+    filter: Filter,
+) -> ApiResult<Inbox> {
     let project = given(filter.project);
     let kind = match given(filter.kind) {
         Some(text) => Some(Kind::parse(&text).ok_or_else(|| {
@@ -57,7 +63,7 @@ pub(crate) async fn read(store: &Store, access: &Access, filter: Filter) -> ApiR
     let allowed = access.allowed().map(<[String]>::to_vec);
     let inbox = store
         .read(move |c| -> Result<Inbox, StoreError> {
-            let all = inbox_triage::triaged(c, now_millis(), allowed.as_deref())?;
+            let all = inbox_triage::triaged(c, now_millis(), allowed.as_deref(), Some(viewer))?;
             let count = all.iter().filter(|t| t.deferred_until.is_none()).count();
             let (deferred, items): (Vec<Triaged>, Vec<Triaged>) = all
                 .into_iter()
@@ -81,8 +87,9 @@ pub(crate) async fn read(store: &Store, access: &Access, filter: Filter) -> ApiR
 pub(crate) async fn get_inbox(
     State(store): State<Store>,
     Extension(access): Extension<Access>,
+    Extension(principal): Extension<Principal>,
     ApiQuery(filter): ApiQuery<Filter>,
 ) -> ApiResult<Response> {
-    let inbox = read(&store, &access, filter).await?;
+    let inbox = read(&store, &access, principal.user_id, filter).await?;
     Ok(Json(inbox).into_response())
 }

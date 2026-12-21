@@ -42,7 +42,7 @@ async fn defer(
 
 async fn triaged(w: &World, now: i64) -> Vec<triage::Triaged> {
     w.store
-        .read(move |c| triage::triaged(c, now, None))
+        .read(move |c| triage::triaged(c, now, None, None))
         .await
         .unwrap()
 }
@@ -155,7 +155,13 @@ async fn a_choice_belongs_to_the_item_it_was_made_for() {
     assert_eq!(items[0].ranked.item.kind, Kind::NeedsPerson);
     assert_eq!(items[0].assignee, None);
     assert_eq!(items[0].deferred_until, None);
-    assert_eq!(w.store.read(|c| inbox::count(c, 1_000)).await.unwrap(), 1);
+    assert_eq!(
+        w.store
+            .read(|c| inbox::count(c, 1_000, None))
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -163,7 +169,7 @@ async fn a_deferred_item_leaves_the_count_until_its_day() {
     let w = world(2).await;
     w.make_ready(1).await;
     w.make_ready(2).await;
-    let count = |now: i64| w.store.read(move |c| inbox::count(c, now));
+    let count = |now: i64| w.store.read(move |c| inbox::count(c, now, None));
 
     // Today, a past day and a malformed one are refused.
     for day in ["1970-01-01", "nonsense", "1970-02-30"] {
