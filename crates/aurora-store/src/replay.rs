@@ -16,6 +16,7 @@
 //! webhooks (project, name, enabled),
 //! dashboards (name, title),
 //! the changes of tasks (issue, state, which revisions, in order),
+//! the reviews of changes (change, revision, state, reviewers, decisions),
 //! the length of each project's rules text, the prompt template overrides
 //! of each agent (project, issue type, text length), whether a project has a
 //! repository path and a base branch (never their values), and each run's
@@ -115,7 +116,13 @@ pub struct Snapshot {
     pub dashboards: BTreeMap<i64, (String, String)>,
     /// change id -> (issue id, state, revision ids oldest first)
     pub changes: BTreeMap<i64, (i64, String, Vec<i64>)>,
+    /// review id -> (change id, revision id, state, reviewer user ids sorted,
+    /// decision ids oldest first)
+    pub reviews: BTreeMap<i64, ReviewSnap>,
 }
+
+/// (change id, revision id, state, reviewer user ids sorted, decision ids)
+pub type ReviewSnap = (i64, i64, String, Vec<i64>, Vec<i64>);
 
 #[derive(Debug, PartialEq)]
 pub struct AgentSnap {
@@ -851,6 +858,47 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             }
             change.1 = text(&p["to"])?;
         }
+        "review.opened" => {
+            let change = int(&p["change_id"])?;
+            let revision = int(&p["revision_id"])?;
+            if !entry(&mut s.changes, change, "change")?.2.contains(&revision) {
+                return Err(format!(
+                    "review {} is of revision {revision}, not of change {change}",
+                    e.entity_id
+                ));
+            }
+            let mut reviewers = p["reviewers"]
+                .as_array()
+                .ok_or_else(|| "no reviewers list".to_string())?
+                .iter()
+                .map(int)
+                .collect::<Res<Vec<i64>>>()?;
+            reviewers.sort_unstable();
+            s.reviews.insert(
+                e.entity_id,
+                (change, revision, "open".into(), reviewers, Vec::new()),
+            );
+        }
+        "review.reviewer_requested" => {
+            text(&p["kind"])?;
+            let user = int(&p["user_id"])?;
+            let review = entry(&mut s.reviews, e.entity_id, "review")?;
+            if review.3.contains(&user) {
+                return Err(format!("reviewer {user} was asked twice"));
+            }
+            review.3.push(user);
+            review.3.sort_unstable();
+        }
+        "review.decision_recorded" => {
+            text(&p["actor_kind"])?;
+            text(&p["decision"])?;
+            let review = entry(&mut s.reviews, e.entity_id, "review")?;
+            if review.2 != text(&p["from"])? {
+                return Err(format!("review {} left a state it was not in", e.entity_id));
+            }
+            review.2 = text(&p["to"])?;
+            review.4.push(int(&p["decision_id"])?);
+        }
         "automation.created" => {
             s.automations.insert(
                 e.entity_id,
@@ -1377,6 +1425,34 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
             entry.2.push(revision);
         }
     }
+    let mut stmt = conn.prepare("SELECT id, change_id, revision_id, state FROM review")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            (r.get(1)?, r.get(2)?, r.get(3)?, Vec::new(), Vec::new()),
+        ))
+    })?;
+    for row in rows {
+        let (id, review) = row?;
+        s.reviews.insert(id, review);
+    }
+    let mut stmt =
+        conn.prepare("SELECT review_id, user_id FROM review_reviewer ORDER BY review_id, user_id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (review, user) = row?;
+        if let Some(entry) = s.reviews.get_mut(&review) {
+            entry.3.push(user);
+        }
+    }
+    let mut stmt = conn.prepare("SELECT review_id, id FROM review_decision ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (review, decision) = row?;
+        if let Some(entry) = s.reviews.get_mut(&review) {
+            entry.4.push(decision);
+        }
+    }
     Ok(s)
 }
 
@@ -1513,6 +1589,7 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         &mut out,
     );
     diff_map("change", &from_log.changes, &from_tables.changes, &mut out);
+    diff_map("review", &from_log.reviews, &from_tables.reviews, &mut out);
     diff_map(
         "extension",
         &from_log.extensions,

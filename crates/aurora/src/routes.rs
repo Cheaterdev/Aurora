@@ -592,6 +592,26 @@ fn api_tables() -> (Table, Table) {
             post(integrate_change),
         )
         .route(
+            "/projects/{key}/issues/{number}/change/reviews",
+            &["GET", "POST"],
+            get(list_reviews).post(open_review),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}",
+            &["GET"],
+            get(get_review),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}/reviewers",
+            &["POST"],
+            post(request_reviewer),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}/decisions",
+            &["POST"],
+            post(decide_review),
+        )
+        .route(
             "/projects/{key}/integration",
             &["GET", "PUT"],
             get(get_integration_setting).put(put_integration_setting),
@@ -1952,6 +1972,114 @@ async fn put_integration_setting(
     idem::json(&store, StatusCode::OK, move |tx| {
         aurora_store::integration::set_allowed(tx, now_millis(), &actor, &key, body.allowed)?;
         Ok(json!({ "allowed": body.allowed }))
+    })
+    .await
+}
+
+/// The reviews of the task's change, oldest first: `{reviews}`.
+async fn list_reviews(
+    State(store): State<Store>,
+    Path((key, number)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let reviews = store
+        .read(move |c| aurora_store::reviews::for_issue(c, &key, number))
+        .await?;
+    Ok(Json(json!({ "reviews": reviews })).into_response())
+}
+
+/// One review of the task's change: `{review}`.
+async fn get_review(
+    State(store): State<Store>,
+    Path((key, number, review)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    let review = store
+        .read(move |c| aurora_store::reviews::get(c, &key, number, review))
+        .await?;
+    Ok(Json(json!({ "review": review })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenReview {
+    revision: Option<String>,
+}
+
+/// Opens the review of the newest revision of the task's change (or answers
+/// the one it has): `{review}`.
+async fn open_review(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<OpenReview>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let review = aurora_store::reviews::open(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            body.revision.as_deref(),
+        )?;
+        Ok(json!({ "review": review }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewerRequest {
+    user_id: i64,
+}
+
+/// Asks a person or an agent to review: `{review}`.
+async fn request_reviewer(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number, review)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<ReviewerRequest>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let review = aurora_store::reviews::request_reviewer(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            review,
+            body.user_id,
+        )?;
+        Ok(json!({ "review": review }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionBody {
+    decision: aurora_store::reviews::Verdict,
+    note: Option<String>,
+}
+
+/// Records the caller's decision on a review: `{review, decision_id}`.
+async fn decide_review(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number, review)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<DecisionBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let (review, decision_id) = aurora_store::reviews::decide(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            review,
+            body.decision,
+            body.note.as_deref(),
+        )?;
+        Ok(json!({ "review": review, "decision_id": decision_id }))
     })
     .await
 }

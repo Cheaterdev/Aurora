@@ -14,6 +14,9 @@
 //!   transaction that settles the run's working copy), and [`set_state`]
 //!   moves one between states. A run that ended with work only left
 //!   uncommitted (the head did not move) adds no revision.
+//! * A revision added to a change whose newest review has reviewers opens
+//!   the new revision's review in the same transaction
+//!   ([`crate::reviews`]).
 //! * Runs from before migration 78 have no change; nothing is backfilled.
 //!
 //! # Events
@@ -281,6 +284,9 @@ pub(crate) fn record_run_end(
             "files_changed": files_changed,
         }),
     )?;
+    if !created {
+        crate::reviews::open_for_new_revision(tx, at, change_id, revision_id)?;
+    }
     Ok(Some(revision_id))
 }
 

@@ -174,6 +174,19 @@ A task's change and its integration (see
 Turning a project's "allow integration" on or off writes `project.updated`
 with the payload `{allow_integration}`.
 
+### Review events
+
+Reviews of a task's change, one per revision (see
+[version-control.md](version-control.md#reviews)). Entity `review`,
+delivered with `issues.read`. Extensions can read reviews but not write
+them.
+
+| Event | Payload |
+|---|---|
+| `review.opened` | `issue_id`, `number`, `change_id`, `revision_id`, `revision`, `reviewers` (user ids asked again from the change's previous review), `automatic` (true when Aurora opened it for a new revision; the event then has no actor) |
+| `review.reviewer_requested` | `issue_id`, `number`, `change_id`, `user_id`, `kind` (`person` or `agent`) |
+| `review.decision_recorded` | `issue_id`, `number`, `change_id`, `revision_id`, `revision`, `decision_id`, `actor_id`, `actor_kind` (`person` or `agent`), `decision` (`approve`, `request_changes`, `reject`), `from`, `to` (the review's state before and after) |
+
 ### At-least-once delivery: be idempotent
 
 The cursor moves only when you acknowledge. If you crash, or the

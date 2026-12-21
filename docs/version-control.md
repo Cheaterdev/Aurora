@@ -333,6 +333,33 @@ request_id, target, revision, result}` with `change.state_changed`, and
 `change.conflicted` `{issue_id, number, request_id, target, revision,
 files}`.
 
+### Reviews
+
+A review belongs to one revision of a change. People and agents are asked
+to review it and record decisions: approve, request changes or reject, each
+with an optional note.
+
+* **Approvals never carry over.** A new revision starts a new review with
+  no decisions. When a run adds a revision to a change whose newest review
+  has reviewers, Aurora opens the new revision's review in the same
+  transaction, with the same reviewers.
+* **Only the current review takes decisions:** the review of the newest
+  revision of a change that is still open or published.
+* **State.** Each actor's newest decision counts. A review is `rejected`
+  once anyone rejected (final), `changes_requested` while anyone's newest
+  decision asks for changes, `approved` once a person approved, and `open`
+  otherwise.
+* **Person or agent.** Each reviewer and decision is stored with its user's
+  own kind, and the database refuses a mismatch. An agent's approval is
+  counted apart (`agent_approvals`) and never makes a review `approved`.
+* **Who decides.** A requested reviewer or the owner may approve or ask for
+  changes. The owner or a person member with write access may reject;
+  agents cannot. Nobody may approve a revision whose run they made (the
+  run's agent) or started.
+* A decision and its event are written in one transaction. Opening the same
+  review or asking the same reviewer again changes nothing, and a repeated
+  decision request is answered from the request log.
+
 ## API and MCP calls
 
 Paths are under `/api/v1`; the details are in [api.md](api.md) and
@@ -346,6 +373,10 @@ Paths are under `/api/v1`; the details are in [api.md](api.md) and
 | `POST /projects/{key}/issues/{number}/change/integrate` (`Idempotency-Key` required) | `integrate_change` (`request_id` required) | Integrate the change into the base branch | a person with a write key, or a coordinator agent of the project; never an extension |
 | `GET /projects/{key}/integration` | - | `{"allowed"}`: the project's "allow integration" setting | anyone who may read the project |
 | `PUT /projects/{key}/integration` | - | Turn "allow integration" on or off | the owner |
+| `GET /projects/{key}/issues/{number}/change/reviews` and `.../reviews/{review}` | `list_reviews`, `get_review` | The reviews of the change, with reviewers and decisions | anyone who may read the task; an extension with `issues.read` |
+| `POST /projects/{key}/issues/{number}/change/reviews` | `open_review` | Open the review of the newest revision | a writer; never an extension |
+| `POST .../change/reviews/{review}/reviewers` | `request_reviewer` | Ask a person or an agent to review | a writer; never an extension |
+| `POST .../change/reviews/{review}/decisions` | `decide_review` | Approve, request changes or reject | see "Reviews" above; never an extension |
 
 Pages: the task's Changes tab `/p/{key}/{number}/changes` (its Integrate
 button posts to `/p/{key}/{number}/changes/integrate`), and "Allow
@@ -363,6 +394,10 @@ All of entity `change`, with the project's key, delivered to extensions with
 | `change.state_changed` | a change moves between states (so far only on integration) | `issue_id`, `number`, `from`, `to` |
 | `change.integrated` | an integration attempt joined the change (after `change.state_changed`) | `issue_id`, `number`, `request_id`, `target`, `revision`, `result` |
 | `change.conflicted` | an integration attempt found conflicts; nothing changed | `issue_id`, `number`, `request_id`, `target`, `revision`, `files` |
+
+Reviews write `review.opened`, `review.reviewer_requested` and
+`review.decision_recorded` (entity `review`; payloads in
+[extensions.md](extensions.md)).
 
 The setting writes `project.updated` `{allow_integration}` (entity
 `project`). A failed attempt writes no event. The actor is the agent's user

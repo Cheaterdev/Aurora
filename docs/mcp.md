@@ -162,7 +162,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 81 tools. The table lists every one with all its arguments; required
+There are 86 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -193,6 +193,11 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_change_files` | ISSUE, revision | yes | issues.read |
 | `get_change_diff` | ISSUE, from, to | yes | issues.read |
 | `integrate_change` | ISSUE, **request_id** | no | - |
+| `list_reviews` | ISSUE | yes | issues.read |
+| `get_review` | ISSUE, **review** | yes | issues.read |
+| `open_review` | ISSUE, revision, request_id | no | - |
+| `request_reviewer` | ISSUE, **review**, **user_id**, request_id | no | - |
+| `decide_review` | ISSUE, **review**, **decision**, note, request_id | no | - |
 | `get_blocks` | ISSUE, or **run** | yes | - |
 | `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
@@ -468,6 +473,44 @@ project's "allow integration" setting is off) is an error result with the
 reason, and so is a provider failure; the same `request_id` answers a
 blocked call the same again, and tries a failed one again. The same call
 repeated never integrates twice.
+
+### `list_reviews`
+
+`issue` or `project` and `number`. The reviews of the task's change, oldest
+first, as `GET /projects/{key}/issues/{number}/change/reviews` answers
+(`{"reviews": [...]}`): state, whether the review is `current`, reviewers,
+decisions with each actor's kind (`person` or `agent`), and
+`person_approvals` and `agent_approvals` counted apart. Only a person's
+approval makes a review `approved`.
+
+### `get_review`
+
+`issue` or `project` and `number`, and `review` (an id). One review, as
+`GET .../change/reviews/{review}` answers (`{"review": ...}`).
+
+### `open_review`
+
+`issue` or `project` and `number`; optional `revision` (must be the newest).
+Opens the review of the newest revision, as `POST .../change/reviews` does;
+a revision with a review already answers it. The previous review's
+reviewers are asked again.
+
+### `request_reviewer`
+
+`issue` or `project` and `number`, `review` and `user_id` (a person or an
+agent). As `POST .../change/reviews/{review}/reviewers`; asking the same
+one again changes nothing.
+
+### `decide_review`
+
+`issue` or `project` and `number`, `review`, `decision` (`approve`,
+`request_changes` or `reject`) and optional `note`. As
+`POST .../change/reviews/{review}/decisions`, with the same rules: approve
+or request changes as a requested reviewer or the owner; reject as the
+owner or a person member; never approve a revision whose run you made or
+started. The decision is stored with your own kind, so an agent's approval
+is recorded as an agent's and does not make the review approved. Pass
+`request_id` so that a retry records one decision.
 
 ### `get_change_files`
 

@@ -355,6 +355,11 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/change/files` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/change/diff` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/integrate` | Person, or a coordinator agent of the project | - |
+| GET | `/projects/{key}/issues/{number}/change/reviews` | Any | issues.read |
+| POST | `/projects/{key}/issues/{number}/change/reviews` | Writer | - |
+| GET | `/projects/{key}/issues/{number}/change/reviews/{review}` | Any | issues.read |
+| POST | `/projects/{key}/issues/{number}/change/reviews/{review}/reviewers` | Writer | - |
+| POST | `/projects/{key}/issues/{number}/change/reviews/{review}/decisions` | Writer; see the rules below | - |
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
@@ -1486,6 +1491,71 @@ and never merges twice.
   branch, or no revision to integrate.
 
 See `docs/version-control.md`.
+
+### `GET /api/v1/projects/{key}/issues/{number}/change/reviews`
+
+`{"reviews": [...]}`, the reviews of the task's change (the one
+`GET .../change` answers), oldest first; empty without a change. A review is
+`{id, change_id, revision_id, revision, state, opened_by, created, updated,
+current, person_approvals, agent_approvals, reviewers, decisions}`:
+
+* `state` `open`, `approved`, `changes_requested` or `rejected`. Each
+  actor's newest decision counts: `rejected` once anyone rejected (final);
+  else `changes_requested` while any actor's newest decision asks for
+  changes; else `approved` once a **person** approved; else `open`.
+* `revision_id` is the change revision's `id`, `revision` the provider's
+  id. A review belongs to one revision, so approvals never carry over to a
+  new one.
+* `opened_by` is `null` when Aurora opened it because a run added a
+  revision to a change whose previous review had reviewers.
+* `current` is true for the review of the newest revision of a change still
+  being worked on; only that review takes reviewers and decisions.
+* `person_approvals` and `agent_approvals` count the people and the agents
+  whose newest decision approves. An agent's approval is never counted as a
+  person's and never makes a review `approved`.
+* `reviewers` `[{user_id, name, kind, requested_by, requested}]`, `kind`
+  `person` or `agent`.
+* `decisions`, oldest first, never change: `[{id, actor_id, actor_name,
+  actor_kind, decision, note, created}]`, `decision` `approve`,
+  `request_changes` or `reject`; `actor_kind` is the actor's own kind.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/reviews`
+
+Body `{}` or `{"revision": "<id>"}` (must be the newest revision). Opens the
+review of the newest revision of the task's change and answers
+`{"review": ...}`. The reviewers of the change's previous review are asked
+again. A revision that has a review already answers it and changes nothing.
+`404` without a change (or for a revision not in it), `409` for an older
+revision or a change that is no longer worked on.
+
+### `GET /api/v1/projects/{key}/issues/{number}/change/reviews/{review}`
+
+`{"review": ...}`, one review of a change of the task. `404` when it is not
+the task's.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/reviewers`
+
+Body `{"user_id": n}`, a person or an agent. `{"review": ...}`. Asking the
+same reviewer again changes nothing. `404` for an unknown user, `422` for a
+disabled one, `409` when the review is not `current`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/decisions`
+
+Body `{"decision": "approve"|"request_changes"|"reject", "note"?: "..."}`
+(note at most 2000 characters). `{"review": ..., "decision_id": n}`. The
+decision is stored with the caller's own kind (person or agent), with its
+event in one transaction; send an `Idempotency-Key` so that a retry records
+it once.
+
+* `approve` and `request_changes`: a requested reviewer, or the owner.
+* `reject`: the owner, or a person member with write access. Agents cannot
+  reject.
+* Nobody approves a revision whose run they made (the run's agent) or
+  started; asking for changes to it is allowed.
+* `403` for a caller the rules refuse, `409` when the review is not
+  `current` or was rejected, `422` for a note that is too long.
+
+Extensions may read reviews (`issues.read`) but not write them.
 
 ## Links
 

@@ -338,6 +338,54 @@ struct World {
     /// The repository of project INT, whose task 1 has a change to integrate
     /// (integration allowed).
     _int_repo: tempfile::TempDir,
+    /// The review of task REV-1's change (opened by the first review case),
+    /// and two people to ask.
+    review: i64,
+    reviewers: [i64; 2],
+}
+
+/// Project REV with task 1, whose change has one revision (no repository:
+/// reviews never ask the provider), and two members.
+async fn review_world(s: &Server) -> (i64, [i64; 2]) {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "REV", "name": "Review"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/REV/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/REV/issues",
+        Some(json!({"title": "Review me"})),
+    )
+    .await;
+    let work = "1111111111111111111111111111111111111111".to_string();
+    let repo = std::env::temp_dir().join("aurora-idempotency-review-repo");
+    common::change::seed(&s.store, 1, "REV", 1, "rev-bot", &repo, work).await;
+    let reviewers = s
+        .store
+        .write(|tx| {
+            let mut ids = [0; 2];
+            for (i, name) in ["reviewer one", "reviewer two"].into_iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO user (name, kind, role) VALUES (?1, 'human', 'member')",
+                    [name],
+                )?;
+                ids[i] = tx.last_insert_rowid();
+            }
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+    // The open-review case, listed before the reviewer and decision cases,
+    // makes the database's first review.
+    (1, reviewers)
 }
 
 /// Project INT with task 1, whose change has one revision in a real
@@ -943,8 +991,11 @@ async fn build_world(s: &Server) -> World {
     let worker_revoke = paired.json()["worker"]["id"].as_i64().unwrap();
     let (worker_key, remote_started, remote_finish) = remote_world(s).await;
     let int_repo = integration_world(s).await;
+    let (review, reviewers) = review_world(s).await;
     World {
         _int_repo: int_repo,
+        review,
+        reviewers,
         worker_revoke,
         worker_key,
         remote_started,
@@ -1853,6 +1904,36 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/{key}/issues/{number}/change/integrate",
             "/projects/INT/issues/1/change/integrate",
             200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/reviews",
+            "/projects/REV/issues/1/change/reviews",
+            200,
+        )
+        .body(
+            json!({}),
+            json!({"revision": "1111111111111111111111111111111111111111"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/reviews/{review}/reviewers",
+            &format!("/projects/REV/issues/1/change/reviews/{}/reviewers", w.review),
+            200,
+        )
+        .body(
+            json!({"user_id": w.reviewers[0]}),
+            json!({"user_id": w.reviewers[1]}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/reviews/{review}/decisions",
+            &format!("/projects/REV/issues/1/change/reviews/{}/decisions", w.review),
+            200,
+        )
+        .body(
+            json!({"decision": "approve"}),
+            json!({"decision": "request_changes"}),
         ),
         sample(
             "PATCH",
@@ -2980,6 +3061,21 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "integrate_change",
             json!({"issue": "INT-1"}),
             json!({"project": "INT", "number": 1}),
+        ),
+        (
+            "open_review",
+            json!({"issue": "REV-1"}),
+            json!({"project": "REV", "number": 1}),
+        ),
+        (
+            "request_reviewer",
+            json!({"issue": "REV-1", "review": w.review, "user_id": w.reviewers[0]}),
+            json!({"issue": "REV-1", "review": w.review, "user_id": w.reviewers[1]}),
+        ),
+        (
+            "decide_review",
+            json!({"issue": "REV-1", "review": w.review, "decision": "approve"}),
+            json!({"issue": "REV-1", "review": w.review, "decision": "request_changes"}),
         ),
         (
             "set_issue_areas",

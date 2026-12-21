@@ -408,6 +408,9 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "change.state_changed",
     "change.integrated",
     "change.conflicted",
+    "review.opened",
+    "review.reviewer_requested",
+    "review.decision_recorded",
     "gate.decided",
     "gate.overridden",
 ];

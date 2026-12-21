@@ -668,6 +668,71 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         read_spec(
+            "list_reviews",
+            "The reviews of the issue's change, oldest first. A review belongs to one revision; a new revision starts a new review with no decisions (approvals never carry over). Each review has its state (open, approved, changes_requested, rejected), whether it is current (the newest revision of a change still worked on: the only one that takes decisions), the reviewers (person or agent), the decisions (approve, request_changes, reject, with the actor and whether the actor is a person or an agent) and person_approvals and agent_approvals counted apart. Only a person's approval makes a review approved.",
+            object(issue_props(), &[]),
+        ),
+        read_spec(
+            "get_review",
+            "One review of the issue's change, as list_reviews describes it.",
+            object(
+                with(issue_props(), vec![("review", integer("Review id"))]),
+                &["review"],
+            ),
+        ),
+        write_spec(
+            "open_review",
+            "Open the review of the newest revision of the issue's change; a revision that has one already answers it and changes nothing. The reviewers of the change's previous review are asked again. revision, when given, must be the newest revision id.",
+            object(
+                with(
+                    issue_props(),
+                    vec![(
+                        "revision",
+                        string("Revision id from get_change; the newest when left out"),
+                    )],
+                ),
+                &[],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "request_reviewer",
+            "Ask a person or an agent (by user id) to review the current review of the issue's change. Asking the same one again changes nothing. Later revisions' reviews ask the same reviewers.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("review", integer("Review id")),
+                        ("user_id", integer("User id of the person or agent")),
+                    ],
+                ),
+                &["review", "user_id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "decide_review",
+            "Record your decision on the current review of the issue's change: approve or request_changes (a requested reviewer or the owner), or reject (the owner or a person member with write access; final). Nobody approves a revision whose run they made or started. Your decision is stored with your own kind (person or agent); an agent's approval never makes a review approved. Pass request_id so that a retry records one decision.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("review", integer("Review id")),
+                        (
+                            "decision",
+                            json!({"type": "string", "enum": ["approve", "request_changes", "reject"], "description": "The decision"}),
+                        ),
+                        ("note", string("Optional note, at most 2000 characters")),
+                    ],
+                ),
+                &["review", "decision"],
+            ),
+            false,
+            false,
+        ),
+        read_spec(
             "get_change_files",
             "The files one revision of the issue's change changed against the base its run started from: path, status (added, modified, deleted, renamed with the old path, copied, type_changed), lines added and removed (null for a binary file). The newest revision when none is named. Read only.",
             object(
@@ -2451,6 +2516,11 @@ async fn run(
         "get_issue_areas" => get_issue_areas(store, args).await,
         "get_change" => get_change(store, args).await,
         "integrate_change" => integrate_change(store, p, args, key).await,
+        "list_reviews" => list_reviews(store, args).await,
+        "get_review" => get_review(store, args).await,
+        "open_review" => open_review(store, p, args, key).await,
+        "request_reviewer" => request_reviewer(store, p, args, key).await,
+        "decide_review" => decide_review(store, p, args, key).await,
         "get_change_files" => get_change_files(store, args).await,
         "get_change_diff" => get_change_diff(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
@@ -3526,6 +3596,139 @@ async fn integrate_change(
         data: stored["data"].clone(),
         replayed,
     })
+}
+
+fn review_summary(review: &aurora_store::reviews::Review) -> String {
+    format!(
+        "review {} of revision {}: {}, {} reviewer(s), {} person and {} agent approval(s){}",
+        review.id,
+        review.revision,
+        review.state.as_str(),
+        review.reviewers.len(),
+        review.person_approvals,
+        review.agent_approvals,
+        if review.current { "" } else { " (not current)" }
+    )
+}
+
+async fn list_reviews(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let label = format!("{key}-{number}");
+    let reviews = store
+        .read(move |c| aurora_store::reviews::for_issue(c, &key, number))
+        .await
+        .map_err(describe)?;
+    let summary = match reviews.last() {
+        None => format!("{label} has no review"),
+        Some(newest) => format!(
+            "{label}: {} review(s); newest {}",
+            reviews.len(),
+            review_summary(newest)
+        ),
+    };
+    done(summary, json!({ "reviews": reviews }))
+}
+
+async fn get_review(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let review = store
+        .read(move |c| aurora_store::reviews::get(c, &key, number, review))
+        .await
+        .map_err(describe)?;
+    done(review_summary(&review), json!({ "review": review }))
+}
+
+async fn open_review(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let revision = args.opt_str("revision")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    write_tool(store, request, move |tx| {
+        let review =
+            aurora_store::reviews::open(tx, now_millis(), &p, &key, number, revision.as_deref())?;
+        Ok(made(
+            format!("Opened {}", review_summary(&review)),
+            json!({ "review": review }),
+        ))
+    })
+    .await
+}
+
+async fn request_reviewer(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    let user = args.req_i64("user_id")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    write_tool(store, request, move |tx| {
+        let review = aurora_store::reviews::request_reviewer(
+            tx,
+            now_millis(),
+            &p,
+            &key,
+            number,
+            review,
+            user,
+        )?;
+        Ok(made(
+            format!("Reviewer {user} asked; {}", review_summary(&review)),
+            json!({ "review": review }),
+        ))
+    })
+    .await
+}
+
+async fn decide_review(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    use aurora_store::reviews::Verdict;
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    let decision = args.req_str("decision")?;
+    let verdict = Verdict::parse(&decision)
+        .ok_or_else(|| expected("decision", "approve, request_changes or reject"))?;
+    let note = args.opt_str("note")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    write_tool(store, request, move |tx| {
+        let (review, decision_id) = aurora_store::reviews::decide(
+            tx,
+            now_millis(),
+            &p,
+            &key,
+            number,
+            review,
+            verdict,
+            note.as_deref(),
+        )?;
+        Ok(made(
+            format!(
+                "Recorded {} (decision {decision_id}); {}",
+                verdict.as_str(),
+                review_summary(&review)
+            ),
+            json!({ "review": review, "decision_id": decision_id }),
+        ))
+    })
+    .await
 }
 
 fn diff_summary(diff: &crate::gitwork::diff::ChangeDiff) -> String {
