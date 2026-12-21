@@ -360,6 +360,25 @@ with an optional note.
   review or asking the same reviewer again changes nothing, and a repeated
   decision request is answered from the request log.
 
+### Review comments
+
+A review takes comments: general ones on the review, and line comments on
+a line of the reviewed revision's diff (file, side `old`/`new`, line on
+that side: the same three parts as the diff's line anchors). Replies form a
+thread one level deep. A review comment is an ordinary comment of the task
+(formatting, mentions, edits, deletion) that also names the review; it is
+left out of the task's own discussion.
+
+* **Resolving.** A thread is resolved or reopened by a requested reviewer,
+  the revision's author (the run's agent or the person who started the
+  run), the thread's author or the owner.
+* **Notifications.** A new comment or reply notifies, once each, the person
+  who started the revision's run, the requested reviewers and the people in
+  the thread, through the ordinary notifications; never the writer, never
+  an agent (agents are reached by mentions).
+* The comment, its mentions, notifications and events are written in one
+  transaction; a repeated request is answered from the request log.
+
 ## API and MCP calls
 
 Paths are under `/api/v1`; the details are in [api.md](api.md) and
@@ -377,6 +396,10 @@ Paths are under `/api/v1`; the details are in [api.md](api.md) and
 | `POST /projects/{key}/issues/{number}/change/reviews` | `open_review` | Open the review of the newest revision | a writer; never an extension |
 | `POST .../change/reviews/{review}/reviewers` | `request_reviewer` | Ask a person or an agent to review | a writer; never an extension |
 | `POST .../change/reviews/{review}/decisions` | `decide_review` | Approve, request changes or reject | see "Reviews" above; never an extension |
+| `GET .../change/reviews/{review}/comments` | `list_review_comments` | The review's threads and how many are open | anyone who may read the task; an extension with `issues.read` |
+| `POST .../change/reviews/{review}/comments` | `add_review_comment` | A general or line comment, or a reply | a writer; never an extension |
+| `PATCH .../comments/{comment}` | `edit_review_comment` | Edit one's own comment | its author or the owner |
+| `POST .../comments/{comment}/resolve`, `.../reopen` | `resolve_review_thread` | Resolve or reopen a thread | see "Review comments" above; never an extension |
 
 Pages: the task's Changes tab `/p/{key}/{number}/changes` (its Integrate
 button posts to `/p/{key}/{number}/changes/integrate`), and "Allow
@@ -414,8 +437,9 @@ All of entity `change`, with the project's key, delivered to extensions with
 | `change.integrated` | an integration attempt joined the change (after `change.state_changed`) | `issue_id`, `number`, `request_id`, `target`, `revision`, `result` |
 | `change.conflicted` | an integration attempt found conflicts; nothing changed | `issue_id`, `number`, `request_id`, `target`, `revision`, `files` |
 
-Reviews write `review.opened`, `review.reviewer_requested` and
-`review.decision_recorded` (entity `review`; payloads in
+Reviews write `review.opened`, `review.reviewer_requested`,
+`review.decision_recorded`, `review.thread_resolved` and
+`review.thread_reopened` (entity `review`; payloads in
 [extensions.md](extensions.md)).
 
 The setting writes `project.updated` `{allow_integration}` (entity

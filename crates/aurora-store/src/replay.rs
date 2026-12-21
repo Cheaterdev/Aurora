@@ -1021,7 +1021,10 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "gate.overridden"
         // The state an integration moves is in `change.state_changed`.
         | "change.integrated"
-        | "change.conflicted" => {}
+        | "change.conflicted"
+        // Whether a review's thread is resolved is not modelled here.
+        | "review.thread_resolved"
+        | "review.thread_reopened" => {}
         // Ideas are not modelled here.
         "idea.created"
         | "idea.updated"

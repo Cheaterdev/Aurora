@@ -612,6 +612,26 @@ fn api_tables() -> (Table, Table) {
             post(decide_review),
         )
         .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments",
+            &["GET", "POST"],
+            get(list_review_comments).post(add_review_comment),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}",
+            &["PATCH"],
+            patch(edit_review_comment),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/resolve",
+            &["POST"],
+            post(resolve_review_thread),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/reopen",
+            &["POST"],
+            post(reopen_review_thread),
+        )
+        .route(
             "/projects/{key}/integration",
             &["GET", "PUT"],
             get(get_integration_setting).put(put_integration_setting),
@@ -2082,6 +2102,104 @@ async fn decide_review(
         Ok(json!({ "review": review, "decision_id": decision_id }))
     })
     .await
+}
+
+/// The threads of a review, oldest first, and how many are open:
+/// `{threads, open}`.
+async fn list_review_comments(
+    State(store): State<Store>,
+    Path((key, number, review)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    let threads = store
+        .read(move |c| aurora_store::review_comments::threads(c, &key, number, review))
+        .await?;
+    let open = aurora_store::review_comments::open_count(&threads);
+    Ok(Json(json!({ "threads": threads, "open": open })).into_response())
+}
+
+/// Adds a general or line comment to a review, or a reply: `{thread}`.
+async fn add_review_comment(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number, review)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<aurora_store::review_comments::NewReviewComment>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let thread = aurora_store::review_comments::add(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            review,
+            body,
+        )?;
+        Ok(json!({ "thread": thread }))
+    })
+    .await
+}
+
+/// Replaces the body of the caller's own comment on a review: `{thread}`.
+async fn edit_review_comment(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number, review, comment)): Path<(String, i64, i64, i64)>,
+    ApiJson(body): ApiJson<CommentBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let thread = aurora_store::review_comments::edit(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            review,
+            comment,
+            &body.body,
+        )?;
+        Ok(json!({ "thread": thread }))
+    })
+    .await
+}
+
+async fn set_thread_resolved(
+    store: Store,
+    actor: Principal,
+    (key, number, review, comment): (String, i64, i64, i64),
+    resolved: bool,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let thread = aurora_store::review_comments::set_resolved(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            review,
+            comment,
+            resolved,
+        )?;
+        Ok(json!({ "thread": thread }))
+    })
+    .await
+}
+
+/// Resolves the thread a comment of the review is in: `{thread}`.
+async fn resolve_review_thread(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(path): Path<(String, i64, i64, i64)>,
+) -> ApiResult<Response> {
+    set_thread_resolved(store, actor, path, true).await
+}
+
+/// Reopens the thread a comment of the review is in: `{thread}`.
+async fn reopen_review_thread(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(path): Path<(String, i64, i64, i64)>,
+) -> ApiResult<Response> {
+    set_thread_resolved(store, actor, path, false).await
 }
 
 impl From<gitwork::diff::DiffError> for ApiError {

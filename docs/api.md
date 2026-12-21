@@ -360,6 +360,11 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/change/reviews/{review}` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/reviews/{review}/reviewers` | Writer | - |
 | POST | `/projects/{key}/issues/{number}/change/reviews/{review}/decisions` | Writer; see the rules below | - |
+| GET | `/projects/{key}/issues/{number}/change/reviews/{review}/comments` | Any | issues.read |
+| POST | `/projects/{key}/issues/{number}/change/reviews/{review}/comments` | Writer | - |
+| PATCH | `/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}` | The comment's author, or the owner | - |
+| POST | `/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/resolve` | Writer; see the rules below | - |
+| POST | `/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/reopen` | Writer; see the rules below | - |
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
@@ -1556,6 +1561,54 @@ it once.
   `current` or was rejected, `422` for a note that is too long.
 
 Extensions may read reviews (`issues.read`) but not write them.
+
+### `GET /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/comments`
+
+`{"threads": [...], "open": n}`: the review's comment threads, oldest
+first, and how many are not resolved. A thread is `{review_id, anchor,
+resolved, resolved_by, comment}`:
+
+* `anchor` is `null` for a general comment on the review, or `{path, side,
+  line}` for a line of the reviewed revision's diff: `side` `old` for a
+  removed line (numbered in the old file), `new` for an added or unchanged
+  one.
+* `resolved` is the time it was resolved (`null` while open), `resolved_by`
+  the user who did.
+* `comment` is the thread's first comment as `GET .../comments/{id}`
+  answers it, with its `replies` oldest first. A deleted first comment
+  stays while a reply hangs off it.
+
+Review comments are ordinary comments of the task (body rules, mentions,
+edits, deletion with `DELETE /projects/{key}/comments/{id}`, the
+`comment.created` event with `review_id` and `anchor` added) but are left
+out of `GET .../issues/{number}/comments`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/comments`
+
+Body `{"body": "...", "path"?, "side"?, "line"?, "parent"?}`. Without
+`path`, `side` and `line` the comment is general; with all three it is on
+that line; a reply names `parent` (the thread's first comment) and no line.
+Comments may be added to the review of any revision. `201` with
+`{"thread": ...}`. The person who started the revision's run, the requested
+reviewers and the people already in the thread get a `review_comment`
+notification; never the writer, never an agent. `422` for a partial or bad
+anchor, a reply to a reply or to a comment of another review.
+
+### `PATCH /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}`
+
+Body `{"body": "..."}`; the comment's author or the owner. `{"thread":
+...}`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/resolve`
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/reopen`
+
+Resolve or reopen the thread `comment` is in (its first comment or any
+reply). Allowed for a requested reviewer, the revision's author (the run's
+agent or the person who started the run), the thread's author and the
+owner; `403` otherwise. Setting the state the thread has changes nothing.
+Writes `review.thread_resolved` or `review.thread_reopened`. `{"thread":
+...}`.
 
 ## Links
 

@@ -733,6 +733,77 @@ fn build_specs() -> Vec<Spec> {
             false,
         ),
         read_spec(
+            "list_review_comments",
+            "The comment threads of a review of the issue's change, oldest first, and how many are open. A thread is general (anchor null) or on a line of the reviewed revision's diff (anchor {path, side: old for a removed line or new for any other, line}); it has its first comment with its replies, and resolved (time) and resolved_by when resolved. Review comments are not in the issue's own comments.",
+            object(
+                with(issue_props(), vec![("review", integer("Review id"))]),
+                &["review"],
+            ),
+        ),
+        write_spec(
+            "add_review_comment",
+            "Comment on a review of the issue's change: a general comment, a comment on a diff line (all of path, side and line), or a reply to a thread (parent: the thread's first comment; a reply takes its thread's line). Mentions work as in any comment. The revision's author, the requested reviewers and the people in the thread are notified. Pass request_id so that a retry adds one comment.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("review", integer("Review id")),
+                        ("body", string("The comment, Markdown")),
+                        (
+                            "parent",
+                            integer("Id of the thread's first comment, to reply"),
+                        ),
+                        ("path", string("File path of the diff line")),
+                        (
+                            "side",
+                            json!({"type": "string", "enum": ["old", "new"], "description": "old for a removed line, new for an added or unchanged one"}),
+                        ),
+                        ("line", integer("Line number on that side")),
+                    ],
+                ),
+                &["review", "body"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "edit_review_comment",
+            "Replace the body of your own comment on a review (the owner may edit any).",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("review", integer("Review id")),
+                        ("comment", integer("Comment id")),
+                        ("body", string("The new text, Markdown")),
+                    ],
+                ),
+                &["review", "comment", "body"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "resolve_review_thread",
+            "Resolve (resolved true) or reopen (false) the thread a comment of the review is in. Allowed for a requested reviewer, the revision's author, the thread's author and the owner. Setting the state it already has changes nothing.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("review", integer("Review id")),
+                        ("comment", integer("Id of any comment in the thread")),
+                        (
+                            "resolved",
+                            json!({"type": "boolean", "description": "true to resolve, false to reopen"}),
+                        ),
+                    ],
+                ),
+                &["review", "comment", "resolved"],
+            ),
+            false,
+            true,
+        ),
+        read_spec(
             "get_change_files",
             "The files one revision of the issue's change changed against the base its run started from: path, status (added, modified, deleted, renamed with the old path, copied, type_changed), lines added and removed (null for a binary file). The newest revision when none is named. Read only.",
             object(
@@ -2521,6 +2592,10 @@ async fn run(
         "open_review" => open_review(store, p, args, key).await,
         "request_reviewer" => request_reviewer(store, p, args, key).await,
         "decide_review" => decide_review(store, p, args, key).await,
+        "list_review_comments" => list_review_comments(store, args).await,
+        "add_review_comment" => add_review_comment(store, p, args, key).await,
+        "edit_review_comment" => edit_review_comment(store, p, args, key).await,
+        "resolve_review_thread" => resolve_review_thread(store, p, args, key).await,
         "get_change_files" => get_change_files(store, args).await,
         "get_change_diff" => get_change_diff(store, args).await,
         "get_blocks" => get_blocks(store, access, args).await,
@@ -3727,6 +3802,143 @@ async fn decide_review(
             ),
             json!({ "review": review, "decision_id": decision_id }),
         ))
+    })
+    .await
+}
+
+fn thread_summary(thread: &aurora_store::review_comments::Thread) -> String {
+    let place = match &thread.anchor {
+        Some(a) => format!("{} line {} ({})", a.path, a.line, a.side.as_str()),
+        None => "the review".to_string(),
+    };
+    format!(
+        "thread {} on {place}: {} repl(ies), {}",
+        thread.comment.id,
+        thread.comment.replies.len(),
+        if thread.resolved.is_some() {
+            "resolved"
+        } else {
+            "open"
+        }
+    )
+}
+
+async fn list_review_comments(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let threads = store
+        .read(move |c| aurora_store::review_comments::threads(c, &key, number, review))
+        .await
+        .map_err(describe)?;
+    let open = aurora_store::review_comments::open_count(&threads);
+    done(
+        format!("review {review}: {} thread(s), {open} open", threads.len()),
+        json!({ "threads": threads, "open": open }),
+    )
+}
+
+async fn add_review_comment(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    use aurora_store::review_comments::{NewReviewComment, Side};
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    let body = args.req_str("body")?;
+    let parent = args.opt_i64("parent")?;
+    let path = args.opt_str("path")?;
+    let side = match args.opt_str("side")? {
+        None => None,
+        Some(text) => Some(Side::parse(&text).ok_or_else(|| expected("side", "old or new"))?),
+    };
+    let line = args.opt_i64("line")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    write_tool(store, request, move |tx| {
+        let thread = aurora_store::review_comments::add(
+            tx,
+            now_millis(),
+            &p,
+            &key,
+            number,
+            review,
+            NewReviewComment {
+                body,
+                parent,
+                path,
+                side,
+                line,
+            },
+        )?;
+        Ok(made(
+            format!("Commented; {}", thread_summary(&thread)),
+            json!({ "thread": thread }),
+        ))
+    })
+    .await
+}
+
+async fn edit_review_comment(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    let comment = args.req_i64("comment")?;
+    let body = args.req_str("body")?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    write_tool(store, request, move |tx| {
+        let thread = aurora_store::review_comments::edit(
+            tx,
+            now_millis(),
+            &p,
+            &key,
+            number,
+            review,
+            comment,
+            &body,
+        )?;
+        Ok(made(
+            format!("Edited comment {comment}; {}", thread_summary(&thread)),
+            json!({ "thread": thread }),
+        ))
+    })
+    .await
+}
+
+async fn resolve_review_thread(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let review = args.req_i64("review")?;
+    let comment = args.req_i64("comment")?;
+    let resolved = args
+        .opt_bool("resolved")?
+        .ok_or_else(|| expected("resolved", "true or false"))?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    write_tool(store, request, move |tx| {
+        let thread = aurora_store::review_comments::set_resolved(
+            tx,
+            now_millis(),
+            &p,
+            &key,
+            number,
+            review,
+            comment,
+            resolved,
+        )?;
+        Ok(made(thread_summary(&thread), json!({ "thread": thread })))
     })
     .await
 }

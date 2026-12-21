@@ -577,7 +577,9 @@ fn merge_plan(
             plan.parents.push((child, number));
         }
     }
-    let mut stmt = conn.prepare("SELECT id FROM comment WHERE issue_id = ?1 ORDER BY id")?;
+    // A review's comments stay with the review, which stays with this card.
+    let mut stmt = conn
+        .prepare("SELECT id FROM comment WHERE issue_id = ?1 AND review_id IS NULL ORDER BY id")?;
     plan.comments = stmt
         .query_map([card_id(conn, project, number)?], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

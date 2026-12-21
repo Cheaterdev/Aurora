@@ -411,6 +411,8 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "review.opened",
     "review.reviewer_requested",
     "review.decision_recorded",
+    "review.thread_resolved",
+    "review.thread_reopened",
     "gate.decided",
     "gate.overridden",
 ];

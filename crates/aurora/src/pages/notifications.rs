@@ -44,6 +44,7 @@ fn kind_parts(n: &Notification) -> (&'static str, &'static str, &'static str, us
         "removal_reminder" => ("card", "Removal request", listing::ICON_TRASH, 6),
         "idea_questions" => ("idea", "Idea questions", listing::ICON_IDEA, 4),
         "idea_breakdown" => ("idea", "Idea breakdown", listing::ICON_IDEA, 4),
+        "review_comment" => ("card", "Review comment", listing::ICON_EYE, 4),
         _ => {
             let hue = match n.outcome.map(|o| run_variant(o.as_str())) {
                 Some("destructive") => 3,

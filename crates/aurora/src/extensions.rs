@@ -75,9 +75,17 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
             "change",
             "files" | "diff" | "reviews",
         ] if get => Verdict::Needs("issues.read"),
-        ["projects", _, "issues", _, "change", "reviews", _] if get => {
-            Verdict::Needs("issues.read")
-        }
+        ["projects", _, "issues", _, "change", "reviews", _]
+        | [
+            "projects",
+            _,
+            "issues",
+            _,
+            "change",
+            "reviews",
+            _,
+            "comments",
+        ] if get => Verdict::Needs("issues.read"),
         ["projects", _, "issues", _, "move" | "archive" | "unarchive"] if post => {
             Verdict::Needs("issues.write")
         }
@@ -166,10 +174,16 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
 pub(crate) fn tool_verdict(tool: &str) -> Verdict {
     match tool {
         "get_current_user" => Verdict::Open,
-        "list_projects" | "get_project" | "list_issues" | "get_issue" | "get_change"
-        | "get_change_files" | "get_change_diff" | "list_reviews" | "get_review" => {
-            Verdict::Needs("issues.read")
-        }
+        "list_projects"
+        | "get_project"
+        | "list_issues"
+        | "get_issue"
+        | "get_change"
+        | "get_change_files"
+        | "get_change_diff"
+        | "list_reviews"
+        | "get_review"
+        | "list_review_comments" => Verdict::Needs("issues.read"),
         "create_issue" | "update_issue" | "move_issue" | "archive_issue" | "unarchive_issue" => {
             Verdict::Needs("issues.write")
         }

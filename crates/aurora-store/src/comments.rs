@@ -271,13 +271,14 @@ pub fn mention_candidates(
 
 // ---- reads ----
 
-const COMMENT_SELECT: &str = "SELECT c.id, i.number, c.parent_id, c.author_id, u.name, u.kind,
+pub(crate) const COMMENT_SELECT: &str =
+    "SELECT c.id, i.number, c.parent_id, c.author_id, u.name, u.kind,
             c.body, c.created, c.edited, c.deleted
      FROM comment c
      JOIN issue i ON i.id = c.issue_id
      JOIN user u ON u.id = c.author_id";
 
-fn comment_row(row: &Row<'_>, key: &str) -> rusqlite::Result<Comment> {
+pub(crate) fn comment_row(row: &Row<'_>, key: &str) -> rusqlite::Result<Comment> {
     let number: i64 = row.get(1)?;
     let deleted: Option<i64> = row.get(9)?;
     let body: String = row.get(6)?;
@@ -306,7 +307,7 @@ fn comment_row(row: &Row<'_>, key: &str) -> rusqlite::Result<Comment> {
     })
 }
 
-fn mentions_of(
+pub(crate) fn mentions_of(
     conn: &Connection,
     sql: &str,
     arg: i64,
@@ -340,7 +341,7 @@ pub fn get_comment(
     load_comment(conn, &project, comment_id)
 }
 
-fn load_comment(
+pub(crate) fn load_comment(
     conn: &Connection,
     project: &Project,
     comment_id: i64,
@@ -368,7 +369,8 @@ fn load_comment(
 }
 
 /// The comments of an issue: top-level ones in creation order, each with its
-/// `replies` in creation order. See the module docs for what is left out.
+/// `replies` in creation order. See the module docs for what is left out;
+/// the comments of the change's reviews are [`crate::review_comments`].
 pub fn list_comments(
     conn: &Connection,
     project_key: &str,
@@ -377,7 +379,7 @@ pub fn list_comments(
     let project = get_project(conn, project_key)?;
     let issue_id = issue_id(conn, &project, issue_number)?;
     let mut stmt = conn.prepare(&format!(
-        "{COMMENT_SELECT} WHERE c.issue_id = ?1 ORDER BY c.id"
+        "{COMMENT_SELECT} WHERE c.issue_id = ?1 AND c.review_id IS NULL ORDER BY c.id"
     ))?;
     let all = stmt
         .query_map([issue_id], |row| comment_row(row, &project.key))?
@@ -387,7 +389,8 @@ pub fn list_comments(
         "SELECT m.comment_id, u.id, u.name FROM comment_mention m
          JOIN comment c ON c.id = m.comment_id
          JOIN user u ON u.id = m.user_id
-         WHERE c.issue_id = ?1 ORDER BY m.comment_id, m.position",
+         WHERE c.issue_id = ?1 AND c.review_id IS NULL
+         ORDER BY m.comment_id, m.position",
         issue_id,
     )?;
 
@@ -424,7 +427,7 @@ fn issue_id(conn: &Connection, project: &Project, number: i64) -> Result<i64, St
 
 // ---- writes ----
 
-fn clean_body(body: &str) -> Result<String, StoreError> {
+pub(crate) fn clean_body(body: &str) -> Result<String, StoreError> {
     let body = body.trim();
     if (1..=MAX_BODY_CHARS).contains(&body.chars().count()) {
         Ok(body.to_string())
@@ -489,19 +492,26 @@ pub fn add_comment(
     let project = get_project(tx, project_key)?;
     let issue_id = issue_id(tx, &project, issue_number)?;
     if let Some(parent) = new.parent {
-        let found: Option<(i64, Option<i64>, Option<i64>)> = tx
+        // Issue, parent, deleted and review of the comment replied to.
+        type Parent = (i64, Option<i64>, Option<i64>, Option<i64>);
+        let found: Option<Parent> = tx
             .query_row(
-                "SELECT issue_id, parent_id, deleted FROM comment WHERE id = ?1",
+                "SELECT issue_id, parent_id, deleted, review_id FROM comment WHERE id = ?1",
                 [parent],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
         match found {
-            Some((issue, None, None)) if issue == issue_id => {}
-            Some((issue, _, _)) if issue != issue_id => {
+            Some((issue, None, None, None)) if issue == issue_id => {}
+            Some((issue, _, _, _)) if issue != issue_id => {
                 return Err(invalid("the comment to reply to is not on this issue"));
             }
-            Some((_, Some(_), _)) => {
+            Some((_, _, _, Some(_))) => {
+                return Err(invalid(
+                    "that comment belongs to a review: reply to it on the review",
+                ));
+            }
+            Some((_, Some(_), _, _)) => {
                 return Err(invalid(
                     "replies nest one level: reply to the top-level comment",
                 ));
@@ -510,15 +520,68 @@ pub fn add_comment(
             None => return Err(invalid(format!("comment {parent} not found"))),
         }
     }
-    let mentions = resolve_mentions(tx, &body)?;
+    insert(tx, now, actor, &project, issue_id, new.parent, &body, None)
+}
+
+/// Where a review's comment sits: the review, and the line it is anchored to
+/// (`path`, `side`, `line`) unless it is a general comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewPlace {
+    pub review_id: i64,
+    pub anchor: Option<(String, &'static str, i64)>,
+}
+
+/// Writes a checked comment (`body` already cleaned, `parent` already
+/// checked), its mentions and its events.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    issue_id: i64,
+    parent: Option<i64>,
+    body: &str,
+    review: Option<&ReviewPlace>,
+) -> Result<Comment, StoreError> {
+    let mentions = resolve_mentions(tx, body)?;
+    let anchor = review.and_then(|r| r.anchor.as_ref());
     tx.execute(
-        "INSERT INTO comment (issue_id, parent_id, author_id, body, created)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![issue_id, new.parent, actor.user_id, body, now],
+        "INSERT INTO comment (issue_id, parent_id, author_id, body, created,
+                              review_id, anchor_path, anchor_side, anchor_line)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            issue_id,
+            parent,
+            actor.user_id,
+            body,
+            now,
+            review.map(|r| r.review_id),
+            anchor.map(|a| a.0.as_str()),
+            anchor.map(|a| a.1),
+            anchor.map(|a| a.2),
+        ],
     )?;
     let id = tx.last_insert_rowid();
     store_mentions(tx, id, &mentions)?;
-    let comment = load_comment(tx, &project, id)?;
+    let comment = load_comment(tx, project, id)?;
+    let mut payload = json!({
+        "comment_id": id,
+        "parent": parent,
+        "author": {
+            "id": comment.author.id,
+            "name": comment.author.name,
+            "kind": comment.author.kind,
+        },
+        "mentions": mentions.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+    });
+    if let Some(review) = review {
+        payload["review_id"] = json!(review.review_id);
+        payload["anchor"] = match &review.anchor {
+            Some((path, side, line)) => json!({ "path": path, "side": side, "line": line }),
+            None => serde_json::Value::Null,
+        };
+    }
     emit(
         tx,
         now,
@@ -527,19 +590,10 @@ pub fn add_comment(
         "issue",
         issue_id,
         "comment.created",
-        &json!({
-            "comment_id": id,
-            "parent": new.parent,
-            "author": {
-                "id": comment.author.id,
-                "name": comment.author.name,
-                "kind": comment.author.kind,
-            },
-            "mentions": mentions.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
-        }),
+        &payload,
     )?;
     for user in &mentions {
-        emit_mention(tx, now, actor, &project, issue_id, &comment, user, &body)?;
+        emit_mention(tx, now, actor, project, issue_id, &comment, user, body)?;
     }
     Ok(comment)
 }

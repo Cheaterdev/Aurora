@@ -186,6 +186,12 @@ them.
 | `review.opened` | `issue_id`, `number`, `change_id`, `revision_id`, `revision`, `reviewers` (user ids asked again from the change's previous review), `automatic` (true when Aurora opened it for a new revision; the event then has no actor) |
 | `review.reviewer_requested` | `issue_id`, `number`, `change_id`, `user_id`, `kind` (`person` or `agent`) |
 | `review.decision_recorded` | `issue_id`, `number`, `change_id`, `revision_id`, `revision`, `decision_id`, `actor_id`, `actor_kind` (`person` or `agent`), `decision` (`approve`, `request_changes`, `reject`), `from`, `to` (the review's state before and after) |
+| `review.thread_resolved` | `issue_id`, `number`, `change_id`, `comment_id` (the thread's first comment) |
+| `review.thread_reopened` | `issue_id`, `number`, `change_id`, `comment_id` |
+
+A comment on a review is a `comment.created` event of the task (entity
+`issue`) whose payload also has `review_id` and `anchor` (`{path, side,
+line}`, or `null` for a general comment).
 
 ### At-least-once delivery: be idempotent
 

@@ -7,7 +7,8 @@
 //! per-project memberships, so the people who can act are every enabled owner
 //! and member; the issue's assignee comes first. Questions about an idea
 //! (written by `idea_planning::ask`) go to the owners and the project's idea
-//! approvers.
+//! approvers. A comment on a review goes to the revision's author and the
+//! review's reviewers, people only (written by `review_comments`).
 
 use rusqlite::{Connection, Transaction, params};
 use serde::Serialize;
@@ -21,8 +22,8 @@ pub const MAX_LISTED: i64 = 100;
 pub struct Notification {
     pub id: i64,
     /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit`,
-    /// `workflow_paused`, `triage_stuck`, `removal_reminder`, `idea_questions`
-    /// or `idea_breakdown`.
+    /// `workflow_paused`, `triage_stuck`, `removal_reminder`, `idea_questions`,
+    /// `idea_breakdown` or `review_comment`.
     pub kind: String,
     /// Present for the two run kinds only, as is `outcome`.
     pub run_id: Option<i64>,
@@ -94,6 +95,28 @@ pub(crate) fn add_for_pause(
     Ok(())
 }
 
+/// Tells each of `users` about a new comment on a review of the card
+/// `issue_id`; once per person and comment.
+pub(crate) fn add_for_review_comment(
+    tx: &Transaction<'_>,
+    now: i64,
+    comment_id: i64,
+    issue_id: i64,
+    users: &[i64],
+    message: &str,
+) -> Result<(), StoreError> {
+    for user in users {
+        tx.execute(
+            "INSERT OR IGNORE INTO notification
+                 (user_id, comment_id, issue_id, message, kind, created)
+             SELECT u.id, ?2, ?3, ?4, 'review_comment', ?5 FROM user u
+             WHERE u.id = ?1 AND u.disabled = 0",
+            params![user, comment_id, issue_id, message, now],
+        )?;
+    }
+    Ok(())
+}
+
 /// The person's notifications, newest first. The reason of a confirmation says
 /// what became of it.
 pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreError> {
@@ -103,7 +126,7 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
                 CASE WHEN n.kind IN
                           ('workflow_paused', 'triage_stuck', 'removal_reminder',
-                           'idea_questions', 'idea_breakdown') THEN n.message
+                           'idea_questions', 'idea_breakdown', 'review_comment') THEN n.message
                      WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
                           || CASE

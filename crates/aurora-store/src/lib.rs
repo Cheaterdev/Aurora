@@ -65,6 +65,7 @@ pub mod removal;
 pub mod replay;
 pub mod request_log;
 pub mod retention;
+pub mod review_comments;
 pub mod reviews;
 pub mod run_list;
 pub mod runs;
@@ -1232,6 +1233,8 @@ mod tests_removal;
 mod tests_request_log;
 #[cfg(test)]
 mod tests_retention;
+#[cfg(test)]
+mod tests_review_comments;
 #[cfg(test)]
 mod tests_reviews;
 #[cfg(test)]

@@ -26,10 +26,10 @@ const SECOND: &str = "2222222222222222222222222222222222222222";
 
 /// A person member (Mia), a second person member (Ned), a disabled person,
 /// and an agent user that is not the run's agent (Rex).
-const MIA: i64 = 501;
-const NED: i64 = 502;
-const GONE: i64 = 503;
-const REX: i64 = 504;
+pub(crate) const MIA: i64 = 501;
+pub(crate) const NED: i64 = 502;
+pub(crate) const GONE: i64 = 503;
+pub(crate) const REX: i64 = 504;
 
 fn abs(name: &str) -> String {
     std::env::temp_dir()
@@ -38,17 +38,17 @@ fn abs(name: &str) -> String {
         .to_string()
 }
 
-struct World {
+pub(crate) struct World {
     _dir: tempfile::TempDir,
-    store: Store,
+    pub(crate) store: Store,
     agent: i64,
     /// The user of the agent that makes the runs.
-    bot: i64,
+    pub(crate) bot: i64,
 }
 
 /// Project AA with issue 1, an agent `bot` and the users above. When
 /// `started_by` is set, the first run was started by that user.
-async fn world(started_by: Option<i64>) -> World {
+pub(crate) async fn world(started_by: Option<i64>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("test.db")).unwrap();
     let (agent, bot) = store
@@ -170,7 +170,7 @@ async fn run_with_commit(w: &World, at: i64, head: &'static str, started_by: Opt
         .unwrap();
 }
 
-fn owner() -> Principal {
+pub(crate) fn owner() -> Principal {
     Principal {
         user_id: TEST_USER_ID,
         role: Role::Owner,
@@ -178,7 +178,7 @@ fn owner() -> Principal {
     }
 }
 
-fn member(user_id: i64) -> Principal {
+pub(crate) fn member(user_id: i64) -> Principal {
     Principal {
         user_id,
         role: Role::Member,
@@ -186,7 +186,7 @@ fn member(user_id: i64) -> Principal {
     }
 }
 
-fn agent(user_id: i64) -> Principal {
+pub(crate) fn agent(user_id: i64) -> Principal {
     Principal {
         user_id,
         role: Role::Agent,
@@ -194,13 +194,18 @@ fn agent(user_id: i64) -> Principal {
     }
 }
 
-async fn open(store: &Store, by: Principal) -> Result<Review, StoreError> {
+pub(crate) async fn open(store: &Store, by: Principal) -> Result<Review, StoreError> {
     store
         .write(move |tx| reviews::open(tx, 100, &by, "AA", 1, None))
         .await
 }
 
-async fn ask(store: &Store, by: Principal, review: i64, user: i64) -> Result<Review, StoreError> {
+pub(crate) async fn ask(
+    store: &Store,
+    by: Principal,
+    review: i64,
+    user: i64,
+) -> Result<Review, StoreError> {
     store
         .write(move |tx| reviews::request_reviewer(tx, 110, &by, "AA", 1, review, user))
         .await
@@ -225,7 +230,7 @@ async fn list(store: &Store) -> Vec<Review> {
         .unwrap()
 }
 
-async fn events_of(store: &Store, kind: &'static str) -> Vec<events::Event> {
+pub(crate) async fn events_of(store: &Store, kind: &'static str) -> Vec<events::Event> {
     store
         .read(move |c| {
             events::read_events(
@@ -242,14 +247,14 @@ async fn events_of(store: &Store, kind: &'static str) -> Vec<events::Event> {
         .unwrap()
 }
 
-async fn count(store: &Store, sql: &'static str) -> i64 {
+pub(crate) async fn count(store: &Store, sql: &'static str) -> i64 {
     store
         .read(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
         .await
         .unwrap()
 }
 
-async fn checks_green(store: &Store) {
+pub(crate) async fn checks_green(store: &Store) {
     let report = store.read(|c| Ok(invariants::check(c))).await.unwrap();
     assert!(report.ok(), "{:#?}", report.failed());
     let log = store

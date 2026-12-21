@@ -187,17 +187,17 @@ fn kind_of(conn: &Connection, user_id: i64) -> Result<Option<(ActorKind, bool)>,
 }
 
 /// What the rules need to know about a review.
-struct Found {
-    id: i64,
-    change_id: i64,
-    revision_id: i64,
-    revision: String,
-    run_id: i64,
-    state: ReviewState,
-    project_id: i64,
-    issue_id: i64,
-    number: i64,
-    current: bool,
+pub(crate) struct Found {
+    pub(crate) id: i64,
+    pub(crate) change_id: i64,
+    pub(crate) revision_id: i64,
+    pub(crate) revision: String,
+    pub(crate) run_id: i64,
+    pub(crate) state: ReviewState,
+    pub(crate) project_id: i64,
+    pub(crate) issue_id: i64,
+    pub(crate) number: i64,
+    pub(crate) current: bool,
 }
 
 /// The newest revision of the change, and whether the change is still being
@@ -218,7 +218,12 @@ fn issue_of(conn: &Connection, key: &str, number: i64) -> Result<(i64, i64), Sto
     Ok((project.id, issue_id))
 }
 
-fn find(conn: &Connection, key: &str, number: i64, review_id: i64) -> Result<Found, StoreError> {
+pub(crate) fn find(
+    conn: &Connection,
+    key: &str,
+    number: i64,
+    review_id: i64,
+) -> Result<Found, StoreError> {
     let (project_id, issue_id) = issue_of(conn, key, number)?;
     conn.query_row(
         &format!(
@@ -248,7 +253,7 @@ fn find(conn: &Connection, key: &str, number: i64, review_id: i64) -> Result<Fou
     .ok_or_else(|| not_found("review"))
 }
 
-fn may_write(actor: &Principal) -> Result<(), StoreError> {
+pub(crate) fn may_write(actor: &Principal) -> Result<(), StoreError> {
     if actor.scope.allows_writes() {
         return Ok(());
     }

@@ -342,11 +342,15 @@ struct World {
     /// and two people to ask.
     review: i64,
     reviewers: [i64; 2],
+    /// The review of task REV-2's change, opened while building, and the
+    /// first comment of a thread on it.
+    commented_review: i64,
+    review_thread: i64,
 }
 
 /// Project REV with task 1, whose change has one revision (no repository:
 /// reviews never ask the provider), and two members.
-async fn review_world(s: &Server) -> (i64, [i64; 2]) {
+async fn review_world(s: &Server) -> (i64, [i64; 2], i64, i64) {
     s.ok(
         "POST",
         "/api/v1/projects",
@@ -359,15 +363,43 @@ async fn review_world(s: &Server) -> (i64, [i64; 2]) {
         Some(json!({"name": "Task"})),
     )
     .await;
-    s.ok(
-        "POST",
-        "/api/v1/projects/REV/issues",
-        Some(json!({"title": "Review me"})),
-    )
-    .await;
+    for title in ["Review me", "Comment on me"] {
+        s.ok(
+            "POST",
+            "/api/v1/projects/REV/issues",
+            Some(json!({"title": title})),
+        )
+        .await;
+    }
     let work = "1111111111111111111111111111111111111111".to_string();
     let repo = std::env::temp_dir().join("aurora-idempotency-review-repo");
-    common::change::seed(&s.store, 1, "REV", 1, "rev-bot", &repo, work).await;
+    common::change::seed(&s.store, 1, "REV", 1, "rev-bot", &repo, work.clone()).await;
+    common::change::seed(&s.store, 1, "REV", 2, "rev-bot-two", &repo, work).await;
+    let (commented_review, review_thread) = s
+        .store
+        .write(|tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let review = aurora_store::reviews::open(tx, 1, &owner, "REV", 2, None)?;
+            let thread = aurora_store::review_comments::add(
+                tx,
+                1,
+                &owner,
+                "REV",
+                2,
+                review.id,
+                aurora_store::review_comments::NewReviewComment {
+                    body: "a thread".into(),
+                    ..Default::default()
+                },
+            )?;
+            Ok((review.id, thread.comment.id))
+        })
+        .await
+        .unwrap();
     let reviewers = s
         .store
         .write(|tx| {
@@ -384,8 +416,13 @@ async fn review_world(s: &Server) -> (i64, [i64; 2]) {
         .await
         .unwrap();
     // The open-review case, listed before the reviewer and decision cases,
-    // makes the database's first review.
-    (1, reviewers)
+    // makes the database's second review (REV-2's is the first).
+    (
+        commented_review + 1,
+        reviewers,
+        commented_review,
+        review_thread,
+    )
 }
 
 /// Project INT with task 1, whose change has one revision in a real
@@ -991,11 +1028,13 @@ async fn build_world(s: &Server) -> World {
     let worker_revoke = paired.json()["worker"]["id"].as_i64().unwrap();
     let (worker_key, remote_started, remote_finish) = remote_world(s).await;
     let int_repo = integration_world(s).await;
-    let (review, reviewers) = review_world(s).await;
+    let (review, reviewers, commented_review, review_thread) = review_world(s).await;
     World {
         _int_repo: int_repo,
         review,
         reviewers,
+        commented_review,
+        review_thread,
         worker_revoke,
         worker_key,
         remote_started,
@@ -1934,6 +1973,47 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"decision": "approve"}),
             json!({"decision": "request_changes"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments",
+            &format!(
+                "/projects/REV/issues/2/change/reviews/{}/comments",
+                w.commented_review
+            ),
+            201,
+        )
+        .body(
+            json!({"body": "on a line", "path": "a.rs", "side": "new", "line": 1}),
+            json!({"body": "a reply", "parent": w.review_thread}),
+        ),
+        sample(
+            "PATCH",
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}",
+            &format!(
+                "/projects/REV/issues/2/change/reviews/{}/comments/{}",
+                w.commented_review, w.review_thread
+            ),
+            200,
+        )
+        .body(json!({"body": "edited"}), json!({"body": "edited again"})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/resolve",
+            &format!(
+                "/projects/REV/issues/2/change/reviews/{}/comments/{}/resolve",
+                w.commented_review, w.review_thread
+            ),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/reviews/{review}/comments/{comment}/reopen",
+            &format!(
+                "/projects/REV/issues/2/change/reviews/{}/comments/{}/reopen",
+                w.commented_review, w.review_thread
+            ),
+            200,
         ),
         sample(
             "PATCH",
@@ -3076,6 +3156,25 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "decide_review",
             json!({"issue": "REV-1", "review": w.review, "decision": "approve"}),
             json!({"issue": "REV-1", "review": w.review, "decision": "request_changes"}),
+        ),
+        (
+            "add_review_comment",
+            json!({"issue": "REV-2", "review": w.commented_review, "body": "general"}),
+            json!({"issue": "REV-2", "review": w.commented_review, "body": "other"}),
+        ),
+        (
+            "edit_review_comment",
+            json!({"issue": "REV-2", "review": w.commented_review,
+                   "comment": w.review_thread, "body": "edited"}),
+            json!({"issue": "REV-2", "review": w.commented_review,
+                   "comment": w.review_thread, "body": "edited again"}),
+        ),
+        (
+            "resolve_review_thread",
+            json!({"issue": "REV-2", "review": w.commented_review,
+                   "comment": w.review_thread, "resolved": true}),
+            json!({"issue": "REV-2", "review": w.commented_review,
+                   "comment": w.review_thread, "resolved": false}),
         ),
         (
             "set_issue_areas",

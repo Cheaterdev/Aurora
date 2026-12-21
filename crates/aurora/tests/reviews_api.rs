@@ -578,3 +578,228 @@ async fn a_review_without_a_change_is_not_found() {
         json!([])
     );
 }
+
+#[tokio::test]
+async fn review_comments_thread_resolve_and_notify_over_the_api() {
+    let (s, _dir) = world().await;
+    let owner = s.owner.clone();
+    let (mia, mia_key) = s.member("Mia", "write").await;
+    let (_, ned_key) = s.member("Ned", "write").await;
+    let (_, reader) = s.member("Reader", "read").await;
+    let id = s.ok(&owner, "POST", REVIEWS, Some(json!({}))).await["review"]["id"]
+        .as_i64()
+        .unwrap();
+    s.ok(
+        &owner,
+        "POST",
+        &format!("{REVIEWS}/{id}/reviewers"),
+        Some(json!({"user_id": mia})),
+    )
+    .await;
+    let comments = format!("{REVIEWS}/{id}/comments");
+
+    let general = s
+        .call(
+            &owner,
+            "POST",
+            &comments,
+            Some(json!({"body": "Overall fine"})),
+            None,
+        )
+        .await;
+    assert_eq!(general.status, 201, "{}", general.body);
+    assert_eq!(general.json()["thread"]["anchor"], Value::Null);
+    let line = s
+        .ok(
+            &owner,
+            "POST",
+            &comments,
+            Some(json!({"body": "Off by one", "path": "src/a.rs", "side": "new", "line": 7})),
+        )
+        .await["thread"]
+        .clone();
+    assert_eq!(
+        line["anchor"],
+        json!({"path": "src/a.rs", "side": "new", "line": 7})
+    );
+    let root = line["comment"]["id"].as_i64().unwrap();
+
+    // The reviewer was told; the writer was not.
+    let inbox = s.ok(&mia_key, "GET", "/api/v1/notifications", None).await;
+    let kinds: Vec<&str> = inbox["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["review_comment", "review_comment"]);
+    let mine = s.ok(&owner, "GET", "/api/v1/notifications", None).await;
+    assert_eq!(mine["notifications"], json!([]));
+
+    // A reply, sent twice with one request id, is written once and tells the
+    // thread's author.
+    for _ in 0..2 {
+        let resp = s
+            .call(
+                &mia_key,
+                "POST",
+                &comments,
+                Some(json!({"body": "Fixed", "parent": root})),
+                Some("reply-00000001"),
+            )
+            .await;
+        assert_eq!(resp.status, 201, "{}", resp.body);
+    }
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM comment WHERE parent_id IS NOT NULL")
+            .await,
+        1
+    );
+    let mine = s.ok(&owner, "GET", "/api/v1/notifications", None).await;
+    assert_eq!(mine["notifications"][0]["kind"], "review_comment");
+    assert!(
+        mine["notifications"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Mia replied in the review on src/a.rs line 7"),
+        "{mine}"
+    );
+
+    // Bad anchors and read-only keys are refused.
+    let half = s
+        .call(
+            &owner,
+            "POST",
+            &comments,
+            Some(json!({"body": "x", "path": "a.rs"})),
+            None,
+        )
+        .await;
+    assert_eq!(half.status, 422, "{}", half.body);
+    let read_only = s
+        .call(&reader, "POST", &comments, Some(json!({"body": "x"})), None)
+        .await;
+    assert_eq!(read_only.status, 403, "{}", read_only.body);
+
+    // Editing someone else's comment is refused; one's own is fine.
+    let edit = format!("{comments}/{root}");
+    let other = s
+        .call(
+            &mia_key,
+            "PATCH",
+            &edit,
+            Some(json!({"body": "mine"})),
+            None,
+        )
+        .await;
+    assert_eq!(other.status, 403, "{}", other.body);
+    let edited = s
+        .ok(&owner, "PATCH", &edit, Some(json!({"body": "Off by two"})))
+        .await;
+    assert_eq!(edited["thread"]["comment"]["body"], "Off by two");
+
+    // Ned is neither reviewer nor author: he may not resolve; Mia may.
+    let refused = s
+        .call(&ned_key, "POST", &format!("{edit}/resolve"), None, None)
+        .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let resolved = s
+        .ok(&mia_key, "POST", &format!("{edit}/resolve"), None)
+        .await;
+    assert_eq!(resolved["thread"]["resolved_by"], mia);
+    let listed = s.ok(&reader, "GET", &comments, None).await;
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["open"], 1);
+    s.ok(&owner, "POST", &format!("{edit}/reopen"), None).await;
+    assert_eq!(s.ok(&reader, "GET", &comments, None).await["open"], 2);
+
+    // The task's own discussion leaves them out.
+    let own = s
+        .ok(&owner, "GET", "/api/v1/projects/AA/issues/1/comments", None)
+        .await;
+    assert_eq!(own.as_array().map(Vec::len).unwrap_or(0), 0, "{own}");
+}
+
+#[tokio::test]
+async fn mcp_review_comments_match_the_api() {
+    let (s, _dir) = world().await;
+    let owner = s.owner.clone();
+    let (mia, mia_key) = s.member("Mia", "write").await;
+    let id = s.ok(&owner, "POST", REVIEWS, Some(json!({}))).await["review"]["id"]
+        .as_i64()
+        .unwrap();
+    s.ok(
+        &owner,
+        "POST",
+        &format!("{REVIEWS}/{id}/reviewers"),
+        Some(json!({"user_id": mia})),
+    )
+    .await;
+
+    let bad = s
+        .tool(
+            &owner,
+            "add_review_comment",
+            json!({"issue": "AA-1", "review": id, "body": "x", "side": "left"}),
+        )
+        .await;
+    assert_eq!(bad["isError"], true, "{bad}");
+    let added = s
+        .tool(
+            &owner,
+            "add_review_comment",
+            json!({"issue": "AA-1", "review": id, "body": "Why?", "path": "src/a.rs",
+                   "side": "old", "line": 2, "request_id": "comment-0000001"}),
+        )
+        .await;
+    assert_eq!(added["isError"], false, "{added}");
+    let root = added["structuredContent"]["thread"]["comment"]["id"]
+        .as_i64()
+        .unwrap();
+    let replied = s
+        .tool(
+            &mia_key,
+            "add_review_comment",
+            json!({"issue": "AA-1", "review": id, "body": "Because", "parent": root}),
+        )
+        .await;
+    assert_eq!(replied["isError"], false, "{replied}");
+    let edited = s
+        .tool(
+            &owner,
+            "edit_review_comment",
+            json!({"issue": "AA-1", "review": id, "comment": root, "body": "Why so?"}),
+        )
+        .await;
+    assert_eq!(edited["isError"], false, "{edited}");
+    let resolved = s
+        .tool(
+            &mia_key,
+            "resolve_review_thread",
+            json!({"issue": "AA-1", "review": id, "comment": root, "resolved": true}),
+        )
+        .await;
+    assert_eq!(resolved["isError"], false, "{resolved}");
+    assert!(tool_text(&resolved).contains("resolved"), "{resolved}");
+
+    let listed = s
+        .tool(
+            &owner,
+            "list_review_comments",
+            json!({"issue": "AA-1", "review": id}),
+        )
+        .await;
+    assert_eq!(listed["isError"], false, "{listed}");
+    let api = s
+        .ok(&owner, "GET", &format!("{REVIEWS}/{id}/comments"), None)
+        .await;
+    assert_eq!(
+        listed["structuredContent"], api,
+        "MCP and REST answer the same"
+    );
+    assert_eq!(api["open"], 0);
+    assert_eq!(
+        api["threads"][0]["comment"]["replies"][0]["body"],
+        "Because"
+    );
+}

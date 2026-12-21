@@ -162,7 +162,7 @@ issue types and assignees may be given by name where the schema says so.
 
 ## Tools
 
-There are 86 tools. The table lists every one with all its arguments; required
+There are 90 tools. The table lists every one with all its arguments; required
 arguments are in **bold**. `ISSUE` stands for `issue` (`"DEMO-12"`) or `project`
 plus `number`, one of the two forms. Every tool that changes data also takes
 `request_id` (see Request ids). **RO** is `readOnlyHint`: a key with `read` scope
@@ -198,6 +198,10 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `open_review` | ISSUE, revision, request_id | no | - |
 | `request_reviewer` | ISSUE, **review**, **user_id**, request_id | no | - |
 | `decide_review` | ISSUE, **review**, **decision**, note, request_id | no | - |
+| `list_review_comments` | ISSUE, **review** | yes | issues.read |
+| `add_review_comment` | ISSUE, **review**, **body**, parent, path, side, line, request_id | no | - |
+| `edit_review_comment` | ISSUE, **review**, **comment**, **body**, request_id | no | - |
+| `resolve_review_thread` | ISSUE, **review**, **comment**, **resolved**, request_id | no | - |
 | `get_blocks` | ISSUE, or **run** | yes | - |
 | `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
@@ -511,6 +515,33 @@ owner or a person member; never approve a revision whose run you made or
 started. The decision is stored with your own kind, so an agent's approval
 is recorded as an agent's and does not make the review approved. Pass
 `request_id` so that a retry records one decision.
+
+### `list_review_comments`
+
+`issue` or `project` and `number`, and `review`. The review's comment
+threads, as `GET .../change/reviews/{review}/comments` answers
+(`{"threads": [...], "open": n}`).
+
+### `add_review_comment`
+
+`issue` or `project` and `number`, `review` and `body`; for a line comment
+also `path`, `side` (`old` or `new`) and `line`; for a reply `parent` (the
+thread's first comment) and no line. As
+`POST .../change/reviews/{review}/comments`. Pass `request_id` so that a
+retry adds one comment.
+
+### `edit_review_comment`
+
+`issue` or `project` and `number`, `review`, `comment` and `body`. Replaces
+the text of your own comment (the owner may edit any), as
+`PATCH .../comments/{comment}`.
+
+### `resolve_review_thread`
+
+`issue` or `project` and `number`, `review`, `comment` (any comment of the
+thread) and `resolved` (true to resolve, false to reopen). For a requested
+reviewer, the revision's author, the thread's author or the owner; setting
+the state the thread has changes nothing.
 
 ### `get_change_files`
 
