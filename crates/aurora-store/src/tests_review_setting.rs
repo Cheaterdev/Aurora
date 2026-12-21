@@ -156,8 +156,9 @@ async fn migration_0083_adds_the_column_off() {
         .await
         .unwrap();
     assert_eq!(value, 0);
-    assert_eq!(
-        crate::migrations::MIGRATIONS.last().map(|m| m.version),
-        Some(83)
+    assert!(
+        crate::migrations::MIGRATIONS
+            .iter()
+            .any(|m| m.version == 83)
     );
 }

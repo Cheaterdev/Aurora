@@ -314,6 +314,10 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}/intake` | Owner | - |
 | GET | `/projects/{key}/integration` | Any | - |
 | PUT | `/projects/{key}/integration` | Owner | - |
+| GET | `/projects/{key}/review-requirement` | Any | - |
+| PUT | `/projects/{key}/review-requirement` | Owner | - |
+| GET | `/projects/{key}/agent-approvals` | Any | - |
+| PUT | `/projects/{key}/agent-approvals` | Owner | - |
 | GET | `/projects/{key}/columns` | Any | issues.read |
 | POST | `/projects/{key}/columns` | Writer | - |
 | PUT | `/projects/{key}/columns/order` | Writer | - |
@@ -355,6 +359,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/change/files` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/change/diff` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/integrate` | Person, or a coordinator agent of the project | - |
+| POST | `/projects/{key}/issues/{number}/change/review-override` | Owner | - |
 | GET | `/projects/{key}/issues/{number}/change/reviews` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/reviews` | Writer | - |
 | GET | `/projects/{key}/issues/{number}/change/reviews/{review}` | Any | issues.read |
@@ -966,6 +971,29 @@ Owner only (`403` otherwise). Body `{"allowed": bool}`; `200` with
 `{"allowed"}`. A change writes `project.updated` `{allow_integration}`; the
 same value again writes nothing. It takes a request id.
 
+### `GET /api/v1/projects/{key}/review-requirement`
+
+`{"required": bool}`: whether integrating a change needs an approval of its
+newest revision. On by default; it matters once integration is allowed. See
+`docs/review.md`.
+
+### `PUT /api/v1/projects/{key}/review-requirement`
+
+Owner only (`403` otherwise). Body `{"required": bool}`; `200` with
+`{"required"}`. A change writes `project.updated` `{require_review}`; the same
+value again writes nothing. It takes a request id.
+
+### `GET /api/v1/projects/{key}/agent-approvals`
+
+`{"counts": bool}`: whether an agent's approval counts towards a revision being
+approved for integration. Off by default.
+
+### `PUT /api/v1/projects/{key}/agent-approvals`
+
+Owner only (`403` otherwise). Body `{"counts": bool}`; `200` with `{"counts"}`.
+A change writes `project.updated` `{agent_approvals_count}`; the same value
+again writes nothing. It takes a request id.
+
 ## Removal gate
 
 While `review_removals` is on, archiving a card, or moving it into a `canceled`
@@ -1486,7 +1514,9 @@ and never merges twice.
 * `200` `{"integration": {...}}` (the attempt as in `GET .../change`) with
   state `integrated` or `conflict`.
 * `409` `{"error", "blocks"}` when a gate blocks it, for example the
-  project's "allow integration" setting is off (`integration_setting`).
+  project's "allow integration" setting is off (`integration_setting`), or
+  the newest revision has no approval while the project requires review
+  (`review_approval`; see `docs/review.md`).
   Nothing changes but the gate's decision; the same request id answers the
   same again. `blocks` are as in `GET .../blocks`.
 * `503` `{"error", "integration"}` when the provider failed (state
@@ -1609,6 +1639,17 @@ agent or the person who started the run), the thread's author and the
 owner; `403` otherwise. Setting the state the thread has changes nothing.
 Writes `review.thread_resolved` or `review.thread_reopened`. `{"thread":
 ...}`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/review-override`
+
+Owner only (`403` otherwise). Body `{"reason": "..."}` (1 to 500 characters).
+Lets the newest revision of the task's change be integrated without the
+approval the project requires; `{"overridden": true}`, or `false` when that
+revision was overridden already. `409` when the change is no longer worked on
+or nothing blocks it, `422` for a missing or long reason. Records a
+`gate.overridden` event on the task's card with the person and the reason. A
+newer revision needs its own approval or override. It takes a request id. See
+`docs/review.md`.
 
 ## Links
 

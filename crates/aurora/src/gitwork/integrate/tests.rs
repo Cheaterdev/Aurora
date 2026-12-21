@@ -138,6 +138,7 @@ async fn store_with_change(path: &Path, repo: &Path, work: String, allow: bool) 
             )?;
             if allow {
                 integration::set_allowed(tx, 5, &owner, "AA", true)?;
+                aurora_store::review_gate::set_required(tx, 5, &owner, "AA", false)?;
             }
             let run = runs::create_run(
                 tx,
@@ -311,7 +312,7 @@ async fn with_the_setting_off_the_gate_blocks_and_nothing_changes() {
         .read(|c| aurora_store::why_blocked::for_issue(c, "AA", 1))
         .await
         .unwrap();
-    assert_eq!(why.blocks.len(), 1);
+    assert_eq!(why.blocks.len(), 2, "the setting, and no review yet");
 }
 
 /// A provider that holds one branch in memory: it moves once by itself

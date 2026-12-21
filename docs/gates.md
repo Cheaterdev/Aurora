@@ -27,7 +27,7 @@ without changing what it does.
 | `start_run` | A run is created for an agent on a card and starts, or waits in the queue and is promoted later. Triggers: assignment, mention, manual start, an automation's `start_agent`, a workflow's `start_node` or `delegate`. |
 | `follow_link` | The workflow engine acts on a due firing of a link: start a node's run, delegate, comment, move, create a card. |
 | `move_card` | A card enters a column: a person, an agent or a workflow link moves it, or it is created there. |
-| `integrate` | A task's change is joined into the project's base branch (see `docs/version-control.md`). Its subject is the change. The gate `integration_setting` (owner `version_control`, permanent, lifted by nobody) blocks it while the project does not allow integration, which is the default. |
+| `integrate` | A task's change is joined into the project's base branch (see `docs/version-control.md`). Its subject is the change. The gate `integration_setting` (owner `version_control`, permanent, lifted by nobody) blocks it while the project does not allow integration, which is the default. The gate `review_approval` (owner `review`, permanent, lifted by a person: in practice the owner's override) blocks it while the project requires review and the change's newest revision has no approval (see `docs/review.md`). |
 
 Of the rules on moving a card, intake readiness and confirmation are gates of
 `move_card`; the completion policy's blockers and check rules are not moved

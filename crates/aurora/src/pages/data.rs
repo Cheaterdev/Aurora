@@ -54,6 +54,8 @@ pub struct BoardData {
     pub documents: Vec<DocumentSummary>,
     /// The project's "allow integration" setting.
     pub integration_allowed: bool,
+    /// The project's "require review before integration" setting.
+    pub review_required: bool,
     /// The project's "agent approvals count" setting.
     pub agent_approvals_count: bool,
     /// The runs that are running now, newest first.
@@ -530,6 +532,10 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         integration_allowed: {
             let id = projects::get_project(conn, key)?.id;
             aurora_store::integration::allowed(conn, id)?
+        },
+        review_required: {
+            let id = projects::get_project(conn, key)?.id;
+            aurora_store::review_gate::required(conn, id)?
         },
         agent_approvals_count: {
             let id = projects::get_project(conn, key)?.id;

@@ -1,0 +1,156 @@
+# Code review
+
+A task's change can be reviewed before it is integrated: people and agents
+are asked to look at a revision, comment on its diff and record a decision,
+and the project's base branch takes the change only after an approval of its
+newest revision. This document is the reference for the concepts, the states,
+the rules, the setting, the gate and its override, the calls and the events.
+The change, its revisions and integration are in
+[version-control.md](version-control.md); the gate interface is in
+[gates.md](gates.md).
+
+## Concepts
+
+- **Review.** One review belongs to one revision of a change (`review`,
+  `revision_id`). Opening the review of a revision that has one answers it and
+  changes nothing.
+- **Reviewer.** A person or an agent asked to review. Each reviewer and each
+  decision keeps its user's own kind (`person` or `agent`); the database
+  refuses a mismatch.
+- **Decision.** `approve`, `request_changes` or `reject`, with an optional
+  note of at most 2000 characters. Decisions never change; an actor's newest
+  one counts.
+- **Comment thread.** A general comment on the review, or a line comment on
+  a line of the revision's diff, with replies one level deep. A review
+  comment is also an ordinary comment of the task that names the review.
+
+## States
+
+Each actor's newest decision counts:
+
+| State | When |
+|---|---|
+| `rejected` | anyone rejected; final, no more decisions |
+| `changes_requested` | anyone's newest decision asks for changes |
+| `approved` | a person approved and nothing above holds |
+| `open` | otherwise |
+
+An agent's approval is recorded and counted apart (`agent_approvals`) and
+never makes the review `approved`; it only counts towards integration when
+the project's setting says so (see below).
+
+**Approvals never carry over.** A new revision starts a new review with no
+decisions. When a run adds a revision to a change whose newest review has
+reviewers, Aurora opens the new revision's review in the same transaction,
+with the same reviewers. Only the review of the newest revision of a change
+still open or published (`current`) takes decisions.
+
+## Who may decide
+
+- Approve and request changes: a requested reviewer, or the owner.
+- Reject: the owner, or a person member with write access; agents cannot.
+- Nobody approves a revision whose run they made (the run's agent) or
+  started.
+- An agent acts on a review only when it was asked to review it or made the
+  revision; the server refuses anything else.
+- Resolving or reopening a thread: a requested reviewer, the revision's
+  author, the thread's author or the owner.
+
+## Comments and outdated detection
+
+A line comment names a file, a side (`old` or `new`) and a line on that side.
+When a newer revision exists, an open thread of an earlier revision is shown
+on the newest one. It is followed through the diff between its revision and
+the newest: an unchanged line carries over to its new number (in a renamed
+file too); a changed or removed line, a deleted file, a binary or too-large
+diff, or a removed line whose base moved marks the thread **outdated**, with
+the reason and a link to the line in the revision it was written on. Outdated
+threads can be resolved and reopened but take no replies. Resolved threads
+stay with their review.
+
+## The agent reviewer
+
+Asking a registered, enabled agent that works in the project to review (a
+reviewer request, or a new revision's review that carries it over) starts a
+run of that agent on the task. No trigger flag is needed: being asked is the
+request. The run's first message names the review and the revision and tells
+the agent to read the diff (`get_change_diff`), comment (`add_review_comment`)
+and decide (`decide_review`), on that review only. The agent's settings and
+contexts apply as for any run.
+
+The project setting **agent approvals count** (off by default, the owner's
+alone; `PUT /projects/{key}/agent-approvals {counts}`, and the Repository tab
+of the project's settings) decides whether an agent's approval counts towards
+a revision being approved for integration. Either way an agent's approval is
+shown as an agent's.
+
+## The gate and the override
+
+The gate `review_approval` guards the operation `integrate`. It is asked in
+the same place as every other gate, so the answer of `integrate_change`, the
+Integrate button and "why is this blocked" all agree. It blocks while the
+project requires review and the newest revision of the change is not approved.
+A revision is approved when its review has no rejection and no request for
+changes standing, and has a person's approval (or an agent's while "agent
+approvals count" is on). The block says why in plain words:
+
+- the change has not been reviewed;
+- a newer revision was added after the review and has no review decision yet;
+- changes were requested on the newest revision and not settled;
+- the newest revision was rejected in its review;
+- the newest revision has no approval by a person (an agent's approval does
+  not count in this project), or no approval yet.
+
+Block fields: `owner` `review`, `lasting` `permanent` (it clears when the
+revision is approved, the setting is turned off or it is overridden), `lift`
+`person`. In practice only the owner can lift it.
+
+**Setting.** "Require review before integration" (`project.require_review`)
+is on by default; it matters once the owner allows integration. The owner
+turns it off or on with `PUT /projects/{key}/review-requirement
+{required}` or the Repository tab of the project's settings; `GET` answers
+`{required}`. A `project.updated` event `{require_review}` records a change.
+
+**Override.** The owner lets the newest revision be integrated without an
+approval with `POST /projects/{key}/issues/{number}/change/review-override`
+`{reason}` (a reason of 1 to 500 characters; send an `Idempotency-Key`).
+It answers `{overridden}`: `true`, or `false` when that revision was
+overridden already. It is refused for anyone but the owner (`403`), for a
+change that is no longer worked on, and when nothing blocks (`409`). The
+override is stored for that revision only; a newer revision needs its own
+approval or override. It is recorded as a `gate.overridden` event on the
+task's card (so it is in the task's activity) with the person, the gate
+`review_approval` and the reason, and the next `gate.decided` for the
+change is `allowed`.
+
+## Reading it afterwards
+
+Nothing is deleted when the task is done: the Changes tab keeps the closed
+reviews, their comments and decisions, and the revisions they were for,
+whatever the state of the change. The override stays in the activity.
+
+## API and MCP
+
+Paths are under `/api/v1`. Details: [api.md](api.md), [mcp.md](mcp.md).
+
+| REST | MCP | What it does |
+|---|---|---|
+| `GET .../issues/{number}/change/reviews`, `.../reviews/{review}` | `list_reviews`, `get_review` | The reviews of the change |
+| `POST .../change/reviews` | `open_review` | Open the review of the newest revision |
+| `POST .../reviews/{review}/reviewers` | `request_reviewer` | Ask a person or an agent |
+| `POST .../reviews/{review}/decisions` | `decide_review` | Record a decision |
+| `GET`/`POST .../reviews/{review}/comments` | `list_review_comments`, `add_review_comment` | Threads and new comments |
+| `PATCH .../comments/{comment}`, `POST .../resolve`, `.../reopen` | `edit_review_comment`, `resolve_review_thread` | Edit, resolve, reopen |
+| `GET`/`PUT /projects/{key}/review-requirement` | - | The "require review" setting |
+| `GET`/`PUT /projects/{key}/agent-approvals` | - | The "agent approvals count" setting |
+| `POST .../change/review-override` | - | The owner's override |
+| `POST .../change/integrate` | `integrate_change` | Refused (`409`, `blocks`) by this gate |
+
+## Events
+
+Entity `review`: `review.opened`, `review.reviewer_requested`,
+`review.decision_recorded`, `review.thread_resolved`,
+`review.thread_reopened` (payloads in [extensions.md](extensions.md)).
+Entity `project`: `project.updated` with `{agent_approvals_count}` or
+`{require_review}`. Entity `issue`: `gate.overridden` for the override. Entity `change`:
+`gate.decided` (operation `integrate`) for what the gates said.

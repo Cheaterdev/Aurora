@@ -72,6 +72,7 @@ pub static REGISTRY: &[&dyn Gate] = &[
     &crate::intake::IntakeReadiness,
     &crate::confirmation::NeedsPerson,
     &crate::integration::IntegrationSetting,
+    &crate::review_gate::ReviewApproval,
 ];
 
 /// What is about to happen.
@@ -188,6 +189,8 @@ pub enum Owner {
     Agent,
     /// Version control: the project's integration setting.
     VersionControl,
+    /// Review: the approval integration waits for.
+    Review,
 }
 
 /// Whether a block clears by itself.

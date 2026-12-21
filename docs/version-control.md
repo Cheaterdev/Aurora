@@ -303,7 +303,10 @@ decision; a failed one is not kept and goes ahead again.
   `{allow_integration}` records it.
 * **Gate.** The operation `integrate` (subject: the change) goes through the
   execution gates. The gate `integration_setting` blocks it while the setting
-  is off. A blocked attempt records only the gate's decision and changes
+  is off. The gate `review_approval` blocks it while the project requires
+  review ("require review before integration", on by default) and the
+  change's newest revision has no approval; the owner can override it for a
+  revision (see [review.md](review.md)). A blocked attempt records only the gate's decision and changes
   nothing; "why is this blocked" on the task lists the block from then on,
   asked live, so it goes away once the setting is on.
 * **Target.** The project's base branch, else the branch the run of the
@@ -334,6 +337,10 @@ request_id, target, revision, result}` with `change.state_changed`, and
 files}`.
 
 ### Reviews
+
+The whole review feature, its gate on integration and the owner's override
+are described in [review.md](review.md); this section and the next two keep
+the rules the store applies.
 
 A review belongs to one revision of a change. People and agents are asked
 to review it and record decisions: approve, request changes or reject, each

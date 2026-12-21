@@ -289,6 +289,13 @@ impl Server {
             json!({"allowed": on}),
         )
         .await;
+        // These tests are about integration; review has its own.
+        self.ok(
+            "PUT",
+            "/api/v1/projects/AA/review-requirement",
+            json!({"required": false}),
+        )
+        .await;
     }
 }
 
@@ -457,6 +464,82 @@ async fn the_api_integrates_once_and_get_change_shows_the_result() {
         .call(&s.owner, "POST", INTEGRATE, None, Some("late-00001"))
         .await;
     assert_eq!(late.status, 409, "{}", late.body);
+}
+
+#[tokio::test]
+async fn an_unreviewed_change_is_refused_until_the_owner_overrides_it() {
+    let (s, _dir, repo) = world(false).await;
+    s.allow(true).await;
+    const REQUIREMENT: &str = "/api/v1/projects/AA/review-requirement";
+    const OVERRIDE: &str = "/api/v1/projects/AA/issues/1/change/review-override";
+    assert_eq!(
+        s.ok("GET", REQUIREMENT, Value::Null).await,
+        json!({"required": false})
+    );
+    assert_eq!(
+        s.ok("PUT", REQUIREMENT, json!({"required": true})).await,
+        json!({"required": true})
+    );
+    let before = main_tip(&repo);
+
+    let blocked = s
+        .call(&s.owner, "POST", INTEGRATE, None, Some("review-0001"))
+        .await;
+    assert_eq!(blocked.status, 409, "{}", blocked.body);
+    let body = blocked.json();
+    assert_eq!(body["blocks"][0]["gate"], "review_approval", "{body}");
+    assert_eq!(body["blocks"][0]["owner"], "review", "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("not been reviewed"),
+        "{body}"
+    );
+    assert_eq!(s.count("SELECT COUNT(*) FROM change_integration").await, 0);
+    assert_eq!(main_tip(&repo), before);
+
+    let member = s.user_key("member", "write").await;
+    let refused = s
+        .call(
+            &member,
+            "POST",
+            OVERRIDE,
+            Some(json!({"reason": "now"})),
+            Some("override-0001"),
+        )
+        .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM event WHERE kind = 'gate.overridden'")
+            .await,
+        0
+    );
+
+    let done = s
+        .call(
+            &s.owner,
+            "POST",
+            OVERRIDE,
+            Some(json!({"reason": "urgent fix"})),
+            Some("override-0002"),
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert_eq!(done.json(), json!({"overridden": true}));
+    assert_eq!(
+        s.count(
+            "SELECT COUNT(*) FROM event WHERE kind = 'gate.overridden'              AND json_extract(payload_json, '$.reason') = 'urgent fix'"
+        )
+        .await,
+        1
+    );
+
+    let integrated = s
+        .call(&s.owner, "POST", INTEGRATE, None, Some("review-0002"))
+        .await;
+    assert_eq!(integrated.status, 200, "{}", integrated.body);
+    assert_ne!(main_tip(&repo), before);
 }
 
 #[tokio::test]

@@ -642,6 +642,16 @@ fn api_tables() -> (Table, Table) {
             get(get_agent_approvals_setting).put(put_agent_approvals_setting),
         )
         .route(
+            "/projects/{key}/review-requirement",
+            &["GET", "PUT"],
+            get(get_review_requirement).put(put_review_requirement),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/review-override",
+            &["POST"],
+            post(override_review),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -2037,6 +2047,69 @@ async fn put_agent_approvals_setting(
             body.counts,
         )?;
         Ok(json!({ "counts": body.counts }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewRequirement {
+    required: bool,
+}
+
+/// Whether integration needs an approved revision in the project: `{required}`.
+async fn get_review_requirement(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let required = store
+        .read(move |c| {
+            let project = projects::get_project(c, &key)?;
+            aurora_store::review_gate::required(c, project.id)
+        })
+        .await?;
+    Ok(Json(json!({ "required": required })).into_response())
+}
+
+/// Turns "require review before integration" on or off (the owner only);
+/// answers `{required}`.
+async fn put_review_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<ReviewRequirement>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::review_gate::set_required(tx, now_millis(), &actor, &key, body.required)?;
+        Ok(json!({ "required": body.required }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewOverride {
+    reason: String,
+}
+
+/// The owner lets the change's newest revision be integrated without an
+/// approval, with a reason: `{overridden}` (`false` when it was already).
+async fn override_review(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ReviewOverride>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let done = aurora_store::review_gate::override_review(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            &body.reason,
+        )?;
+        Ok(json!({ "overridden": done }))
     })
     .await
 }

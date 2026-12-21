@@ -151,7 +151,11 @@ fn owner() -> Principal {
 
 async fn allow(store: &Store, on: bool) -> bool {
     store
-        .write(move |tx| integration::set_allowed(tx, 30, &owner(), "AA", on))
+        .write(move |tx| {
+            // These tests are about integration; review has its own.
+            crate::review_gate::set_required(tx, 29, &owner(), "AA", false)?;
+            integration::set_allowed(tx, 30, &owner(), "AA", on)
+        })
         .await
         .unwrap()
 }
@@ -286,8 +290,9 @@ async fn a_blocked_attempt_changes_nothing_and_shows_why_until_the_setting_is_on
     let Begun::Blocked(blocks) = begin(&store, "req-00000001").await.unwrap() else {
         panic!("expected a block");
     };
-    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks.len(), 2, "the setting, and no review yet");
     assert_eq!(blocks[0].gate, "integration_setting");
+    assert_eq!(blocks[1].gate, "review_approval");
     assert_eq!(blocks[0].block.reason, OFF_REASON);
     assert_eq!(change(&store).await.state, ChangeState::Open);
     assert_eq!(
@@ -305,7 +310,7 @@ async fn a_blocked_attempt_changes_nothing_and_shows_why_until_the_setting_is_on
         .read(|c| why_blocked::for_issue(c, "AA", 1))
         .await
         .unwrap();
-    assert_eq!(why.blocks.len(), 1, "{why:?}");
+    assert_eq!(why.blocks.len(), 2, "{why:?}");
     let shown = serde_json::to_value(&why.blocks[0]).unwrap();
     assert_eq!(shown["operation"], "integrate");
     assert_eq!(shown["about"]["kind"], "integration");

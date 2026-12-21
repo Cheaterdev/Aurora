@@ -1488,6 +1488,26 @@ fn integration_form(allowed: bool) -> Markup {
     }
 }
 
+fn review_requirement_form(required: bool) -> Markup {
+    html! {
+        form.settings-form data-form="review-requirement-settings" {
+            h3 { "Review before integration" }
+            p.hint {
+                "When this is on, a change is integrated only after its newest revision "
+                "is approved. The owner can override it for one revision, with a reason."
+            }
+            div.field {
+                label.label.switch-line {
+                    input.input type="checkbox" role="switch" name="required" checked[required];
+                    "Require review before integration"
+                }
+            }
+            button.btn data-variant="outline" type="submit" { "Save review requirement" }
+            p.field-msg role="alert" {}
+        }
+    }
+}
+
 fn agent_approvals_form(counts: bool) -> Markup {
     html! {
         form.settings-form data-form="agent-approvals-settings" {
@@ -1657,6 +1677,7 @@ fn settings_sheet(data: &BoardData) -> Markup {
                             (settings_panel("repository", false, html! {
                                 (repository_form(&data.project))
                                 (integration_form(data.integration_allowed))
+                                (review_requirement_form(data.review_required))
                                 (agent_approvals_form(data.agent_approvals_count))
                             }))
                         }

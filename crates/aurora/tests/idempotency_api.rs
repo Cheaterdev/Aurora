@@ -456,6 +456,12 @@ async fn integration_world(s: &Server) -> tempfile::TempDir {
         Some(json!({"allowed": true})),
     )
     .await;
+    s.ok(
+        "PUT",
+        "/api/v1/projects/INT/review-requirement",
+        Some(json!({"required": false})),
+    )
+    .await;
     dir
 }
 
@@ -1940,6 +1946,13 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(json!({"allowed": true}), json!({"allowed": false})),
         sample(
             "PUT",
+            "/projects/{key}/review-requirement",
+            "/projects/TRK/review-requirement",
+            200,
+        )
+        .body(json!({"required": false}), json!({"required": true})),
+        sample(
+            "PUT",
             "/projects/{key}/agent-approvals",
             "/projects/TRK/agent-approvals",
             200,
@@ -1961,6 +1974,13 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({}),
             json!({"revision": "1111111111111111111111111111111111111111"}),
         ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/review-override",
+            "/projects/REV/issues/1/change/review-override",
+            200,
+        )
+        .body(json!({"reason": "urgent"}), json!({"reason": "later"})),
         sample(
             "POST",
             "/projects/{key}/issues/{number}/change/reviews/{review}/reviewers",

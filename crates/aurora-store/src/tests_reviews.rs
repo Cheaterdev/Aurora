@@ -22,7 +22,7 @@ use crate::tests_support::{TEST_USER_ID, projects, test_actor};
 use crate::{OpenOptions, Store, StoreError, invariants, replay};
 
 const FIRST: &str = "1111111111111111111111111111111111111111";
-const SECOND: &str = "2222222222222222222222222222222222222222";
+pub(crate) const SECOND: &str = "2222222222222222222222222222222222222222";
 
 /// A person member (Mia), a second person member (Ned), a disabled person,
 /// and an agent user that is not the run's agent (Rex).
@@ -112,7 +112,12 @@ pub(crate) async fn world(started_by: Option<i64>) -> World {
     world
 }
 
-async fn run_with_commit(w: &World, at: i64, head: &'static str, started_by: Option<i64>) {
+pub(crate) async fn run_with_commit(
+    w: &World,
+    at: i64,
+    head: &'static str,
+    started_by: Option<i64>,
+) {
     let root = abs("reviews-data");
     let agent = w.agent;
     let id = w

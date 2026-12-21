@@ -2235,6 +2235,14 @@
         message($('.field-msg', form), 'Saved', 'saved');
       });
     },
+    'review-requirement-settings': function (form) {
+      return api('PUT', '/projects/' + encodeURIComponent(project) + '/review-requirement', {
+        required: form.elements.required.checked
+      }).then(function (saved) {
+        form.elements.required.checked = saved.required;
+        message($('.field-msg', form), 'Saved', 'saved');
+      });
+    },
     'agent-approvals-settings': function (form) {
       return api('PUT', '/projects/' + encodeURIComponent(project) + '/agent-approvals', {
         counts: form.elements.counts.checked
