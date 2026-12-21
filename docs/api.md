@@ -1904,7 +1904,7 @@ description and the target date. `200`.
 
 `204`; its issues stay and are unassigned from it (one `issue.updated` event each).
 
-### `initiative.completed`
+### The initiative.completed event
 
 Written once each time an initiative becomes complete, in the transaction of
 the change that completed it, with that change's actor: a person marks it
