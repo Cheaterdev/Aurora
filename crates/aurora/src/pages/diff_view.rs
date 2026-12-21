@@ -45,6 +45,32 @@ impl Side {
     }
 }
 
+/// How a diff's lines are laid out: one column, or the old text beside the
+/// new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    #[default]
+    Unified,
+    Split,
+}
+
+impl Layout {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "unified" => Some(Layout::Unified),
+            "split" => Some(Layout::Split),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Layout::Unified => "unified",
+            Layout::Split => "split",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Hunk,
@@ -271,11 +297,170 @@ fn patch_body(path: &str, patch: &str, notes: Option<&dyn LineNotes>) -> Markup 
     }
 }
 
+/// One row of the side-by-side layout.
+#[derive(Debug, PartialEq, Eq)]
+enum Row<'l, 'a> {
+    /// A hunk header, or a note that follows unchanged text, across both
+    /// sides.
+    Across(&'l Line<'a>),
+    /// The old side's line and the new side's; a context line is on both, and
+    /// a side with no line is left blank so the next pair stays level.
+    Pair {
+        old: Option<&'l Line<'a>>,
+        new: Option<&'l Line<'a>>,
+    },
+}
+
+/// The patch's lines in side-by-side rows: in each changed block the removed
+/// lines are set against the added ones in order. A note ("no newline at end
+/// of file") stays on the side of the line it follows.
+fn align<'l, 'a>(lines: &'l [Line<'a>]) -> Vec<Row<'l, 'a>> {
+    fn flush<'l, 'a>(
+        rows: &mut Vec<Row<'l, 'a>>,
+        dels: &mut Vec<&'l Line<'a>>,
+        adds: &mut Vec<&'l Line<'a>>,
+    ) {
+        for at in 0..dels.len().max(adds.len()) {
+            rows.push(Row::Pair {
+                old: dels.get(at).copied(),
+                new: adds.get(at).copied(),
+            });
+        }
+        dels.clear();
+        adds.clear();
+    }
+    let mut rows = Vec::new();
+    let (mut dels, mut adds) = (Vec::new(), Vec::new());
+    for line in lines {
+        match line.kind {
+            Kind::Del => {
+                if !adds.is_empty() {
+                    flush(&mut rows, &mut dels, &mut adds);
+                }
+                dels.push(line);
+            }
+            Kind::Add => adds.push(line),
+            Kind::Note if !adds.is_empty() => adds.push(line),
+            Kind::Note if !dels.is_empty() => dels.push(line),
+            Kind::Context => {
+                flush(&mut rows, &mut dels, &mut adds);
+                rows.push(Row::Pair {
+                    old: Some(line),
+                    new: Some(line),
+                });
+            }
+            Kind::Hunk | Kind::Note => {
+                flush(&mut rows, &mut dels, &mut adds);
+                rows.push(Row::Across(line));
+            }
+        }
+    }
+    flush(&mut rows, &mut dels, &mut adds);
+    rows
+}
+
+/// One side of a side-by-side row: the line's number on that side and its
+/// text, with the same anchor and comment link as in the unified layout. A
+/// context line carries its anchor on the new side only.
+fn side_cell(
+    path: &str,
+    line: Option<&Line<'_>>,
+    side: Side,
+    notes: Option<&dyn LineNotes>,
+) -> Markup {
+    let Some(line) = line else {
+        return html! {
+            span.diff-line data-kind="empty" aria-hidden="true" {
+                span.diff-num {} span.diff-text { " " }
+            }
+        };
+    };
+    let anchor = line.anchor().filter(|(s, _)| *s == side);
+    let link = match (notes, anchor) {
+        (Some(notes), Some((s, n))) => notes.href(path, s, n),
+        _ => None,
+    };
+    let n = match side {
+        Side::Old => line.old,
+        Side::New => line.new,
+    };
+    html! {
+        span.diff-line
+            id=[anchor.map(|(s, n)| line_anchor(path, s, n))]
+            data-kind=(line.kind.as_str())
+            data-side=[anchor.map(|(s, _)| s.as_str())]
+            data-line=[anchor.map(|(_, n)| n)] {
+            (number_cell(n, link.as_deref()))
+            span.diff-text { (line.text) }
+        }
+    }
+}
+
+/// The side-by-side layout of a patch: runs of rows as two columns, broken
+/// by hunk headers and by what `notes` hangs under a line, drawn across both.
+/// On a narrow screen the stylesheet stacks the columns of each run and hides
+/// the old copy of unchanged lines, which reads as the unified layout.
+fn split_body(path: &str, patch: &str, notes: Option<&dyn LineNotes>) -> Markup {
+    enum Part {
+        Columns(Vec<Markup>, Vec<Markup>),
+        Across(Markup),
+        Below(Markup),
+    }
+    let lines = numbered(patch);
+    let mut parts: Vec<Part> = Vec::new();
+    for row in align(&lines) {
+        match row {
+            Row::Across(line) => parts.push(Part::Across(html! {
+                span.diff-line data-kind=(line.kind.as_str()) { span.diff-text { (line.text) } }
+            })),
+            Row::Pair { old, new } => {
+                let cells = (
+                    side_cell(path, old, Side::Old, notes),
+                    side_cell(path, new, Side::New, notes),
+                );
+                match parts.last_mut() {
+                    Some(Part::Columns(left, right)) => {
+                        left.push(cells.0);
+                        right.push(cells.1);
+                    }
+                    _ => parts.push(Part::Columns(vec![cells.0], vec![cells.1])),
+                }
+                let anchors = [
+                    old.and_then(|l| l.anchor().filter(|(s, _)| *s == Side::Old)),
+                    new.and_then(|l| l.anchor().filter(|(s, _)| *s == Side::New)),
+                ];
+                if let Some(notes) = notes {
+                    for (side, n) in anchors.into_iter().flatten() {
+                        if let Some(below) = notes.below(path, side, n) {
+                            parts.push(Part::Below(below));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    html! {
+        @for part in &parts {
+            @match part {
+                Part::Columns(left, right) => {
+                    div.diff-split-run {
+                        pre.diff data-side="old" { code { @for cell in left { (cell) } } }
+                        pre.diff data-side="new" { code { @for cell in right { (cell) } } }
+                    }
+                }
+                Part::Across(line) => { pre.diff.diff-across { code { (line) } } }
+                Part::Below(below) => { div.diff-thread { (below) } }
+            }
+        }
+    }
+}
+
 fn file_block(
     diff: &ChangeDiff,
     at: usize,
     file: &FileDiff,
     notes: Option<&dyn LineNotes>,
+    layout: Layout,
 ) -> Markup {
     let previous = at.checked_sub(1).and_then(|n| diff.files.get(n));
     let next = diff.files.get(at + 1);
@@ -292,8 +477,18 @@ fn file_block(
                 p.meta.diff-note { (note.text()) }
             }
             @if let Some(patch) = &file.patch {
-                div.diff-scroll tabindex="0" role="region" aria-label={ "Diff of " (file.path) } {
-                    (patch_body(&file.path, patch, notes))
+                @match layout {
+                    Layout::Unified => {
+                        div.diff-scroll tabindex="0" role="region" aria-label={ "Diff of " (file.path) } {
+                            (patch_body(&file.path, patch, notes))
+                        }
+                    }
+                    Layout::Split => {
+                        div.diff-scroll.diff-split tabindex="0" role="region"
+                            aria-label={ "Diff of " (file.path) ", side by side" } {
+                            (split_body(&file.path, patch, notes))
+                        }
+                    }
                 }
             } @else if file.note.is_none() {
                 p.meta.diff-note { "No line changes." }
@@ -312,14 +507,20 @@ fn file_block(
     }
 }
 
-/// The file list and the files' blocks, with `notes` on the lines.
-pub fn diff_files(diff: &ChangeDiff, notes: Option<&dyn LineNotes>) -> Markup {
+/// The file list and the files' blocks in `layout`, with `notes` on the
+/// lines.
+pub fn diff_files(diff: &ChangeDiff, notes: Option<&dyn LineNotes>, layout: Layout) -> Markup {
     html! {
-        div.diff-layout {
+        div.diff-layout data-layout=(layout.as_str()) {
             (file_list(diff))
             div.diff-body {
+                @if layout == Layout::Split {
+                    p.meta.diff-narrow-note {
+                        "The screen is narrow, so the diff is shown unified."
+                    }
+                }
                 @for (at, file) in diff.files.iter().enumerate() {
-                    (file_block(diff, at, file, notes))
+                    (file_block(diff, at, file, notes, layout))
                 }
             }
         }
@@ -363,6 +564,107 @@ mod tests {
         let lines = numbered("@@ -0,0 +1,2 @@\n+a\n+b\n");
         assert_eq!(lines[1].new, Some(1));
         assert_eq!(lines[2].new, Some(2));
+    }
+
+    /// Each row as (old side's numbers, new side's numbers), `None` for a
+    /// blank side; an across row as its text.
+    fn shape(patch: &str) -> Vec<String> {
+        let lines = numbered(patch);
+        let side = |line: Option<&Line<'_>>, old: bool| match line {
+            None => "-".to_string(),
+            Some(l) => format!(
+                "{}{}",
+                l.kind.as_str(),
+                if old { l.old } else { l.new }.map_or(String::new(), |n| n.to_string())
+            ),
+        };
+        align(&lines)
+            .into_iter()
+            .map(|row| match row {
+                Row::Across(line) => line.text.to_string(),
+                Row::Pair { old, new } => format!("{} | {}", side(old, true), side(new, false)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn added_only_blocks_leave_the_old_side_blank() {
+        assert_eq!(
+            shape("@@ -1,2 +1,4 @@\n a\n+b\n+c\n d\n"),
+            [
+                "@@ -1,2 +1,4 @@",
+                "context1 | context1",
+                "- | add2",
+                "- | add3",
+                "context2 | context4"
+            ]
+        );
+    }
+
+    #[test]
+    fn removed_only_blocks_leave_the_new_side_blank() {
+        assert_eq!(
+            shape("@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n"),
+            [
+                "@@ -1,4 +1,2 @@",
+                "context1 | context1",
+                "del2 | -",
+                "del3 | -",
+                "context4 | context2"
+            ]
+        );
+    }
+
+    #[test]
+    fn replaced_blocks_pair_removed_with_added_lines_in_order() {
+        assert_eq!(
+            shape(
+                "@@ -1,3 +1,4 @@\n-a\n-b\n-c\n+x\n+y\n@@ -9 +10,2 @@\n-p\n+q\n+r\n\\ No newline at end of file\n"
+            ),
+            [
+                "@@ -1,3 +1,4 @@",
+                "del1 | add1",
+                "del2 | add2",
+                "del3 | -",
+                "@@ -9 +10,2 @@",
+                "del9 | add10",
+                "- | add11",
+                "- | note",
+            ]
+        );
+        // A removal after an addition starts a new block rather than pairing
+        // with lines above it.
+        assert_eq!(
+            shape("@@ -1,2 +1,2 @@\n+a\n-b\n-c\n+d\n"),
+            ["@@ -1,2 +1,2 @@", "- | add1", "del1 | add2", "del2 | -"]
+        );
+    }
+
+    #[test]
+    fn both_layouts_carry_the_same_line_anchors() {
+        let patch = "@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
+        let ids = |markup: Markup| -> Vec<String> {
+            let text = markup.into_string();
+            let mut ids: Vec<String> = text
+                .split(" id=\"")
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next().map(str::to_string))
+                .collect();
+            ids.sort();
+            ids
+        };
+        let unified = ids(patch_body("x.rs", patch, None));
+        assert_eq!(unified.len(), 4);
+        assert_eq!(unified, ids(split_body("x.rs", patch, None)));
+    }
+
+    #[test]
+    fn layouts_parse_their_own_names_only() {
+        for layout in [Layout::Unified, Layout::Split] {
+            assert_eq!(Layout::parse(layout.as_str()), Some(layout));
+        }
+        assert_eq!(Layout::parse("Split"), None);
+        assert_eq!(Layout::default(), Layout::Unified);
     }
 
     #[test]

@@ -9748,6 +9748,79 @@ a.diff-num:focus-visible {
   color: var(--muted-foreground);
 }
 
+/* ---- side-by-side diff ---- */
+
+.diff-layout-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.diff-layout-toggle a[aria-current="true"] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+/* Old text on the left, new on the right; each column scrolls sideways on
+   its own, and a blank line keeps a shorter side level with the other. */
+.diff-split-run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.diff-split-run > .diff {
+  overflow-x: auto;
+}
+
+.diff-split-run > .diff + .diff {
+  border-left: 1px solid var(--border);
+}
+
+.diff-split .diff {
+  padding: 0;
+}
+
+.diff-split .diff-line {
+  display: block;
+  width: max-content;
+}
+
+.diff-split .diff-across {
+  border-block: 1px solid var(--border);
+}
+
+.diff-split [data-kind="empty"] {
+  background: var(--muted);
+}
+
+.diff-narrow-note {
+  display: none;
+}
+
+/* Too narrow for two columns: each run's columns stack, removed lines above
+   added ones, and the old copy of unchanged lines and the blanks go, which
+   is the unified layout. */
+@media (max-width: 699px) {
+  .diff-narrow-note {
+    display: block;
+  }
+
+  .diff-split-run {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diff-split-run > .diff + .diff {
+    border-left: 0;
+  }
+
+  .diff-split .diff[data-side="old"] [data-kind="context"],
+  .diff-split [data-kind="empty"] {
+    display: none;
+  }
+}
+
 .settings-panel > h2 {
   margin: 0 0 var(--space-3);
 }

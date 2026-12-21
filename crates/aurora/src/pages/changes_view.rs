@@ -9,7 +9,7 @@ use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
 use super::data::ChangesData;
-use super::diff_view::{LineNotes, diff_files};
+use super::diff_view::{Layout, LineNotes, diff_files};
 use super::forms;
 use super::review_threads::{self, Notes};
 use super::review_view::review_part;
@@ -94,6 +94,32 @@ fn pair_form(change: &Change, from: &str, to: &str) -> Markup {
     }
 }
 
+/// Links to the same pair in each layout; following one also remembers the
+/// choice in this browser. Plain links, so they work without script.
+fn layout_toggle(data: &ChangesData, diff: &ChangeDiff) -> Markup {
+    let from = if diff.from_label == BASE {
+        BASE
+    } else {
+        diff.from.as_str()
+    };
+    html! {
+        nav.diff-layout-toggle aria-label="Diff layout" {
+            span.meta { "Layout:" }
+            @for (layout, label) in [(Layout::Unified, "Unified"), (Layout::Split, "Side by side")] {
+                a.btn data-variant="ghost" data-size="sm"
+                    href={
+                        "/p/" (data.project.key) "/" (data.issue.number)
+                        "/changes?from=" (from) "&to=" (diff.to)
+                        "&layout=" (layout.as_str()) "#change-diff"
+                    }
+                    aria-current=[(data.layout == layout).then_some("true")] {
+                    (label)
+                }
+            }
+        }
+    }
+}
+
 fn diff_part(data: &ChangesData, change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
     match diff {
         Err(why) => html! {
@@ -135,7 +161,8 @@ fn diff_part(data: &ChangesData, change: &Change, diff: &Result<ChangeDiff, Diff
                 @if diff.files.is_empty() {
                     p.empty { "No differences between these two." }
                 } @else {
-                    (diff_files(diff, notes.as_ref().map(|n| n as &dyn LineNotes)))
+                    (layout_toggle(data, diff))
+                    (diff_files(diff, notes.as_ref().map(|n| n as &dyn LineNotes), data.layout))
                 }
             }
         }

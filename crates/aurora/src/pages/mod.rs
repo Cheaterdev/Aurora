@@ -1013,15 +1013,38 @@ struct ChangesQuery {
     path: Option<String>,
     side: Option<String>,
     line: Option<i64>,
+    /// The diff layout to show and remember: `unified` or `split`.
+    layout: Option<String>,
 }
+
+/// Remembers the reader's diff layout in this browser; nothing secret, and
+/// no script reads it.
+const DIFF_LAYOUT_COOKIE: &str = "aurora_diff_layout";
 
 async fn changes_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
-    Query(query): Query<ChangesQuery>,
+    headers: HeaderMap,
+    Query(mut query): Query<ChangesQuery>,
 ) -> PageResult {
-    changes_response(&store, principal, key, number, query, None).await
+    use diff_view::Layout;
+    let asked = query.layout.as_deref().and_then(Layout::parse);
+    let layout = asked
+        .or_else(|| theme::cookie_value(&headers, DIFF_LAYOUT_COOKIE).and_then(Layout::parse))
+        .unwrap_or_default();
+    query.layout = Some(layout.as_str().to_string());
+    let mut response = changes_response(&store, principal, key, number, query, None).await?;
+    if let Some(asked) = asked {
+        let cookie = format!(
+            "{DIFF_LAYOUT_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly",
+            asked.as_str()
+        );
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    Ok(response)
 }
 
 /// Follows each open line thread of an earlier revision into the newest one
@@ -1090,6 +1113,11 @@ async fn changes_response(
         Some((_, Notice::Comment(text))) => data.comment_notice = Some(text),
         None => {}
     }
+    data.layout = query
+        .layout
+        .as_deref()
+        .and_then(diff_view::Layout::parse)
+        .unwrap_or_default();
     data.compose = match (query.path, query.side.as_deref(), query.line) {
         (Some(path), Some(side), Some(line)) if line > 0 => {
             aurora_store::review_comments::Side::parse(side)

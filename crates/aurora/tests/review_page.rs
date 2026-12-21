@@ -544,6 +544,128 @@ fn the_review_surface_fits_a_phone_and_uses_the_room_of_a_wide_screen() {
     assert!(rule(&css, "\n.diff-num {").contains("user-select: none"));
 }
 
+/// The line anchors of a page, sorted.
+fn line_ids(page: &str) -> Vec<&str> {
+    let mut ids: Vec<&str> = page
+        .split(" id=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|id| id.starts_with("f-") && (id.contains("-L") || id.contains("-R")))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[tokio::test]
+async fn the_side_by_side_layout_shows_the_same_lines_and_threads_and_is_remembered() {
+    let (s, _dir, _repo, [first, second]) = world().await;
+    let shown = format!("{TAB}?from={first}&to={second}");
+    s.ok(
+        "POST",
+        "/api/v1/projects/AA/issues/1/change/reviews",
+        json!({}),
+    )
+    .await;
+    let line = format!("{}-R2", file_anchor("a.txt"));
+    let boxed = s
+        .page(&s.cookie, &format!("{shown}&path=a.txt&side=new&line=2"))
+        .await;
+    let form = format!(
+        "request_id={}&revision={second}&path=a.txt&side=new&line=2&body={}",
+        field_after(&boxed, &format!("id=\"{line}\""), "request_id"),
+        plain("Side by side too")
+    );
+    let posted = s
+        .post_form(&s.cookie, "/p/AA/1/changes/comments", &form)
+        .await;
+    assert_eq!(posted.status, 303, "{}", posted.body);
+    let thread: i64 = s
+        .count("SELECT MAX(id) FROM comment WHERE anchor_line = 2")
+        .await;
+
+    // Unified by default, with a plain link to each layout.
+    let unified = s.page(&s.cookie, &shown).await;
+    assert!(unified.contains("data-layout=\"unified\""));
+    assert!(!unified.contains("diff-split"));
+    let to_split = format!(
+        "href=\"/p/AA/1/changes?from={first}&amp;to={second}&amp;layout=split#change-diff\""
+    );
+    assert!(unified.contains(&to_split), "{unified}");
+
+    // Following the link shows the split layout and remembers it.
+    let resp = send(
+        s.addr,
+        "GET",
+        &format!("{shown}&layout=split"),
+        &[("Cookie", &s.cookie)],
+        "",
+    )
+    .await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let remembered = resp.header("set-cookie").expect("the layout cookie");
+    assert!(
+        remembered.starts_with("aurora_diff_layout=split;"),
+        "{remembered}"
+    );
+    let split = resp.body;
+    assert!(split.contains("data-layout=\"split\""));
+    assert!(split.contains("class=\"diff-scroll diff-split\""));
+    assert!(split.contains("class=\"meta diff-narrow-note\""));
+    // The same anchored lines, and the thread under its line.
+    assert_eq!(line_ids(&split), line_ids(&unified));
+    assert!(!line_ids(&split).is_empty());
+    let under = &split[split.find(&format!("id=\"{line}\"")).unwrap()..];
+    assert!(
+        under.find(&format!("id=\"rt-{thread}\"")).unwrap() < under.find("rel=\"next\"").unwrap()
+    );
+    assert!(split.contains("Side by side too"));
+
+    // The cookie alone brings it back; choosing unified sets it back.
+    let with_cookie = format!("{}; aurora_diff_layout=split", s.cookie);
+    let again = s.page(&with_cookie, &shown).await;
+    assert!(again.contains("class=\"diff-scroll diff-split\""));
+    let resp = send(
+        s.addr,
+        "GET",
+        &format!("{shown}&layout=unified"),
+        &[("Cookie", &with_cookie)],
+        "",
+    )
+    .await;
+    assert!(!resp.body.contains("diff-split\""));
+    assert!(
+        resp.header("set-cookie")
+            .is_some_and(|c| c.starts_with("aurora_diff_layout=unified;"))
+    );
+    let junk = format!("{}; aurora_diff_layout=%3Cx%3E", s.cookie);
+    assert!(
+        s.page(&junk, &shown)
+            .await
+            .contains("data-layout=\"unified\"")
+    );
+}
+
+/// Two columns only when there is room: under 700px each run's columns stack
+/// and the old copy of unchanged lines is hidden, which reads as unified.
+#[test]
+fn the_side_by_side_layout_falls_back_to_unified_on_a_narrow_screen() {
+    let css = stylesheet();
+    assert!(rule(&css, "\n.diff-split-run {").contains("minmax(0, 1fr) minmax(0, 1fr)"));
+    assert!(rule(&css, "\n.diff-narrow-note {").contains("display: none"));
+    let narrow = css
+        .find("@media (max-width: 699px) {\n  .diff-narrow-note {")
+        .expect("the narrow rule");
+    let narrow = &css[narrow..narrow + css[narrow..].find("\n}\n").unwrap()];
+    assert!(
+        narrow.contains("grid-template-columns: minmax(0, 1fr);"),
+        "{narrow}"
+    );
+    assert!(
+        narrow.contains("[data-side=\"old\"] [data-kind=\"context\"]"),
+        "{narrow}"
+    );
+}
+
 /// The value of `name` in the first form of `page` after `from`.
 fn field_after(page: &str, from: &str, name: &str) -> String {
     let at = page

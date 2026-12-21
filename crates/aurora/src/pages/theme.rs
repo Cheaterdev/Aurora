@@ -30,7 +30,7 @@ pub(super) async fn with<F: Future>(chosen: Appearance, page: F) -> F::Output {
     APPEARANCE.scope(chosen, page).await
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
+pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()

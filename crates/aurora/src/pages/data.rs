@@ -618,6 +618,8 @@ pub struct ChangesData {
     pub earlier: Vec<Earlier>,
     /// The older revision the reader last decided on or commented on.
     pub since_review: Option<String>,
+    /// How the diff is laid out for this reader (set by the page handler).
+    pub layout: super::diff_view::Layout,
 }
 
 /// An open thread of an earlier revision's review.
@@ -691,6 +693,7 @@ pub fn load_changes(
     Ok(ChangesData {
         earlier,
         since_review,
+        layout: super::diff_view::Layout::default(),
         threads,
         may_comment,
         may_resolve,
