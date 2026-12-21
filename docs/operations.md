@@ -528,6 +528,13 @@ the core stores the reference as opaque text.
   message as the place to work. `AURORA_CONTEXT_FOLDERS=0` (or `false`) starts
   the agent in the working copy instead; set it only after the manual check
   below shows resume works from another folder.
+- **Build folders use disk.** Each context and project keeps
+  `<data folder>/builds/<context id>/<project key>` between runs, named to the
+  agent through `AURORA_BUILD_FOLDER_VARS` (default `CARGO_TARGET_DIR`; an
+  empty value turns it off). A compiled project can take gigabytes and the
+  folder only grows. Reset or delete the context to remove it, or delete the
+  `builds` folder while no run is going; the next run builds again. They only
+  hold a cache. See [agents.md](agents.md).
 - **What the runner needs from the agent program.** `--output-format
   stream-json` in the agent's arguments (with `-p` and `--verbose`, as the
   program requires), so every message carries `session_id`. Without it nothing

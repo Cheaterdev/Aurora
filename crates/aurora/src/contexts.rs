@@ -92,15 +92,40 @@ pub(crate) async fn update_context(
     .await
 }
 
+/// Removes the context's build folders after the change that made them
+/// useless was committed. Safe to repeat; a failure is logged and never fails
+/// the request, because the folder only holds a cache.
+pub(crate) async fn clear_build_folder(store: &Store, context_id: i64) {
+    let data_dir = crate::transcript::data_dir(store);
+    let removed = tokio::task::spawn_blocking(move || {
+        aurora_exec::build::remove_context(&data_dir, context_id)
+    })
+    .await;
+    match removed {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(context = context_id, error = %err, "could not remove the build folder of a context");
+        }
+        Err(_) => tracing::warn!(
+            context = context_id,
+            "removing a build folder failed unexpectedly"
+        ),
+    }
+}
+
 pub(crate) async fn reset_context(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<i64>,
 ) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
+    let reply = idem::json(&store, StatusCode::OK, move |tx| {
         contexts::reset_context(tx, now_millis(), &principal, id)
     })
-    .await
+    .await?;
+    if reply.status().is_success() {
+        clear_build_folder(&store, id).await;
+    }
+    Ok(reply)
 }
 
 #[derive(Deserialize)]
@@ -130,10 +155,14 @@ pub(crate) async fn delete_context(
     Extension(principal): Extension<Principal>,
     Path(id): Path<i64>,
 ) -> ApiResult<Response> {
-    idem::empty(&store, move |tx| {
+    let reply = idem::empty(&store, move |tx| {
         contexts::delete_context(tx, now_millis(), &principal, id)
     })
-    .await
+    .await?;
+    if reply.status().is_success() {
+        clear_build_folder(&store, id).await;
+    }
+    Ok(reply)
 }
 
 pub(crate) async fn archive_context(

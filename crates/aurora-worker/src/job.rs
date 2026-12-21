@@ -453,6 +453,10 @@ async fn start(
     let context_dir = spec
         .context_id
         .map(|id| work_dir.join("contexts").join(id.to_string()));
+    let build_vars = aurora_exec::build::vars_from_env();
+    let build_dir = spec
+        .context_id
+        .map(|id| aurora_exec::build::folder(work_dir, id, &spec.project));
     let prepared = spawn::prepare(&Spec {
         run_id: spec.run_id,
         issue: &spec.issue,
@@ -464,6 +468,9 @@ async fn start(
         work_dir: spec.work_dir.as_deref(),
         worktree: made.map(|made| (made.path.as_path(), made.branch.as_str())),
         context_dir: context_dir.as_deref(),
+        build: build_dir
+            .as_deref()
+            .map(|folder| (folder, build_vars.as_slice())),
         extra_args: &spec.extra_args,
         mcp: spec.mcp.as_ref().map(|(text, args)| McpConfig {
             text,

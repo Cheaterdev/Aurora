@@ -4,6 +4,7 @@
 //! ([`git`]), behind the provider interface of [`vcs`]. Shared by the server's runner and a remote worker, so nothing
 //! here knows about the store, runs or events.
 
+pub mod build;
 pub mod capture;
 pub mod fsio;
 pub mod git;

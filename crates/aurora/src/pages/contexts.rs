@@ -592,6 +592,9 @@ pub(super) async fn confirmed(
         },
     )
     .await;
+    if result.is_ok() && matches!(action, Action::Reset | Action::Delete) {
+        crate::contexts::clear_build_folder(&store, id).await;
+    }
     match result {
         Ok(()) => Ok(match action {
             Action::Reset => back_to_context(agent_id, id, "reset"),

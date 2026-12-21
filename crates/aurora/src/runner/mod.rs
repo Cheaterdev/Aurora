@@ -241,6 +241,10 @@ struct Launch {
     tree: Option<(PathBuf, String)>,
     /// The stable folder of the run's context.
     context_dir: Option<PathBuf>,
+    /// The build folder of the run's context and project, and the variables
+    /// that name it; `None` for a run without a context.
+    build_dir: Option<PathBuf>,
+    build_vars: Vec<String>,
     data_dir: PathBuf,
     base_url: String,
     secret: String,
@@ -1518,6 +1522,10 @@ impl Runner {
             work_dir: private.work_dir.clone(),
             tree,
             context_dir,
+            build_dir: started_run.context_id.map(|id| {
+                aurora_exec::build::folder(&self.inner.config.data_dir, id, &started_run.project)
+            }),
+            build_vars: aurora_exec::build::vars_from_env(),
             data_dir: self.inner.config.data_dir.clone(),
             base_url,
             secret: key.to_string(),
@@ -1886,6 +1894,10 @@ impl Runner {
                     .as_ref()
                     .map(|(path, branch)| (path.as_path(), branch.as_str())),
                 context_dir: launch.context_dir.as_deref(),
+                build: launch
+                    .build_dir
+                    .as_deref()
+                    .map(|folder| (folder, launch.build_vars.as_slice())),
                 extra_args: &extra_args,
                 mcp: launch.mcp.as_ref().map(adapter::Mcp::config),
                 data_dir: &launch.data_dir,

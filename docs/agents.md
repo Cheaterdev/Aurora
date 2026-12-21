@@ -560,6 +560,20 @@ the Claude program keeps its sessions per working folder. The working copy is
 still named in the message. `AURORA_CONTEXT_FOLDERS=0` turns this off; read
 "Agent contexts in runs" in [operations.md](operations.md) before you do.
 
+**Build folder.** A run that has a context also gets a folder that the next run
+of the same context reuses, `<data folder>/builds/<context id>/<project key>`,
+so a compiled project is not built from nothing each time. The run's process
+gets the folder in the environment variables named by `AURORA_BUILD_FOLDER_VARS`
+(names separated by commas or spaces; default `CARGO_TARGET_DIR`, so Rust
+builds into it). For another toolchain list its variable, for example
+`AURORA_BUILD_FOLDER_VARS=CARGO_TARGET_DIR,GOCACHE`; Aurora does not detect
+toolchains. A variable the server's own environment already sets keeps its
+value, and a run without a context is unchanged. A remote worker does the same
+under its own data folder and reads the setting from its own environment.
+**The folder grows** with every build and nothing prunes it. Resetting or
+deleting the context removes it (on the server; a worker's folder stays until
+removed by hand).
+
 ## Completion policy and confirmation
 
 Two rules can limit what an agent may do when it moves a card into a column of

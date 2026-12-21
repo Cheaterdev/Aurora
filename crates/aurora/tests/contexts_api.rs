@@ -305,3 +305,51 @@ fn a_context_survives_a_kill_right_after_its_commit_and_the_repeat_is_replayed()
     again.kill();
     assert_checks_green(&db, "after the repeat");
 }
+
+#[test]
+fn resetting_or_deleting_a_context_removes_its_build_folder() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let mut server = start(&db, None);
+    let addr = server.addr.clone();
+    let (builder, _) = agent(&addr, &owner, "builder", true);
+    let mut ids = Vec::new();
+    for name in ["One", "Two"] {
+        let made = ok(
+            &addr,
+            &owner,
+            "POST",
+            &format!("/api/v1/agents/{builder}/contexts"),
+            Some(json!({"name": name})),
+        );
+        ids.push(made["id"].as_i64().expect("id"));
+    }
+    let folders: Vec<_> = ids
+        .iter()
+        .map(|id| dir.path().join("builds").join(id.to_string()).join("AA"))
+        .collect();
+    for folder in &folders {
+        std::fs::create_dir_all(folder.join("debug")).expect("build folder");
+        std::fs::write(folder.join("debug").join("out.bin"), b"x").expect("file");
+    }
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        &format!("/api/v1/contexts/{}/reset", ids[0]),
+        None,
+    );
+    assert!(!folders[0].exists(), "reset removes the build folder");
+    assert!(folders[1].is_dir(), "another context's folder stays");
+    let (status, _) = call(
+        &addr,
+        &owner,
+        "DELETE",
+        &format!("/api/v1/contexts/{}", ids[1]),
+        None,
+    );
+    assert!((200..300).contains(&status), "{status}");
+    assert!(!folders[1].exists(), "delete removes the build folder");
+    server.kill();
+}

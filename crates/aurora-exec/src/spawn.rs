@@ -34,6 +34,9 @@ pub struct Spec<'a> {
     /// instead of the working copy (created here), and `AURORA_WORKDIR` still
     /// names the working copy.
     pub context_dir: Option<&'a Path>,
+    /// The context's build folder (created here) and the variables that name
+    /// it. A variable the process environment already has is left as it is.
+    pub build: Option<(&'a Path, &'a [String])>,
     /// Added after the agent's own arguments (a resume reference).
     pub extra_args: &'a [String],
     /// The MCP config file the tool's adapter asked for, if any.
@@ -198,6 +201,21 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             command.env(name, value);
         }
     }
+    if let Some((folder, vars)) = spec.build {
+        let mut wanted: Vec<&String> = Vec::new();
+        for name in vars {
+            if std::env::var_os(name).is_none() {
+                wanted.push(name);
+            }
+        }
+        if !wanted.is_empty() {
+            std::fs::create_dir_all(folder)
+                .map_err(|err| format!("could not create {}: {err}", folder.display()))?;
+            for name in wanted {
+                command.env(name, folder);
+            }
+        }
+    }
     command
         .env("AURORA_URL", spec.base_url)
         .env("AURORA_API_KEY", spec.key)
@@ -254,6 +272,7 @@ mod tests {
             work_dir: None,
             worktree: None,
             context_dir: None,
+            build: None,
             extra_args: &[],
             mcp: None,
             data_dir: Path::new("data"),
@@ -269,5 +288,92 @@ mod tests {
             substitute("see {workdir} {issue}", &spec, None, work),
             "see {workdir} AA-1"
         );
+    }
+
+    /// The value `prepare` gives a variable of the command: `Some(None)` when
+    /// it is removed, `None` when it is not touched.
+    fn env_of(command: &Command, name: &str) -> Option<Option<OsString>> {
+        command
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value.map(OsStr::to_os_string))
+    }
+
+    fn prepared_with(data: &Path, build: Option<(&Path, &[String])>) -> Command {
+        let exe = std::env::current_exe()
+            .expect("test executable")
+            .display()
+            .to_string();
+        let spec = Spec {
+            run_id: 7,
+            issue: "AA-1",
+            project: "AA",
+            reason: "manual",
+            message: "",
+            command: &exe,
+            args: &[],
+            work_dir: None,
+            worktree: None,
+            context_dir: None,
+            build,
+            extra_args: &[],
+            mcp: None,
+            data_dir: data,
+            base_url: "",
+            key: "",
+        };
+        prepare(&spec).expect("prepared").command
+    }
+
+    #[test]
+    fn a_build_folder_is_named_by_the_variables_and_created() {
+        let data = std::env::temp_dir().join(format!("aurora-spawn-build-{}", std::process::id()));
+        let folder = crate::build::folder(&data, 3, "AA");
+        let vars = vec![
+            "BUILD_TEST_VAR_ONE".to_string(),
+            "BUILD_TEST_VAR_TWO".to_string(),
+        ];
+        let first = prepared_with(&data, Some((&folder, &vars)));
+        let second = prepared_with(&data, Some((&folder, &vars)));
+        for command in [&first, &second] {
+            for name in &vars {
+                assert_eq!(
+                    env_of(command, name),
+                    Some(Some(folder.clone().into_os_string()))
+                );
+            }
+        }
+        assert!(folder.is_dir());
+        let other = crate::build::folder(&data, 4, "AA");
+        let third = prepared_with(&data, Some((&other, &vars)));
+        assert_ne!(
+            env_of(&first, "BUILD_TEST_VAR_ONE"),
+            env_of(&third, "BUILD_TEST_VAR_ONE")
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_value_the_environment_already_has_wins() {
+        let data = std::env::temp_dir().join(format!("aurora-spawn-wins-{}", std::process::id()));
+        let folder = crate::build::folder(&data, 3, "AA");
+        // PATH is set in every test environment.
+        let vars = vec!["PATH".to_string()];
+        let command = prepared_with(&data, Some((&folder, &vars)));
+        assert_ne!(
+            env_of(&command, "PATH"),
+            Some(Some(folder.into_os_string()))
+        );
+        assert!(!crate::build::folder(&data, 3, "AA").exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_run_without_a_build_folder_is_unchanged() {
+        let data = std::env::temp_dir().join(format!("aurora-spawn-none-{}", std::process::id()));
+        let command = prepared_with(&data, None);
+        assert_eq!(env_of(&command, "BUILD_TEST_VAR_ONE"), None);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
