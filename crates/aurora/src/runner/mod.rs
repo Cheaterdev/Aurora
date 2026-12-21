@@ -92,6 +92,7 @@ use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::failpoints::{self, Point};
 use aurora_store::projects::Rejection;
 use aurora_store::prompt::{self, PromptRequest, TriggerCtx, TriggerKind};
+use aurora_store::run_continue;
 use aurora_store::runs::{
     self, BudgetLimit, BudgetStop, Created, Limits, NewRun, OUTPUT_TAIL_BYTES, Outcome, RunDetail,
     RunReason, RunStatus, Scheduled, TranscriptEnd, WorktreeEnd, WorktreeState, WorktreeTarget,
@@ -312,6 +313,9 @@ pub struct StartRequest {
     /// The same by name; made when it does not exist. `context_id` wins.
     /// With neither, the agent's single context or its rules choose.
     pub context_name: Option<String>,
+    /// Start from the base branch even when the card's earlier run left
+    /// unfinished work (a person's choice; so is naming a base branch).
+    pub fresh: bool,
 }
 
 impl StartRequest {
@@ -434,6 +438,7 @@ impl aurora_store::automations::RunStarter for Runner {
                 base_branch: None,
                 context_id: None,
                 context_name: request.context_name.map(str::to_string),
+                fresh: false,
             },
         )
     }
@@ -463,6 +468,7 @@ impl aurora_store::workflow_engine::NodeStarter for Runner {
                 base_branch: None,
                 context_id: None,
                 context_name: request.context_name.map(str::to_string),
+                fresh: false,
             },
             Some(&request.mark),
         )
@@ -671,6 +677,9 @@ impl Runner {
         {
             aurora_store::workflow_engine::mark_run(tx, created.run.id, mark)?;
         }
+        if (request.fresh || request.base_branch.is_some()) && !created.duplicate {
+            run_continue::mark_fresh(tx, created.run.id)?;
+        }
         // A queued run has no message to render yet: that happens when it
         // starts, so it sees the issue as it is then.
         if created.duplicate || created.run.status != RunStatus::Starting {
@@ -721,6 +730,12 @@ pub(crate) fn settle_context(
     now: i64,
     run_id: i64,
 ) -> Result<(), StoreError> {
+    settle_context_state(tx, now, run_id)?;
+    run_continue::apply(tx, run_id, false)?;
+    Ok(())
+}
+
+fn settle_context_state(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
     let detail = runs::get_run(tx, run_id)?;
     let Some(context) = detail.run.context_id else {
         return Ok(());
@@ -816,6 +831,7 @@ pub(crate) fn render_first_message(
                     contexts::mark_instructions_sent(tx, context.id, id, *version)?;
                 }
             }
+            run_continue::apply(tx, id, true)?;
             created.run = runs::get_run(tx, id)?.run;
         }
         Err(StoreError::Rejected(Rejection::Invalid(why))) => {
@@ -1073,6 +1089,7 @@ impl Runner {
             base_branch: None,
             context_id: None,
             context_name: None,
+            fresh: false,
         };
         let runner = self.clone();
         let outcome = self
@@ -1198,18 +1215,52 @@ impl Runner {
             branch: target.branch.clone(),
             base: target.base_ref.clone(),
         };
-        let made = self
+        let earlier = self
             .inner
-            .git
-            .prepare(&request, gitwork::TIMEOUT)
+            .store
+            .read(move |c| run_continue::target(c, run_id))
             .await
-            .map_err(|err| err.message)?;
+            .map_err(|err| format!("could not read the run: {err}"))?;
+        let mut carried = None;
+        if let Some(earlier) = earlier {
+            match self
+                .inner
+                .git
+                .prepare_continuing(&request, Path::new(&earlier.path), gitwork::TIMEOUT)
+                .await
+            {
+                Ok(made) => carried = Some((made, earlier)),
+                Err(err) => {
+                    let why = err.message;
+                    self.inner
+                        .store
+                        .write_background(move |tx| run_continue::fall_back(tx, run_id, &why))
+                        .await
+                        .map_err(|err| format!("could not record the fresh start: {err}"))?;
+                }
+            }
+        }
+        let (base_name, base) = match carried {
+            // The new copy goes on from the earlier one, so its base stays the
+            // earlier run's: the diff to the base shows the whole card's work.
+            Some((made, earlier)) => (
+                earlier.base_ref.unwrap_or(made.base_name),
+                earlier.base_commit,
+            ),
+            None => {
+                let made = self
+                    .inner
+                    .git
+                    .prepare(&request, gitwork::TIMEOUT)
+                    .await
+                    .map_err(|err| err.message)?;
+                (made.base_name, made.base.as_str().to_string())
+            }
+        };
         let recorded = self
             .inner
             .store
-            .write_background(move |tx| {
-                runs::set_worktree_base(tx, run_id, &made.base_name, made.base.as_str())
-            })
+            .write_background(move |tx| runs::set_worktree_base(tx, run_id, &base_name, &base))
             .await;
         recorded.map_err(|err| format!("could not record the working copy: {err}"))?;
         failpoints::hit(Point::RunAfterWorktree);

@@ -507,6 +507,37 @@ uncommitted. A `success` with uncommitted changes stays `success`, has
 **Notifications.** A run that ends `needs_person` or `limit_reached` notifies
 every owner and member (the **Notifications** page).
 
+## Continuing a stopped run's work
+
+A run that is stopped halfway (it ran out of time, its process failed, the
+server stopped, its budget or the model provider's usage limit was reached)
+leaves its working copy kept, with commits and uncommitted files. The next run
+of the same card continues from that state instead of starting from the base
+branch and doing it again:
+
+- The new run gets a **working copy of its own** on its own new branch. It
+  starts from the head commit of the earlier copy, and the earlier copy's
+  uncommitted and new files are carried over into it. The earlier copy and its
+  branch are only read, never changed or removed.
+- The recorded base of the new run is the earlier run's base, so its changes
+  show everything done on the card so far.
+- The first message ends with a paragraph saying what was carried over and why
+  the earlier run stopped, and asks the agent to review that partial work before
+  going on. The run page shows "Continues: the work of run N". A message a
+  person wrote is sent as written, without the paragraph.
+- It applies to the card's **latest run that started**, when that run ended
+  `failed`, `interrupted` or canceled by a usage limit or a budget (not
+  `success` and not a cancel by a person), left a kept copy with changes in the
+  same repository, and ran on this server. Runs of an agent on a worker start
+  fresh: the worker's copy lives on another machine.
+- If the earlier copy is gone or cannot be read, or its uncommitted changes are
+  larger than 64 MiB, whatever was half made is removed and the run starts from
+  the base branch as usual. The first message and the run page say so.
+- **Start fresh.** `POST /api/v1/agents/{id}/runs` takes `"fresh": true`, and the
+  start form has "Start fresh from the base branch". A run that names a
+  `base_branch` also starts fresh. Automatic runs (assignment, mention, restart
+  after a usage limit) continue.
+
 ## Project contexts
 
 Open **Contexts** in the project to create a context such as UI or Packaging.

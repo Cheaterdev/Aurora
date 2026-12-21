@@ -14,6 +14,9 @@ use crate::vcs::{
     Prepared, Provider, ProviderError, RevisionId, Source,
 };
 
+/// The most untracked file content carried into a continued working copy.
+const MAX_CARRIED_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The error kind of a message of this module: a missing git and a timeout
 /// are told by their wording, anything else is `otherwise`.
 pub(super) fn error(message: String, otherwise: ErrorKind) -> ProviderError {
@@ -143,6 +146,166 @@ impl Git {
         })
     }
 
+    /// [`Provider::prepare_continuing`]: the worktree `path` on the new
+    /// `branch`, from the commit `from` has checked out, with the files `from`
+    /// holds changed and not committed. `from` is only read. What this call made
+    /// is removed again when anything fails.
+    async fn create_continuing(
+        &self,
+        repo: &Path,
+        path: &Path,
+        branch: &str,
+        from: &Path,
+    ) -> Result<super::Base, String> {
+        let _turn = super::lock_repo(repo).await;
+        if !from.is_dir() {
+            return Err("the earlier working copy does not exist".to_string());
+        }
+        let head = self
+            .ok(argv!["-C", from, "rev-parse", "--verify", "HEAD^{commit}"])
+            .await
+            .map_err(|_| "the earlier working copy has no usable state".to_string())?
+            .text();
+        if !is_sha(&head) {
+            return Err("the earlier working copy has no usable state".to_string());
+        }
+        let line = self
+            .run(argv![
+                "-C",
+                from,
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "HEAD"
+            ])
+            .await?;
+        let name = if line.success && !line.text().is_empty() {
+            line.text()
+        } else {
+            "HEAD".to_string()
+        };
+        let patch = self
+            .ok(argv![
+                "-C",
+                from,
+                "diff",
+                "--binary",
+                "--no-ext-diff",
+                "HEAD"
+            ])
+            .await?;
+        if patch.stdout.len() >= super::MAX_STDOUT {
+            return Err(
+                "the uncommitted changes of the earlier copy are too large to carry over"
+                    .to_string(),
+            );
+        }
+        let untracked = self
+            .ok(argv![
+                "-C",
+                from,
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z"
+            ])
+            .await?;
+        if path.exists() {
+            return Err(format!("{} already exists", path.display()));
+        }
+        if self
+            .commit_of(repo, &format!("refs/heads/{branch}"))
+            .await?
+            .is_some()
+        {
+            return Err(format!("the branch {branch} already exists"));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+        }
+        let added = self
+            .ok(argv![
+                "-C", repo, "worktree", "add", "-b", branch, path, &head
+            ])
+            .await;
+        if let Err(why) = added {
+            self.discard_half_made(repo, path, branch).await;
+            return Err(why);
+        }
+        let carried = self
+            .carry(path, from, &patch.stdout, &untracked.stdout)
+            .await;
+        if let Err(why) = carried {
+            self.discard_half_made(repo, path, branch).await;
+            return Err(why);
+        }
+        Ok(super::Base { name, commit: head })
+    }
+
+    /// Applies `patch` in `to` and copies the untracked files `list` names
+    /// (`-z`) from `from`.
+    async fn carry(&self, to: &Path, from: &Path, patch: &[u8], list: &[u8]) -> Result<(), String> {
+        if !patch.is_empty() {
+            let file = to.with_extension("carry.patch");
+            let written = crate::fsio::write_atomic(&file, patch)
+                .map_err(|err| format!("could not write the changes to carry over: {err}"));
+            let applied = match written {
+                Ok(()) => {
+                    self.ok(argv![
+                        "-C",
+                        to,
+                        "apply",
+                        "--binary",
+                        "--whitespace=nowarn",
+                        &file
+                    ])
+                    .await
+                }
+                Err(why) => Err(why),
+            };
+            let _ = std::fs::remove_file(&file);
+            applied.map_err(|_| {
+                "the uncommitted changes of the earlier copy do not apply".to_string()
+            })?;
+        }
+        let mut copied: u64 = 0;
+        for entry in list.split(|byte| *byte == 0).filter(|e| !e.is_empty()) {
+            let rel = std::str::from_utf8(entry)
+                .map_err(|_| "an untracked file has a name that is not text".to_string())?;
+            let rel = Path::new(rel);
+            if !rel
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            {
+                return Err("an untracked file is outside the working copy".to_string());
+            }
+            let source = from.join(rel);
+            let meta = std::fs::symlink_metadata(&source)
+                .map_err(|err| format!("could not read an untracked file: {err}"))?;
+            // A link or a nested repository is not carried: it could lead out
+            // of the copy.
+            if !meta.is_file() {
+                continue;
+            }
+            copied += meta.len();
+            if copied > MAX_CARRIED_BYTES {
+                return Err(
+                    "the untracked files of the earlier copy are too large to carry over"
+                        .to_string(),
+                );
+            }
+            let target = to.join(rel);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("could not carry an untracked file over: {err}"))?;
+            }
+            std::fs::copy(&source, &target)
+                .map_err(|err| format!("could not carry an untracked file over: {err}"))?;
+        }
+        Ok(())
+    }
+
     async fn fetch_source(&self, source: &Source) -> Result<(), String> {
         match source {
             Source::Local { .. } => Ok(()),
@@ -213,6 +376,31 @@ impl Provider for Git {
         Ok(Prepared {
             base_name: base.name,
             base: revision,
+        })
+    }
+
+    async fn prepare_continuing(
+        &self,
+        request: &PrepareRequest,
+        from: &Path,
+        limit: Duration,
+    ) -> Result<Prepared, ProviderError> {
+        let git = self.bounded(limit);
+        git.fetch_source(&request.source)
+            .await
+            .map_err(|why| error(why, ErrorKind::Unavailable))?;
+        let base = git
+            .create_continuing(
+                repository(&request.source),
+                &request.path,
+                &request.branch,
+                from,
+            )
+            .await
+            .map_err(making)?;
+        Ok(Prepared {
+            base_name: base.name,
+            base: RevisionId::new(base.commit)?,
         })
     }
 

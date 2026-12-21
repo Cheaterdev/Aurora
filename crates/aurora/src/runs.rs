@@ -44,6 +44,10 @@ pub(crate) struct StartBody {
     /// The same by name; the context is made when the agent has none of that
     /// name. Not together with `context_id`.
     context_name: Option<String>,
+    /// Start from the base branch even when the card's earlier run left
+    /// unfinished work that would otherwise be carried over.
+    #[serde(default)]
+    fresh: bool,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +169,7 @@ pub(crate) async fn start_run(
         base_branch,
         context_id: body.context_id,
         context_name: body.context_name,
+        fresh: body.fresh,
     };
     let applied: Arc<Mutex<Option<Created>>> = Arc::new(Mutex::new(None));
     let slot = applied.clone();

@@ -2717,6 +2717,13 @@ The context of a run is chosen when the run is created, in this order:
    `422` or `409`) or `context_name` (not both; made when the agent has none of
    that name, `409` when it is archived). A person's choice wins over
    everything else.
+
+The same request takes `fresh` (boolean, default `false`): `true` starts from
+the base branch even when the card's earlier stopped run left work that would
+be continued (see "Continuing a stopped run's work" in [agents.md](agents.md)).
+A run's JSON shows `continues_run` (the id of the run whose work it continues,
+else `null`) and `continue_note` (what was carried over, or why it could not
+be).
 2. **A single-context agent** uses its only context without being told.
    Without one yet it is made on first need, named by the rule or default that
    would have matched, else `main`. A rule that names another context is noted

@@ -3883,6 +3883,16 @@ fn run_now_section(agent: &Agent) -> Markup {
                         label.label for="rn-message" { "First message (optional)" }
                         textarea.textarea #rn-message name="message" rows="8" {}
                     }
+                    div.field {
+                        label.checkbox-label {
+                            input type="checkbox" name="fresh";
+                            " Start fresh from the base branch"
+                        }
+                        p.hint {
+                            "Without this, a card whose last run was stopped continues from the "
+                            "work that run left."
+                        }
+                    }
                     p.hint {
                         "Preview fills the box with exactly what the agent would get. "
                         "Edit it if you like. Left empty or unchanged, the stored template is used."
@@ -5265,6 +5275,13 @@ fn run_side(data: &RunPageData) -> Markup {
                             @if let Some(reason) = &run.context_reason { @if run.context_name.is_some() { " · " } (reason) }
                             @if let Some(note) = &run.context_note { " · " (note) }
                         }))
+                    }
+                    @if let Some(earlier) = run.continues_run {
+                        (side_fact("Continues", html! {
+                            "The work of run " (earlier)
+                        }))
+                    } @else if let Some(note) = &run.continue_note {
+                        (side_fact("Earlier work", html! { (note) }))
                     }
                     @if let Some(model) = &run.context_model { (side_fact("Context model", html! { (model) })) }
                     @if let Some(effort) = &run.context_effort { (side_fact("Context effort", html! { (effort) })) }

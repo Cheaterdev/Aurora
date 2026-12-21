@@ -531,6 +531,11 @@ pub struct Run {
     pub restart_of: Option<i64>,
     /// How many restarts in a row this run is; 0 for any other run.
     pub restart_attempt: i64,
+    /// The earlier run whose kept working copy this run continues.
+    pub continues_run: Option<i64>,
+    /// What the first message says about continuing earlier work, or why the
+    /// run started fresh although it could have continued.
+    pub continue_note: Option<String>,
 }
 
 /// A step of the plan an agent keeps while it works.
@@ -672,7 +677,7 @@ const RUN_SELECT: &str = concat!(
     step_columns!(),
     ", r.project_context_id, r.project_context_revision, r.context_model, r.context_effort,
         r.worker_id, r.lease_until, r.cancel_requested, r.not_before, r.restart_of,
-        r.restart_attempt
+        r.restart_attempt, r.continues_run, r.continue_note
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -769,6 +774,8 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             not_before: row.get(74)?,
             restart_of: row.get(75)?,
             restart_attempt: row.get(76)?,
+            continues_run: row.get(77)?,
+            continue_note: row.get(78)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,

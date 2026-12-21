@@ -359,3 +359,60 @@ async fn a_missing_git_is_reported_as_missing() {
         .unwrap_err();
     assert_eq!(why.kind, ErrorKind::Missing, "{why}");
 }
+
+#[tokio::test]
+async fn a_copy_can_continue_an_earlier_one_with_its_commits_and_loose_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = make_repo(&dir.path().join("repo"));
+    let data = canonical(dir.path()).unwrap();
+    let first = local(&repo, data.join("worktrees").join("1"), "aurora/T-1-run1");
+    git().prepare(&first, LIMIT).await.unwrap();
+    let old = &first.path;
+    std::fs::write(old.join("done.txt"), "done\n").unwrap();
+    let committed = commit(old, "work");
+    std::fs::write(old.join("README.md"), "edited\n").unwrap();
+    std::fs::create_dir_all(old.join("sub")).unwrap();
+    std::fs::write(old.join("sub").join("new.txt"), "new\n").unwrap();
+    let before = sh(old, &["status", "--porcelain"]);
+
+    let second = local(&repo, data.join("worktrees").join("2"), "aurora/T-1-run2");
+    let made = git().prepare_continuing(&second, old, LIMIT).await.unwrap();
+    let new = &second.path;
+    assert_eq!(sh(new, &["rev-parse", "HEAD"]), committed);
+    assert_eq!(
+        sh(new, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "aurora/T-1-run2"
+    );
+    // Line endings follow the platform's git settings, so compare the words.
+    let words = |p: PathBuf| std::fs::read_to_string(p).unwrap().trim().to_string();
+    assert_eq!(words(new.join("README.md")), "edited");
+    assert_eq!(words(new.join("done.txt")), "done");
+    assert_eq!(words(new.join("sub").join("new.txt")), "new");
+    assert_eq!(made.base.as_str(), committed);
+    // The earlier copy is only read.
+    assert_eq!(sh(old, &["status", "--porcelain"]), before);
+    assert_eq!(
+        sh(old, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "aurora/T-1-run1"
+    );
+}
+
+#[tokio::test]
+async fn continuing_from_a_missing_copy_fails_and_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = make_repo(&dir.path().join("repo"));
+    let data = canonical(dir.path()).unwrap();
+    let request = local(&repo, data.join("worktrees").join("2"), "aurora/T-1-run2");
+    let gone = data.join("worktrees").join("1");
+    let why = git()
+        .prepare_continuing(&request, &gone, LIMIT)
+        .await
+        .unwrap_err();
+    assert!(why.message.contains("does not exist"), "{why}");
+    assert!(!request.path.exists());
+    assert!(
+        sh(&repo, &["branch", "--list", "aurora/T-1-run2"])
+            .trim()
+            .is_empty()
+    );
+}

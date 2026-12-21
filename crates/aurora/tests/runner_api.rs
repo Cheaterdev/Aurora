@@ -1356,6 +1356,13 @@ async fn a_usage_limit_leaves_one_waiting_run_that_a_person_can_start_now() {
     let still = server.owner("GET", "/runs/2", None).await;
     assert_eq!(still["status"], "queued", "{still}");
     server.owner("POST", "/runs/2/start-now", None).await;
+    // Until the scheduler promotes it the run is still `queued`, which
+    // `wait_run` counts as over.
+    let began = Instant::now();
+    while server.owner("GET", "/runs/2", None).await["status"] == "queued" {
+        assert!(began.elapsed() < Duration::from_secs(30), "never started");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let second = server.wait_run(Some(2), true).await;
     assert_eq!(second["limit_hit"], true, "{second}");
     assert_eq!(second["restart_attempt"], 1, "{second}");

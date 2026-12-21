@@ -68,6 +68,7 @@ pub mod retention;
 pub mod review_comments;
 pub mod review_gate;
 pub mod reviews;
+pub mod run_continue;
 pub mod run_list;
 pub mod run_restart;
 pub mod runs;
@@ -1245,6 +1246,8 @@ mod tests_review_setting;
 mod tests_reviewer_agent;
 #[cfg(test)]
 mod tests_reviews;
+#[cfg(test)]
+mod tests_run_continue;
 #[cfg(test)]
 mod tests_run_list;
 #[cfg(test)]

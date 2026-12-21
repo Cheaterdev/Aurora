@@ -2025,6 +2025,7 @@
       var area = form.elements.message;
       var payload = { issue: form.elements.project.value + '-' + Number(form.elements.number.value) };
       if (area.value.trim() !== '' && area.value !== area.dataset.rendered) { payload.message = area.value; }
+      if (form.elements.fresh && form.elements.fresh.checked) { payload.fresh = true; }
       return api('POST', agentPath() + '/runs', payload).then(function (made) {
         location.href = '/p/' + encodeURIComponent(made.project) + '/runs/' + made.id;
       });

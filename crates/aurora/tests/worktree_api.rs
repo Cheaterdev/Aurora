@@ -1540,3 +1540,120 @@ async fn named_areas_hold_a_run_and_the_run_page_offers_run_anyway_to_people_onl
     assert!(!as_agent.body.contains("data-action=\"override-hold\""));
     server.shutdown().await;
 }
+
+// ---- continuing a stopped run's work ----
+
+/// The failed first run of AA-1 that left `work.txt` in its working copy, and
+/// the agent changed to do nothing so a later run cannot write it again.
+async fn stopped_with_work(server: &Server, repo: &Repo) -> (i64, i64) {
+    server.project(1, Some(repo)).await;
+    let (agent, user, _) = server
+        .agent(&["--touch", "work.txt", "--exit", "1"], json!({}))
+        .await;
+    server.assign(1, user).await;
+    let first = server.one_finished().await;
+    assert_eq!(first["status"], "failed", "{first}");
+    assert_eq!(first["worktree_state"], "kept", "{first}");
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"args": ["--exit", "0"]})),
+        )
+        .await;
+    (agent, first["id"].as_i64().unwrap())
+}
+
+#[tokio::test]
+async fn a_new_run_continues_in_a_copy_that_starts_from_the_stopped_runs_work() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    let (agent, first) = stopped_with_work(&server, &repo).await;
+
+    server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": "AA-1"})),
+        )
+        .await;
+    let runs = server.finished(2).await;
+    let second = &runs[1];
+    let id = second["id"].as_i64().unwrap();
+    assert_eq!(second["status"], "succeeded", "{second}");
+    assert_eq!(second["continues_run"], first, "{second}");
+    assert!(
+        second["message"].as_str().unwrap().contains("carried"),
+        "{second}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(server.worktree_dir(id).join("work.txt"))
+            .unwrap()
+            .trim(),
+        "written by the fake agent"
+    );
+    // Its changes are measured from the same base as the first run's.
+    assert_eq!(second["base_commit"], runs[0]["base_commit"]);
+    assert_eq!(second["base_ref"], "main");
+    assert_eq!(second["worktree_state"], "kept");
+    assert_eq!(second["changed_files"], 1);
+    // The first copy was only read.
+    assert!(server.worktree_dir(first).join("work.txt").is_file());
+}
+
+#[tokio::test]
+async fn starting_fresh_ignores_the_stopped_runs_work() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    let (agent, _) = stopped_with_work(&server, &repo).await;
+
+    server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": "AA-1", "fresh": true})),
+        )
+        .await;
+    let second = server.finished(2).await.remove(1);
+    let id = second["id"].as_i64().unwrap();
+    assert!(second["continues_run"].is_null(), "{second}");
+    assert!(!second["message"].as_str().unwrap().contains("carried"));
+    assert!(!server.worktree_dir(id).join("work.txt").exists());
+}
+
+#[tokio::test]
+async fn a_missing_earlier_copy_means_a_fresh_start_that_says_so() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    let (agent, first) = stopped_with_work(&server, &repo).await;
+    // Someone removed the folder, but the run still records it as kept.
+    git(
+        repo.path(),
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &server.worktree_dir(first).display().to_string(),
+        ],
+    );
+
+    server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": "AA-1"})),
+        )
+        .await;
+    let second = server.finished(2).await.remove(1);
+    let id = second["id"].as_i64().unwrap();
+    assert_eq!(second["status"], "succeeded", "{second}");
+    assert!(second["continues_run"].is_null(), "{second}");
+    assert!(
+        second["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be carried over"),
+        "{second}"
+    );
+    assert!(!server.worktree_dir(id).join("work.txt").exists());
+}

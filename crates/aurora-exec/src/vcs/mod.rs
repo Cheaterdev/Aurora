@@ -394,6 +394,31 @@ pub trait Provider: Send + Sync {
         limit: Duration,
     ) -> impl Future<Output = Result<Prepared, ProviderError>> + Send;
 
+    /// [`Provider::prepare`] for a run that continues the work of an earlier
+    /// working copy `from` of the same repository: the new copy starts on its
+    /// own new line from the revision `from` has checked out (so everything
+    /// `from` recorded is in it), and the files `from` holds changed and not
+    /// recorded, new ones included, are carried over as unrecorded changes.
+    /// `from` and its line are only read, never changed. On any failure what
+    /// this call made is removed again and the error says why, so the caller
+    /// can start fresh. `base` of the request is not used. Returns the line and
+    /// revision the new copy started from. New. Without it a provider is
+    /// [`ErrorKind::Unsupported`].
+    fn prepare_continuing(
+        &self,
+        request: &PrepareRequest,
+        from: &Path,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Prepared, ProviderError>> + Send {
+        let _ = (request, from, limit);
+        async {
+            Err(ProviderError::new(
+                ErrorKind::Unsupported,
+                "this provider cannot continue earlier work",
+            ))
+        }
+    }
+
     /// What the working copy holds beyond `base`. Used today (run end, the
     /// changed files checked against declared areas). Read only.
     fn changes(
