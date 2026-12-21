@@ -595,6 +595,12 @@ pub struct ChangesData {
     pub may_integrate: bool,
     /// Why the last press of Integrate did nothing, shown above the button.
     pub notice: Option<String>,
+    /// The reviews of the change, oldest first.
+    pub reviews: Vec<aurora_store::reviews::Review>,
+    /// The decisions the reader may record on the newest revision's review.
+    pub may_decide: Vec<aurora_store::reviews::Verdict>,
+    /// Why the last decision from the page was not recorded.
+    pub review_notice: Option<String>,
 }
 
 pub fn load_changes(
@@ -617,9 +623,12 @@ pub fn load_changes(
             && integration::may_integrate(conn, principal, project.id)?,
         issue: issues::get_issue(conn, key, number)?.issue,
         project,
+        reviews: aurora_store::reviews::for_issue(conn, key, number)?,
+        may_decide: aurora_store::reviews::open_to(conn, principal, key, number)?,
         change,
         integration: latest,
         notice: None,
+        review_notice: None,
     })
 }
 
@@ -635,7 +644,7 @@ pub fn load_issue(
         Some(parent) => Some(issues::get_issue(conn, key, parent)?.issue.title),
         None => None,
     };
-    let activity = events::entity_events(conn, "issue", detail.issue.id, ACTIVITY_LIMIT)?;
+    let activity = events::issue_activity(conn, detail.issue.id, ACTIVITY_LIMIT)?;
     let areas = aurora_store::areas::check_issue(conn, key, number)?;
     let areas_copy = match areas.run_id {
         Some(run_id) => aurora_store::remote_runs::remote_copy(conn, run_id)?,
@@ -781,6 +790,6 @@ pub fn load_activity(
         labels: projects::list_labels(conn, key)?,
         users: auth::list_users(conn)?,
         initiatives: project_initiatives(conn, key)?,
-        activity: events::entity_events(conn, "issue", detail.issue.id, ACTIVITY_LIMIT)?,
+        activity: events::issue_activity(conn, detail.issue.id, ACTIVITY_LIMIT)?,
     })
 }

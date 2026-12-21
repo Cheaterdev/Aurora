@@ -26,6 +26,7 @@ mod dashboard_view;
 mod dashboards;
 mod dashboards_view;
 mod data;
+mod diff_view;
 mod forms;
 mod graph;
 mod ideas;
@@ -40,6 +41,7 @@ mod mcp_check;
 mod mcp_setup;
 mod notifications;
 mod project_contexts;
+mod review_view;
 mod runs_view;
 mod settings;
 mod settings_view;
@@ -184,6 +186,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/{number}/changes/integrate",
             post(integrate_submit),
         )
+        .route("/p/{key}/{number}/changes/decide", post(decide_submit))
         .route("/p/{key}/ideas", post(ideas::create))
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
@@ -1011,15 +1014,22 @@ async fn changes_page(
     changes_response(&store, principal, key, number, query, None).await
 }
 
-/// The Changes tab, with `notice` (status, text) above the Integrate button
-/// when the last press did nothing.
+/// Why the last press of a button on the Changes tab did nothing, shown by
+/// the part it belongs to.
+enum Notice {
+    Integration(String),
+    Review(String),
+}
+
+/// The Changes tab, with `notice` (status, text) by the button whose last
+/// press did nothing.
 async fn changes_response(
     store: &Store,
     principal: Principal,
     key: String,
     number: i64,
     query: ChangesQuery,
-    notice: Option<(StatusCode, String)>,
+    notice: Option<(StatusCode, Notice)>,
 ) -> PageResult {
     let mut data = store
         .read(move |c| data::load_changes(c, &principal, &key, number))
@@ -1027,7 +1037,11 @@ async fn changes_response(
     let status = notice
         .as_ref()
         .map_or(StatusCode::OK, |(status, _)| *status);
-    data.notice = notice.map(|(_, text)| text);
+    match notice {
+        Some((_, Notice::Integration(text))) => data.notice = Some(text),
+        Some((_, Notice::Review(text))) => data.review_notice = Some(text),
+        None => {}
+    }
     let has_revisions = data
         .change
         .as_ref()
@@ -1082,7 +1096,7 @@ async fn integrate_submit(
         Ok(request) => request,
         Err(why) => {
             let err = crate::routes::ApiError::from(StoreError::from(why));
-            let notice = (err.status(), err.message().to_string());
+            let notice = (err.status(), Notice::Integration(err.message().to_string()));
             return changes_response(&store, principal, key, number, plain(), Some(notice)).await;
         }
     };
@@ -1102,7 +1116,7 @@ async fn integrate_submit(
         Err(StoreError::Rejected(Rejection::NotFound(_))) => return Err(PageError::NotFound),
         Err(err) => {
             let err = crate::routes::ApiError::from(err);
-            let notice = (err.status(), err.message().to_string());
+            let notice = (err.status(), Notice::Integration(err.message().to_string()));
             return changes_response(&store, principal, key, number, plain(), Some(notice)).await;
         }
     };
@@ -1120,9 +1134,108 @@ async fn integrate_submit(
         key,
         number,
         plain(),
-        Some((status, format!("Not integrated: {why}"))),
+        Some((
+            status,
+            Notice::Integration(format!("Not integrated: {why}")),
+        )),
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct DecideForm {
+    request_id: String,
+    /// The revision the page showed; a decision never lands on a newer one.
+    revision: String,
+    decision: String,
+    note: Option<String>,
+}
+
+/// A decision from the review panel: a plain form post with the request id
+/// the page was drawn with, so pressing twice records one decision. Opens
+/// the newest revision's review first when it has none, in the same
+/// transaction; the store's rules decide who may. Back to the tab, or the
+/// tab with the reason by the buttons.
+async fn decide_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<DecideForm>,
+) -> PageResult {
+    use aurora_store::reviews::{self, Verdict};
+    let Some(verdict) = Verdict::parse(&form.decision) else {
+        let notice = Notice::Review("Choose approve, request changes or reject.".into());
+        return changes_response(
+            &store,
+            principal,
+            key,
+            number,
+            ChangesQuery {
+                from: None,
+                to: None,
+            },
+            Some((StatusCode::UNPROCESSABLE_ENTITY, notice)),
+        )
+        .await;
+    };
+    let note = form.note.unwrap_or_default();
+    let revision = form.revision.trim().to_string();
+    let by = principal;
+    let (k, rev, text) = (key.clone(), revision.clone(), note.clone());
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-decide",
+            key.as_bytes(),
+            number.to_string().as_bytes(),
+            revision.as_bytes(),
+            verdict.as_str().as_bytes(),
+            note.as_bytes(),
+        ],
+        move |tx| {
+            let now = aurora_store::now_millis();
+            let newest = aurora_store::changes::for_issue(tx, &k, number)?
+                .and_then(|c| c.revisions.last().map(|r| r.revision.clone()));
+            if newest.as_deref().is_some_and(|newest| newest != rev) {
+                return Err(Rejection::Conflict(
+                    "a newer revision arrived after this page was drawn; \
+                     read its diff, then decide on it"
+                        .into(),
+                )
+                .into());
+            }
+            let review = reviews::open(tx, now, &by, &k, number, Some(&rev))?;
+            reviews::decide(tx, now, &by, &k, number, review.id, verdict, Some(&text))?;
+            Ok(())
+        },
+    )
+    .await;
+    match applied {
+        Ok(()) => {
+            Ok(Redirect::to(&format!("/p/{key}/{number}/changes#change-review")).into_response())
+        }
+        // A missing task or project answers the tab's own not-found page.
+        Err(err) => {
+            let notice = (
+                err.status(),
+                Notice::Review(format!("Not recorded: {}", err.message())),
+            );
+            changes_response(
+                &store,
+                principal,
+                key,
+                number,
+                ChangesQuery {
+                    from: None,
+                    to: None,
+                },
+                Some(notice),
+            )
+            .await
+        }
+    }
 }
 
 async fn runs_fragment(

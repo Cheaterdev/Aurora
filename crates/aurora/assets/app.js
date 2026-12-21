@@ -4813,6 +4813,35 @@
     paint();
   }
 
+  // ---- a task's Changes tab ----
+
+  // Without script each file folds on its own and the file links jump; the
+  // script adds folding every file at once and opens a folded file (or the
+  // file of a line) that a link or the address jumps to.
+  function startChangesPage() {
+    if (page !== 'changes') { return; }
+    var tools = $('.diff-tools');
+    if (tools) { tools.hidden = false; }
+    document.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-diff]');
+      if (!button) { return; }
+      var open = button.dataset.diff === 'expand';
+      $$('.diff-file').forEach(function (file) { file.open = open; });
+    });
+    function openTarget() {
+      if (location.hash.length < 2) { return; }
+      // The diff's anchors are plain ASCII, so the hash needs no decoding.
+      var target = document.getElementById(location.hash.slice(1));
+      var file = target && target.closest('.diff-file');
+      if (!file || file.open) { return; }
+      file.open = true;
+      // Folded, the target had no place to scroll to; now it has.
+      target.scrollIntoView({ block: 'start' });
+    }
+    window.addEventListener('hashchange', openTarget);
+    openTarget();
+  }
+
   // ---- start ----
 
   // The stylesheet puts away what only the script can bring back.
@@ -4842,6 +4871,7 @@
     }
   }
   startDocumentPage();
+  startChangesPage();
   initOutput();
   syncIssueOutput();
   if (page === 'run') { pollRun(); }

@@ -9505,11 +9505,170 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 
 /* Each line is at least as wide as the box, so its tint runs to the edge;
    the line break after it stays in the text for copying. */
-.diff span {
+.diff-line {
   display: inline-block;
   box-sizing: border-box;
   min-width: 100%;
-  padding: 0 var(--space-3);
+  padding-right: var(--space-3);
+  scroll-margin-top: var(--space-6);
+}
+
+/* The numbers come from an attribute, so copying the diff copies only its
+   text. */
+.diff-num {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 6ch;
+  padding-right: 1ch;
+  text-align: right;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+
+.diff-num::before {
+  content: attr(data-n);
+}
+
+.diff-text {
+  padding-left: var(--space-2);
+}
+
+.diff-line:target {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+/* The list of files stays beside the diff on a wide screen; on a narrow one
+   it sits above the diff and scrolls away with the page. */
+.diff-layout {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.diff-body {
+  min-width: 0;
+}
+
+.diff-files {
+  min-width: 0;
+  font-size: var(--text-small);
+}
+
+.diff-files h3 {
+  margin: 0 0 var(--space-2);
+  font-size: 1rem;
+}
+
+.diff-files ol {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diff-files li {
+  overflow-wrap: anywhere;
+}
+
+.diff-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.diff-file {
+  scroll-margin-top: var(--space-4);
+}
+
+.diff-step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-small);
+}
+
+@media (min-width: 1000px) {
+  .diff-layout {
+    grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .diff-files {
+    position: sticky;
+    top: var(--space-4);
+    max-height: calc(100vh - var(--space-6));
+    overflow-y: auto;
+  }
+}
+
+/* ---- the review of a change ---- */
+
+.review-panel {
+  margin-bottom: var(--space-5);
+}
+
+/* Side by side when there is room, stacked at 390px. */
+.review-grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  align-items: start;
+}
+
+.review-grid > * {
+  min-width: 0;
+}
+
+.review-state h3 {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: 1rem;
+}
+
+.review-state > p,
+.review-note {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.review-pending {
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--primary);
+}
+
+.review-people,
+.review-decisions {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: var(--space-4);
+}
+
+.review-decisions p {
+  margin: 0;
+}
+
+.review-note {
+  white-space: pre-wrap;
+  color: var(--muted-foreground);
+}
+
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@media (max-width: 480px) {
+  .review-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 .diff [data-kind="add"] {

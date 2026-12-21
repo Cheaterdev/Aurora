@@ -382,6 +382,25 @@ Pages: the task's Changes tab `/p/{key}/{number}/changes` (its Integrate
 button posts to `/p/{key}/{number}/changes/integrate`), and "Allow
 integration" on the Repository tab of the project's settings.
 
+The Changes tab is also the review surface:
+
+* **Diff.** Each file is a collapsible block with old and new line numbers
+  and a file list (beside the diff on a wide screen, above it on a narrow
+  one). Every line has a stable anchor: the file's `f-` plus the 64-bit
+  FNV-1a hash of its path in hex, then `-L{n}` for a removed line (old
+  number) or `-R{n}` for any other (new number), with `data-path`,
+  `data-side` (`old`/`new`) and `data-line` on the line. Hunk headers and
+  notes have none.
+* **Review panel.** It names the revision the review is for, its state,
+  the reviewers and the decisions, and says plainly when the newest
+  revision has no decision yet. Approve, Request changes and Reject (with
+  an optional note) are drawn only for someone the rules above let use
+  them. They post to `/p/{key}/{number}/changes/decide` with the page's
+  request id and the revision it showed. That opens the review when there
+  is none yet and records the decision in one transaction; a newer revision
+  than the page showed is refused. Decisions also show in the task's
+  activity.
+
 ## Events emitted
 
 All of entity `change`, with the project's key, delivered to extensions with

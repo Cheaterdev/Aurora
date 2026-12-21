@@ -9,11 +9,13 @@ use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
 use super::data::ChangesData;
+use super::diff_view::diff_files;
 use super::forms;
+use super::review_view::review_part;
 use super::runs_view::diffstat;
 use super::time::when_tag;
 use super::view::{Frame, layout};
-use crate::gitwork::diff::{BASE, ChangeDiff, DiffError, FileDiff};
+use crate::gitwork::diff::{BASE, ChangeDiff, DiffError};
 
 /// The tabs of a task: its page and its Changes tab, one address each.
 pub(super) fn issue_tabs(key: &str, number: i64, current: &str) -> Markup {
@@ -91,100 +93,6 @@ fn pair_form(change: &Change, from: &str, to: &str) -> Markup {
     }
 }
 
-fn status_word(status: &str) -> &str {
-    match status {
-        "type_changed" => "type changed",
-        other => other,
-    }
-}
-
-fn file_name(file: &FileDiff) -> Markup {
-    html! {
-        @if let Some(from) = &file.from {
-            span.diff-path { (from) } " \u{2192} "
-        }
-        span.diff-path { (file.path) }
-    }
-}
-
-fn lines(file: &FileDiff) -> Markup {
-    html! {
-        @if file.binary {
-            span.meta { "binary" }
-        } @else {
-            (diffstat(
-                i64::try_from(file.added.unwrap_or(0)).unwrap_or(i64::MAX),
-                i64::try_from(file.removed.unwrap_or(0)).unwrap_or(i64::MAX),
-            ))
-        }
-    }
-}
-
-fn summary_table(diff: &ChangeDiff) -> Markup {
-    html! {
-        div.table-scroll {
-            table.table.change-files {
-                thead {
-                    tr {
-                        th scope="col" { "File" }
-                        th scope="col" { "Status" }
-                        th scope="col" { "Lines" }
-                    }
-                }
-                tbody {
-                    @for (at, file) in diff.files.iter().enumerate() {
-                        tr {
-                            td { a href={ "#file-" (at + 1) } { (file_name(file)) } }
-                            td { (status_word(file.status)) }
-                            td { (lines(file)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn line_kind(line: &str) -> &'static str {
-    match line.as_bytes().first() {
-        Some(b'+') => "add",
-        Some(b'-') => "del",
-        Some(b'@') => "hunk",
-        Some(b'\\') => "note",
-        _ => "context",
-    }
-}
-
-fn file_block(at: usize, file: &FileDiff) -> Markup {
-    html! {
-        details.diff-file #{ "file-" (at + 1) } open {
-            summary {
-                (file_name(file))
-                " "
-                span.badge data-variant="secondary" { (status_word(file.status)) }
-                " "
-                (lines(file))
-            }
-            @if let Some(note) = file.note {
-                p.meta.diff-note { (note.text()) }
-            }
-            @if let Some(patch) = &file.patch {
-                div.diff-scroll tabindex="0" role="region" aria-label={ "Diff of " (file.path) } {
-                    pre.diff {
-                        code {
-                            @for line in patch.lines() {
-                                span data-kind=(line_kind(line)) { (line) "\n" }
-                            }
-                        }
-                    }
-                }
-            } @else if file.note.is_none() {
-                p.meta.diff-note { "No line changes." }
-            }
-        }
-    }
-}
-
 fn diff_part(change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
     match diff {
         Err(why) => html! {
@@ -212,10 +120,7 @@ fn diff_part(change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
                 @if diff.files.is_empty() {
                     p.empty { "No differences between these two." }
                 } @else {
-                    (summary_table(diff))
-                    @for (at, file) in diff.files.iter().enumerate() {
-                        (file_block(at, file))
-                    }
+                    (diff_files(diff))
                 }
             }
         }
@@ -341,6 +246,7 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
                             span.badge data-variant="secondary" { (change.state.as_str()) }
                             " " (change.provider) " " code { (change.identifier) }
                         }
+                        (review_part(data, change))
                         (integration_part(data, change))
                         section aria-labelledby="change-revisions" {
                             h2 #change-revisions { "Revisions" }

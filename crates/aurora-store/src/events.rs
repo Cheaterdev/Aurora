@@ -196,6 +196,29 @@ pub fn entity_events(
     Ok(events)
 }
 
+/// What a task's activity shows: the task's own events and those of the
+/// reviews of its change, oldest first, the newest `limit`.
+pub fn issue_activity(
+    conn: &Connection,
+    issue_id: i64,
+    limit: i64,
+) -> Result<Vec<Event>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT e.id, e.project_id, p.key, e.kind, e.entity_kind, e.entity_id, e.actor_id,
+                e.time, e.payload_json
+         FROM event e LEFT JOIN project p ON p.id = e.project_id
+         WHERE (e.entity_kind = 'issue' AND e.entity_id = ?1)
+            OR (e.entity_kind = 'review' AND e.entity_id IN
+                (SELECT r.id FROM review r JOIN change c ON c.id = r.change_id
+                 WHERE c.issue_id = ?1))
+         ORDER BY e.id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![issue_id, limit.clamp(1, MAX_LIMIT)], event_row)?;
+    let mut events = rows.collect::<Result<Vec<_>, _>>()?;
+    events.reverse();
+    Ok(events)
+}
+
 // ---- consumers ----
 
 /// 1-100 characters: ASCII letters, digits, `.`, `_` and `-`.

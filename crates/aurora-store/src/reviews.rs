@@ -474,18 +474,24 @@ pub fn request_reviewer(
     read_review(tx, found.id)
 }
 
-/// Why `actor` may not record `verdict` on the review, if they may not.
+/// Why `actor` may not record `verdict` on the review `review_id` of a
+/// revision made by `run_id`, if they may not. `None` for a review not
+/// opened yet, which has no reviewers.
 fn refusal(
     conn: &Connection,
     actor: &Principal,
-    found: &Found,
+    review_id: Option<i64>,
+    run_id: i64,
     verdict: Verdict,
 ) -> Result<Option<String>, StoreError> {
-    let requested: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM review_reviewer WHERE review_id = ?1 AND user_id = ?2)",
-        params![found.id, actor.user_id],
-        |row| row.get(0),
-    )?;
+    let requested: bool = match review_id {
+        Some(id) => conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM review_reviewer WHERE review_id = ?1 AND user_id = ?2)",
+            params![id, actor.user_id],
+            |row| row.get(0),
+        )?,
+        None => false,
+    };
     match verdict {
         Verdict::Reject => {
             if !(actor.is_owner() || actor.role == Role::Member) {
@@ -506,7 +512,7 @@ fn refusal(
         let (agent_user, started_by): (i64, Option<i64>) = conn.query_row(
             "SELECT a.user_id, r.created_by FROM run r JOIN agent a ON a.id = r.agent_id
              WHERE r.id = ?1",
-            [found.run_id],
+            [run_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         if actor.user_id == agent_user || started_by == Some(actor.user_id) {
@@ -518,6 +524,55 @@ fn refusal(
         }
     }
     Ok(None)
+}
+
+/// The decisions `actor` may record now on the review of the newest revision
+/// of the task's change, by the same rules [`decide`] applies; when that
+/// revision has no review yet, as if it were opened with no reviewers.
+/// Empty when there is nothing to decide on or they may not.
+pub fn open_to(
+    conn: &Connection,
+    actor: &Principal,
+    key: &str,
+    number: i64,
+) -> Result<Vec<Verdict>, StoreError> {
+    if !actor.scope.allows_writes() {
+        return Ok(Vec::new());
+    }
+    let Some(change) = crate::changes::for_issue(conn, key, number)? else {
+        return Ok(Vec::new());
+    };
+    let Some(newest) = change.revisions.last() else {
+        return Ok(Vec::new());
+    };
+    if !change.state.is_active() {
+        return Ok(Vec::new());
+    }
+    let review: Option<(i64, ReviewState)> = conn
+        .query_row(
+            "SELECT id, state FROM review WHERE revision_id = ?1",
+            [newest.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if review.is_some_and(|(_, state)| state == ReviewState::Rejected) {
+        return Ok(Vec::new());
+    }
+    let mut open = Vec::new();
+    for verdict in Verdict::ALL.iter().copied() {
+        if refusal(
+            conn,
+            actor,
+            review.map(|(id, _)| id),
+            newest.run_id,
+            verdict,
+        )?
+        .is_none()
+        {
+            open.push(verdict);
+        }
+    }
+    Ok(open)
 }
 
 /// The state the decisions give: each actor's newest decision counts.
@@ -584,7 +639,7 @@ pub fn decide(
              decide on the newest revision's review",
         ));
     }
-    if let Some(reason) = refusal(tx, actor, &found, verdict)? {
+    if let Some(reason) = refusal(tx, actor, Some(found.id), found.run_id, verdict)? {
         return Err(Rejection::Forbidden(reason).into());
     }
     let Some((kind, _)) = kind_of(tx, actor.user_id)? else {

@@ -4051,6 +4051,22 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
                 .unwrap_or_default();
             ("updated the issue".to_string(), lines)
         }
+        "review.decision_recorded" => {
+            let what = match payload["decision"].as_str() {
+                Some("approve") => "approved",
+                Some("request_changes") => "asked for changes to",
+                Some("reject") => "rejected",
+                _ => "decided on",
+            };
+            (format!("{what} the change in review"), Vec::new())
+        }
+        "review.opened" => ("opened a review of the change".to_string(), Vec::new()),
+        "review.reviewer_requested" => {
+            let who = payload["user_id"]
+                .as_i64()
+                .map_or_else(|| "someone".to_string(), |id| lookup.user(id));
+            (format!("asked {who} to review the change"), Vec::new())
+        }
         "gate.overridden" => {
             let gate = payload["gate"].as_str().unwrap_or("a").replace('_', " ");
             let reason = payload["reason"].as_str().unwrap_or_default();
