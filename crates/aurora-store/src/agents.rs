@@ -1022,6 +1022,8 @@ pub enum TriggerReason {
     Assigned,
     /// A comment mentioned the agent's user.
     Mentioned,
+    /// The agent was asked to review a change (see [`Trigger::review`]).
+    Review,
 }
 
 /// A reason to start a run, found by [`triggers_for_event`].
@@ -1038,6 +1040,8 @@ pub struct Trigger {
     pub comment_id: Option<i64>,
     /// Who caused the event.
     pub actor: Option<i64>,
+    /// For `Review`: the review the agent was asked to do.
+    pub review: Option<i64>,
 }
 
 /// The runs one event asks for, judged by the registry as it is when called:
@@ -1046,7 +1050,10 @@ pub struct Trigger {
 ///   `assignee_id` change has a new assignee, are `Assigned` for that
 ///   assignee only (the previous assignee and a cleared assignee wake nobody);
 /// * `mention.created` with `user_kind` `agent` is `Mentioned`, unless the
-///   mentioned user wrote the comment.
+///   mentioned user wrote the comment;
+/// * `review.reviewer_requested`, and `review.opened` for the reviewers it
+///   carries over, are `Review` for each registered agent among them. These
+///   need no trigger flag: being asked to review is the request.
 ///
 /// The user must be a registered, enabled agent whose matching trigger is on
 /// and whose allowed projects include the event's project (an empty list
@@ -1062,6 +1069,12 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
     let payload = &event.payload;
     if crate::projects::is_imported(payload) {
         return Ok(Vec::new());
+    }
+    if matches!(
+        event.kind.as_str(),
+        "review.reviewer_requested" | "review.opened"
+    ) {
+        return review_triggers(conn, event, project_id, project);
     }
     let (user_id, reason, comment_id) = match event.kind.as_str() {
         "issue.created" => (
@@ -1092,6 +1105,7 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
     let flag = match reason {
         TriggerReason::Assigned => "a.on_assign",
         TriggerReason::Mentioned => "a.on_mention",
+        TriggerReason::Review => return Ok(Vec::new()),
     };
     let agent_id: Option<i64> = conn
         .query_row(
@@ -1133,5 +1147,56 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
         issue,
         comment_id,
         actor: event.actor,
+        review: None,
     }])
+}
+
+/// The `Review` triggers of a review event: one per asked agent that is a
+/// registered, enabled agent allowed on the project.
+fn review_triggers(
+    conn: &Connection,
+    event: &Event,
+    project_id: i64,
+    project: &str,
+) -> Result<Vec<Trigger>, StoreError> {
+    let payload = &event.payload;
+    let users: Vec<i64> = if event.kind == "review.opened" {
+        payload["reviewers"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|v| v.as_i64()).collect())
+            .unwrap_or_default()
+    } else {
+        payload["user_id"].as_i64().into_iter().collect()
+    };
+    let Some(number) = payload["number"].as_i64() else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for user_id in users {
+        let agent_id: Option<i64> = conn
+            .query_row(
+                "SELECT a.id FROM agent a
+                 JOIN user u ON u.id = a.user_id
+                 JOIN agent_project ap ON ap.agent_id = a.id AND ap.project_id = ?2
+                 WHERE a.user_id = ?1 AND a.enabled = 1
+                   AND u.role = 'agent' AND u.disabled = 0",
+                params![user_id, project_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(agent_id) = agent_id {
+            found.push(Trigger {
+                event_id: event.id,
+                agent_id,
+                user_id,
+                reason: TriggerReason::Review,
+                project: project.to_string(),
+                issue: format!("{project}-{number}"),
+                comment_id: None,
+                actor: event.actor,
+                review: Some(event.entity_id),
+            });
+        }
+    }
+    Ok(found)
 }

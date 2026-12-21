@@ -252,6 +252,7 @@ pub fn add(
     reviews::may_write(actor)?;
     let body = comments::clean_body(&new.body)?;
     let found = reviews::find(tx, key, number, review_id)?;
+    reviews::agent_may_act(tx, actor, &found)?;
     let anchor = clean_anchor(&new)?;
     if let Some(parent) = new.parent {
         if anchor.is_some() {
@@ -358,6 +359,7 @@ pub fn set_resolved(
 ) -> Result<Thread, StoreError> {
     reviews::may_write(actor)?;
     let found = reviews::find(tx, key, number, review_id)?;
+    reviews::agent_may_act(tx, actor, &found)?;
     let root = root_of(tx, found.id, comment_id)?;
     let (author, was): (i64, Option<i64>) = tx.query_row(
         "SELECT author_id, resolved FROM comment WHERE id = ?1",

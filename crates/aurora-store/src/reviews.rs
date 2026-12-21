@@ -267,6 +267,69 @@ pub(crate) fn may_write(actor: &Principal) -> Result<(), StoreError> {
     Err(Rejection::Forbidden("this key is read-only; reviews need write access".into()).into())
 }
 
+/// An agent acts on a review only when it was asked to review it or made
+/// the revision (to answer the comments on its own work). People are not
+/// limited here; their other rules apply.
+pub(crate) fn agent_may_act(
+    conn: &Connection,
+    actor: &Principal,
+    found: &Found,
+) -> Result<(), StoreError> {
+    if actor.role != Role::Agent {
+        return Ok(());
+    }
+    let allowed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM review_reviewer WHERE review_id = ?1 AND user_id = ?2)
+             OR EXISTS (SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id
+                        WHERE r.id = ?3 AND a.user_id = ?2)",
+        params![found.id, actor.user_id, found.run_id],
+        |row| row.get(0),
+    )?;
+    if allowed {
+        return Ok(());
+    }
+    Err(Rejection::Forbidden(
+        "you were not asked to review this change, so you cannot act on its review".into(),
+    )
+    .into())
+}
+
+/// The first message of a reviewer agent's run for the review `review_id`:
+/// what it was asked, which tools to use and that it may act on this review
+/// only. A review that no longer takes decisions is a conflict (no run).
+pub fn reviewer_prompt(conn: &Connection, review_id: i64) -> Result<String, StoreError> {
+    let (key, number, revision, current): (String, i64, String, bool) = conn
+        .query_row(
+            &format!(
+                "SELECT p.key, i.number, v.revision, ({CURRENT_SQL})
+                 FROM review r JOIN change c ON c.id = r.change_id
+                 JOIN change_revision v ON v.id = r.revision_id
+                 JOIN issue i ON i.id = c.issue_id JOIN project p ON p.id = i.project_id
+                 WHERE r.id = ?1"
+            ),
+            [review_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+        .ok_or_else(|| not_found("review"))?;
+    if !current {
+        return Err(conflict(
+            "the review is of an older revision or of a change no longer worked on",
+        ));
+    }
+    Ok(format!(
+        "You were asked to review revision {revision} of the change on {key}-{number} \
+         (review {review_id}).\n\n\
+         1. Read it with get_change_diff (issue {key}-{number}).\n\
+         2. Comment with add_review_comment (review {review_id}): on a diff line where you can, \
+         else a general comment.\n\
+         3. Record your decision with decide_review (review {review_id}): approve, or \
+         request_changes with a note saying what must change.\n\n\
+         Act only on review {review_id}. You were not asked to review any other change, and \
+         the server refuses what you try on one."
+    ))
+}
+
 /// Opens the review of a revision of the task's change: the newest one (a
 /// `revision`, when named, must be it) of a change still being worked on. The
 /// reviewers of the change's previous review are asked again. A revision
@@ -731,6 +794,7 @@ pub fn decide(
              decide on the newest revision's review",
         ));
     }
+    agent_may_act(tx, actor, &found)?;
     if let Some(reason) = refusal(tx, actor, Some(found.id), found.run_id, verdict)? {
         return Err(Rejection::Forbidden(reason).into());
     }

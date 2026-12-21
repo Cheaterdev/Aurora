@@ -1238,6 +1238,8 @@ mod tests_review_comments;
 #[cfg(test)]
 mod tests_review_setting;
 #[cfg(test)]
+mod tests_reviewer_agent;
+#[cfg(test)]
 mod tests_reviews;
 #[cfg(test)]
 mod tests_run_list;

@@ -1053,13 +1053,14 @@ impl Runner {
             tracing::warn!(issue = %trigger.issue, "a trigger names no valid issue; skipped");
             return Ok(());
         };
-        let request = StartRequest {
+        let review = trigger.review;
+        let mut request = StartRequest {
             agent_id: trigger.agent_id,
             project,
             number,
             reason: match trigger.reason {
                 TriggerReason::Assigned => RunReason::Assigned,
-                TriggerReason::Mentioned => RunReason::Mentioned,
+                TriggerReason::Mentioned | TriggerReason::Review => RunReason::Mentioned,
             },
             trigger_event_id: Some(trigger.event_id),
             comment_id: trigger.comment_id,
@@ -1073,7 +1074,14 @@ impl Runner {
         let outcome = self
             .inner
             .store
-            .write_background(move |tx| runner.create_in_tx(tx, now_millis(), &request))
+            .write_background(move |tx| {
+                // A reviewer's run uses the normal start with the reviewer prompt
+                // as its first message; the agent's settings and contexts apply.
+                if let Some(review) = review {
+                    request.message = Some(aurora_store::reviews::reviewer_prompt(tx, review)?);
+                }
+                runner.create_in_tx(tx, now_millis(), &request)
+            })
             .await;
         match outcome {
             Ok(created) if created.duplicate => {
