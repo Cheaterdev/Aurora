@@ -478,7 +478,7 @@ pub(crate) fn emit_as(
             payload.to_string()
         ],
     )?;
-    Ok(())
+    crate::initiatives::after_event(conn, now, actor_id, entity_kind, entity_id, kind, &payload)
 }
 
 // ---- projects ----

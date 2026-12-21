@@ -1024,7 +1024,9 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "change.conflicted"
         // Whether a review's thread is resolved is not modelled here.
         | "review.thread_resolved"
-        | "review.thread_reopened" => {}
+        | "review.thread_reopened"
+        // Follows from the cards and status, which are replayed.
+        | "initiative.completed" => {}
         // Ideas are not modelled here.
         "idea.created"
         | "idea.updated"

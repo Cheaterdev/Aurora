@@ -1863,6 +1863,21 @@ description and the target date. `200`.
 
 `204`; its issues stay and are unassigned from it (one `issue.updated` event each).
 
+### `initiative.completed`
+
+Written once each time an initiative becomes complete, in the transaction of
+the change that completed it, with that change's actor: a person marks it
+`completed`, or (unless it is `canceled`) its last open card reaches a
+completed or canceled column, its last open card is archived or leaves it,
+and at least one of its non-archived cards is in a completed column. A repeated
+request, a change that keeps it complete and a replay of the event log write
+nothing more. Once it stops being complete (a card reopened or added, or the
+status changed from `completed`), the next completion writes the event again.
+Deleting an initiative never writes it. Payload `{id, title, marked, cards}`:
+`marked` is true when the status is `completed`; `cards` are the non-archived
+cards in board order as `{number, identifier, title, state_type}`. Initiatives
+already complete when the server was upgraded count as reported.
+
 ## Ideas
 
 An idea is a free-form item of one project, apart from issues: `{id,
@@ -3760,7 +3775,8 @@ entity_id, actor, payload, created}`; `actor` is the user id of the key or
 session that made the change. Kinds: `project.*`, `column.*`, `issue_type.*`,
 `label.*`, `issue.created|updated|moved|archived|unarchived`,
 `link.added|removed`, `comment.created|edited|deleted`, `mention.created`,
-`initiative.*`, `document.*`, `key.*`, `user.created`,
+`initiative.created|updated|deleted|completed`, `document.*`, `key.*`,
+`user.created`,
 `user.password_reset` (made by the command line, so no actor; the payload has
 the name and the number of sessions ended, never the password),
 `user.preference_changed` (no project; a person changed how the pages look for

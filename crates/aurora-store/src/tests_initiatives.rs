@@ -1217,7 +1217,9 @@ async fn deleting_unassigns_every_issue_and_emits_their_events() {
             "initiative.deleted"
         ]
     );
-    for (event, number) in fresh.iter().zip([one, two, hidden]) {
+    // Finished cards are unassigned first, so leaving `one` (open) for last
+    // never makes the initiative complete on its way to deletion.
+    for (event, number) in fresh.iter().zip([two, hidden, one]) {
         assert_eq!(event.actor, Some(9));
         assert_eq!(event.project.as_deref(), Some("TRK"));
         assert_eq!(event.created, 3000);
@@ -1436,5 +1438,261 @@ async fn a_rolled_back_change_leaves_no_row_and_no_event() {
         Some(a),
         "the unassign was undone"
     );
+    s.store.close().await;
+}
+
+// ---- completion ----
+
+impl S {
+    async fn completions(&self) -> Vec<Event> {
+        self.log(store::COMPLETED_KIND).await
+    }
+
+    async fn mark(&self, id: i64, status: InitiativeStatus) {
+        self.update(
+            "TRK",
+            id,
+            InitiativePatch {
+                status: Some(status),
+                ..InitiativePatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn completion_fires_once_when_the_last_open_card_finishes() {
+    let s = setup().await;
+    let a = s.init("Alpha").await;
+    let other = s.init("Other").await;
+    let one = s.issue("one", Some(a), 1).await;
+    let two = s.issue("two", Some(a), 2).await;
+    s.issue("elsewhere", Some(other), 1).await;
+
+    s.mv(one, 3).await;
+    assert!(s.completions().await.is_empty(), "two is still open");
+    s.mv(two, 4).await;
+    let fired = s.completions().await;
+    assert_eq!(fired.len(), 1);
+    let event = &fired[0];
+    assert_eq!(
+        (event.entity_kind.as_str(), event.entity_id),
+        ("initiative", a)
+    );
+    assert_eq!(event.project.as_deref(), Some("TRK"));
+    assert_eq!(event.created, 2600, "written with the move that caused it");
+    assert_eq!(
+        event.payload,
+        json!({
+            "id": a,
+            "title": "Alpha",
+            "marked": false,
+            "cards": [
+                {"number": one, "identifier": format!("TRK-{one}"), "title": "one", "state_type": "completed"},
+                {"number": two, "identifier": format!("TRK-{two}"), "title": "two", "state_type": "canceled"},
+            ],
+        })
+    );
+    let moved = s.log("issue.moved").await;
+    assert_eq!(
+        event.id,
+        moved.last().unwrap().id + 1,
+        "right after the move"
+    );
+
+    // Still complete: moving between finished columns, or the same move again, adds nothing.
+    s.mv(two, 3).await;
+    s.mv(two, 3).await;
+    s.mv(one, 4).await;
+    assert_eq!(s.completions().await.len(), 1);
+    s.store.close().await;
+}
+
+#[tokio::test]
+async fn completion_does_not_fire_while_a_card_is_open_or_nothing_is_completed() {
+    let s = setup().await;
+    let a = s.init("Alpha").await;
+    s.issue("open", Some(a), 0).await;
+    let one = s.issue("one", Some(a), 3).await;
+    s.mv(one, 4).await;
+    s.mv(one, 3).await;
+    assert!(s.completions().await.is_empty());
+
+    // Only canceled cards: not completed.
+    let b = s.init("Beta").await;
+    let c1 = s.issue("c1", Some(b), 1).await;
+    s.mv(c1, 4).await;
+    assert!(s.completions().await.is_empty());
+
+    // A canceled initiative does not complete through its cards.
+    let c = s.init("Gamma").await;
+    let g = s.issue("g", Some(c), 1).await;
+    s.mark(c, InitiativeStatus::Canceled).await;
+    s.mv(g, 3).await;
+    assert!(s.completions().await.is_empty());
+
+    // An initiative without cards is not complete.
+    s.init("Empty").await;
+    assert!(s.completions().await.is_empty());
+    s.store.close().await;
+}
+
+#[tokio::test]
+async fn completion_fires_again_after_a_card_is_reopened_or_added() {
+    let s = setup().await;
+    let a = s.init("Alpha").await;
+    let one = s.issue("one", Some(a), 1).await;
+    s.mv(one, 3).await;
+    assert_eq!(s.completions().await.len(), 1);
+
+    s.mv(one, 1).await;
+    assert_eq!(s.completions().await.len(), 1, "reopening writes nothing");
+    s.mv(one, 3).await;
+    assert_eq!(s.completions().await.len(), 2);
+
+    // A new open card makes it incomplete; finishing it completes it again.
+    let two = s.issue("two", Some(a), 1).await;
+    assert_eq!(s.completions().await.len(), 2);
+    s.mv(two, 3).await;
+    assert_eq!(s.completions().await.len(), 3);
+
+    // An open card joining from elsewhere, then leaving again.
+    let three = s.issue("three", None, 1).await;
+    s.assign(three, Some(a)).await.unwrap();
+    assert_eq!(s.completions().await.len(), 3);
+    s.assign(three, None).await.unwrap();
+    assert_eq!(
+        s.completions().await.len(),
+        4,
+        "the left initiative is checked"
+    );
+
+    // Archiving the only open card completes it as well.
+    let four = s.issue("four", Some(a), 1).await;
+    s.store
+        .write(move |tx| archive_issue(tx, 2700, "TRK", four))
+        .await
+        .unwrap();
+    let all = s.completions().await;
+    assert_eq!(all.len(), 5);
+    assert_eq!(
+        all.last().unwrap().payload["cards"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "one and two; three left and four is archived"
+    );
+    s.store.close().await;
+}
+
+#[tokio::test]
+async fn marking_the_initiative_completed_fires_once() {
+    let s = setup().await;
+    let a = s.init("Alpha").await;
+    s.issue("open", Some(a), 1).await;
+
+    s.mark(a, InitiativeStatus::Completed).await;
+    let fired = s.completions().await;
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].payload["marked"], true);
+    assert_eq!(fired[0].created, 2000);
+    let updated = s.log("initiative.updated").await;
+    assert_eq!(fired[0].id, updated.last().unwrap().id + 1);
+
+    s.mark(a, InitiativeStatus::Completed).await;
+    assert_eq!(s.completions().await.len(), 1);
+    s.mark(a, InitiativeStatus::Active).await;
+    assert_eq!(s.completions().await.len(), 1);
+    s.mark(a, InitiativeStatus::Completed).await;
+    assert_eq!(
+        s.completions().await.len(),
+        2,
+        "marked again after reopening"
+    );
+
+    // Created as completed.
+    let made = s
+        .create(
+            "TRK",
+            NewInitiative {
+                status: Some(InitiativeStatus::Completed),
+                ..named("Done already")
+            },
+        )
+        .await
+        .unwrap();
+    let fired = s.completions().await;
+    assert_eq!(fired.len(), 3);
+    assert_eq!(fired[2].entity_id, made.initiative.id);
+    s.store.close().await;
+}
+
+#[tokio::test]
+async fn a_repeated_request_does_not_fire_again() {
+    use crate::request_log::{self, Reply, RequestKey, Run};
+    let s = setup().await;
+    let a = s.init("Alpha").await;
+    let one = s.issue("one", Some(a), 1).await;
+    let column_id = s.cols[3];
+    let key = RequestKey::new(1, "request-move-0001", &[b"move"]).unwrap();
+    for attempt in 0..2 {
+        let key = key.clone();
+        let run = s
+            .store
+            .write(move |tx| {
+                request_log::run(tx, Some(&key), 2600, request_log::DEFAULT_RETENTION, || {
+                    move_issue(
+                        tx,
+                        2600,
+                        "TRK",
+                        one,
+                        MoveTarget {
+                            column_id,
+                            ..MoveTarget::default()
+                        },
+                    )?;
+                    Ok(Reply::new(200, "{}".into()))
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(matches!(run, Run::Replayed(_)), attempt == 1);
+    }
+    assert_eq!(s.completions().await.len(), 1);
+
+    // The same change sent again without an id is a no-op too.
+    s.mv(one, 3).await;
+    assert_eq!(s.completions().await.len(), 1);
+    s.store.close().await;
+}
+
+#[tokio::test]
+async fn the_migration_counts_already_complete_initiatives_as_reported() {
+    let s = setup().await;
+    let done = s.init("Done").await;
+    let open = s.init("Open").await;
+    let marked = s.init("Marked").await;
+    s.issue("d", Some(done), 3).await;
+    s.issue("o", Some(open), 1).await;
+    s.mark(marked, InitiativeStatus::Completed).await;
+    let sql = include_str!("../migrations/0082_initiative_completion.sql");
+    let update = &sql[sql.find("UPDATE").unwrap()..];
+    let flags = s
+        .store
+        .write(move |tx| {
+            tx.execute("UPDATE initiative SET completion_reported = 0", [])?;
+            tx.execute_batch(update)?;
+            let mut stmt = tx.prepare("SELECT completion_reported FROM initiative ORDER BY id")?;
+            let flags = stmt
+                .query_map([], |r| r.get::<_, bool>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(flags)
+        })
+        .await
+        .unwrap();
+    assert_eq!(flags, [true, false, true]);
     s.store.close().await;
 }

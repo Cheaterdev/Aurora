@@ -628,6 +628,135 @@ pub fn update_initiative(
     view_of(tx, project.id, id, now)
 }
 
+// ---- completion ----
+
+pub const COMPLETED_KIND: &str = "initiative.completed";
+
+/// Called by the event writer after every event, in its transaction. For an
+/// issue or initiative event, re-checks the initiatives it can affect (the
+/// issue's current one and the one it left) and writes `initiative.completed`
+/// when one has just become complete. The stored `completion_reported` flag
+/// makes it once per completion: it is set with the event and cleared when the
+/// initiative stops being complete, so a later completion reports again.
+pub(crate) fn after_event(
+    conn: &Connection,
+    now: i64,
+    actor_id: Option<i64>,
+    entity_kind: &str,
+    entity_id: i64,
+    kind: &str,
+    payload: &Value,
+) -> Result<(), StoreError> {
+    let mut affected: Vec<i64> = Vec::new();
+    match entity_kind {
+        "initiative" if kind != COMPLETED_KIND && kind != "initiative.deleted" => {
+            affected.push(entity_id)
+        }
+        "issue" => {
+            let current: Option<i64> = conn
+                .query_row(
+                    "SELECT initiative_id FROM issue WHERE id = ?1",
+                    [entity_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            affected.extend(current);
+            if let Some(left) = payload["changes"]["initiative"]["from"].as_i64() {
+                affected.push(left);
+            }
+        }
+        _ => return Ok(()),
+    }
+    affected.dedup();
+    for id in affected {
+        check_completion(conn, now, actor_id, id)?;
+    }
+    Ok(())
+}
+
+/// Complete: marked `completed`, or (unless canceled) every non-archived card
+/// is in a completed or canceled column and at least one is completed.
+fn check_completion(
+    conn: &Connection,
+    now: i64,
+    actor_id: Option<i64>,
+    id: i64,
+) -> Result<(), StoreError> {
+    let found = conn
+        .query_row(
+            "SELECT n.project_id, p.key, n.name, n.status, n.completion_reported
+             FROM initiative n JOIN project p ON p.id = n.project_id WHERE n.id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, InitiativeStatus>(3)?,
+                    row.get::<_, bool>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((project_id, key, name, status, reported)) = found else {
+        return Ok(());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT i.number, i.title, c.state_type
+         FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.initiative_id = ?1 AND i.archived = 0
+         ORDER BY c.position, i.position, i.id",
+    )?;
+    let cards = stmt
+        .query_map([id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, StateType>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let marked = status == InitiativeStatus::Completed;
+    let by_cards = status != InitiativeStatus::Canceled
+        && cards.iter().any(|c| c.2 == StateType::Completed)
+        && cards
+            .iter()
+            .all(|c| matches!(c.2, StateType::Completed | StateType::Canceled));
+    let complete = marked || by_cards;
+    if complete == reported {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE initiative SET completion_reported = ?1 WHERE id = ?2",
+        params![complete, id],
+    )?;
+    if !complete {
+        return Ok(());
+    }
+    let cards: Vec<Value> = cards
+        .into_iter()
+        .map(|(number, title, state)| {
+            json!({
+                "number": number,
+                "identifier": format!("{key}-{number}"),
+                "title": title,
+                "state_type": state,
+            })
+        })
+        .collect();
+    crate::projects::emit_as(
+        conn,
+        now,
+        actor_id,
+        Some(project_id),
+        "initiative",
+        id,
+        COMPLETED_KIND,
+        &json!({ "id": id, "title": name, "marked": marked, "cards": cards }),
+    )
+}
+
 /// Unassigns every issue of the initiative (archived ones too), each with its
 /// own `issue.updated` event, then deletes the initiative, in the caller's
 /// transaction. The issues themselves are kept.
@@ -640,7 +769,13 @@ pub fn delete_initiative(
 ) -> Result<(), StoreError> {
     let project = get_project(tx, project_key)?;
     let initiative = find(tx, project.id, id)?;
-    let mut stmt = tx.prepare("SELECT id FROM issue WHERE initiative_id = ?1 ORDER BY id")?;
+    // Finished cards leave first: while open ones remain the initiative cannot
+    // become complete, so unassigning never writes `initiative.completed`.
+    let mut stmt = tx.prepare(
+        "SELECT i.id FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.initiative_id = ?1
+         ORDER BY c.state_type NOT IN ('completed', 'canceled'), i.id",
+    )?;
     let assigned = stmt
         .query_map([id], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
