@@ -267,6 +267,7 @@ fn api_tables() -> (Table, Table) {
         .route("/runs", &["GET"], get(runs::list_runs))
         .route("/runs/{id}", &["GET"], get(runs::get_run))
         .route("/runs/{id}/cancel", &["POST"], post(runs::cancel_run))
+        .route("/runs/{id}/start-now", &["POST"], post(runs::start_run_now))
         .route(
             "/runs/{id}/override-hold",
             &["POST"],

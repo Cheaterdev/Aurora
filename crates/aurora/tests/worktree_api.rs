@@ -576,8 +576,12 @@ async fn a_usage_limit_ends_limit_reached_with_its_reset_time() {
     server.project(1, None).await;
     let line =
         r#"{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1760000000"}"#;
+    // The restart is its own test; here a person hears of the limit at once.
     let (_, user, _) = server
-        .agent(&["--say", line, "--exit", "1"], json!({}))
+        .agent(
+            &["--say", line, "--exit", "1"],
+            json!({"auto_restart": false}),
+        )
         .await;
     server.assign(1, user).await;
     let run = server.one_finished().await;

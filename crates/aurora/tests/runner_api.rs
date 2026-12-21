@@ -1263,7 +1263,7 @@ async fn a_duration_budget_stops_the_run_without_calling_it_failed() {
 async fn a_failure_that_names_the_usage_limit_is_a_limit_hit_and_not_a_failure() {
     let mut server = Server::start().await;
     server.project("AA").await;
-    let (_, user, _) = server
+    let (agent, user, _) = server
         .agent(
             &fake_agent(),
             &[
@@ -1272,6 +1272,14 @@ async fn a_failure_that_names_the_usage_limit_is_a_limit_hit_and_not_a_failure()
                 "--exit",
                 "1",
             ],
+        )
+        .await;
+    // Without it the hit would leave a waiting restart behind the run.
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"auto_restart": false})),
         )
         .await;
     server.assign(1, user).await;
@@ -1310,6 +1318,54 @@ async fn a_failure_that_names_the_usage_limit_is_a_limit_hit_and_not_a_failure()
         .unwrap();
     let payload: Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(payload["reset_at"], 1_900_000_000_000_i64);
+    let report = aurora_store::invariants::check_file(&server.db).unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+}
+
+#[tokio::test]
+async fn a_usage_limit_leaves_one_waiting_run_that_a_person_can_start_now() {
+    let mut server = Server::start().await;
+    server.project("AA").await;
+    let (_, user, _) = server
+        .agent(
+            &fake_agent(),
+            &[
+                "--say",
+                r#"{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1900000000"}"#,
+                "--exit",
+                "1",
+            ],
+        )
+        .await;
+    server.assign(1, user).await;
+    let first = server.wait_run(Some(1), true).await;
+    assert_eq!(first["limit_hit"], true, "{first}");
+
+    let waiting = server.owner("GET", "/runs/2", None).await;
+    assert_eq!(waiting["status"], "queued", "{waiting}");
+    assert_eq!(waiting["restart_of"], 1, "{waiting}");
+    assert_eq!(waiting["not_before"], 1_900_000_060_000_i64, "{waiting}");
+    let page = server.page("/p/AA/runs/2").await;
+    assert!(page.body.contains("Waiting until"), "{}", page.body);
+    assert!(page.body.contains("start-run-now"), "{}", page.body);
+    let notices = server.owner("GET", "/notifications", None).await;
+    assert!(!notices.to_string().contains("limit_reached"), "{notices}");
+
+    // The scheduler leaves it alone until its time; a person starts it now.
+    settle().await;
+    let still = server.owner("GET", "/runs/2", None).await;
+    assert_eq!(still["status"], "queued", "{still}");
+    server.owner("POST", "/runs/2/start-now", None).await;
+    let second = server.wait_run(Some(2), true).await;
+    assert_eq!(second["limit_hit"], true, "{second}");
+    assert_eq!(second["restart_attempt"], 1, "{second}");
+    // Starting a run that does not wait is refused.
+    let again = server
+        .api("POST", "/runs/2/start-now", Some(&server.owner), None)
+        .await;
+    assert_eq!(again.status, 409, "{}", again.body);
+
+    server.shutdown().await;
     let report = aurora_store::invariants::check_file(&server.db).unwrap();
     assert!(report.ok(), "{:#?}", report.failed());
 }

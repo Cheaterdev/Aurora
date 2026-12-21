@@ -493,6 +493,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/runs/{id}` | Any (an agent gets less) | runs.read |
 | POST | `/runs/{id}/cancel` | Person | - |
 | POST | `/runs/{id}/override-hold` | Person | - |
+| POST | `/runs/{id}/start-now` | Person | - |
 | GET | `/runs/{id}/blocks` | Any | - |
 | GET | `/runs/{id}/transcript` | Person | - |
 | GET | `/runs/{id}/transcript.txt` | Person | - |
@@ -1822,6 +1823,16 @@ or `blocked by DEMO-n` for an open blocker); `undeclared` tasks declare no area,
 so Aurora cannot tell what they touch and never holds them. At most 100 tasks
 per list. The same lists are the `parallel.*` prompt variables of an agent
 with a single context.
+
+### `POST /api/v1/runs/{id}/start-now`
+
+Owner or member (an agent's key gets `403`). Starts a run that waits for a
+time now: the restart of a run that hit the usage limit (`not_before` is set,
+see [agents.md](agents.md)). The run stays `queued` and the scheduler starts
+it as soon as the gates and limits allow. `409` for a run that is not waiting
+for a time, `404`. It takes a request id. A run shows `not_before`,
+`restart_of` and `restart_attempt` (0 for any other run); an agent has
+`auto_restart` (create and `PATCH /agents/{id}`).
 
 ### `POST /api/v1/runs/{id}/override-hold`
 

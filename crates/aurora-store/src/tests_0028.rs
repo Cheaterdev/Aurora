@@ -89,6 +89,24 @@ async fn a_limit_hit_must_end_canceled() {
 async fn a_limit_hit_is_not_counted_as_a_failed_run_of_the_card() {
     let (_dir, store, agent, _) = world().await;
     let issue = 1;
+    // Each hit would otherwise leave a waiting restart on the card.
+    store
+        .write(move |tx| {
+            let actor = crate::tests_support::test_actor(tx);
+            crate::agents::update_agent(
+                tx,
+                5,
+                &actor,
+                agent,
+                crate::agents::AgentPatch {
+                    auto_restart: Some(false),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+        })
+        .await
+        .unwrap();
     for status in [RunStatus::Failed, RunStatus::Failed] {
         let run = started(&store, agent, "TRK", 1).await;
         assert!(finish(&store, run, DAY_START, Outcome::new(status)).await);

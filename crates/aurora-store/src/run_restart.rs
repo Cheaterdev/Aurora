@@ -1,0 +1,230 @@
+//! Restarting a run that ended at the model provider's usage limit.
+//!
+//! [`finish_run`](crate::runs::finish_run) decides in the same transaction
+//! that records the limit: one new `queued` run of the same agent, issue and
+//! context, with `not_before` set to the reset time plus a margin, or, when the
+//! provider gave no reset time, a configurable wait, tried a few times. The
+//! waiting run is an ordinary queued row, so it survives a restart of the
+//! server, and the unique index on `restart_of` makes a second one impossible.
+//! Gates, budgets and the queue limits apply when it is promoted, as for any
+//! start. Everything that depends on the clock takes `now` from the caller.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use crate::StoreError;
+use crate::contexts::Pick;
+use crate::projects::{conflict, not_found};
+use crate::runs::{self, Limits, NewRun};
+
+/// How long after the reported reset the restart starts.
+pub const MARGIN_MS: i64 = 60_000;
+/// Restarts in a row after reported reset times; a provider that keeps
+/// reporting a reset that does not hold must not keep a card busy for ever.
+pub const MAX_KNOWN_CHAIN: i64 = 10;
+/// The wait and the number of tries when the reset time is not known.
+pub const DEFAULT_UNKNOWN_WAIT_MS: i64 = 3_600_000;
+pub const DEFAULT_UNKNOWN_TRIES: i64 = 3;
+
+static UNKNOWN_WAIT_MS: AtomicI64 = AtomicI64::new(DEFAULT_UNKNOWN_WAIT_MS);
+static UNKNOWN_TRIES: AtomicI64 = AtomicI64::new(DEFAULT_UNKNOWN_TRIES);
+
+/// Sets the wait and the number of tries used when the provider did not say
+/// when the limit resets. Called once at start-up.
+pub fn set_unknown_reset_policy(wait_ms: i64, tries: i64) {
+    UNKNOWN_WAIT_MS.store(wait_ms.max(1_000), Ordering::Relaxed);
+    UNKNOWN_TRIES.store(tries.max(0), Ordering::Relaxed);
+}
+
+/// When and how many times in a row a restart is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub not_before: i64,
+    pub attempt: i64,
+}
+
+/// Why the card no longer needs a restart of `restart_of`; `this` is the
+/// waiting restart itself, which is not a newer run. `None`: it still does.
+pub(crate) fn problem(
+    tx: &Transaction<'_>,
+    restart_of: i64,
+    this: Option<i64>,
+) -> Result<Option<String>, StoreError> {
+    // Issue, reason, context, the agent's user, archived, assignee, card done.
+    type Row = (i64, String, Option<i64>, i64, bool, Option<i64>, bool);
+    let found: Option<Row> = tx
+        .query_row(
+            "SELECT r.issue_id, r.reason, r.context_id, a.user_id, i.archived <> 0,
+                    i.assignee_id, c.state_type IN ('completed', 'canceled')
+             FROM run r JOIN agent a ON a.id = r.agent_id
+                        JOIN issue i ON i.id = r.issue_id
+                        JOIN \"column\" c ON c.id = i.column_id
+             WHERE r.id = ?1",
+            [restart_of],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((issue_id, reason, context_id, agent_user, archived, assignee, finished)) = found
+    else {
+        return Ok(Some("the run is gone".to_string()));
+    };
+    if archived {
+        return Ok(Some("issue archived".to_string()));
+    }
+    if finished {
+        return Ok(Some("card completed".to_string()));
+    }
+    if reason == "assigned" && assignee != Some(agent_user) {
+        return Ok(Some("card no longer assigned to the agent".to_string()));
+    }
+    if let Some(id) = context_id {
+        let archived: bool = tx.query_row(
+            "SELECT status = 'archived' FROM agent_context WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if archived {
+            return Ok(Some("context archived".to_string()));
+        }
+    }
+    let newer: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2 AND id <> ?3)",
+        params![issue_id, restart_of, this.unwrap_or(0)],
+        |row| row.get(0),
+    )?;
+    if newer {
+        return Ok(Some("a newer run exists".to_string()));
+    }
+    Ok(None)
+}
+
+/// Whether the limited run `run_id` is restarted, and when.
+pub(crate) fn plan(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    reset_at: Option<i64>,
+) -> Result<Option<Plan>, StoreError> {
+    let (auto, enabled, attempt): (bool, bool, i64) = tx.query_row(
+        "SELECT a.auto_restart, a.enabled, r.restart_attempt
+         FROM run r JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if !auto || !enabled {
+        return Ok(None);
+    }
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE restart_of = ?1)",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    if taken || problem(tx, run_id, None)?.is_some() {
+        return Ok(None);
+    }
+    let attempt = attempt + 1;
+    let not_before = match reset_at {
+        Some(reset) if attempt <= MAX_KNOWN_CHAIN => reset.max(now) + MARGIN_MS,
+        Some(_) => return Ok(None),
+        None if attempt <= UNKNOWN_TRIES.load(Ordering::Relaxed) => {
+            now + UNKNOWN_WAIT_MS.load(Ordering::Relaxed)
+        }
+        None => return Ok(None),
+    };
+    Ok(Some(Plan {
+        not_before,
+        attempt,
+    }))
+}
+
+/// Queues the restart of `run_id`. `Ok(None)` when the run cannot be created
+/// now (another run of the card is active, the run limits refuse); the limited
+/// run then simply stays as it ended.
+pub(crate) fn queue(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    plan: Plan,
+) -> Result<Option<i64>, StoreError> {
+    let detail = runs::get_run(tx, run_id)?;
+    let (boot_id, comment_id, base_branch): (Option<String>, Option<i64>, Option<String>) = tx
+        .query_row(
+            "SELECT boot_id, trigger_comment_id, requested_base_branch FROM run WHERE id = ?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+    let run = &detail.run;
+    let new = NewRun {
+        agent_id: run.agent_id,
+        project: run.project.clone(),
+        number: run.issue_number,
+        reason: run.reason,
+        trigger_event_id: None,
+        // A message a person wrote is kept; any other is rendered again when
+        // the run starts, so it names the state of the card then.
+        message: run.edited.then(|| detail.message.clone()),
+        template_source: None,
+        template_id: None,
+        edited: run.edited,
+        boot_id: boot_id.unwrap_or_default(),
+        failed: None,
+        worktree_root: None,
+        base_branch,
+        comment_id,
+        // No room at all: the run waits in the queue; the scheduler promotes it.
+        limits: Some(Limits {
+            max_runs: 0,
+            max_queued_per_agent: i64::MAX,
+            max_queue_wait_ms: 0,
+        }),
+    };
+    let pick = match (run.project_context_id, run.context_id) {
+        (None, Some(id)) => Pick::Id(id),
+        _ => Pick::Auto,
+    };
+    let created = match runs::create_run_choosing(tx, now, None, new, &pick) {
+        Ok(created) => created,
+        Err(StoreError::Rejected(_)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let id = created.run.id;
+    tx.execute(
+        "UPDATE run SET not_before = ?1, restart_of = ?2, restart_attempt = ?3 WHERE id = ?4",
+        params![plan.not_before, run_id, plan.attempt, id],
+    )?;
+    Ok(Some(id))
+}
+
+/// A person starts a waiting restart now instead of at the reset time.
+/// `Conflict` when the run is not a queued run that waits for a time.
+pub fn start_now(tx: &Transaction<'_>, run_id: i64) -> Result<(), StoreError> {
+    let changed = tx.execute(
+        "UPDATE run SET not_before = NULL
+         WHERE id = ?1 AND status = 'queued' AND not_before IS NOT NULL",
+        [run_id],
+    )?;
+    if changed == 1 {
+        return Ok(());
+    }
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE id = ?1)",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Err(conflict("the run is not waiting for a time"))
+    } else {
+        Err(not_found("run"))
+    }
+}

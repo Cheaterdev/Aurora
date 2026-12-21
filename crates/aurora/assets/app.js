@@ -797,6 +797,8 @@
       previewRun(button);
     } else if (action === 'cancel-run') {
       cancelRun(button);
+    } else if (action === 'start-run-now') {
+      startRunNow(button);
     } else if (action === 'more-output') {
       var panel = button.closest('.run-output');
       if (panel && panel.outputState) { button.hidden = true; outputFetch(panel.outputState); }
@@ -2501,6 +2503,18 @@
       .then(function () { location.reload(); }, function (err) {
         button.disabled = false;
         message($('#area-map-msg'), err.message, 'error');
+      });
+  }
+
+  // A restart that waits for the usage limit to reset starts now.
+  function startRunNow(button) {
+    button.disabled = true;
+    api('POST', '/runs/' + button.dataset.runId + '/start-now')
+      .then(function () {
+        if (page === 'run') { refreshRun(); } else if (page === 'runs') { refreshRunList(); } else if (cardShown()) { refreshRuns(); } else { location.reload(); }
+      }, function (err) {
+        button.disabled = false;
+        toast(err.message, 'error');
       });
   }
 

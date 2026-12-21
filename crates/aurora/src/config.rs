@@ -268,6 +268,13 @@ pub struct Config {
     /// Not in the usage text: `--max-queue-wait-secs <n>` /
     /// `AURORA_MAX_QUEUE_WAIT_SECS`, 0 (never) to 604800.
     pub max_queue_wait: Option<Duration>,
+    /// How long to wait before restarting a run that hit the provider's usage
+    /// limit when the provider gave no reset time; `None` means one hour.
+    /// `AURORA_LIMIT_RETRY_WAIT_SECS`, 60 to 86400.
+    pub limit_retry_wait: Option<Duration>,
+    /// How many restarts in a row are tried then; `None` means 3.
+    /// `AURORA_LIMIT_RETRIES`, 0 to 20.
+    pub limit_retries: Option<i64>,
     /// Start a run that uses an agent context in a stable folder of its own
     /// under the data folder, because the agent program may keep its saved
     /// sessions per working folder. On unless `AURORA_CONTEXT_FOLDERS` is `0`
@@ -319,6 +326,8 @@ impl Default for Config {
             automation_max_depth: None,
             automation_per_minute: None,
             max_queue_wait: None,
+            limit_retry_wait: None,
+            limit_retries: None,
             context_folders: true,
             backup_every: None,
             backup_keep: None,
@@ -802,6 +811,28 @@ impl Config {
         }
         if let Some(v) = env("AURORA_MAX_QUEUE_WAIT_SECS") {
             config.max_queue_wait = parse_queue_wait(&v).context("AURORA_MAX_QUEUE_WAIT_SECS")?;
+        }
+        if let Some(v) = env("AURORA_LIMIT_RETRY_WAIT_SECS") {
+            let secs: u64 = v
+                .trim()
+                .parse()
+                .ok()
+                .filter(|n| (60..=86_400).contains(n))
+                .with_context(|| {
+                    format!("AURORA_LIMIT_RETRY_WAIT_SECS: {v:?} is not a number from 60 to 86400")
+                })?;
+            config.limit_retry_wait = Some(Duration::from_secs(secs));
+        }
+        if let Some(v) = env("AURORA_LIMIT_RETRIES") {
+            let tries: i64 = v
+                .trim()
+                .parse()
+                .ok()
+                .filter(|n| (0..=20).contains(n))
+                .with_context(|| {
+                    format!("AURORA_LIMIT_RETRIES: {v:?} is not a number from 0 to 20")
+                })?;
+            config.limit_retries = Some(tries);
         }
         if let Some(v) = env("AURORA_CONTEXT_FOLDERS") {
             config.context_folders = !matches!(v.trim(), "0" | "false");

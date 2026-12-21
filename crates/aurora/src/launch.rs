@@ -51,6 +51,16 @@ pub async fn run(
 
     // Reconciles runs a crash left active, then starts the dispatcher; its
     // shutdown (kill children, mark runs interrupted) is a hook of `serve_with`.
+    aurora_store::run_restart::set_unknown_reset_policy(
+        config
+            .limit_retry_wait
+            .map_or(aurora_store::run_restart::DEFAULT_UNKNOWN_WAIT_MS, |wait| {
+                i64::try_from(wait.as_millis()).unwrap_or(i64::MAX)
+            }),
+        config
+            .limit_retries
+            .unwrap_or(aurora_store::run_restart::DEFAULT_UNKNOWN_TRIES),
+    );
     let defaults = crate::runner::RunnerOptions::default();
     let runner_options = crate::runner::RunnerOptions {
         max_runs: config.max_runs.unwrap_or(defaults.max_runs),

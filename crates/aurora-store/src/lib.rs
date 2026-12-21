@@ -69,6 +69,7 @@ pub mod review_comments;
 pub mod review_gate;
 pub mod reviews;
 pub mod run_list;
+pub mod run_restart;
 pub mod runs;
 pub mod search;
 pub mod settings;
@@ -1246,6 +1247,8 @@ mod tests_reviewer_agent;
 mod tests_reviews;
 #[cfg(test)]
 mod tests_run_list;
+#[cfg(test)]
+mod tests_run_restart;
 #[cfg(test)]
 mod tests_runs;
 #[cfg(test)]

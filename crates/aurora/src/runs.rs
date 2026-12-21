@@ -352,6 +352,26 @@ pub(crate) async fn cancel_run(
     Ok(response)
 }
 
+/// A person starts a run that waits for the usage limit to reset now instead.
+/// Gates and limits still apply when the scheduler promotes it.
+pub(crate) async fn start_run_now(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Extension(runner): Extension<Option<Runner>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    not_for_agents(&principal, "start waiting runs")?;
+    let response = idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::run_restart::start_now(tx, id)?;
+        runs::get_run(tx, id)
+    })
+    .await?;
+    if let Some(runner) = runner {
+        runner.wake();
+    }
+    Ok(response)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QueueQuery {

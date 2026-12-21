@@ -454,6 +454,29 @@ work to that agent until the reset time.
 "limit_hit":true,"limit_reset_at":null
 ```
 
+**Restart after a usage limit.** Unless the agent's `auto_restart` is off (a
+setting of the agent; default on), a limit hit queues one new run of the same
+agent, card and context in the same transaction that records the hit. It
+carries `restart_of` (the limited run), `restart_attempt` (1 for the first) and
+`not_before`: the reset time plus one minute, or, when the provider gave no
+reset time, now plus a wait (default one hour,
+`AURORA_LIMIT_RETRY_WAIT_SECS`, 60 to 86400), tried at most
+`AURORA_LIMIT_RETRIES` times in a row (default 3, 0 to 20). After the last
+try, or when none is made, the usual `limit_reached` notification tells a
+person; while a restart is waiting it does not. Reset times that keep
+repeating stop after 10 restarts in a row.
+
+The waiting run is an ordinary queued run, so it survives a server restart and
+there is never more than one per limited run. The card and the run page show
+"waiting until <time>" with **Cancel** and **Start now** (`POST
+/api/v1/runs/{id}/start-now`). It starts only when its time has come and the
+usual gates, budgets and limits allow. It is canceled instead (reason on the
+run) when the card was completed or archived, the card is no longer assigned
+to the agent (for a run the assignment started), the agent or its context was
+disabled or archived, or another run of the card came after the limited one.
+Until the reset, the agent's other queued runs are not started either, so they
+do not hit the same limit; they start once it has passed.
+
 Lowering a limit never stops a run that is already going.
 
 ## How a run ends

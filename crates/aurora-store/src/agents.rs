@@ -135,6 +135,9 @@ pub struct Agent {
     /// The tool a worker must have to run this agent (`claude`, `codex`, a
     /// custom tool's name). Required when the placement is `worker`.
     pub tool: Option<String>,
+    /// Whether a run of this agent that ends at the provider's usage limit is
+    /// restarted by itself when the limit resets (see [`crate::run_restart`]).
+    pub auto_restart: bool,
     pub created: i64,
     pub updated: i64,
     /// `None` unless the reader is the owner; then flattened into the object.
@@ -170,6 +173,8 @@ pub struct NewAgent {
     pub role: Option<String>,
     pub placement: Option<String>,
     pub tool: Option<String>,
+    /// Default on.
+    pub auto_restart: Option<bool>,
     /// Project keys. Empty or absent: no project is allowed.
     #[serde(default)]
     pub projects: Vec<String>,
@@ -205,6 +210,7 @@ pub struct AgentPatch {
     pub placement: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub tool: Option<Option<String>>,
+    pub auto_restart: Option<bool>,
     pub projects: Option<Vec<String>>,
 }
 
@@ -394,7 +400,7 @@ const AGENT_SELECT: &str = "SELECT a.id, a.user_id, u.name, a.description, a.com
         a.model, a.instructions, a.work_dir, a.max_concurrent, a.timeout_seconds,
         a.on_assign, a.on_mention, a.enabled, a.created, a.updated,
         a.max_cost_micros, a.max_run_seconds, a.context_mode, a.manage_contexts,
-        a.manage_automations, a.role, a.manage_workflows, a.placement, a.tool
+        a.manage_automations, a.role, a.manage_workflows, a.placement, a.tool, a.auto_restart
      FROM agent a JOIN user u ON u.id = a.user_id";
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
@@ -421,6 +427,7 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         role: row.get(21)?,
         placement: row.get(23)?,
         tool: row.get(24)?,
+        auto_restart: row.get(25)?,
         created: row.get(14)?,
         updated: row.get(15)?,
         private: Some(AgentPrivate {
@@ -567,6 +574,9 @@ pub fn create_agent(
     let placement = clean_placement(new.placement.as_deref().unwrap_or(PLACEMENT_SERVER))?;
     let tool = clean_tool(new.tool.as_deref())?;
     check_placement(&placement, tool.as_deref())?;
+    // Only a setting that differs from the default is written to the event
+    // log, by `update_agent`; a new agent starts with it on.
+    let auto_restart = new.auto_restart.unwrap_or(true);
     let projects = resolve_projects(tx, &new.projects)?;
 
     let user = match (new.user_id, new.name.as_deref()) {
@@ -589,9 +599,9 @@ pub fn create_agent(
                             max_concurrent, timeout_seconds, on_assign, on_mention, enabled,
                             created, updated, max_cost_micros, max_run_seconds,
                             context_mode, manage_contexts, manage_automations, role,
-                            manage_workflows, placement, tool)
+                            manage_workflows, placement, tool, auto_restart)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22)",
+                 ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             user.id,
             description,
@@ -614,7 +624,8 @@ pub fn create_agent(
             role,
             manage_workflows,
             placement,
-            tool
+            tool,
+            auto_restart
         ],
     )
     .map_err(|err| {
@@ -875,6 +886,17 @@ pub fn update_agent(
             from_to(&mut changes, "tool", json!(current.tool), json!(next.tool));
         }
     }
+    if let Some(value) = patch.auto_restart {
+        next.auto_restart = value;
+        if value != current.auto_restart {
+            from_to(
+                &mut changes,
+                "auto_restart",
+                json!(current.auto_restart),
+                json!(value),
+            );
+        }
+    }
     check_placement(&next.placement, next.tool.as_deref())?;
     let new_projects = match &patch.projects {
         Some(keys) => Some(resolve_projects(tx, keys)?),
@@ -903,7 +925,7 @@ pub fn update_agent(
                           enabled = ?11, updated = ?12, max_cost_micros = ?14,
                           max_run_seconds = ?15, context_mode = ?16, manage_contexts = ?17,
                           manage_automations = ?18, role = ?19, manage_workflows = ?20,
-                          placement = ?21, tool = ?22
+                          placement = ?21, tool = ?22, auto_restart = ?23
          WHERE id = ?13",
         params![
             next.description,
@@ -927,7 +949,8 @@ pub fn update_agent(
             next.role,
             next.manage_workflows,
             next.placement,
-            next.tool
+            next.tool,
+            next.auto_restart
         ],
     )?;
     if let Some(list) = &new_projects {

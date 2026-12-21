@@ -524,6 +524,13 @@ pub struct Run {
     pub lease_until: Option<i64>,
     /// When a person asked the worker to stop the run, milliseconds.
     pub cancel_requested: Option<i64>,
+    /// A queued run is not started before this time, milliseconds: the
+    /// restart of a run that hit the usage limit waits for the reset.
+    pub not_before: Option<i64>,
+    /// The limited run this run restarts.
+    pub restart_of: Option<i64>,
+    /// How many restarts in a row this run is; 0 for any other run.
+    pub restart_attempt: i64,
 }
 
 /// A step of the plan an agent keeps while it works.
@@ -664,7 +671,8 @@ const RUN_SELECT: &str = concat!(
         r.plan_json, r.lines_added, r.lines_removed, r.files_edited, r.activity, ",
     step_columns!(),
     ", r.project_context_id, r.project_context_revision, r.context_model, r.context_effort,
-        r.worker_id, r.lease_until, r.cancel_requested
+        r.worker_id, r.lease_until, r.cancel_requested, r.not_before, r.restart_of,
+        r.restart_attempt
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -758,6 +766,9 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             worker_id: row.get(71)?,
             lease_until: row.get(72)?,
             cancel_requested: row.get(73)?,
+            not_before: row.get(74)?,
+            restart_of: row.get(75)?,
+            restart_attempt: row.get(76)?,
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -1055,7 +1066,7 @@ pub fn create_run_choosing(
             None => false,
         };
         let full = match &new.limits {
-            Some(limits) => !has_capacity(tx, agent.id, agent.max_concurrent, limits)?,
+            Some(limits) => !has_capacity(tx, now, agent.id, agent.max_concurrent, limits)?,
             None => false,
         };
         // Like the limits, the gates only apply when the caller runs a queue.
@@ -1289,6 +1300,7 @@ pub(crate) fn redact_keys(text: &str) -> String {
 /// promotes it on its next pass).
 fn has_capacity(
     conn: &Connection,
+    now: i64,
     agent_id: i64,
     max_concurrent: i64,
     limits: &Limits,
@@ -1304,7 +1316,7 @@ fn has_capacity(
     if mine >= max_concurrent {
         return Ok(false);
     }
-    Ok(next_startable(conn)?.is_none())
+    Ok(next_startable(conn, now)?.is_none())
 }
 
 /// Runs starting or running on the server itself: the global limit counts
@@ -1329,14 +1341,28 @@ pub(crate) const NOT_HELD_AND_AGENT_FREE: &str = "NOT EXISTS (SELECT 1 FROM work
                 WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
                < a.max_concurrent";
 
+/// A condition on a queued run `q` with its agent `a` at time `now`: the run
+/// is not waiting for a time (a restart waits for the usage limit to reset),
+/// and, unless it is such a restart, its agent has not hit the usage limit with
+/// a reset still ahead, so queued runs do not start only to hit it again.
+pub(crate) fn not_waiting(now: i64) -> String {
+    format!(
+        "(q.not_before IS NULL OR q.not_before <= {now})
+           AND (q.restart_of IS NOT NULL OR a.auto_restart = 0 OR NOT EXISTS (
+                SELECT 1 FROM run l WHERE l.agent_id = q.agent_id AND l.limit_hit = 1
+                  AND l.limit_reset_at > {now}))"
+    )
+}
+
 /// The oldest queued run that could start now on the server: its agent is
 /// placed on the server, its agent and context have room and no area hold
 /// stops it. (The global limit is the caller's.)
-fn next_startable(conn: &Connection) -> Result<Option<i64>, StoreError> {
+fn next_startable(conn: &Connection, now: i64) -> Result<Option<i64>, StoreError> {
+    let waiting = not_waiting(now);
     let mut stmt = conn.prepare(&format!(
         "SELECT q.id FROM run q JOIN agent a ON a.id = q.agent_id
          WHERE q.status = 'queued' AND a.placement = 'server' AND {CONTEXT_FREE}
-           AND {NOT_HELD_AND_AGENT_FREE}
+           AND {NOT_HELD_AND_AGENT_FREE} AND {waiting}
          ORDER BY q.queued_at, q.id"
     ))?;
     let ids = stmt
@@ -1542,6 +1568,13 @@ pub(crate) fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<Str
     if context_archived {
         return Ok(Some("context archived".to_string()));
     }
+    let restart_of: Option<i64> =
+        tx.query_row("SELECT restart_of FROM run WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?;
+    if let Some(original) = restart_of {
+        return crate::run_restart::problem(tx, original, Some(id));
+    }
     Ok(None)
 }
 
@@ -1568,7 +1601,9 @@ pub fn schedule(
     let mut out = Scheduled::default();
     let waiting: Vec<(i64, i64)> = {
         let mut stmt = tx.prepare(
-            "SELECT id, queued_at FROM run WHERE status = 'queued' ORDER BY queued_at, id",
+            // A restart waiting for a time is old only from that time on.
+            "SELECT id, COALESCE(MAX(queued_at, not_before), queued_at) FROM run
+             WHERE status = 'queued' ORDER BY queued_at, id",
         )?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
@@ -1609,7 +1644,7 @@ pub fn schedule(
         if local_running(tx)? >= limits.max_runs {
             break;
         }
-        let Some(id) = next_startable(tx)? else {
+        let Some(id) = next_startable(tx, now)? else {
             break;
         };
         out.promoted
@@ -2334,6 +2369,12 @@ pub fn finish_run(
         map.insert("limit_hit".into(), json!({ "reset_at": hit.reset_at }));
     }
     let report = report_of(&outcome);
+    // A limited run that is restarted is not yet a matter for a person; the
+    // Inbox hears of it when the restarts end.
+    let restart = match outcome.limit_hit {
+        Some(hit) => crate::run_restart::plan(tx, now, run_id, hit.reset_at)?,
+        None => None,
+    };
     if let Some(ending) = RunOutcome::classify(
         outcome.status,
         outcome.limit_hit.is_some(),
@@ -2410,7 +2451,7 @@ pub fn finish_run(
                 }),
             );
         }
-        if ending.notifies() {
+        if ending.notifies() && restart.is_none() {
             notifications::add_for_run(tx, now, run_id, ending)?;
         }
     }
@@ -2447,6 +2488,9 @@ pub fn finish_run(
                 "at": now,
             }),
         )?;
+    }
+    if let Some(plan) = restart {
+        crate::run_restart::queue(tx, now, run_id, plan)?;
     }
     Ok(true)
 }

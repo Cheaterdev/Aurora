@@ -324,6 +324,7 @@ pub fn claim(
     if !settings.enabled {
         return Ok(None);
     }
+    let waiting = runs::not_waiting(now);
     let candidates: Vec<(i64, i64, String, String)> = {
         let mut stmt = tx.prepare(&format!(
             "SELECT q.id, a.id, a.tool, p.key
@@ -334,7 +335,7 @@ pub fn claim(
                      SELECT 1 FROM agent_context c
                      WHERE c.id = q.context_id AND c.worker_id IS NOT NULL
                        AND c.worker_id <> ?1))
-               AND {CONTEXT_FREE} AND {NOT_HELD_AND_AGENT_FREE}
+               AND {CONTEXT_FREE} AND {NOT_HELD_AND_AGENT_FREE} AND {waiting}
              ORDER BY q.queued_at, q.id"
         ))?;
         let rows = stmt.query_map([worker_id], |row| {

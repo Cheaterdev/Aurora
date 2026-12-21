@@ -5028,6 +5028,15 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
                                     // only one of them is shown.
                                     @if run.outcome.is_some() { (outcome_chip(run)) } @else { (run_chip(run)) }
                                     @if run.worktree_state != WorktreeState::None { " " (worktree_chip(run)) }
+                                    @if let (RunStatus::Queued, Some(until)) = (run.status, run.not_before) {
+                                        " "
+                                        span.meta.run-waiting { "waiting until " (when_tag(until)) }
+                                        " "
+                                        button.btn data-variant="outline" data-size="xs" type="button"
+                                            data-action="start-run-now" data-run-id=(run.id) {
+                                            "Start now"
+                                        }
+                                    }
                                     @if run.status.is_active() {
                                         " "
                                         button.btn data-variant="outline" data-size="xs" type="button"
@@ -5124,7 +5133,23 @@ fn run_alerts(data: &RunPageData) -> Markup {
     let run = &data.detail.run;
     html! {
         div.run-alerts {
-            @if run.status == RunStatus::Queued {
+            @if let (RunStatus::Queued, Some(until)) = (run.status, run.not_before) {
+                div.alert.queue-note #run-waiting role="status" {
+                    (shell::icon(listing::ICON_CLOCK))
+                    h2 { "Waiting until " (when_tag(until)) }
+                    section {
+                        p {
+                            "The agent hit the model provider's usage limit. This run restarts it "
+                            "by itself when the limit resets."
+                        }
+                        @if data.user.kind == "human" {
+                            button.btn data-variant="outline" data-size="sm" type="button" data-action="start-run-now" data-run-id=(run.id) {
+                                "Start now"
+                            }
+                        }
+                    }
+                }
+            } @else if run.status == RunStatus::Queued {
                 div.alert.queue-note role="status" {
                     (shell::icon(listing::ICON_CLOCK))
                     h2 { "Waiting for a free slot" }

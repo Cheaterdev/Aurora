@@ -326,7 +326,7 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     "max_cost_micros" | "max_run_seconds" => {}
                     // Context settings are not modelled here.
                     "context_mode" | "manage_contexts" | "manage_automations"
-                    | "manage_workflows" | "role" => {}
+                    | "manage_workflows" | "role" | "auto_restart" => {}
                     "projects" => agent.projects = strings(to)?,
                     "placement" => agent.placement = text(to)?,
                     "tool" => agent.tool = to.as_str().map(str::to_string),
