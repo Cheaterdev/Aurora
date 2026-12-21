@@ -1876,7 +1876,9 @@ status changed from `completed`), the next completion writes the event again.
 Deleting an initiative never writes it. Payload `{id, title, marked, cards}`:
 `marked` is true when the status is `completed`; `cards` are the non-archived
 cards in board order as `{number, identifier, title, state_type}`. Initiatives
-already complete when the server was upgraded count as reported.
+already complete when the server was upgraded count as reported. An
+[automation](#automations) rule can trigger on it and make a card with
+`create_card`.
 
 ## Ideas
 
@@ -2845,10 +2847,13 @@ The rules of the project, oldest first.
 
 Body `{name, trigger: {event}, condition?, actions, enabled?}`; the actions
 include `start_agent` (`{"kind": "start_agent", "agent": "name", "context":
-"name"}`, `context` optional). `201` with the
+"name"}`, `context` optional) and, for a rule on `initiative.completed` only,
+`create_card` (`{"kind": "create_card", "title": "...", "column_id": n,
+"type_id": n, "in_initiative": true}`; every action that needs a card must come
+after it). `201` with the
 rule. `422` with the reason when the trigger, the condition or an action is not
-valid, when a rule has no actions or more than five, or when the rule would
-trigger itself; `409` for a name that is already used in the project (ignoring
+valid, when a rule has no actions or more than five, when an action needs a
+card the rule does not have, or when the rule would trigger itself; `409` for a name that is already used in the project (ignoring
 case). A new rule starts from the current end of the event log.
 
 ### `POST /api/v1/projects/{key}/automations/test`

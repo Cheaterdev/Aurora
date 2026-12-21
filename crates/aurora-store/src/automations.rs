@@ -60,9 +60,18 @@
 //!
 //! # Triggers
 //!
-//! [`TRIGGERS`]: issue, comment and link events, and the run events
-//! `run.finished` and `run.limit_hit`. A rule only ever sees events of its own
-//! project, and never a workflow's note about a limit or a refusal.
+//! [`TRIGGERS`]: issue, comment and link events, the run events
+//! `run.finished` and `run.limit_hit`, and `initiative.completed`. A rule only
+//! ever sees events of its own project, and never a workflow's note about a
+//! limit or a refusal.
+//!
+//! `initiative.completed` has no card of its own, so the issue fields of a
+//! condition are false for it (its `payload.title`, `payload.marked` and
+//! `payload.cards` can be compared). Its rules may use `create_card`, and every
+//! action that needs a card must come after it and acts on the new card; other
+//! combinations are refused when the rule is saved. An initiative completing
+//! again with a card a rule made in it still open or done counts as caused by
+//! that rule, so the rule does not fire on it again (the loop check below).
 //!
 //! # Actions
 //!
@@ -70,7 +79,11 @@
 //! null}`, `{"kind": "add_label", "label_id": n}`, `{"kind": "remove_label",
 //! "label_id": n}`, `{"kind": "comment", "text": "..."}` and
 //! `{"kind": "start_agent", "agent": "name", "context": "name"}` (`context` is
-//! optional). The comment text may use `{issue}`, `{title}`, `{actor}` and
+//! optional), and, on `initiative.completed` only, `{"kind": "create_card",
+//! "title": "...", "column_id": n, "type_id": n, "in_initiative": bool}`
+//! (`type_id` is needed when the project has several types; `in_initiative`
+//! defaults to true and puts the card in the initiative). The comment text and
+//! the card title may use `{issue}`, `{title}`, `{initiative}`, `{actor}` and
 //! `{rule}`; it is plain text, never code. Actions only touch the rule's own
 //! project and the issue of the event. `start_agent` starts the agent on that
 //! issue through the same path as an assignment (queue, budgets, the agent's
@@ -121,7 +134,12 @@ pub const TRIGGERS: &[&str] = &[
     "link.removed",
     "run.finished",
     "run.limit_hit",
+    crate::initiatives::COMPLETED_KIND,
 ];
+
+/// The trigger whose event has no card of its own: its actions that need a
+/// card act on the card its `create_card` made.
+const CARDLESS_TRIGGER: &str = crate::initiatives::COMPLETED_KIND;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -187,12 +205,29 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
     },
+    CreateCard {
+        title: String,
+        column_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        type_id: Option<i64>,
+        #[serde(default = "yes", skip_serializing_if = "is_yes")]
+        in_initiative: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
 }
 
 impl Action {
     /// The event kind this action writes.
     fn writes(&self) -> &'static str {
         match self {
+            Action::CreateCard { .. } => "issue.created",
             Action::Move { .. } => "issue.moved",
             Action::Assign { .. } | Action::AddLabel { .. } | Action::RemoveLabel { .. } => {
                 "issue.updated"
@@ -517,6 +552,8 @@ struct Facts {
     to_state: Option<String>,
     actor: Option<i64>,
     run: Option<RunFacts>,
+    /// The name of the initiative of an initiative event.
+    initiative: Option<String>,
     payload: Value,
 }
 
@@ -706,6 +743,11 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
         to_state,
         actor: event.actor,
         run,
+        initiative: if event.entity_kind == "initiative" {
+            event.payload["title"].as_str().map(String::from)
+        } else {
+            None
+        },
         payload: event.payload.clone(),
     })
 }
@@ -842,6 +884,40 @@ fn parse_actions(
                     }
                 }
             }
+            Action::CreateCard {
+                title,
+                column_id,
+                type_id,
+                ..
+            } => {
+                let len = title.trim().chars().count();
+                if len == 0 || len > crate::issues::MAX_TITLE_CHARS {
+                    return Err(invalid(format!(
+                        "action {at}: the card title must be 1-{} characters",
+                        crate::issues::MAX_TITLE_CHARS
+                    )));
+                }
+                if !exists(
+                    "SELECT 1 FROM \"column\" WHERE id = ?1 AND project_id = ?2",
+                    *column_id,
+                )? {
+                    return Err(invalid(format!(
+                        "action {at}: column {column_id} is not a column of project {}",
+                        project.key
+                    )));
+                }
+                if let Some(type_id) = type_id
+                    && !exists(
+                        "SELECT 1 FROM issue_type WHERE id = ?1 AND project_id = ?2",
+                        *type_id,
+                    )?
+                {
+                    return Err(invalid(format!(
+                        "action {at}: type {type_id} is not an issue type of project {}",
+                        project.key
+                    )));
+                }
+            }
         }
         actions.push(action);
     }
@@ -853,6 +929,39 @@ struct Checked {
     trigger: Trigger,
     condition: Value,
     actions: Vec<Action>,
+}
+
+/// `create_card` belongs to the trigger without a card, at most once; there,
+/// every action that needs a card must come after it.
+fn check_card_actions(trigger: &Trigger, actions: &[Action]) -> Result<(), StoreError> {
+    let cardless = trigger.event == CARDLESS_TRIGGER;
+    let mut has_card = false;
+    for (n, action) in actions.iter().enumerate() {
+        let at = n + 1;
+        if matches!(action, Action::CreateCard { .. }) {
+            if !cardless {
+                return Err(invalid(format!(
+                    "action {at}: create_card is only for rules on {CARDLESS_TRIGGER}; \
+                     a {} event already has its card",
+                    trigger.event
+                )));
+            }
+            if has_card {
+                return Err(invalid(format!(
+                    "action {at}: a rule creates at most one card"
+                )));
+            }
+            has_card = true;
+        } else if cardless && !has_card {
+            let value = serde_json::to_value(action)?;
+            let kind = value["kind"].as_str().unwrap_or("this action");
+            return Err(invalid(format!(
+                "action {at}: {kind} needs a card, and a {CARDLESS_TRIGGER} event has none; \
+                 put a create_card before it"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check(
@@ -874,6 +983,7 @@ fn check(
     let condition = condition.unwrap_or_else(|| json!({}));
     let parsed = parse_condition(&condition).map_err(|why| invalid(format!("condition: {why}")))?;
     let actions = parse_actions(project, conn, actions)?;
+    check_card_actions(&trigger, &actions)?;
     if parsed == Cond::All(Vec::new())
         && let Some(action) = actions.iter().find(|a| a.writes() == trigger.event)
     {
@@ -1310,6 +1420,12 @@ pub fn test_rule(
                         .to_string(),
                 );
             }
+            if trigger.event == CARDLESS_TRIGGER {
+                notes.push(format!(
+                    "a sample issue is not an initiative: payload fields are missing; try an \
+                     event id of a {CARDLESS_TRIGGER} event"
+                ));
+            }
             Event {
                 id: 0,
                 project_id: Some(project.id),
@@ -1340,13 +1456,28 @@ pub fn test_rule(
     let mut would_run = Vec::new();
     if matches {
         let actor_name = actor_name_of(conn, &event)?;
+        let mut card = card_of(&facts);
         for action in &actions {
             let mut value = serde_json::to_value(action)?;
-            if let (Action::Comment { text }, Some(map)) = (action, value.as_object_mut()) {
-                map.insert(
-                    "rendered".into(),
-                    json!(render(text, &name, &facts, &actor_name)),
-                );
+            let rendered = match action {
+                Action::Comment { text } => {
+                    Some(render(text, &name, card.as_ref(), &facts, &actor_name))
+                }
+                Action::CreateCard { title, .. } => {
+                    let title = render(title, &name, None, &facts, &actor_name);
+                    // The card does not exist yet: later actions name it by title.
+                    card = Some(Card {
+                        id: 0,
+                        number: 0,
+                        identifier: String::new(),
+                        title: title.clone(),
+                    });
+                    Some(title)
+                }
+                _ => None,
+            };
+            if let (Some(rendered), Some(map)) = (rendered, value.as_object_mut()) {
+                map.insert("rendered".into(), json!(rendered));
             }
             would_run.push(value);
         }
@@ -1488,7 +1619,7 @@ fn origin_of(conn: &Connection, event: &Event) -> Result<Origin, StoreError> {
             )
             .optional()?;
     }
-    Ok(match found {
+    let mut origin = match found {
         Some((depth, chain)) => Origin {
             depth,
             chain: serde_json::from_str(&chain)?,
@@ -1497,7 +1628,33 @@ fn origin_of(conn: &Connection, event: &Event) -> Result<Origin, StoreError> {
             depth: 0,
             chain: Vec::new(),
         },
-    })
+    };
+    if event.kind == CARDLESS_TRIGGER && event.entity_kind == "initiative" {
+        // Whoever finishes them, an initiative completes again through the
+        // cards rules made in it: that completion is caused by those rules.
+        let mut stmt = conn.prepare(
+            "SELECT o.depth, o.chain
+             FROM issue i
+             JOIN event e ON e.entity_kind = 'issue' AND e.entity_id = i.id
+                         AND e.kind = 'issue.created'
+             JOIN automation_origin o ON o.event_id = e.id
+             WHERE i.initiative_id = ?1 AND i.archived = 0",
+        )?;
+        let rows = stmt
+            .query_map([event.entity_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (depth, chain) in rows {
+            origin.depth = origin.depth.max(depth);
+            for rule in serde_json::from_str::<Vec<i64>>(&chain)? {
+                if !origin.chain.contains(&rule) {
+                    origin.chain.push(rule);
+                }
+            }
+        }
+    }
+    Ok(origin)
 }
 
 /// Fires the rules `event` triggers. Safe to call again for the same event: a
@@ -1738,17 +1895,38 @@ fn actor_name_of(conn: &Connection, event: &Event) -> Result<String, StoreError>
     })
 }
 
-fn render(text: &str, rule_name: &str, facts: &Facts, actor_name: &str) -> String {
-    let (issue, title) = facts
-        .issue
-        .as_ref()
-        .map_or((String::new(), String::new()), |i| {
-            (i.identifier.clone(), i.title.clone())
-        });
-    text.replace("{issue}", &issue)
-        .replace("{title}", &title)
+/// The card the actions of a firing work on: the event's own, or the one its
+/// `create_card` made.
+struct Card {
+    id: i64,
+    number: i64,
+    identifier: String,
+    title: String,
+}
+
+fn render(
+    text: &str,
+    rule_name: &str,
+    card: Option<&Card>,
+    facts: &Facts,
+    actor_name: &str,
+) -> String {
+    let (issue, title) = card.map_or(("", ""), |c| (c.identifier.as_str(), c.title.as_str()));
+    let initiative = facts.initiative.as_deref().unwrap_or("");
+    text.replace("{issue}", issue)
+        .replace("{title}", title)
+        .replace("{initiative}", initiative)
         .replace("{actor}", actor_name)
         .replace("{rule}", rule_name)
+}
+
+fn card_of(facts: &Facts) -> Option<Card> {
+    facts.issue.as_ref().map(|i| Card {
+        id: i.id,
+        number: i.number,
+        identifier: i.identifier.clone(),
+        title: i.title.clone(),
+    })
 }
 
 fn apply_all(
@@ -1760,13 +1938,46 @@ fn apply_all(
     event: &Event,
     facts: &Facts,
 ) -> Result<(), StoreError> {
-    let Some(issue) = &facts.issue else {
-        return Err(not_found("issue of the event"));
-    };
     let key = &rule.project;
     let actor_name = actor_name_of(tx, event)?;
+    let mut card = card_of(facts);
     for action in &rule.actions {
+        if let Action::CreateCard {
+            title,
+            column_id,
+            type_id,
+            in_initiative,
+        } = action
+        {
+            let initiative =
+                (*in_initiative && event.entity_kind == "initiative").then_some(event.entity_id);
+            let created = crate::issues::create_issue(
+                tx,
+                now,
+                actor,
+                key,
+                crate::issues::NewIssue {
+                    title: render(title, &rule.name, None, facts, &actor_name),
+                    type_id: *type_id,
+                    column_id: Some(*column_id),
+                    initiative,
+                    ..crate::issues::NewIssue::default()
+                },
+            )?;
+            let issue = created.issue;
+            card = Some(Card {
+                id: issue.id,
+                number: issue.number,
+                identifier: issue.identifier,
+                title: issue.title,
+            });
+            continue;
+        }
+        let Some(issue) = &card else {
+            return Err(not_found("issue of the event"));
+        };
         match action {
+            Action::CreateCard { .. } => {}
             Action::Move { column_id } => {
                 crate::issues::move_issue(
                     tx,
@@ -1827,7 +2038,7 @@ fn apply_all(
                     key,
                     issue.number,
                     crate::comments::NewComment {
-                        body: render(text, &rule.name, facts, &actor_name),
+                        body: render(text, &rule.name, Some(issue), facts, &actor_name),
                         parent: None,
                     },
                 )?;

@@ -29,12 +29,20 @@ A rule:
 
 `issue.created`, `issue.updated`, `issue.moved`, `issue.archived`,
 `issue.unarchived`, `issue.removal_requested`, `comment.created`, `link.added`,
-`link.removed`, and the run
-events `run.finished` and `run.limit_hit`. A rule looks at events of its own
-project only. Events about automations themselves never trigger a rule, and
+`link.removed`, the run events `run.finished` and `run.limit_hit`, and
+`initiative.completed`. A rule looks at events of its own project only. Events about automations themselves never trigger a rule, and
 neither does the comment an [agent workflow](workflows.md#limits) writes about a
 limit or a refused link. For a run event the issue fields below describe the
 issue the run works on, so the actions apply to that issue.
+
+`initiative.completed` (see `docs/api.md`) has no card of its own: the issue
+fields below are false for it, and its `payload.title`, `payload.marked` and
+`payload.cards` can be compared instead. Its rules make a card with
+`create_card`, and every action that needs a card (`move`, `assign`,
+`add_label`, `remove_label`, `comment`, `start_agent`) must come after it and
+acts on the new card. A rule that has such an action before its card, more than
+one `create_card`, or a `create_card` on any other trigger is refused when it is
+saved.
 
 ## Conditions
 
@@ -74,8 +82,9 @@ match it.
 | `move` | `column_id` |
 | `assign` | `assignee_id` (a user id, or `null` to unassign) |
 | `add_label`, `remove_label` | `label_id` |
-| `comment` | `text`, 1-2000 characters; `{issue}`, `{title}`, `{actor}` and `{rule}` are replaced |
+| `comment` | `text`, 1-2000 characters; `{issue}`, `{title}`, `{initiative}`, `{actor}` and `{rule}` are replaced |
 | `start_agent` | `agent` (the agent's name), `context` (optional context name) |
+| `create_card` | `initiative.completed` only: `title` (the same words are replaced), `column_id`, `type_id` (needed when the project has several types), `in_initiative` (default `true`: the card joins the initiative) |
 
 `start_agent` starts the agent on the issue of the event through the same path
 an assignment uses: the agent must be enabled and registered for the rule's
@@ -88,6 +97,14 @@ queue is full, the firing is `refused` and nothing stays applied. The same
 event never starts the same agent twice. The process starts after the firing has
 committed. A rule on `run.finished` or `run.limit_hit` that starts an agent
 needs a condition (for example on `run_agent` or `run_outcome`).
+
+`create_card` makes the card as the user `automation`, in the named column;
+the actions after it work on that card, so `start_agent` after it starts the
+agent on the new card. A card that joins the initiative reopens it. When the
+initiative completes again while a card a rule made is in it (open or done),
+that completion counts as caused by the rule, so the rule does not fire on it
+again and the firing is logged as `refused` (loop). Use `in_initiative: false`
+for a card that should not keep the initiative open.
 
 Actions run in order, as the user `automation` (role agent), on the issue of
 the event, inside the rule's own project. That is an agent's authority: moving a

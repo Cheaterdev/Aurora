@@ -51,7 +51,7 @@ impl RunStarter for Starter {
 
 /// The consumer, with agents it can start, until it has caught up. Returns the
 /// runs it created.
-async fn pump_runs(w: &World, limits: Limits, now: i64) -> Vec<Created> {
+pub(super) async fn pump_runs(w: &World, limits: Limits, now: i64) -> Vec<Created> {
     let mut all = Vec::new();
     for _ in 0..200 {
         let (more, mut started) = w
@@ -68,7 +68,7 @@ async fn pump_runs(w: &World, limits: Limits, now: i64) -> Vec<Created> {
 }
 
 /// An agent registered for `projects`; returns its registry id and user id.
-async fn agent(w: &World, name: &str, projects: &[&str], manage: bool) -> (i64, i64) {
+pub(super) async fn agent(w: &World, name: &str, projects: &[&str], manage: bool) -> (i64, i64) {
     let name = name.to_string();
     let projects: Vec<String> = projects.iter().map(ToString::to_string).collect();
     w.store
@@ -129,7 +129,7 @@ fn start(agent: &str, context: Option<&str>) -> Value {
     }
 }
 
-fn invalid(r: Rejection) -> String {
+pub(super) fn invalid(r: Rejection) -> String {
     match r {
         Rejection::Invalid(why) => why,
         other => panic!("expected invalid, got {other:?}"),

@@ -1602,7 +1602,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "create_automation",
-            "Create an automation rule. `trigger` is an event kind (issue.created, issue.updated, issue.moved, issue.archived, issue.unarchived, comment.created, link.added, link.removed, run.finished, run.limit_hit). `condition` is an object ({} or omitted: always); `actions` is a list of 1 to 5 of {kind: move|assign|add_label|remove_label|comment|start_agent, ...}. Allowed for people, and for an agent whose registry entry has manage_automations and which is registered for the project.",
+            "Create an automation rule. `trigger` is an event kind (issue.created, issue.updated, issue.moved, issue.archived, issue.unarchived, comment.created, link.added, link.removed, run.finished, run.limit_hit, initiative.completed). `condition` is an object ({} or omitted: always); `actions` is a list of 1 to 5 of {kind: move|assign|add_label|remove_label|comment|start_agent|create_card, ...}. On initiative.completed, which has no card, actions that need a card must follow a create_card {title, column_id, type_id?, in_initiative?} and act on the card it made. Allowed for people, and for an agent whose registry entry has manage_automations and which is registered for the project.",
             object(
                 vec![
                     project(),

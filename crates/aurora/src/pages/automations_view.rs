@@ -40,8 +40,11 @@ fn switch(data: &PageData, rule: &Rule) -> Markup {
     }
 }
 
-const NEW_HINT: &str = "trigger is an event such as issue.moved or run.finished; condition is {} \
-                        or all/any/not over {field, op, value}; actions is a list of up to 5.";
+const NEW_HINT: &str = "trigger is an event such as issue.moved, run.finished or \
+                        initiative.completed; condition is {} or all/any/not over \
+                        {field, op, value}; actions is a list of up to 5. On \
+                        initiative.completed, start with create_card {title, column_id}: \
+                        the actions after it work on that card.";
 
 /// The JSON editor of a rule, in a sheet: `id` names the sheet, its form and
 /// its textarea. A refused form comes back with the sheet open.

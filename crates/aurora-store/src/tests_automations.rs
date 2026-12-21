@@ -234,6 +234,7 @@ async fn checks_green(store: &Store) {
 }
 
 mod part2;
+mod part3;
 
 // ---- the grammar ----
 
