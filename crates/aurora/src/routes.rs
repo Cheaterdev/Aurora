@@ -637,6 +637,11 @@ fn api_tables() -> (Table, Table) {
             get(get_integration_setting).put(put_integration_setting),
         )
         .route(
+            "/projects/{key}/agent-approvals",
+            &["GET", "PUT"],
+            get(get_agent_approvals_setting).put(put_agent_approvals_setting),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -1992,6 +1997,46 @@ async fn put_integration_setting(
     idem::json(&store, StatusCode::OK, move |tx| {
         aurora_store::integration::set_allowed(tx, now_millis(), &actor, &key, body.allowed)?;
         Ok(json!({ "allowed": body.allowed }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentApprovalsSetting {
+    counts: bool,
+}
+
+/// Whether an agent's approval counts in the project: `{counts}`.
+async fn get_agent_approvals_setting(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let counts = store
+        .read(move |c| {
+            let project = projects::get_project(c, &key)?;
+            aurora_store::reviews::agent_approvals_count(c, project.id)
+        })
+        .await?;
+    Ok(Json(json!({ "counts": counts })).into_response())
+}
+
+/// Turns "agent approvals count" on or off (the owner only); answers `{counts}`.
+async fn put_agent_approvals_setting(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<AgentApprovalsSetting>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::reviews::set_agent_approvals_count(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            body.counts,
+        )?;
+        Ok(json!({ "counts": body.counts }))
     })
     .await
 }

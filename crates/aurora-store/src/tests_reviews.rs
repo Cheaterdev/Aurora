@@ -211,7 +211,7 @@ pub(crate) async fn ask(
         .await
 }
 
-async fn decide(
+pub(crate) async fn decide(
     store: &Store,
     by: Principal,
     review: i64,

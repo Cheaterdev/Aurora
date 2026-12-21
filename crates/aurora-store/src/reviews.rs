@@ -18,6 +18,10 @@
 //!   on takes decisions.
 //! * **Person or agent.** Every reviewer and decision stores its user's own
 //!   kind; the database refuses one stored with another kind.
+//! * **Agent approvals.** The project setting "agent approvals count" (off by
+//!   default, the owner's) decides whether [`revision_approved`] accepts an
+//!   agent's approval; a review's own state never does, and an agent's
+//!   approval is always shown as an agent's.
 //! * Every change is written with its event in one transaction. Opening a
 //!   review twice, or requesting the same reviewer twice, changes nothing;
 //!   a repeated decision request is answered by the request log.
@@ -30,6 +34,9 @@
 //!   (`reviewers` the user ids carried over from the change's previous review)
 //! * `review.reviewer_requested` `{issue_id, number, change_id, user_id, kind}`
 //! * `review.decision_recorded` `{issue_id, number, change_id, decision_id, actor_id, actor_kind, decision, from, to}`
+//!
+//! Entity `project`: `project.updated` `{agent_approvals_count}` from
+//! [`set_agent_approvals_count`].
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -39,7 +46,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::failpoints::{self, Point};
-use crate::projects::{Rejection, conflict, emit_as, get_project, invalid, not_found};
+use crate::projects::{Rejection, conflict, emit, emit_as, get_project, invalid, not_found};
 
 /// The longest note a decision keeps.
 pub const MAX_NOTE_CHARS: usize = 2000;
@@ -580,19 +587,99 @@ pub fn open_to(
     Ok(open)
 }
 
-/// The state the decisions give: each actor's newest decision counts.
-fn settle(conn: &Connection, review_id: i64) -> Result<ReviewState, StoreError> {
-    let (rejects, changes, person_approvals): (i64, i64, i64) = conn.query_row(
+/// Each actor's newest decision on the review, counted:
+/// `(rejects, change requests, person approvals, agent approvals)`.
+fn tally(conn: &Connection, review_id: i64) -> Result<(i64, i64, i64, i64), StoreError> {
+    Ok(conn.query_row(
         "SELECT
              COUNT(*) FILTER (WHERE d.decision = 'reject'),
              COUNT(*) FILTER (WHERE d.decision = 'request_changes'),
-             COUNT(*) FILTER (WHERE d.decision = 'approve' AND d.actor_kind = 'person')
+             COUNT(*) FILTER (WHERE d.decision = 'approve' AND d.actor_kind = 'person'),
+             COUNT(*) FILTER (WHERE d.decision = 'approve' AND d.actor_kind = 'agent')
          FROM review_decision d
          WHERE d.review_id = ?1 AND d.id = (SELECT MAX(id) FROM review_decision
                                             WHERE review_id = d.review_id AND actor_id = d.actor_id)",
         [review_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?)
+}
+
+/// Whether the project counts an agent's approval as an approval.
+pub fn agent_approvals_count(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+    let on: Option<bool> = conn
+        .query_row(
+            "SELECT agent_approvals_count <> 0 FROM project WHERE id = ?1",
+            [project_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    on.ok_or_else(|| not_found("project"))
+}
+
+/// Turns the project's "agent approvals count" setting on or off; the owner
+/// only. One `project.updated` event `{agent_approvals_count}` when it
+/// changed; `false` and nothing written when it was so already. Reviews keep
+/// their stored state: only [`revision_approved`] reads the setting.
+pub fn set_agent_approvals_count(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    key: &str,
+    on: bool,
+) -> Result<bool, StoreError> {
+    if !actor.is_owner() {
+        return Err(Rejection::Forbidden(
+            "only the owner can change whether an agent's approval counts".to_string(),
+        )
+        .into());
+    }
+    let project = get_project(tx, key)?;
+    if agent_approvals_count(tx, project.id)? == on {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE project SET agent_approvals_count = ?1 WHERE id = ?2",
+        params![on, project.id],
     )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "project",
+        project.id,
+        "project.updated",
+        &json!({ "agent_approvals_count": on }),
+    )?;
+    Ok(true)
+}
+
+/// Whether the revision `revision_id` (a change revision's row id) is
+/// approved: its review has no rejection and no request for changes standing,
+/// and a person's approval, or an agent's while the project's "agent
+/// approvals count" is on. `false` for a revision with no review.
+pub fn revision_approved(conn: &Connection, revision_id: i64) -> Result<bool, StoreError> {
+    let found: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT r.id, c.project_id FROM review r JOIN change c ON c.id = r.change_id
+             WHERE r.revision_id = ?1",
+            [revision_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((review_id, project_id)) = found else {
+        return Ok(false);
+    };
+    let (rejects, changes, people, agents) = tally(conn, review_id)?;
+    if rejects > 0 || changes > 0 {
+        return Ok(false);
+    }
+    Ok(people > 0 || (agents > 0 && agent_approvals_count(conn, project_id)?))
+}
+
+/// The state the decisions give: each actor's newest decision counts.
+fn settle(conn: &Connection, review_id: i64) -> Result<ReviewState, StoreError> {
+    let (rejects, changes, person_approvals, _) = tally(conn, review_id)?;
     Ok(if rejects > 0 {
         ReviewState::Rejected
     } else if changes > 0 {

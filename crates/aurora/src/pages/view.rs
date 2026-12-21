@@ -1488,6 +1488,27 @@ fn integration_form(allowed: bool) -> Markup {
     }
 }
 
+fn agent_approvals_form(counts: bool) -> Markup {
+    html! {
+        form.settings-form data-form="agent-approvals-settings" {
+            h3 { "Agent approvals" }
+            p.hint {
+                "An agent's approval of a change is always recorded and shown as an agent's. "
+                "When this is on, it also counts towards the revision being approved. "
+                "Off by default: only a person's approval counts."
+            }
+            div.field {
+                label.label.switch-line {
+                    input.input type="checkbox" role="switch" name="counts" checked[counts];
+                    "Agent approvals count"
+                }
+            }
+            button.btn data-variant="outline" type="submit" { "Save agent approvals" }
+            p.field-msg role="alert" {}
+        }
+    }
+}
+
 /// One line, the library's Alert, while a document is pinned. Pinning and
 /// unpinning are in the settings sheet.
 fn coordinator_notes_line(data: &BoardData) -> Markup {
@@ -1636,6 +1657,7 @@ fn settings_sheet(data: &BoardData) -> Markup {
                             (settings_panel("repository", false, html! {
                                 (repository_form(&data.project))
                                 (integration_form(data.integration_allowed))
+                                (agent_approvals_form(data.agent_approvals_count))
                             }))
                         }
                     }

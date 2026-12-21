@@ -2234,6 +2234,14 @@
         form.elements.allowed.checked = saved.allowed;
         message($('.field-msg', form), 'Saved', 'saved');
       });
+    },
+    'agent-approvals-settings': function (form) {
+      return api('PUT', '/projects/' + encodeURIComponent(project) + '/agent-approvals', {
+        counts: form.elements.counts.checked
+      }).then(function (saved) {
+        form.elements.counts.checked = saved.counts;
+        message($('.field-msg', form), 'Saved', 'saved');
+      });
     }
   };
 

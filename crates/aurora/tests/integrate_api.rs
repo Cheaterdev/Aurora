@@ -594,6 +594,54 @@ async fn mcp_integrates_for_a_coordinator_only_and_repeats_safely() {
     assert_eq!(read["structuredContent"]["change"]["state"], "integrated");
 }
 
+#[tokio::test]
+async fn the_agent_approvals_setting_is_the_owners_and_is_on_the_settings_sheet() {
+    let (s, _dir, _repo) = world(false).await;
+    const PATH: &str = "/api/v1/projects/AA/agent-approvals";
+    assert_eq!(
+        s.ok("GET", PATH, Value::Null).await,
+        json!({"counts": false})
+    );
+
+    let member = s.user_key("member", "write").await;
+    let refused = s
+        .call(&member, "PUT", PATH, Some(json!({"counts": true})), None)
+        .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let reader = s.user_key("reader", "read").await;
+    let read = s
+        .call(&reader, "PUT", PATH, Some(json!({"counts": true})), None)
+        .await;
+    assert!(read.status == 403, "{}", read.body);
+    assert_eq!(
+        s.ok("GET", PATH, Value::Null).await,
+        json!({"counts": false})
+    );
+
+    let board = s.page(&s.owner, "/p/AA").await;
+    assert!(
+        board.body.contains("Agent approvals count"),
+        "{}",
+        board.body
+    );
+    assert!(
+        board
+            .body
+            .contains("data-form=\"agent-approvals-settings\"")
+    );
+    let board = s.page(&member, "/p/AA").await;
+    assert!(!board.body.contains("Agent approvals count"));
+
+    assert_eq!(
+        s.ok("PUT", PATH, json!({"counts": true})).await,
+        json!({"counts": true})
+    );
+    assert_eq!(
+        s.ok("GET", PATH, Value::Null).await,
+        json!({"counts": true})
+    );
+}
+
 fn request_id_of(page: &str) -> String {
     let at = page
         .find("name=\"request_id\" value=\"")

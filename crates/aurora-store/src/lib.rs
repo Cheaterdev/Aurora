@@ -1236,6 +1236,8 @@ mod tests_retention;
 #[cfg(test)]
 mod tests_review_comments;
 #[cfg(test)]
+mod tests_review_setting;
+#[cfg(test)]
 mod tests_reviews;
 #[cfg(test)]
 mod tests_run_list;
