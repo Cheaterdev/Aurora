@@ -229,6 +229,30 @@ fn attempt_part(change: &Change, attempt: &Attempt) -> Markup {
     }
 }
 
+/// A link to the diff from the revision the reader last decided on or
+/// commented on to the newest one, or a note that it is the one shown.
+fn since_review(data: &ChangesData, change: &Change, from: &str, to: &str) -> Markup {
+    let (Some(since), Some(newest)) = (data.since_review.as_deref(), change.revisions.last())
+    else {
+        return html! {};
+    };
+    let n = ordinal(change, since).unwrap_or(0);
+    html! {
+        p.review-since {
+            @if from == since && to == newest.revision {
+                "Showing the changes since your last review (revision " (n) ")."
+            } @else {
+                a href={
+                    "/p/" (data.project.key) "/" (data.issue.number)
+                    "/changes?from=" (since) "&to=" (newest.revision) "#change-diff"
+                } {
+                    "Changes since your last review (revision " (n) ")"
+                }
+            }
+        }
+    }
+}
+
 /// `diff` is `None` when the task has no change or no revision yet.
 pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
     let key = data.project.key.as_str();
@@ -280,6 +304,7 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
                                 |d| d.to.as_str(),
                             );
                             (pair_form(change, from, to))
+                            (since_review(data, change, from, to))
                             (review_threads::comments_part(data))
                             (diff_part(data, change, diff))
                         }

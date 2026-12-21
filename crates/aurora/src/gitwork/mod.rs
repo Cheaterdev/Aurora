@@ -5,6 +5,7 @@
 
 use aurora_store::outcome::RepoEvidence;
 
+pub mod carry;
 pub mod diff;
 pub mod integrate;
 

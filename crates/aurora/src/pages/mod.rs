@@ -1024,6 +1024,42 @@ async fn changes_page(
     changes_response(&store, principal, key, number, query, None).await
 }
 
+/// Follows each open line thread of an earlier revision into the newest one
+/// through the diff between the two (cached per pair).
+async fn follow_earlier(data: &mut data::ChangesData, loaded: &crate::gitwork::diff::Loaded) {
+    use crate::gitwork::carry::{Outdated, Placement, carry};
+    let Some(change) = data.change.as_ref() else {
+        return;
+    };
+    let Some(newest) = change.revisions.last() else {
+        return;
+    };
+    let base_of = |revision: &str| {
+        change
+            .revisions
+            .iter()
+            .find(|r| r.revision == revision)
+            .and_then(|r| r.base.clone())
+    };
+    for earlier in &mut data.earlier {
+        let Some(anchor) = earlier.thread.anchor.as_ref() else {
+            continue;
+        };
+        let same_base =
+            base_of(&earlier.revision).is_some_and(|b| newest.base.as_ref() == Some(&b));
+        let placement = match loaded
+            .between(Some(&earlier.revision), Some(&newest.revision))
+            .await
+        {
+            Ok(diff) => carry(&diff, anchor, same_base),
+            Err(_) => Placement::Outdated {
+                why: Outdated::NoDiff,
+            },
+        };
+        earlier.placement = Some(placement);
+    }
+}
+
 /// Why the last press of a button on the Changes tab did nothing, shown by
 /// the part it belongs to.
 enum Notice {
@@ -1070,6 +1106,7 @@ async fn changes_response(
             change: data.change.clone(),
             repo: data.project.repo_path.clone(),
         };
+        follow_earlier(&mut data, &loaded).await;
         Some(
             loaded
                 .between(query.from.as_deref(), query.to.as_deref())

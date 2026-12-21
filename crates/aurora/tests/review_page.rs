@@ -722,3 +722,79 @@ async fn a_reviewer_comments_on_a_line_replies_and_resolves_from_the_page() {
     assert!(read.contains("Looks close overall"));
     assert!(!read.contains("/changes/comments"));
 }
+
+#[tokio::test]
+async fn a_new_revision_carries_unchanged_lines_marks_changed_ones_outdated_and_links_since_the_review()
+ {
+    // The fixture's runs record no base, so the page is asked for a pair.
+    let (s, _dir, repo, [first, second]) = world().await;
+    let (mia, mia_cookie) = s.member("Mia").await;
+    let reviews = "/api/v1/projects/AA/issues/1/change/reviews";
+    let opened = s.ok("POST", reviews, json!({})).await;
+    let id = opened["review"]["id"].as_i64().unwrap();
+    s.ok(
+        "POST",
+        &format!("{reviews}/{id}/reviewers"),
+        json!({"user_id": mia}),
+    )
+    .await;
+    let comments = format!("{reviews}/{id}/comments");
+    let on =
+        |line: i64, body: &str| json!({"body": body, "path": "a.txt", "side": "new", "line": line});
+    let kept =
+        s.ok("POST", &comments, on(3, "Keep this third line")).await["thread"]["comment"]["id"]
+            .as_i64()
+            .unwrap();
+    let changed =
+        s.ok("POST", &comments, on(2, "Escape the script")).await["thread"]["comment"]["id"]
+            .as_i64()
+            .unwrap();
+    let mia_tab = s.page(&mia_cookie, TAB).await;
+    let approved = s
+        .post_form(&mia_cookie, DECIDE, &decision(&mia_tab, "approve", ""))
+        .await;
+    assert_eq!(approved.status, 303, "{}", approved.body);
+
+    // Revision 3 adds a line on top and rewrites line 2: "third" moves to
+    // line 4 and its thread follows; the rewritten line's thread is outdated.
+    let third = commit_on_run(&repo, &[("a.txt", "top\na\nrewritten\nthird\n")]);
+    seed(&s.store, 1, "AA", 1, "builder3", &repo, third.clone()).await;
+    let latest = format!("{TAB}?from={first}&to={third}");
+    let tab = s.page(&mia_cookie, &latest).await;
+    let moved = format!("id=\"{}-R4\"", file_anchor("a.txt"));
+    let under = &tab[tab.find(&moved).unwrap()..];
+    let drawn = under.find(&format!("id=\"rt-{kept}\"")).unwrap();
+    assert!(drawn < under.find("rel=\"next\"").unwrap_or(under.len()));
+    assert!(tab.contains("carried over from revision 2"), "{tab}");
+    let block = &tab[tab.find(&format!("id=\"rt-{changed}\"")).unwrap()..];
+    let block = &block[..block.find("</details>").unwrap()];
+    assert!(block.contains("outdated"), "{block}");
+    assert!(block.contains("The line changed in a later revision."));
+    assert!(block.contains(&format!("?to={second}#{}-R2", file_anchor("a.txt"))));
+    assert!(!block.contains("name=\"parent\""));
+    assert!(tab.contains("2 open comment thread(s)"));
+
+    // Mia decided on revision 2: the page offers the diff since then and
+    // says she must review again.
+    let since = format!("/p/AA/1/changes?from={second}&amp;to={third}#change-diff");
+    assert!(tab.contains(&since), "{tab}");
+    assert!(tab.contains("Changes since your last review (revision 2)"));
+    assert!(tab.contains("To review again: Mia."));
+    let shown = s
+        .page(&mia_cookie, &format!("{TAB}?from={second}&to={third}"))
+        .await;
+    assert!(shown.contains("Showing the changes since your last review (revision 2)."));
+
+    // A resolved thread stays resolved and is not carried.
+    let resolved = s
+        .post_form(
+            &s.cookie,
+            &format!("/p/AA/1/changes/comments/{kept}"),
+            &format!("request_id=form-res-000002&review={id}&action=resolve"),
+        )
+        .await;
+    assert_eq!(resolved.status, 303, "{}", resolved.body);
+    let tab = s.page(&mia_cookie, &latest).await;
+    assert!(!tab.contains(&format!("id=\"rt-{kept}\"")));
+    assert!(tab.contains("1 open comment thread(s)"));
+}

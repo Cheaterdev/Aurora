@@ -11,11 +11,12 @@ use aurora_store::review_comments::{self, Anchor, Thread};
 use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
-use super::data::ChangesData;
+use super::data::{ChangesData, Earlier};
 use super::diff_view::{LineNotes, Side, line_anchor};
 use super::forms;
 use super::time::when_tag;
 use super::view::body_pieces;
+use crate::gitwork::carry::Placement;
 
 fn store_side(side: Side) -> review_comments::Side {
     match side {
@@ -96,8 +97,7 @@ fn comment_form(
     }
 }
 
-fn change_form(data: &ChangesData, comment: i64, action: &str, label: &str) -> Markup {
-    let review = data.threads.first().map_or(0, |t| t.review_id);
+fn change_form(data: &ChangesData, review: i64, comment: i64, action: &str, label: &str) -> Markup {
     html! {
         form.review-thread-action method="post" action={ (tab(data)) "/comments/" (comment) } {
             input type="hidden" name="request_id" value=(fresh_request_id());
@@ -108,12 +108,11 @@ fn change_form(data: &ChangesData, comment: i64, action: &str, label: &str) -> M
     }
 }
 
-fn comment_item(data: &ChangesData, comment: &Comment) -> Markup {
+fn comment_item(data: &ChangesData, review: i64, comment: &Comment) -> Markup {
     let deleted = comment.deleted.is_some();
     let agent = comment.author.kind != "human";
     let may_edit =
         data.may_comment && !deleted && (comment.author.id == data.user.id || owner(data));
-    let review = data.threads.first().map_or(0, |t| t.review_id);
     html! {
         li.comment.reply[comment.parent.is_some()] id={ "rc-" (comment.id) } data-comment-id=(comment.id) {
             div.comment-head {
@@ -153,9 +152,23 @@ fn comment_item(data: &ChangesData, comment: &Comment) -> Markup {
     }
 }
 
-fn thread_block(data: &ChangesData, thread: &Thread) -> Markup {
+/// The ordinal of `revision` among the change's revisions, from 1.
+fn ordinal(data: &ChangesData, revision: &str) -> usize {
+    data.change
+        .as_ref()
+        .and_then(|c| c.revisions.iter().position(|r| r.revision == revision))
+        .map_or(0, |at| at + 1)
+}
+
+/// `earlier` is set for a thread of an earlier revision's review: it says so,
+/// and takes no replies, since a reply lands on the newest revision's review.
+fn thread_block(data: &ChangesData, thread: &Thread, earlier: Option<&Earlier>) -> Markup {
     let root = &thread.comment;
     let resolved = thread.resolved.is_some();
+    let outdated = earlier.and_then(|e| match &e.placement {
+        Some(Placement::Outdated { why }) => Some(*why),
+        _ => None,
+    });
     let may_resolve =
         data.may_comment && (data.may_resolve || root.author.id == data.user.id || owner(data));
     let replies = root.replies.len();
@@ -175,22 +188,36 @@ fn thread_block(data: &ChangesData, thread: &Thread) -> Markup {
                 @if replies > 0 {
                     " " span.meta { (replies) " " (if replies == 1 { "reply" } else { "replies" }) }
                 }
+                @if let Some(e) = earlier {
+                    " " span.meta { "from revision " (ordinal(data, &e.revision)) }
+                }
+                @if outdated.is_some() {
+                    " " span.badge.review-outdated data-variant="secondary" { "outdated" }
+                }
+            }
+            @if let (Some(why), Some(e), Some(anchor)) = (outdated, earlier, &thread.anchor) {
+                p.hint.review-outdated-why {
+                    (why.text()) " "
+                    a href={ (tab(data)) "?to=" (e.revision) "#" (anchor_id(anchor)) } {
+                        "See the line in revision " (ordinal(data, &e.revision))
+                    }
+                }
             }
             ol.comments.review-comments {
-                (comment_item(data, root))
+                (comment_item(data, thread.review_id, root))
                 @for reply in &root.replies {
-                    (comment_item(data, reply))
+                    (comment_item(data, thread.review_id, reply))
                 }
             }
             div.review-thread-tools {
                 @if may_resolve {
                     @if resolved {
-                        (change_form(data, root.id, "reopen", "Reopen"))
+                        (change_form(data, thread.review_id, root.id, "reopen", "Reopen"))
                     } @else {
-                        (change_form(data, root.id, "resolve", "Resolve"))
+                        (change_form(data, thread.review_id, root.id, "resolve", "Resolve"))
                     }
                 }
-                @if data.may_comment && root.deleted.is_none() {
+                @if data.may_comment && root.deleted.is_none() && earlier.is_none() {
                     details.review-reply {
                         summary { "Reply" }
                         (comment_form(data, None, Some(root.id), "Reply"))
@@ -201,9 +228,45 @@ fn thread_block(data: &ChangesData, thread: &Thread) -> Markup {
     }
 }
 
-/// How many threads of the newest revision's review are open.
+/// How many threads are open: the newest revision's review's and those of
+/// earlier revisions (only their open ones are loaded).
 pub fn open_threads(data: &ChangesData) -> usize {
-    review_comments::open_count(&data.threads)
+    review_comments::open_count(&data.threads) + data.earlier.len()
+}
+
+/// Where an earlier thread's line sits in the newest revision, when it
+/// carried over.
+fn carried_to(earlier: &Earlier) -> Option<&Anchor> {
+    match &earlier.placement {
+        Some(Placement::Carried { anchor }) => Some(anchor),
+        _ => None,
+    }
+}
+
+/// The open threads of earlier revisions: general ones and outdated ones in
+/// full, carried line threads as links to their new line.
+fn earlier_part(data: &ChangesData) -> Markup {
+    if data.earlier.is_empty() {
+        return html! {};
+    }
+    html! {
+        section.review-earlier aria-labelledby="change-earlier-heading" {
+            h4 #change-earlier-heading { "Open threads from earlier revisions" }
+            @for e in &data.earlier {
+                @match carried_to(e) {
+                    Some(anchor) => {
+                        p.review-carried data-state="carried" {
+                            a href={ "#rt-" (e.thread.comment.id) } { (place(anchor)) }
+                            " " span.meta {
+                                "carried over from revision " (ordinal(data, &e.revision))
+                            }
+                        }
+                    }
+                    None => { (thread_block(data, &e.thread, Some(e))) }
+                }
+            }
+        }
+    }
 }
 
 /// The general threads, links to the line threads, and the box for a new
@@ -218,8 +281,9 @@ pub fn comments_part(data: &ChangesData) -> Markup {
             }
             (forms::flash(None, data.comment_notice.as_deref()))
             @for thread in &general {
-                (thread_block(data, thread))
+                (thread_block(data, thread, None))
             }
+            (earlier_part(data))
             @if !lines.is_empty() {
                 ul.review-line-threads aria-label="Comments on lines" {
                     @for thread in &lines {
@@ -237,7 +301,7 @@ pub fn comments_part(data: &ChangesData) -> Markup {
             @if data.may_comment {
                 (comment_form(data, None, None, "Comment"))
                 p.hint { "To comment on a line, choose its number in the diff." }
-            } @else if general.is_empty() && lines.is_empty() {
+            } @else if general.is_empty() && lines.is_empty() && data.earlier.is_empty() {
                 p.meta { "No comments yet." }
             }
         }
@@ -282,17 +346,26 @@ impl LineNotes for Notes<'_> {
             .iter()
             .filter(|t| t.anchor.as_ref().is_some_and(here))
             .collect();
+        let carried: Vec<&Earlier> = self
+            .data
+            .earlier
+            .iter()
+            .filter(|e| carried_to(e).is_some_and(here))
+            .collect();
         let compose = self
             .data
             .compose
             .as_ref()
             .filter(|a| self.data.may_comment && here(a));
-        if threads.is_empty() && compose.is_none() {
+        if threads.is_empty() && carried.is_empty() && compose.is_none() {
             return None;
         }
         Some(html! {
+            @for e in &carried {
+                (thread_block(self.data, &e.thread, Some(e)))
+            }
             @for thread in &threads {
-                (thread_block(self.data, thread))
+                (thread_block(self.data, thread, None))
             }
             @if let Some(anchor) = compose {
                 (comment_form(self.data, Some(anchor), None, "Comment on this line"))

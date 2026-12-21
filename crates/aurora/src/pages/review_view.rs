@@ -158,6 +158,30 @@ fn no_buttons(change: &Change, current: Option<&Review>) -> &'static str {
     }
 }
 
+/// Who decided on or was asked to review the latest earlier revision that
+/// has decisions, and has not decided on the newest one yet.
+fn review_again<'a>(earlier: Option<&'a Review>, current: Option<&Review>) -> Vec<&'a str> {
+    let Some(old) = earlier else {
+        return Vec::new();
+    };
+    let decided_now =
+        |id: i64| current.is_some_and(|r| r.decisions.iter().any(|d| d.actor_id == id));
+    let mut seen = Vec::new();
+    let mut names = Vec::new();
+    let people = old
+        .decisions
+        .iter()
+        .map(|d| (d.actor_id, d.actor_name.as_str()))
+        .chain(old.reviewers.iter().map(|r| (r.user_id, r.name.as_str())));
+    for (id, name) in people {
+        if !seen.contains(&id) && !decided_now(id) {
+            seen.push(id);
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// The review of the newest revision, or a plain note that it has none.
 pub fn review_part(data: &ChangesData, change: &Change) -> Markup {
     let Some(newest) = change.revisions.last() else {
@@ -190,6 +214,12 @@ pub fn review_part(data: &ChangesData, change: &Change) -> Markup {
                             @if let Some(old) = earlier {
                                 " The decisions on revision " (ordinal(change, old.revision_id))
                                 " (" (state_badge(old.state)) ") do not carry over to it."
+                            }
+                        }
+                        @let again = review_again(earlier, current);
+                        @if !again.is_empty() {
+                            p.review-again {
+                                "To review again: " (again.join(", ")) "."
                             }
                         }
                     }

@@ -612,6 +612,22 @@ pub struct ChangesData {
     pub compose: Option<aurora_store::review_comments::Anchor>,
     /// Why the last comment from the page was not saved.
     pub comment_notice: Option<String>,
+    /// The open threads of earlier revisions' reviews, oldest first, each
+    /// with what became of it in the newest revision (filled in by the page
+    /// handler, which can make diffs).
+    pub earlier: Vec<Earlier>,
+    /// The older revision the reader last decided on or commented on.
+    pub since_review: Option<String>,
+}
+
+/// An open thread of an earlier revision's review.
+pub struct Earlier {
+    pub thread: aurora_store::review_comments::Thread,
+    /// The revision the thread was written on.
+    pub revision: String,
+    /// Where its line sits in the newest revision; `None` for a general
+    /// thread, and until the page handler has followed it.
+    pub placement: Option<crate::gitwork::carry::Placement>,
 }
 
 pub fn load_changes(
@@ -646,7 +662,35 @@ pub fn load_changes(
         && change
             .as_ref()
             .is_some_and(|c| current.is_some() || (c.state.is_active() && newest.is_some()));
+    let mut earlier = Vec::new();
+    let mut since_review = None;
+    for review in reviews.iter().filter(|r| Some(r.revision_id) != newest) {
+        let found = aurora_store::review_comments::threads(conn, key, number, review.id)?;
+        let wrote = |c: &aurora_store::comments::Comment| c.author.id == principal.user_id;
+        let took_part = review
+            .decisions
+            .iter()
+            .any(|d| d.actor_id == principal.user_id)
+            || found
+                .iter()
+                .any(|t| wrote(&t.comment) || t.comment.replies.iter().any(wrote));
+        if took_part {
+            since_review = Some(review.revision.clone());
+        }
+        earlier.extend(
+            found
+                .into_iter()
+                .filter(|t| t.resolved.is_none())
+                .map(|thread| Earlier {
+                    thread,
+                    revision: review.revision.clone(),
+                    placement: None,
+                }),
+        );
+    }
     Ok(ChangesData {
+        earlier,
+        since_review,
         threads,
         may_comment,
         may_resolve,

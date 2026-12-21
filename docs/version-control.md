@@ -437,6 +437,19 @@ The Changes tab is also the review surface:
   reopen are drawn only for someone the store's rules let use them; a
   resolved thread is drawn collapsed. A `review_comment` notification in
   the inbox links to the tab's comments.
+* **Earlier revisions.** Open threads of earlier revisions' reviews show on
+  the newest one; resolved ones stay with their review. A line thread is
+  followed through the diff between its revision and the newest (the same
+  cached pair diff the tab shows): an unchanged line carries over to its new
+  number, in a renamed file too, and is drawn under that line; a changed or
+  removed line, a deleted file, a binary or too-large diff, or a removed
+  line whose base moved marks it outdated, with the reason and a link to
+  the line in the revision it was written on. These threads take resolve
+  and reopen but no replies.
+* **Since your last review.** When the reader decided on or commented on an
+  earlier revision, a link shows the diff from that revision to the newest.
+  When the newest revision has no decision, the panel names who decided on
+  or was asked to review the earlier one and must review again.
 
 ## Events emitted
 
