@@ -543,3 +543,182 @@ fn the_review_surface_fits_a_phone_and_uses_the_room_of_a_wide_screen() {
     assert!(rule(&css, "\n.diff-num::before {").contains("content: attr(data-n)"));
     assert!(rule(&css, "\n.diff-num {").contains("user-select: none"));
 }
+
+/// The value of `name` in the first form of `page` after `from`.
+fn field_after(page: &str, from: &str, name: &str) -> String {
+    let at = page
+        .find(from)
+        .unwrap_or_else(|| panic!("no {from} in the page"));
+    field_of(&page[at..], name)
+}
+
+fn plain(text: &str) -> String {
+    text.replace(' ', "+")
+}
+
+#[tokio::test]
+async fn a_reviewer_comments_on_a_line_replies_and_resolves_from_the_page() {
+    let (s, _dir, _repo, [first, second]) = world().await;
+    let shown = format!("{TAB}?from={first}&to={second}");
+    let (mia, mia_cookie) = s.member("Mia").await;
+    let (_, ned_cookie) = s.member("Ned").await;
+    let opened = s
+        .ok(
+            "POST",
+            "/api/v1/projects/AA/issues/1/change/reviews",
+            json!({}),
+        )
+        .await;
+    let id = opened["review"]["id"].as_i64().unwrap();
+    s.ok(
+        "POST",
+        &format!("/api/v1/projects/AA/issues/1/change/reviews/{id}/reviewers"),
+        json!({"user_id": mia}),
+    )
+    .await;
+
+    // A general comment from the plain form, drawn above the diff; Mia, a
+    // requested reviewer, finds it in her inbox with a link to the tab.
+    let tab = s.page(&s.cookie, &shown).await;
+    assert!(tab.contains("id=\"change-comments\""), "{tab}");
+    assert!(tab.contains("0 open comment thread(s)"));
+    let general = format!(
+        "request_id={}&revision={second}&body={}",
+        field_after(&tab, "id=\"change-comments\"", "request_id"),
+        plain("Looks close overall")
+    );
+    let posted = s
+        .post_form(&s.cookie, "/p/AA/1/changes/comments", &general)
+        .await;
+    assert_eq!(posted.status, 303, "{}", posted.body);
+    assert_eq!(
+        posted.header("location"),
+        Some("/p/AA/1/changes#change-comments")
+    );
+    let again = s
+        .post_form(&s.cookie, "/p/AA/1/changes/comments", &general)
+        .await;
+    assert_eq!(again.status, 303);
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM comment WHERE review_id IS NOT NULL")
+            .await,
+        1
+    );
+    let tab = s.page(&s.cookie, &shown).await;
+    let said = tab.find("Looks close overall").unwrap();
+    assert!(said < tab.find("class=\"diff-layout\"").unwrap());
+    let inbox = s.page(&mia_cookie, "/notifications").await;
+    assert!(
+        inbox.contains("href=\"/p/AA/1/changes#change-comments\""),
+        "{inbox}"
+    );
+    assert!(inbox.contains("Review of AA-1"));
+
+    // Mia chooses line 2 of a.txt: its number is a plain link that opens
+    // the line's comment box under the line.
+    let line = format!("{}-R2", file_anchor("a.txt"));
+    let mia_tab = s.page(&mia_cookie, &shown).await;
+    let link = format!(
+        "/p/AA/1/changes?from={first}&amp;to={second}&amp;path=a.txt&amp;side=new&amp;line=2#{line}"
+    );
+    assert!(mia_tab.contains(&link), "{mia_tab}");
+    let boxed = s
+        .page(&mia_cookie, &format!("{shown}&path=a.txt&side=new&line=2"))
+        .await;
+    let under = &boxed[boxed.find(&format!("id=\"{line}\"")).unwrap()..];
+    assert!(under.contains("Comment on this line"));
+    let form = format!(
+        "request_id={}&revision={second}&path=a.txt&side=new&line=2&body={}",
+        field_after(&boxed, &format!("id=\"{line}\""), "request_id"),
+        plain("Escape this %3Cscript%3E")
+    );
+    let posted = s
+        .post_form(&mia_cookie, "/p/AA/1/changes/comments", &form)
+        .await;
+    assert_eq!(posted.status, 303, "{}", posted.body);
+    assert_eq!(
+        posted.header("location"),
+        Some(format!("/p/AA/1/changes#{line}").as_str())
+    );
+    let thread: i64 = s
+        .count("SELECT MAX(id) FROM comment WHERE anchor_line = 2")
+        .await;
+
+    // The thread shows under its line, open, and counts in the panel.
+    let tab = s.page(&s.cookie, &shown).await;
+    let under = &tab[tab.find(&format!("id=\"{line}\"")).unwrap()..];
+    let drawn = under.find(&format!("id=\"rt-{thread}\"")).unwrap();
+    assert!(drawn < under.find("rel=\"next\"").unwrap());
+    assert!(tab.contains("Escape this &lt;script&gt;"));
+    assert!(tab.contains("2 open comment thread(s)"));
+
+    // The owner replies from the thread's reply form.
+    assert!(tab.contains(&format!("name=\"parent\" value=\"{thread}\"")));
+    let reply = format!(
+        "request_id=form-reply-000001&revision={second}&parent={thread}&body={}",
+        plain("Done in the next revision")
+    );
+    let posted = s
+        .post_form(&s.cookie, "/p/AA/1/changes/comments", &reply)
+        .await;
+    assert_eq!(posted.status, 303, "{}", posted.body);
+    assert_eq!(
+        posted.header("location"),
+        Some(format!("/p/AA/1/changes#rt-{thread}").as_str())
+    );
+
+    // Ned was not asked and did not write it: no Resolve button for him,
+    // and a forged one is refused.
+    let ned_tab = s.page(&ned_cookie, &shown).await;
+    let ned_thread = &ned_tab[ned_tab.find(&format!("id=\"rt-{thread}\"")).unwrap()..];
+    let ned_thread = &ned_thread[..ned_thread.find("</details>").unwrap()];
+    assert!(!ned_thread.contains("value=\"resolve\""), "{ned_thread}");
+    let action = format!("/p/AA/1/changes/comments/{thread}");
+    let forged = s
+        .post_form(
+            &ned_cookie,
+            &action,
+            &format!("request_id=form-ned-000001&review={id}&action=resolve"),
+        )
+        .await;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    assert!(forged.body.contains("Not saved:"));
+
+    // Mia edits her comment and resolves the thread; it is drawn collapsed.
+    let edited = s
+        .post_form(
+            &mia_cookie,
+            &action,
+            &format!(
+                "request_id=form-edit-000001&review={id}&action=edit&body={}",
+                plain("Escape this text")
+            ),
+        )
+        .await;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let resolved = s
+        .post_form(
+            &mia_cookie,
+            &action,
+            &format!("request_id=form-res-000001&review={id}&action=resolve"),
+        )
+        .await;
+    assert_eq!(resolved.status, 303, "{}", resolved.body);
+    assert_eq!(
+        resolved.header("location"),
+        Some(format!("/p/AA/1/changes#rc-{thread}").as_str())
+    );
+    let tab = s.page(&s.cookie, &shown).await;
+    let block = format!("id=\"rt-{thread}\" data-state=\"resolved\">");
+    assert!(tab.contains(&block), "{tab}");
+    assert!(tab.contains("Escape this text"));
+    assert!(tab.contains("Done in the next revision"));
+    assert!(tab.contains("1 open comment thread(s)"));
+    assert!(tab.contains("value=\"reopen\""));
+
+    // A read-only key sees the threads but no forms to write.
+    let reader = s.reader().await;
+    let read = s.page_by_key(&reader, &shown).await;
+    assert!(read.contains("Looks close overall"));
+    assert!(!read.contains("/changes/comments"));
+}

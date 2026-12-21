@@ -41,6 +41,7 @@ mod mcp_check;
 mod mcp_setup;
 mod notifications;
 mod project_contexts;
+mod review_threads;
 mod review_view;
 mod runs_view;
 mod settings;
@@ -187,6 +188,11 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             post(integrate_submit),
         )
         .route("/p/{key}/{number}/changes/decide", post(decide_submit))
+        .route("/p/{key}/{number}/changes/comments", post(comment_submit))
+        .route(
+            "/p/{key}/{number}/changes/comments/{comment}",
+            post(thread_submit),
+        )
         .route("/p/{key}/ideas", post(ideas::create))
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
@@ -999,10 +1005,14 @@ async fn issue_page(
     Ok(ok(view::issue_page(&issue)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ChangesQuery {
     from: Option<String>,
     to: Option<String>,
+    /// The line whose comment box to open: file, side and line number.
+    path: Option<String>,
+    side: Option<String>,
+    line: Option<i64>,
 }
 
 async fn changes_page(
@@ -1019,6 +1029,7 @@ async fn changes_page(
 enum Notice {
     Integration(String),
     Review(String),
+    Comment(String),
 }
 
 /// The Changes tab, with `notice` (status, text) by the button whose last
@@ -1040,8 +1051,16 @@ async fn changes_response(
     match notice {
         Some((_, Notice::Integration(text))) => data.notice = Some(text),
         Some((_, Notice::Review(text))) => data.review_notice = Some(text),
+        Some((_, Notice::Comment(text))) => data.comment_notice = Some(text),
         None => {}
     }
+    data.compose = match (query.path, query.side.as_deref(), query.line) {
+        (Some(path), Some(side), Some(line)) if line > 0 => {
+            aurora_store::review_comments::Side::parse(side)
+                .map(|side| aurora_store::review_comments::Anchor { path, side, line })
+        }
+        _ => None,
+    };
     let has_revisions = data
         .change
         .as_ref()
@@ -1080,10 +1099,7 @@ async fn integrate_submit(
     Path((key, number)): Path<(String, i64)>,
     Form(form): Form<IntegrateForm>,
 ) -> PageResult {
-    let plain = || ChangesQuery {
-        from: None,
-        to: None,
-    };
+    let plain = ChangesQuery::default;
     let request = match aurora_store::request_log::RequestKey::new(
         principal.user_id,
         &form.request_id,
@@ -1170,10 +1186,7 @@ async fn decide_submit(
             principal,
             key,
             number,
-            ChangesQuery {
-                from: None,
-                to: None,
-            },
+            ChangesQuery::default(),
             Some((StatusCode::UNPROCESSABLE_ENTITY, notice)),
         )
         .await;
@@ -1227,13 +1240,239 @@ async fn decide_submit(
                 principal,
                 key,
                 number,
-                ChangesQuery {
-                    from: None,
-                    to: None,
-                },
+                ChangesQuery::default(),
                 Some(notice),
             )
             .await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CommentForm {
+    request_id: String,
+    /// The revision the page showed; a comment never lands on a newer one.
+    revision: String,
+    body: String,
+    parent: Option<String>,
+    path: Option<String>,
+    side: Option<String>,
+    line: Option<String>,
+}
+
+fn filled(field: Option<&str>) -> Option<&str> {
+    field.map(str::trim).filter(|f| !f.is_empty())
+}
+
+/// Shows the Changes tab with why a comment was not saved.
+async fn comment_refused(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    status: StatusCode,
+    why: &str,
+) -> PageResult {
+    let notice = (status, Notice::Comment(format!("Not saved: {why}")));
+    changes_response(
+        store,
+        principal,
+        key,
+        number,
+        ChangesQuery::default(),
+        Some(notice),
+    )
+    .await
+}
+
+/// A comment, a line comment or a reply from the Changes tab: a plain form
+/// post with the request id the page was drawn with, so pressing twice adds
+/// one comment. Opens the newest revision's review first when it has none,
+/// in the same transaction; the store's rules decide who may.
+async fn comment_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<CommentForm>,
+) -> PageResult {
+    use aurora_store::review_comments::{self, NewReviewComment, Side};
+    let parent = match filled(form.parent.as_deref()).map(str::parse::<i64>) {
+        None => None,
+        Some(Ok(id)) => Some(id),
+        Some(Err(_)) => {
+            let why = "the comment to reply to is not a number";
+            return comment_refused(
+                &store,
+                principal,
+                key,
+                number,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                why,
+            )
+            .await;
+        }
+    };
+    let side = filled(form.side.as_deref()).map(Side::parse);
+    let line = filled(form.line.as_deref()).map(str::parse::<i64>);
+    let (side, line) = match (side, line) {
+        (Some(None), _) | (_, Some(Err(_))) => {
+            let why = "a line comment names the side (old or new) and the line number";
+            return comment_refused(
+                &store,
+                principal,
+                key,
+                number,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                why,
+            )
+            .await;
+        }
+        (side, line) => (side.flatten(), line.and_then(Result::ok)),
+    };
+    let path = filled(form.path.as_deref()).map(str::to_string);
+    let back = match (parent, &path, side, line) {
+        (Some(parent), ..) => format!("rt-{parent}"),
+        (None, Some(path), Some(side), Some(line)) => {
+            let side = match side {
+                Side::Old => diff_view::Side::Old,
+                Side::New => diff_view::Side::New,
+            };
+            diff_view::line_anchor(path, side, u64::try_from(line).unwrap_or(0))
+        }
+        _ => "change-comments".to_string(),
+    };
+    let revision = form.revision.trim().to_string();
+    let new = NewReviewComment {
+        body: form.body.clone(),
+        parent,
+        path,
+        side,
+        line,
+    };
+    let fingerprint = format!("{parent:?}|{:?}|{side:?}|{line:?}", new.path);
+    let by = principal;
+    let k = key.clone();
+    let rev = revision.clone();
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-review-comment",
+            key.as_bytes(),
+            number.to_string().as_bytes(),
+            revision.as_bytes(),
+            fingerprint.as_bytes(),
+            form.body.as_bytes(),
+        ],
+        move |tx| {
+            let now = aurora_store::now_millis();
+            let newest = aurora_store::changes::for_issue(tx, &k, number)?
+                .and_then(|c| c.revisions.last().map(|r| (r.id, r.revision.clone())));
+            let Some((revision_id, newest)) = newest else {
+                return Err(Rejection::NotFound("revision".into()).into());
+            };
+            if newest != rev {
+                return Err(Rejection::Conflict(
+                    "a newer revision arrived after this page was drawn; \
+                     read its diff, then comment on it"
+                        .into(),
+                )
+                .into());
+            }
+            let existing = aurora_store::reviews::for_issue(tx, &k, number)?
+                .into_iter()
+                .find(|r| r.revision_id == revision_id)
+                .map(|r| r.id);
+            let review = match existing {
+                Some(id) => id,
+                None => aurora_store::reviews::open(tx, now, &by, &k, number, Some(&rev))?.id,
+            };
+            review_comments::add(tx, now, &by, &k, number, review, new)?;
+            Ok(())
+        },
+    )
+    .await;
+    match applied {
+        Ok(()) => Ok(Redirect::to(&format!("/p/{key}/{number}/changes#{back}")).into_response()),
+        Err(err) => {
+            comment_refused(&store, principal, key, number, err.status(), err.message()).await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ThreadForm {
+    request_id: String,
+    review: i64,
+    /// `edit`, `resolve` or `reopen`.
+    action: String,
+    body: Option<String>,
+}
+
+/// Edit a comment, or resolve or reopen its thread, from the Changes tab: a
+/// plain form post, safe to repeat; the store's rules decide who may.
+async fn thread_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number, comment)): Path<(String, i64, i64)>,
+    Form(form): Form<ThreadForm>,
+) -> PageResult {
+    use aurora_store::review_comments;
+    let action = form.action.clone();
+    let act = action.clone();
+    if !matches!(action.as_str(), "edit" | "resolve" | "reopen") {
+        let why = "choose edit, resolve or reopen";
+        return comment_refused(
+            &store,
+            principal,
+            key,
+            number,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            why,
+        )
+        .await;
+    }
+    let body = form.body.unwrap_or_default();
+    let by = principal;
+    let k = key.clone();
+    let (review, text) = (form.review, body.clone());
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-review-thread",
+            key.as_bytes(),
+            number.to_string().as_bytes(),
+            review.to_string().as_bytes(),
+            comment.to_string().as_bytes(),
+            action.as_bytes(),
+            body.as_bytes(),
+        ],
+        move |tx| {
+            let now = aurora_store::now_millis();
+            match act.as_str() {
+                "edit" => {
+                    review_comments::edit(tx, now, &by, &k, number, review, comment, &text)?;
+                }
+                other => {
+                    let resolved = other == "resolve";
+                    review_comments::set_resolved(
+                        tx, now, &by, &k, number, review, comment, resolved,
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    )
+    .await;
+    match applied {
+        Ok(()) => {
+            Ok(Redirect::to(&format!("/p/{key}/{number}/changes#rc-{comment}")).into_response())
+        }
+        Err(err) => {
+            comment_refused(&store, principal, key, number, err.status(), err.message()).await
         }
     }
 }

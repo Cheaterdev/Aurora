@@ -196,23 +196,87 @@ fn file_list(diff: &ChangeDiff) -> Markup {
     }
 }
 
-fn line_row(path: &str, line: &Line<'_>) -> Markup {
+/// What a page hangs off the diff's lines: a link on a line's number that
+/// opens its comment box, and what is drawn under a line.
+pub trait LineNotes {
+    fn href(&self, path: &str, side: Side, line: u64) -> Option<String>;
+    fn below(&self, path: &str, side: Side, line: u64) -> Option<Markup>;
+}
+
+fn number_cell(n: Option<u64>, link: Option<&str>) -> Markup {
+    html! {
+        @match (link, n) {
+            (Some(href), Some(n)) => {
+                a.diff-num href=(href) data-n=(n) aria-label={ "Comment on line " (n) } {}
+            }
+            _ => { span.diff-num data-n=[n] {} }
+        }
+    }
+}
+
+fn line_row(path: &str, line: &Line<'_>, notes: Option<&dyn LineNotes>) -> Markup {
     let anchor = line.anchor();
+    let link = match (notes, anchor) {
+        (Some(notes), Some((side, n))) => notes.href(path, side, n).map(|href| (side, href)),
+        _ => None,
+    };
+    let old_link = link
+        .as_ref()
+        .filter(|(side, _)| *side == Side::Old)
+        .map(|(_, href)| href.as_str());
+    let new_link = link
+        .as_ref()
+        .filter(|(side, _)| *side == Side::New)
+        .map(|(_, href)| href.as_str());
     html! {
         span.diff-line
             id=[anchor.map(|(side, n)| line_anchor(path, side, n))]
             data-kind=(line.kind.as_str())
             data-side=[anchor.map(|(side, _)| side.as_str())]
             data-line=[anchor.map(|(_, n)| n)] {
-            span.diff-num data-n=[line.old] {}
-            span.diff-num data-n=[line.new] {}
+            (number_cell(line.old, old_link))
+            (number_cell(line.new, new_link))
             span.diff-text { (line.text) }
         }
         "\n"
     }
 }
 
-fn file_block(diff: &ChangeDiff, at: usize, file: &FileDiff) -> Markup {
+/// The patch's lines, with what `notes` hangs under a line drawn between
+/// separate `pre` blocks, since a form may not sit inside `pre` text.
+fn patch_body(path: &str, patch: &str, notes: Option<&dyn LineNotes>) -> Markup {
+    let mut blocks: Vec<(Vec<Markup>, Option<Markup>)> = vec![(Vec::new(), None)];
+    for line in numbered(patch) {
+        let below = match (notes, line.anchor()) {
+            (Some(notes), Some((side, n))) => notes.below(path, side, n),
+            _ => None,
+        };
+        if let Some(last) = blocks.last_mut() {
+            last.0.push(line_row(path, &line, notes));
+            if below.is_some() {
+                last.1 = below;
+                blocks.push((Vec::new(), None));
+            }
+        }
+    }
+    html! {
+        @for (rows, below) in &blocks {
+            @if !rows.is_empty() {
+                pre.diff { code { @for row in rows { (row) } } }
+            }
+            @if let Some(below) = below {
+                div.diff-thread { (below) }
+            }
+        }
+    }
+}
+
+fn file_block(
+    diff: &ChangeDiff,
+    at: usize,
+    file: &FileDiff,
+    notes: Option<&dyn LineNotes>,
+) -> Markup {
     let previous = at.checked_sub(1).and_then(|n| diff.files.get(n));
     let next = diff.files.get(at + 1);
     html! {
@@ -229,13 +293,7 @@ fn file_block(diff: &ChangeDiff, at: usize, file: &FileDiff) -> Markup {
             }
             @if let Some(patch) = &file.patch {
                 div.diff-scroll tabindex="0" role="region" aria-label={ "Diff of " (file.path) } {
-                    pre.diff {
-                        code {
-                            @for line in numbered(patch) {
-                                (line_row(&file.path, &line))
-                            }
-                        }
-                    }
+                    (patch_body(&file.path, patch, notes))
                 }
             } @else if file.note.is_none() {
                 p.meta.diff-note { "No line changes." }
@@ -254,14 +312,14 @@ fn file_block(diff: &ChangeDiff, at: usize, file: &FileDiff) -> Markup {
     }
 }
 
-/// The file list and the files' blocks.
-pub fn diff_files(diff: &ChangeDiff) -> Markup {
+/// The file list and the files' blocks, with `notes` on the lines.
+pub fn diff_files(diff: &ChangeDiff, notes: Option<&dyn LineNotes>) -> Markup {
     html! {
         div.diff-layout {
             (file_list(diff))
             div.diff-body {
                 @for (at, file) in diff.files.iter().enumerate() {
-                    (file_block(diff, at, file))
+                    (file_block(diff, at, file, notes))
                 }
             }
         }

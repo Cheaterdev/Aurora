@@ -9,8 +9,9 @@ use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
 use super::data::ChangesData;
-use super::diff_view::diff_files;
+use super::diff_view::{LineNotes, diff_files};
 use super::forms;
+use super::review_threads::{self, Notes};
 use super::review_view::review_part;
 use super::runs_view::diffstat;
 use super::time::when_tag;
@@ -93,7 +94,7 @@ fn pair_form(change: &Change, from: &str, to: &str) -> Markup {
     }
 }
 
-fn diff_part(change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
+fn diff_part(data: &ChangesData, change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
     match diff {
         Err(why) => html! {
             div.alert role="note" {
@@ -108,6 +109,20 @@ fn diff_part(change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
                 format!("revision {}", ordinal(change, &diff.from).unwrap_or(0))
             };
             let to = ordinal(change, &diff.to).unwrap_or(0);
+            // A line comment names a line of the newest revision, or a
+            // removed line numbered in the run's base, so new-side lines take
+            // comments whenever the newest revision is shown and removed
+            // lines only against the base.
+            let newest = change.revisions.last().map(|r| r.revision.as_str());
+            let notes = (newest == Some(diff.to.as_str())).then_some(Notes {
+                data,
+                old_side: diff.from_label == BASE,
+                pair: if diff.from_label == BASE {
+                    String::new()
+                } else {
+                    format!("from={}&to={}&", diff.from, diff.to)
+                },
+            });
             html! {
                 p.meta {
                     "From " (from) " to revision " (to) ": "
@@ -120,7 +135,7 @@ fn diff_part(change: &Change, diff: &Result<ChangeDiff, DiffError>) -> Markup {
                 @if diff.files.is_empty() {
                     p.empty { "No differences between these two." }
                 } @else {
-                    (diff_files(diff))
+                    (diff_files(diff, notes.as_ref().map(|n| n as &dyn LineNotes)))
                 }
             }
         }
@@ -265,7 +280,8 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
                                 |d| d.to.as_str(),
                             );
                             (pair_form(change, from, to))
-                            (diff_part(change, diff))
+                            (review_threads::comments_part(data))
+                            (diff_part(data, change, diff))
                         }
                     }
                     _ => {

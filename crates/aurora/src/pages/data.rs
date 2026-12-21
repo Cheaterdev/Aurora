@@ -601,6 +601,17 @@ pub struct ChangesData {
     pub may_decide: Vec<aurora_store::reviews::Verdict>,
     /// Why the last decision from the page was not recorded.
     pub review_notice: Option<String>,
+    /// The threads of the newest revision's review, oldest first.
+    pub threads: Vec<aurora_store::review_comments::Thread>,
+    /// The reader's key may write comments.
+    pub may_comment: bool,
+    /// The reader may resolve or reopen any thread of that review (a
+    /// thread's own author always may resolve theirs).
+    pub may_resolve: bool,
+    /// The line whose comment box the page was asked to open.
+    pub compose: Option<aurora_store::review_comments::Anchor>,
+    /// Why the last comment from the page was not saved.
+    pub comment_notice: Option<String>,
 }
 
 pub fn load_changes(
@@ -616,14 +627,38 @@ pub fn load_changes(
         Some(change) => integration::latest(conn, change.id)?,
         None => None,
     };
+    let reviews = aurora_store::reviews::for_issue(conn, key, number)?;
+    let newest = change
+        .as_ref()
+        .and_then(|c| c.revisions.last().map(|r| r.id));
+    let current = reviews
+        .iter()
+        .find(|r| Some(r.revision_id) == newest)
+        .map(|r| r.id);
+    let (threads, may_resolve) = match current {
+        Some(review) => (
+            aurora_store::review_comments::threads(conn, key, number, review)?,
+            aurora_store::review_comments::may_resolve_any(conn, principal, key, number, review)?,
+        ),
+        None => (Vec::new(), false),
+    };
+    let may_comment = principal.scope.allows_writes()
+        && change
+            .as_ref()
+            .is_some_and(|c| current.is_some() || (c.state.is_active() && newest.is_some()));
     Ok(ChangesData {
+        threads,
+        may_comment,
+        may_resolve,
+        compose: None,
+        comment_notice: None,
         user: auth::get_user(conn, principal.user_id)?,
         integration_allowed: integration::allowed(conn, project.id)?,
         may_integrate: principal.scope.allows_writes()
             && integration::may_integrate(conn, principal, project.id)?,
         issue: issues::get_issue(conn, key, number)?.issue,
         project,
-        reviews: aurora_store::reviews::for_issue(conn, key, number)?,
+        reviews,
         may_decide: aurora_store::reviews::open_to(conn, principal, key, number)?,
         change,
         integration: latest,

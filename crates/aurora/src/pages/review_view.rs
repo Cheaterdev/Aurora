@@ -193,6 +193,11 @@ pub fn review_part(data: &ChangesData, change: &Change) -> Markup {
                             }
                         }
                     }
+                    p.review-open-threads {
+                        a href="#change-comments" {
+                            (super::review_threads::open_threads(data)) " open comment thread(s)"
+                        }
+                    }
                     @if let Some(review) = current {
                         (reviewers(review))
                         (decisions(review))

@@ -4448,7 +4448,7 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
 }
 
 /// The body split at the mentions it resolved to: `(is_mention, text)`.
-fn body_pieces(comment: &Comment) -> Vec<(bool, &str)> {
+pub(super) fn body_pieces(comment: &Comment) -> Vec<(bool, &str)> {
     let names: Vec<&str> = comment.mentions.iter().map(|m| m.name.as_str()).collect();
     let mut pieces = Vec::new();
     let mut at = 0;

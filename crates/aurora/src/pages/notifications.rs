@@ -67,6 +67,10 @@ fn row(n: &Notification) -> Markup {
                 format!("/p/{key}/runs/{run}"),
                 format!("Run {run} of {}", n.issue),
             ),
+            None if n.kind == "review_comment" => (
+                format!("/p/{key}/{number}/changes#change-comments"),
+                format!("Review of {}", n.issue),
+            ),
             None => (format!("/p/{key}/{number}"), n.issue.clone()),
         });
     let reason = n.reason.as_deref().unwrap_or_default();

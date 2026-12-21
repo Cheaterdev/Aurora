@@ -422,7 +422,21 @@ The Changes tab is also the review surface:
   request id and the revision it showed. That opens the review when there
   is none yet and records the decision in one transaction; a newer revision
   than the page showed is refused. Decisions also show in the task's
-  activity.
+  activity. The panel also counts the open comment threads.
+* **Comments.** The threads of the newest revision's review: general ones
+  above the diff with a plain form for a new one, line threads under their
+  line, and a list of the line threads linking to them. A line's number is
+  a plain link (`?path=&side=&line=`, keeping `from` and `to`) that opens
+  the line's comment box under it. New-side lines take comments whenever
+  the newest revision is shown; removed lines only in the diff from the
+  run's base. A new comment or reply posts to
+  `/p/{key}/{number}/changes/comments` with the page's request id and the
+  revision it showed (opening the review when there is none yet); edit,
+  resolve and reopen post `action` to
+  `/p/{key}/{number}/changes/comments/{comment}`. Reply, edit, resolve and
+  reopen are drawn only for someone the store's rules let use them; a
+  resolved thread is drawn collapsed. A `review_comment` notification in
+  the inbox links to the tab's comments.
 
 ## Events emitted
 
