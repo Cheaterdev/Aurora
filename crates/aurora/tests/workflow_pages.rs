@@ -191,6 +191,17 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     let list = server.page("/p/WEB/workflows").await;
     assert_eq!(list.status, 200);
     assert!(list.body.contains("No workflows yet."));
+    let import = server.page("/p/WEB/workflow-import").await;
+    for body in [&list.body, &import.body] {
+        for part in [
+            "<strong>starter</strong>",
+            "Roles: Coordinator, Planner, Splitter, Dispatcher, Builder, Validator, Tester.",
+            "<strong>batch-check</strong>",
+            "Roles: Tester.",
+        ] {
+            assert!(body.contains(part), "{part}: {body}");
+        }
+    }
 
     // A new workflow asks for an agent instead of reporting an error.
     let fresh = server.page("/p/WEB/workflow-new").await;

@@ -8,6 +8,7 @@
 
 use aurora_store::automations::TRIGGERS;
 use aurora_store::initiatives::COMPLETED_KIND;
+use aurora_store::workflow_templates;
 use aurora_store::workflows::{Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
 use serde_json::{Value, json};
@@ -97,6 +98,20 @@ fn pause_state(workflow: &Workflow) -> Markup {
                 " since "
                 time datetime=(utc_iso(pause.at)) { (utc_text(pause.at)) }
                 ": " (pause.reason)
+            }
+        }
+    }
+}
+
+/// The templates that come with Aurora, and the roles each one needs.
+fn shipped_templates() -> Markup {
+    html! {
+        ul.hint {
+            @for template in workflow_templates::shipped_list() {
+                li {
+                    strong { (template.name) } ": " (template.summary)
+                    " Roles: " (template.roles.join(", ")) "."
+                }
             }
         }
     }
@@ -215,6 +230,11 @@ pub fn list(data: &ListData) -> Markup {
                                 "A workflow passes a card from one agent to the next: triage it, "
                                 "plan it, build it, test it. It acts only while it is on."
                             }
+                            p {
+                                "These templates come with Aurora. To use one, write its name "
+                                "on the import page."
+                            }
+                            (shipped_templates())
                         }
                         section {
                             a.btn href={ "/p/" (key) "/workflow-import" } {
@@ -988,9 +1008,10 @@ pub fn import(data: &ImportData) -> Markup {
                         "\n" (form.template)
                     }
                     p.hint {
-                        "Paste an exported file, or leave the word starter for the template that "
-                        "comes with Aurora."
+                        "Paste an exported file, or write the name of a template that comes "
+                        "with Aurora:"
                     }
+                    (shipped_templates())
                 }
                 div.field {
                     label.label for="wf-roles" { (label_text("Agent for each role", false)) }

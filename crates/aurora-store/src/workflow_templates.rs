@@ -50,6 +50,38 @@ pub fn shipped(name: &str) -> Option<&'static str> {
     }
 }
 
+/// A shipped template as the pages list it.
+pub struct Shipped {
+    pub name: &'static str,
+    pub summary: &'static str,
+    /// The roles an import has to give an agent.
+    pub roles: Vec<String>,
+}
+
+/// Every template shipped with Aurora.
+pub fn shipped_list() -> Vec<Shipped> {
+    [
+        (
+            STARTER_NAME,
+            "Triages, plans, builds and tests a card, and reviews a request to remove one.",
+        ),
+        (
+            BATCH_CHECK_NAME,
+            "Runs the project's full checks when an initiative is completed and files a card per failure.",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, summary)| {
+        let template: Template = serde_json::from_str(shipped(name)?).ok()?;
+        Some(Shipped {
+            name,
+            summary,
+            roles: roles_of(&template.workflow),
+        })
+    })
+    .collect()
+}
+
 /// The data file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
