@@ -497,20 +497,24 @@ async fn a_second_move_while_a_check_runs_is_a_conflict() {
 async fn a_repeated_request_does_not_run_the_check_again_or_double_the_comment() {
     let server = start().await;
     let api = &server.api;
-    api.check_policy(&["--sleep", "2", "--exit", "1"]).await;
+    // The check writes a marker before it sleeps and the move waits for the
+    // check, so a marker present after the repeat means the check ran again.
+    let marks = tempfile::tempdir().unwrap();
+    let marker = marks.path().join("check-ran");
+    let marker_arg = marker.display().to_string();
+    api.check_policy(&["--touch", &marker_arg, "--sleep", "1", "--exit", "1"])
+        .await;
     let done = api.column("completed").await;
     let first = api
         .move_to(&api.agent, 1, done, Some("completion-repeat-1"))
         .await;
     assert_eq!(first.status, 409, "{}", first.body);
-    let began = Instant::now();
+    assert!(marker.exists(), "the first request did not run the check");
+    std::fs::remove_file(&marker).unwrap();
     let second = api
         .move_to(&api.agent, 1, done, Some("completion-repeat-1"))
         .await;
-    assert!(
-        began.elapsed() < Duration::from_millis(1500),
-        "the repeat ran the check again"
-    );
+    assert!(!marker.exists(), "the repeat ran the check again");
     assert_eq!(second.status, 409);
     assert!(second.replayed(), "{}", second.head);
     assert_eq!(second.body, first.body);
