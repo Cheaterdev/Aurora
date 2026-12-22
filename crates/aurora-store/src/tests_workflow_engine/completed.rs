@@ -444,7 +444,7 @@ async fn rebuilding_the_table_keeps_the_rows_that_point_at_it() {
     before.close().await;
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version(), 87);
+    assert_eq!(store.schema_version(), crate::latest_version());
     let kept = store
         .write(|tx| {
             let count =

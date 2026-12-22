@@ -38,6 +38,20 @@ impl Resp {
     }
 }
 
+/// Fails with only the rows that differ between two dumps.
+#[track_caller]
+fn assert_unchanged(before: &str, after: &str, what: &str) {
+    if before != after {
+        let old: BTreeSet<&str> = before.lines().collect();
+        let new: BTreeSet<&str> = after.lines().collect();
+        panic!(
+            "{what}\nrows gone: {:#?}\nrows new: {:#?}",
+            old.difference(&new).collect::<Vec<_>>(),
+            new.difference(&old).collect::<Vec<_>>()
+        );
+    }
+}
+
 struct Server {
     addr: std::net::SocketAddr,
     store: Store,
@@ -173,6 +187,9 @@ impl Server {
                     let columns = stmt.column_count();
                     let mut rows = stmt.query([])?;
                     while let Some(row) = rows.next()? {
+                        // Names the table in a mismatch.
+                        out.push_str(sql.split(" FROM ").nth(1).unwrap_or_default());
+                        out.push_str(": ");
                         for i in 0..columns {
                             out.push_str(&format!("{:?}|", row.get_ref(i)?));
                         }
@@ -1424,6 +1441,10 @@ async fn remote_world(s: &Server) -> (String, (i64, String), (i64, String)) {
             };
             let mut settings = aurora_store::workers::settings(tx, worker)?.settings;
             settings.max_runs = 2;
+            // Nothing renews the claims below. With the usual lease the server
+            // ends those runs by itself while a slow test is still comparing
+            // dumps.
+            settings.lease_secs = aurora_store::workers::MAX_LEASE_SECS;
             aurora_store::workers::update_settings(
                 tx,
                 aurora_store::now_millis(),
@@ -2740,10 +2761,10 @@ async fn every_mutating_endpoint_applies_a_repeated_request_id_once() {
             .await;
         assert_eq!(second.status, first.status, "{what}");
         assert!(second.replayed(), "{what}: the second call is a replay");
-        assert_eq!(
-            s.dump().await,
-            applied,
-            "{what}: a replay changes nothing and writes no event"
+        assert_unchanged(
+            &applied,
+            &s.dump().await,
+            &format!("{what}: a replay changes nothing and writes no event"),
         );
         if x.secret {
             let mut original = first.json();
@@ -3695,7 +3716,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             );
             assert_eq!(second["content"], first["content"], "{tool}");
         }
-        assert_eq!(s.dump().await, applied, "{tool}: a replay changes nothing");
+        assert_unchanged(
+            &applied,
+            &s.dump().await,
+            &format!("{tool}: a replay changes nothing"),
+        );
 
         let mut changed = other;
         changed["request_id"] = json!(id);

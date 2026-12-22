@@ -2833,6 +2833,7 @@ templates, and a test checks that every name is listed here.
 | `validation.now` | list of text | Test definitions the policy runs for each change of the task. |
 | `validation.completion` | list of text | Test definitions the policy runs before the task is finished. |
 | `validation.postponed` | list | Test definitions left for a later trigger: `name` and `to`. |
+| `artifacts.enabled` | boolean | True while artifacts are on (the default), so the agent can hand in files with the MCP tool `attach_artifact`. |
 | `server.url` | text | The MCP endpoint: absolute with a public URL, otherwise `/mcp`. |
 | `now` | text | The current time, ISO-8601 UTC. |
 
