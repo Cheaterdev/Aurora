@@ -165,7 +165,7 @@ by posting the page, and deleting does not ask.
 |---|---|---|
 | `key` | Unique among the links. | required |
 | `from` | Node whose work the event belongs to. Absent: any event of the project. | none |
-| `on` | Event kind, the same list as [automation triggers](automations.md), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required |
+| `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
 | `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
@@ -174,6 +174,44 @@ by posting the page, and deleting does not ask.
 | `settle_seconds` | How long the link waits before it acts (0-86400). | 120 |
 
 The whole definition is at most 128 KiB.
+
+## Completed initiatives
+
+A link `"on": "initiative.completed"` follows an initiative whose last open card
+has been completed. The event has no card, so the link makes one: it has no
+`from`, its action is `create_card`, it names a `to` node, and its condition may
+compare `payload.title`, `payload.marked` and `payload.cards` but no field of a
+card.
+
+```json
+{ "links": [ { "key": "test-it", "on": "initiative.completed",
+               "action": { "kind": "create_card", "title": "Test the initiative",
+                           "column_id": 3 },
+               "to": "tester" } ] }
+```
+
+- When the firing is due it makes the card in the initiative and starts `to` on
+  it, in one transaction. The card is the firing's card from then on.
+- The firing is skipped as stale when the initiative is gone or is no longer
+  complete by then.
+- The link is the authority: the node does not need the `create_cards` right.
+  The node must not batch and its scope must not be limited to cards or labels;
+  such a link is refused.
+- Pause, the round limit, the run budgets, the creation caps and
+  `requires_confirmation` all apply, in that order of asking. A firing that is
+  refused or stops at a limit has no card to comment on, so nothing is
+  commented: the [activity](#what-shows-where-a-run-came-from) names the
+  initiative in place of a card, and the notification tells the people.
+- A workflow whose [plan](#the-plan) has not been checked refuses the firing
+  with "the plan of the workflow has not been checked". The plan check runs on a
+  card and this card does not exist yet; check the plan first.
+- **Loops.** The new card is in the initiative, and its `issue.created` is on
+  the path of the link. If the work on it completes the initiative again (a card
+  is reopened or added and then completed), the completion is traced back to
+  this link and counts as another round. The round limit therefore ends a
+  complete, reopen, complete cycle, the same way it ends other cycles; without a
+  `round_limit` anywhere in the workflow the limit is 10. Give the link a `round_limit` to stop sooner. A
+  person completing the initiative starts a new path.
 
 ## Planning ideas
 
@@ -615,7 +653,9 @@ keys, agents, projects, dashboards.
 - A deleted workflow keeps its node, link and round; only its name is gone.
 - What the links did, and why they did not act, is the workflow's activity:
   `GET /api/v1/projects/{key}/workflows/{name}/activity` or the
-  `list_workflow_activity` tool, for whoever may read the workflow.
+  `list_workflow_activity` tool, for whoever may read the workflow. A firing on
+  a [completed initiative](#completed-initiatives) has no card yet, so its
+  `issue` reads `initiative <name>` until it has made one.
 
 ### Limits
 
@@ -771,6 +811,8 @@ Every problem is reported with its path, such as `nodes[1].agent`:
 - a cycle in which no link has a `round_limit`, when the workflow has none
   either. A link without `from` on a `run.*` event that starts a run counts as
   a cycle;
+- a link on `initiative.completed` with a `from`, an action other than
+  `create_card`, no `to` or a condition on a card's field;
 - a missing budget, duplicate keys, an unknown event, a bad condition, a column
   of another project and exceeded size limits.
 

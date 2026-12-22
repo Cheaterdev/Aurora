@@ -58,6 +58,7 @@ pub fn trigger_words(on: &str) -> &str {
         "link.removed" => "card link removed",
         "run.finished" => "run finished",
         "run.limit_hit" => "run hit a limit",
+        "initiative.completed" => "initiative completed",
         other => other,
     }
 }

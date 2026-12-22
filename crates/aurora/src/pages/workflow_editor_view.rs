@@ -7,6 +7,7 @@
 //! change of any field is checked as before.
 
 use aurora_store::automations::TRIGGERS;
+use aurora_store::initiatives::COMPLETED_KIND;
 use aurora_store::workflows::{Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
 use serde_json::{Value, json};
@@ -535,6 +536,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
     };
     let (from, to) = (text(link, "from"), text(link, "to"));
     let trigger = from.is_empty();
+    let completed = text(link, "on") == COMPLETED_KIND;
     let kind = link.get("action").map_or("", |a| text(a, "kind"));
     let title = if trigger {
         format!("When: {}", trigger_words(text(link, "on")))
@@ -565,7 +567,9 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
             div.wf-panel-body {
                 (panel_problems(data, &group.id))
                 div.wf-sentence {
-                    @if let Some(field) = of("from") {
+                    // A completed initiative has no step it follows; a `from`
+                    // left in a draft stays visible so that it can be cleared.
+                    @if let Some(field) = of("from").filter(|_| !completed || !from.is_empty()) {
                         div.wf-field {
                             label.label for=(field_id(field)) { "When" }
                             select.select #(field_id(field)) name=(field.name) {
@@ -582,7 +586,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
                     @if let Some(field) = of("on") { (row(data, field, None)) }
                     (condition_row)
                     @if let Some(field) = of("action.kind") { (row(data, field, None)) }
-                    @if matches!(kind, "start_node" | "delegate" | "") {
+                    @if completed || matches!(kind, "start_node" | "delegate" | "") {
                         @if let Some(field) = of("to") { (row(data, field, None)) }
                     }
                 }
@@ -788,7 +792,7 @@ fn toolbar(data: &EditorData) -> Markup {
                     @for on in TRIGGERS {
                         button role="menuitem" type="submit" name="op" value={ "add-trigger:" (on) }
                             data-wf-trigger=(on) {
-                            "a " (trigger_words(on))
+                            @if *on == COMPLETED_KIND { "an " } @else { "a " } (trigger_words(on))
                         }
                     }
                 }

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use aurora_store::initiatives::COMPLETED_KIND as COMPLETED;
 use serde_json::{Value, json};
 
 use super::workflow_canvas::{items, text};
@@ -92,7 +93,20 @@ fn add_trigger(def: &mut Value, on: &str, sent: &HashMap<String, String>) -> boo
     asked.insert("new.from".into(), String::new());
     asked.insert("new.to".into(), to);
     asked.insert("new.on".into(), on.to_string());
-    add_link(def, &asked)
+    if !add_link(def, &asked) {
+        return false;
+    }
+    // A completed initiative has no card, so its link makes one; the title
+    // and the column are left for the person to fill in.
+    if on == COMPLETED
+        && let Some(link) = def
+            .get_mut("links")
+            .and_then(Value::as_array_mut)
+            .and_then(|links| links.last_mut())
+    {
+        link["action"] = json!({ "kind": "create_card", "title": "", "column_id": 0 });
+    }
+    true
 }
 
 /// Drops the failed-item link of a node when it was one of the `removed` links.
