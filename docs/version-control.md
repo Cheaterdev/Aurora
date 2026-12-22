@@ -362,7 +362,7 @@ with an optional note.
 * **Who decides.** A requested reviewer or the owner may approve or ask for
   changes. The owner or a person member with write access may reject;
   agents cannot. Nobody may approve a revision whose run they made (the
-  run's agent) or started.
+  run's agent), and only the owner may approve one whose run they started.
 * A decision and its event are written in one transaction. Opening the same
   review or asking the same reviewer again changes nothing, and a repeated
   decision request is answered from the request log.

@@ -49,8 +49,10 @@ still open or published (`current`) takes decisions.
 
 - Approve and request changes: a requested reviewer, or the owner.
 - Reject: the owner, or a person member with write access; agents cannot.
-- Nobody approves a revision whose run they made (the run's agent) or
-  started.
+- Nobody approves a revision whose run they made (the run's agent).
+- Only the owner approves a revision from a run they started; a member who
+  started it cannot. The approval counts like any other: the decision names
+  the owner, and the run names the person who started it.
 - An agent acts on a review only when it was asked to review it or made the
   revision; the server refuses anything else.
 - Resolving or reopening a thread: a requested reviewer, the revision's
@@ -128,8 +130,9 @@ button while the gate blocks: opening "Override the review" and then
 confirming. The reason may be left empty there ("No reason given." is
 recorded). It does not integrate; that stays its own press.
 
-A reader who has no Approve button is told why (they made or started the run,
-or were not asked) and who can approve.
+A reader who has no Approve button is told why (their run made the revision,
+they started the run and are not the owner, or they were not asked) and who can
+approve.
 
 ## Reading it afterwards
 

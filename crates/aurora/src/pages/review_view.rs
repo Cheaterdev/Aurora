@@ -154,7 +154,8 @@ fn no_buttons(change: &Change, current: Option<&Review>) -> &'static str {
     } else {
         "Only a requested reviewer or the owner can approve or request changes, \
          and only the owner or a member with write access can reject. \
-         Nobody approves a revision of their own run."
+         Nobody approves a revision their own run made, and only the owner one \
+         from a run they started."
     }
 }
 

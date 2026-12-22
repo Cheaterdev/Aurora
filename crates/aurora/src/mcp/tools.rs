@@ -802,7 +802,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "decide_review",
-            "Record your decision on the current review of the issue's change: approve or request_changes (a requested reviewer or the owner), or reject (the owner or a person member with write access; final). Nobody approves a revision whose run they made or started. Your decision is stored with your own kind (person or agent); an agent's approval never makes a review approved. Pass request_id so that a retry records one decision.",
+            "Record your decision on the current review of the issue's change: approve or request_changes (a requested reviewer or the owner), or reject (the owner or a person member with write access; final). Nobody approves a revision whose run they made, and only the owner one whose run they started. Your decision is stored with your own kind (person or agent); an agent's approval never makes a review approved. Pass request_id so that a retry records one decision.",
             object(
                 with(
                     issue_props(),

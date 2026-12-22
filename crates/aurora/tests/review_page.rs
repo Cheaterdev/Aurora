@@ -571,14 +571,21 @@ async fn a_reader_without_an_approve_button_is_told_why_and_who_can() {
         "{tab}"
     );
 
+    // The owner keeps the Approve button on a run they started.
     s.store
         .write(|tx| Ok(tx.execute("UPDATE run SET created_by = 1", [])?))
         .await
         .unwrap();
     let tab = s.page(&s.cookie, TAB).await;
-    assert_eq!(buttons(&tab), ["request_changes", "reject"]);
+    assert!(buttons(&tab).contains(&"approve"), "{tab}");
+
+    s.store
+        .write(move |tx| Ok(tx.execute("UPDATE run SET created_by = ?1", [mia])?))
+        .await
+        .unwrap();
+    let tab = s.page(&mia_cookie, TAB).await;
     assert!(
-        tab.contains("you started the run that made this revision. Nobody can approve it yet"),
+        tab.contains("you started the run that made this revision. Who can approve: the owner."),
         "{tab}"
     );
 
@@ -596,8 +603,13 @@ async fn a_reader_without_an_approve_button_is_told_why_and_who_can() {
         json!({"user_id": mia}),
     )
     .await;
-    let tab = s.page(&s.cookie, TAB).await;
-    assert!(tab.contains("Who can approve: Mia."), "{tab}");
+    s.store
+        .write(|tx| Ok(tx.execute("UPDATE run SET created_by = 1", [])?))
+        .await
+        .unwrap();
+    let (_, ned_cookie) = s.member("Ned").await;
+    let tab = s.page(&ned_cookie, TAB).await;
+    assert!(tab.contains("Who can approve: Mia, the owner."), "{tab}");
     assert!(
         !s.page(&mia_cookie, TAB)
             .await

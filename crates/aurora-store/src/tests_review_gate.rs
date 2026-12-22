@@ -13,6 +13,7 @@ use crate::reviews::{self, Verdict};
 use crate::tests_reviews::{
     MIA, REX, SECOND, World, agent, ask, decide, member, open, owner, run_with_commit, world,
 };
+use crate::tests_support::TEST_USER_ID;
 use crate::{Store, StoreError};
 
 /// The reasons the review gate gives for the task's change now.
@@ -90,6 +91,28 @@ async fn refused_without_a_review_allowed_after_a_persons_approval() {
         .await
         .unwrap();
     assert!(blocks(&w.store).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_owner_alone_approves_a_run_they_started() {
+    let w = world(Some(TEST_USER_ID)).await;
+    let review = asked(&w).await;
+    let approved = decide(&w.store, owner(), review, Verdict::Approve)
+        .await
+        .unwrap();
+    assert_eq!(approved.decisions[0].actor_id, TEST_USER_ID);
+    assert!(blocks(&w.store).await.is_empty());
+
+    let w = world(Some(MIA)).await;
+    let review = asked(&w).await;
+    for by in [member(MIA), agent(w.bot)] {
+        let refused = decide(&w.store, by, review, Verdict::Approve).await;
+        assert!(matches!(
+            refused.unwrap_err(),
+            StoreError::Rejected(Rejection::Forbidden(_))
+        ));
+    }
+    assert_eq!(blocks(&w.store).await.len(), 1);
 }
 
 #[tokio::test]
@@ -181,7 +204,7 @@ async fn the_owner_overrides_one_revision_and_it_is_recorded() {
     assert_eq!(overrides[0].payload["gate"], GATE);
     assert_eq!(overrides[0].payload["reason"], "urgent fix");
     assert_eq!(overrides[0].payload["operation"], "integrate");
-    assert_eq!(overrides[0].actor, Some(crate::tests_support::TEST_USER_ID));
+    assert_eq!(overrides[0].actor, Some(TEST_USER_ID));
 
     run_with_commit(&w, 20, SECOND, None).await;
     assert_eq!(

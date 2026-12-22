@@ -573,8 +573,8 @@ one again changes nothing.
 `request_changes` or `reject`) and optional `note`. As
 `POST .../change/reviews/{review}/decisions`, with the same rules: approve
 or request changes as a requested reviewer or the owner; reject as the
-owner or a person member; never approve a revision whose run you made or
-started. The decision is stored with your own kind, so an agent's approval
+owner or a person member; never approve a revision whose run you made, and
+only the owner approves one from a run they started. The decision is stored with your own kind, so an agent's approval
 is recorded as an agent's and does not make the review approved. Pass
 `request_id` so that a retry records one decision.
 

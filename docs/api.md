@@ -1662,8 +1662,9 @@ it once.
 * `approve` and `request_changes`: a requested reviewer, or the owner.
 * `reject`: the owner, or a person member with write access. Agents cannot
   reject.
-* Nobody approves a revision whose run they made (the run's agent) or
-  started; asking for changes to it is allowed.
+* Nobody approves a revision whose run they made (the run's agent), and only
+  the owner approves one whose run they started; asking for changes to it is
+  allowed.
 * `403` for a caller the rules refuse, `409` when the review is not
   `current` or was rejected, `422` for a note that is too long.
 

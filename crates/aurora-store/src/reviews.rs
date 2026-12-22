@@ -13,8 +13,8 @@
 //!   counted ([`Review::agent_approvals`]) but never makes a review approved.
 //! * **Who decides.** Approve or request changes: a requested reviewer, or the
 //!   owner. Reject: the owner, or a person member with write access. Nobody
-//!   approves a revision whose run they made (the run's agent) or started.
-//!   Only the review of the newest revision of a change still being worked
+//!   approves a revision whose run they made (the run's agent), and only the
+//!   owner approves one whose run they started. Only the review of the newest revision of a change still being worked
 //!   on takes decisions.
 //! * **Person or agent.** Every reviewer and decision stores its user's own
 //!   kind; the database refuses one stored with another kind.
@@ -590,7 +590,10 @@ fn refusal(
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if actor.user_id == agent_user || started_by == Some(actor.user_id) {
+        // The owner may approve what they started: a single owner could
+        // otherwise never approve their own agents' work.
+        let started = started_by == Some(actor.user_id) && !actor.is_owner();
+        if actor.user_id == agent_user || started {
             return Ok(Some(
                 "this revision is your own work (you made or started its run), so you cannot \
                  approve it; ask another reviewer"
@@ -718,8 +721,8 @@ pub fn why_no_approval(
     }
     let owner_may: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM user WHERE role = 'owner' AND disabled = 0
-                        AND id <> ?1 AND id IS NOT ?2)",
-        params![maker, starter],
+                        AND id <> ?1)",
+        [maker],
         |row| row.get(0),
     )?;
     if owner_may {
