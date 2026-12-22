@@ -403,6 +403,26 @@ impl WorktreeEnd {
     }
 }
 
+/// How many files a run changed against its base, committed ones included.
+/// `changed_files` counts only what was left uncommitted; the list of paths has
+/// both, but may be missing or cut.
+pub(crate) fn files_in(listed: usize, uncommitted: i64) -> i64 {
+    i64::try_from(listed)
+        .unwrap_or(MAX_COUNT)
+        .max(uncommitted)
+        .min(MAX_COUNT)
+}
+
+impl Run {
+    /// See [`files_in`]. `changed_files` alone stays the uncommitted count.
+    pub fn files_changed(&self) -> i64 {
+        files_in(
+            self.changed_paths.as_ref().map_or(0, Vec::len),
+            self.changed_files,
+        )
+    }
+}
+
 /// A run without its message and output: safe to show to anyone who may see
 /// the issue, an agent's key included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

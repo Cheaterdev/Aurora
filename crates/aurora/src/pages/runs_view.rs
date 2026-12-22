@@ -162,6 +162,10 @@ fn changed(progress: &Progress) -> bool {
     progress.lines_added > 0 || progress.lines_removed > 0
 }
 
+fn file_count(n: i64) -> String {
+    listing::count(usize::try_from(n).unwrap_or(0), "file", "files")
+}
+
 /// The plan as a bar of steps and the step worked on, in words.
 pub(super) fn plan_bar(progress: &Progress) -> Markup {
     let plan = progress.plan.as_deref().unwrap_or_default();
@@ -367,8 +371,12 @@ fn row(run: &Row) -> Markup {
                 @if changed(&run.progress) {
                     span title="Lines the run's file writes and edits changed" {
                         (diffstat(run.progress.lines_added, run.progress.lines_removed))
-                        " " span.muted { (listing::count(usize::try_from(run.progress.files_edited).unwrap_or(0), "file", "files")) }
+                        " " span.muted { (file_count(run.progress.files_edited.max(run.files_changed))) }
                     }
+                } @else if run.files_changed > 0 {
+                    span { (file_count(run.files_changed)) " changed" }
+                } @else if run.ahead > 0 {
+                    span { (listing::count(usize::try_from(run.ahead).unwrap_or(0), "commit", "commits")) }
                 } @else if run.started.is_some() {
                     span.muted { "no changes" }
                 }

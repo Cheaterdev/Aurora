@@ -116,7 +116,8 @@ async fn running(store: &Store, agent: i64, number: i64, at: i64) -> i64 {
 }
 
 fn committed(head: &str) -> WorktreeEnd {
-    WorktreeEnd::kept(true, 2, 1, None)
+    // Everything is committed: nothing is left uncommitted to count.
+    WorktreeEnd::kept(true, 0, 1, None)
         .with_files(vec!["src/a.rs".into(), "b.txt".into()], false)
         .with_evidence(RepoEvidence {
             head: head.into(),

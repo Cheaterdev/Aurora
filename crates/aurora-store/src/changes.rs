@@ -219,7 +219,7 @@ pub(crate) fn record_run_end(
     if held {
         return Ok(None);
     }
-    let files_changed = end.changed_files.clamp(0, crate::runs::MAX_COUNT);
+    let files_changed = crate::runs::files_in(end.files.len(), end.changed_files);
     let subject = evidence
         .last_subject
         .as_deref()
@@ -339,15 +339,17 @@ pub fn set_state(
 
 fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
     let files: Option<String> = row.get(5)?;
+    let files: Vec<String> = files
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
     Ok(Revision {
         id: row.get(0)?,
         revision: row.get(1)?,
         run_id: row.get(2)?,
         created: row.get(3)?,
-        files_changed: row.get(4)?,
-        files: files
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default(),
+        // Stored revisions may hold the uncommitted count only.
+        files_changed: crate::runs::files_in(files.len(), row.get(4)?),
+        files,
         files_cut: row.get(6)?,
         subject: row.get(7)?,
         base: row.get(8)?,

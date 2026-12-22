@@ -5004,7 +5004,7 @@ fn run_facts(run: &Run) -> Markup {
         });
     }
     if run.has_changes {
-        facts.push(html! { (run.changed_files) " changed files" });
+        facts.push(html! { (run.files_changed()) " changed files" });
     }
     html! {
         @if !facts.is_empty() {
@@ -5371,7 +5371,7 @@ fn run_side(data: &RunPageData) -> Markup {
                     }
                     @if run.has_changes {
                         (side_fact("Changes", html! {
-                            (run.changed_files) " changed files, " (run.ahead) " commits ahead"
+                            (run.files_changed()) " changed files, " (run.ahead) " commits ahead"
                         }))
                     }
                     @if let Some(note) = &run.worktree_note { (side_fact("Note", html! { (note) })) }

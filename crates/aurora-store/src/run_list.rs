@@ -7,7 +7,7 @@
 use rusqlite::{Connection, params_from_iter, types::Value};
 
 use crate::StoreError;
-use crate::runs::{BudgetLimit, Progress, RunStatus};
+use crate::runs::{BudgetLimit, Progress, RunStatus, files_in};
 
 pub const PAGE_SIZE: i64 = 50;
 
@@ -45,6 +45,11 @@ pub struct Row {
     pub output_tokens: Option<i64>,
     pub cost_micros: Option<i64>,
     pub progress: Progress,
+    /// Files changed in the working copy, committed ones included, as found
+    /// when the run ended.
+    pub files_changed: i64,
+    /// Commits beyond the base, found at the same time.
+    pub ahead: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +111,7 @@ pub fn list(
         "SELECT r.id, u.name, p.key, i.number, i.title, r.status, r.budget_stop, r.limit_hit,
                 r.queued_at, r.started, r.duration_ms, r.input_tokens, r.output_tokens,
                 r.cost_micros, r.plan_json, r.lines_added, r.lines_removed, r.files_edited,
-                r.activity, r.created
+                r.activity, r.created, r.changed_paths, r.changed_files, r.ahead
          FROM run r
          JOIN agent a ON a.id = r.agent_id
          JOIN user u ON u.id = a.user_id
@@ -142,6 +147,13 @@ pub fn list(
                     files_edited: row.get(17)?,
                     activity: row.get(18)?,
                 },
+                files_changed: files_in(
+                    row.get::<_, Option<String>>(20)?
+                        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                        .map_or(0, |paths| paths.len()),
+                    row.get(21)?,
+                ),
+                ahead: row.get(22)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

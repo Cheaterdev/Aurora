@@ -744,6 +744,22 @@ async fn a_commit_keeps_the_working_copy_and_counts_it() {
     assert_eq!(run["has_changes"], true);
     assert_eq!(run["ahead"], 1);
     assert_eq!(run["changed_files"], 0, "committed, so the tree is clean");
+    let change = server
+        .owner("GET", "/projects/AA/issues/1/change", None)
+        .await;
+    let revision = &change["change"]["revisions"][0];
+    assert_eq!(revision["files_changed"], 1, "{change}");
+    let list = server.page("/runs", &server.owner).await;
+    assert!(list.body.contains("1 file changed"), "{}", list.body);
+    assert!(!list.body.contains("no changes"), "{}", list.body);
+    let page = server
+        .page(&format!("/p/AA/runs/{id}"), &server.owner)
+        .await;
+    assert!(
+        page.body.contains("1 changed files, 1 commits ahead"),
+        "{}",
+        page.body
+    );
     let branch = format!("aurora/AA-1-run{id}");
     assert_eq!(
         git(
