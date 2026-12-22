@@ -12,7 +12,7 @@
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{Body, cap_reached, limit_reached, load_due, mentions_agent};
+use super::{Body, cap_reached, limit_reached, mentions_agent};
 use crate::StoreError;
 use crate::gates::{self, Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::workflows::{self, LinkAction, Workflow};
@@ -231,14 +231,20 @@ fn look(conn: &Connection, subject: &Subject) -> Result<Option<Looked>, StoreErr
     if !exists {
         return Ok(None);
     }
-    let due = load_due(conn, firing_id)?;
-    let body: Body = serde_json::from_str(&due.body)?;
-    let workflow = workflows::enabled_workflows(conn, &due.project)?
+    // Not `load_due`: a firing on a completed initiative has no card to load.
+    let (project, workflow_id, link_key, body): (String, i64, String, String) = conn.query_row(
+        "SELECT p.key, f.workflow_id, f.link_key, f.body_json
+         FROM workflow_firing f JOIN project p ON p.id = f.project_id WHERE f.id = ?1",
+        [firing_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let body: Body = serde_json::from_str(&body)?;
+    let workflow = workflows::enabled_workflows(conn, &project)?
         .into_iter()
-        .find(|w| w.id == due.workflow_id);
+        .find(|w| w.id == workflow_id);
     Ok(workflow.map(|workflow| Looked {
         workflow,
-        link_key: due.link_key,
+        link_key,
         body,
     }))
 }

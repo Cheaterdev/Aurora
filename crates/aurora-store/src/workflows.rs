@@ -630,6 +630,8 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         }
         if link.on == idea_planner::TRIGGER {
             check_planner_link(&mut p, &at, link, def);
+        } else if link.on == crate::initiatives::COMPLETED_KIND {
+            check_completion_link(&mut p, &at, link);
         } else if !TRIGGERS.contains(&link.on.as_str()) {
             p.add(
                 format!("{at}.on"),
@@ -730,6 +732,39 @@ fn check_planner_link(p: &mut Problems, at: &str, link: &Link, def: &Definition)
             format!("{at}.to"),
             "a planner node has the right \"plan_ideas\", does not batch and names no context: \
              each idea has its own",
+        );
+    }
+}
+
+/// A completed initiative has no card, so a link on it makes one: no `from`
+/// (no node's work ended there), `create_card` as its only action, a `to`
+/// node for the card, and no condition on a card's fields.
+fn check_completion_link(p: &mut Problems, at: &str, link: &Link) {
+    if link.from.is_some() {
+        p.add(
+            format!("{at}.from"),
+            "a link on a completed initiative has no `from`: no node's work ended there",
+        );
+    }
+    if !matches!(link.action, LinkAction::CreateCard { .. }) {
+        p.add(
+            format!("{at}.action"),
+            "a link on a completed initiative has no card yet: its action is create_card",
+        );
+    }
+    if link.to.is_none() {
+        p.add(
+            format!("{at}.to"),
+            "a link on a completed initiative needs a `to` node for the card it creates",
+        );
+    }
+    if let Some(field) = crate::automations::card_field_in(&link.condition) {
+        p.add(
+            format!("{at}.condition"),
+            format!(
+                "a completed initiative has no card, so the condition cannot use {field}; \
+                 payload.title, payload.marked and payload.cards can be compared"
+            ),
         );
     }
 }

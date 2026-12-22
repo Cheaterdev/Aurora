@@ -16,6 +16,7 @@ mod actions;
 mod auto_pause;
 mod batch;
 mod check;
+mod completed;
 mod confirm;
 mod gates;
 mod held;

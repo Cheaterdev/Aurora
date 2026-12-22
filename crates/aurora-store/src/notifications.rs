@@ -65,7 +65,7 @@ pub(crate) fn add_for_firing(
     tx.execute(
         "INSERT OR IGNORE INTO notification (user_id, firing_id, kind, created)
          SELECT u.id, f.id, ?3, ?2
-         FROM workflow_firing f JOIN issue i ON i.id = f.issue_id
+         FROM workflow_firing f LEFT JOIN issue i ON i.id = f.issue_id
          JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
          WHERE f.id = ?1
          ORDER BY u.id IS i.assignee_id DESC, u.id",

@@ -11,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{
-    Body, Done, Due, Mark, NodeStarter, StartNode, Step, act, card, load_due, record, round_of,
+    Body, Done, Due, Mark, NodeStarter, StartNode, Step, Target, act, card, load_due, record,
+    round_of,
 };
 use crate::StoreError;
 use crate::events::{self, Event, EventFilter};
@@ -653,7 +654,6 @@ fn send_back(
         &workflow,
         link,
         event,
-        item.issue_id,
-        &card,
+        Target::Card(item.issue_id, &card),
     )
 }

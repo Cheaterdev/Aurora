@@ -434,21 +434,35 @@ pub struct Override<'a> {
     pub cause: Option<i64>,
 }
 
-/// The card a subject is about, for the activity.
-fn card_of(conn: &Connection, subject: &Subject) -> Result<i64, StoreError> {
+/// The entity whose activity a subject belongs in: its card, or, for a firing
+/// on a completed initiative that has no card, the initiative.
+fn card_of(conn: &Connection, subject: &Subject) -> Result<(&'static str, i64), StoreError> {
     let (sql, id) = match *subject {
-        Subject::Issue { issue_id, .. } | Subject::Move { issue_id, .. } => return Ok(issue_id),
+        Subject::Issue { issue_id, .. } | Subject::Move { issue_id, .. } => {
+            return Ok(("issue", issue_id));
+        }
         Subject::Run { run_id, .. } => ("SELECT issue_id FROM run WHERE id = ?1", run_id),
-        Subject::Firing { firing_id, .. } => (
-            "SELECT issue_id FROM workflow_firing WHERE id = ?1",
-            firing_id,
-        ),
+        Subject::Firing { firing_id, .. } => {
+            let found: Option<(Option<i64>, Option<i64>)> = conn
+                .query_row(
+                    "SELECT issue_id, initiative_id FROM workflow_firing WHERE id = ?1",
+                    [firing_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            return match found {
+                Some((Some(issue), _)) => Ok(("issue", issue)),
+                Some((None, Some(initiative))) => Ok(("initiative", initiative)),
+                _ => Err(Rejection::NotFound("workflow firing".into()).into()),
+            };
+        }
         Subject::Change { change_id, .. } => {
             ("SELECT issue_id FROM change WHERE id = ?1", change_id)
         }
     };
     conn.query_row(sql, [id], |r| r.get(0))
         .optional()?
+        .map(|issue| ("issue", issue))
         .ok_or_else(|| Rejection::NotFound(subject.entity().0.replace('_', " ")).into())
 }
 
@@ -473,15 +487,15 @@ pub fn record_override(
         };
         return Err(Rejection::Forbidden(format!("{who} may lift the {} gate", act.gate)).into());
     }
-    let card = card_of(conn, &act.subject)?;
+    let (on_kind, on_id) = card_of(conn, &act.subject)?;
     let (kind, id) = act.subject.entity();
     emit_as(
         conn,
         now,
         Some(actor.user_id),
         Some(act.subject.project_id()),
-        "issue",
-        card,
+        on_kind,
+        on_id,
         OVERRIDDEN_EVENT,
         &json!({
             "operation": act.operation.as_str(),

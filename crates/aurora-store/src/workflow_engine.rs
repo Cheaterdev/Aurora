@@ -321,7 +321,13 @@ fn way_through(
     Ok(Some(origin))
 }
 
-fn origin_of(conn: &Connection, event: &Event, issue_id: i64) -> Result<Origin, StoreError> {
+/// `issue_id` is absent for an event without a card, which no run or card
+/// write can have caused.
+fn origin_of(
+    conn: &Connection,
+    event: &Event,
+    issue_id: Option<i64>,
+) -> Result<Origin, StoreError> {
     let written = way_through(
         conn,
         "id = (SELECT firing_id FROM workflow_firing_event
@@ -332,8 +338,10 @@ fn origin_of(conn: &Connection, event: &Event, issue_id: i64) -> Result<Origin, 
         return Ok(origin);
     }
     let mut ways = Vec::new();
-    for run_id in causing_runs(conn, event, issue_id)? {
-        ways.extend(way_to_run(conn, run_id)?);
+    if let Some(issue_id) = issue_id {
+        for run_id in causing_runs(conn, event, issue_id)? {
+            ways.extend(way_to_run(conn, run_id)?);
+        }
     }
     let person = match event.actor {
         Some(actor) => is_person(conn, actor)?,
@@ -341,7 +349,7 @@ fn origin_of(conn: &Connection, event: &Event, issue_id: i64) -> Result<Origin, 
     };
     // Something else (an automation, say) may be answering what a board action
     // did to this card.
-    let by_write = if person || event.entity_kind == "run" {
+    let by_write = if person || event.entity_kind == "run" || issue_id.is_none() {
         None
     } else {
         way_through(
@@ -915,6 +923,9 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
         }
     };
     let Some(issue_id) = issue_id else {
+        if event.kind == crate::initiatives::COMPLETED_KIND && event.entity_kind == "initiative" {
+            match_completed(tx, now, project_id, &key, event)?;
+        }
         return Ok(());
     };
     let Some(card) = card(tx, issue_id)? else {
@@ -949,13 +960,61 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             ) {
                 continue;
             }
-            record(tx, now, project_id, &workflow, link, event, issue_id, &card)?;
+            let at = Target::Card(issue_id, &card);
+            record(tx, now, project_id, &workflow, link, event, at)?;
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a firing is about: a card, or a completed initiative that has none.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Card(i64, &'a Card),
+    Initiative(i64),
+}
+
+/// A completed initiative: each enabled workflow with a link on it records one
+/// pending firing for the link. A paused workflow records it too and holds it,
+/// as it holds the firings of cards. The card the link makes does not exist
+/// yet, so nothing here looks at a card.
+fn match_completed(
+    tx: &Transaction<'_>,
+    now: i64,
+    project_id: i64,
+    key: &str,
+    event: &Event,
+) -> Result<(), StoreError> {
+    for workflow in workflows::enabled_workflows(tx, key)? {
+        let since: i64 = tx.query_row(
+            "SELECT since_event FROM workflow WHERE id = ?1",
+            [workflow.id],
+            |r| r.get(0),
+        )?;
+        if event.id <= since {
+            continue;
+        }
+        for link in workflow
+            .definition
+            .links
+            .iter()
+            .filter(|l| l.on == crate::initiatives::COMPLETED_KIND)
+        {
+            // A condition that cannot be read is left to the check when due,
+            // which records why nothing happened.
+            if matches!(
+                crate::automations::condition_holds(tx, &link.condition, event),
+                Ok(false)
+            ) {
+                continue;
+            }
+            let at = Target::Initiative(event.entity_id);
+            record(tx, now, project_id, &workflow, link, event, at)?;
+        }
+    }
+    Ok(())
+}
+
 fn record(
     tx: &Transaction<'_>,
     now: i64,
@@ -963,9 +1022,12 @@ fn record(
     workflow: &Workflow,
     link: &Link,
     event: &Event,
-    issue_id: i64,
-    card: &Card,
+    at: Target<'_>,
 ) -> Result<(), StoreError> {
+    let (issue_id, card, initiative_id) = match at {
+        Target::Card(issue_id, card) => (Some(issue_id), Some(card), None),
+        Target::Initiative(id) => (None, None, Some(id)),
+    };
     let seen: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM workflow_firing_event
                         WHERE workflow_id = ?1 AND link_key = ?2 AND event_id = ?3)",
@@ -1009,11 +1071,12 @@ fn record(
         } else {
             tx.query_row(
                 "SELECT id, body_json FROM workflow_firing
-             WHERE workflow_id = ?1 AND link_key = ?2 AND issue_id = ?3 AND state = 'pending'
+             WHERE workflow_id = ?1 AND link_key = ?2 AND issue_id IS ?3
+               AND initiative_id IS ?4 AND state = 'pending'
                -- What a person confirmed is not changed by later events.
                AND json_extract(body_json, '$.confirmed_by') IS NULL
              ORDER BY id LIMIT 1",
-                params![workflow.id, link.key, issue_id],
+                params![workflow.id, link.key, issue_id, initiative_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
@@ -1036,8 +1099,8 @@ fn record(
                  WHERE id = ?6",
                 params![
                     event.id,
-                    card.column_id,
-                    card.assignee,
+                    card.map(|c| c.column_id),
+                    card.and_then(|c| c.assignee),
                     workflow.version,
                     body,
                     id
@@ -1049,8 +1112,8 @@ fn record(
             tx.execute(
                 "INSERT INTO workflow_firing (workflow_id, workflow_name, workflow_version,
                      link_key, project_id, issue_id, first_event_id, latest_event_id, created,
-                     due, column_id, assignee_id, body_json, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'pending')",
+                     due, column_id, assignee_id, body_json, state, initiative_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'pending', ?13)",
                 params![
                     workflow.id,
                     workflow.definition.name,
@@ -1061,9 +1124,10 @@ fn record(
                     event.id,
                     now,
                     now.saturating_add(settle),
-                    card.column_id,
-                    card.assignee,
-                    body
+                    card.map(|c| c.column_id),
+                    card.and_then(|c| c.assignee),
+                    body,
+                    initiative_id
                 ],
             )?;
             tx.last_insert_rowid()
@@ -1151,6 +1215,9 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         let mut stmt = tx.prepare(&format!(
             "{DUE}
                  WHERE f.state = 'pending' AND f.due <= ?1
+                   -- Everything below acts on a card, which a firing on a completed
+                   -- initiative has not got: it stays pending.
+                   AND f.issue_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id AND w.validating_run IS NOT NULL)
@@ -1822,10 +1889,13 @@ pub struct Activity {
     pub decided: Option<i64>,
 }
 
-const FIRINGS: &str = "SELECT f.id, f.workflow_name, f.link_key, p.key || '-' || i.number,
+// A firing on a completed initiative has no card yet: it names the initiative.
+const FIRINGS: &str = "SELECT f.id, f.workflow_name, f.link_key,
+        COALESCE(p.key || '-' || i.number, 'initiative ' || n.name, 'initiative'),
         f.body_json, f.state, f.reason, f.workflow_version, f.run_id, f.marker, f.created,
         f.decided
- FROM workflow_firing f JOIN issue i ON i.id = f.issue_id JOIN project p ON p.id = f.project_id";
+ FROM workflow_firing f LEFT JOIN issue i ON i.id = f.issue_id
+ LEFT JOIN initiative n ON n.id = f.initiative_id JOIN project p ON p.id = f.project_id";
 
 fn entries(
     conn: &Connection,
@@ -1987,6 +2057,10 @@ pub fn marked_cards(
     Ok(cards)
 }
 
+/// A firing's project, workflow, card (none on a completed initiative), link
+/// and marker.
+type Marked = (i64, i64, Option<i64>, String, Option<String>);
+
 /// A person takes down the marker of a limit stop. The firing stays stopped.
 pub fn dismiss(
     tx: &Transaction<'_>,
@@ -2001,7 +2075,7 @@ pub fn dismiss(
         )
         .into());
     }
-    let found: Option<(i64, i64, i64, String, Option<String>)> = tx
+    let found: Option<Marked> = tx
         .query_row(
             "SELECT f.project_id, f.workflow_id, f.issue_id, f.link_key, f.marker
              FROM workflow_firing f JOIN project p ON p.id = f.project_id
@@ -2101,7 +2175,7 @@ fn answer(
         )
         .into());
     }
-    let found: Option<(i64, i64, i64, String, String)> = tx
+    let found: Option<(i64, i64, Option<i64>, String, String)> = tx
         .query_row(
             "SELECT f.project_id, f.workflow_id, f.issue_id, f.link_key, f.state
              FROM workflow_firing f JOIN project p ON p.id = f.project_id
