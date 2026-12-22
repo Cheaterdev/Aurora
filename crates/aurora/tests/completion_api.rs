@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 
 fn fake_agent() -> String {
     let bin = PathBuf::from(common::harness::BIN);

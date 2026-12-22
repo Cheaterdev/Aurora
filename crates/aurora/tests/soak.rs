@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::harness::{Resp, Server, assert_checks_green, aurora_check, bootstrap, count, request};
 
 const WORKERS: u64 = 4;

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::harness::{Resp, Server, assert_checks_green, bootstrap, count, request};
 
 const READY: Duration = Duration::from_secs(60);

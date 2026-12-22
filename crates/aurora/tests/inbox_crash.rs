@@ -12,7 +12,7 @@ use aurora_store::auth::{Principal, Role, Scope};
 use aurora_store::{Store, issues, projects};
 use serde_json::json;
 
-mod common;
+use crate::common;
 use common::harness::{Server, assert_checks_green, bootstrap, count};
 
 const READY: Duration = Duration::from_secs(60);

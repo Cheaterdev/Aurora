@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 
 const MEMBER_KEY: &str = "aur_member_key_for_tests_only_not_a_secret";
 const LONG: &str = "20";

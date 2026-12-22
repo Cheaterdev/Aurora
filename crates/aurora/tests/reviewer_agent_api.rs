@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 use common::change::{repository, seed};
 
 fn fake_agent() -> PathBuf {

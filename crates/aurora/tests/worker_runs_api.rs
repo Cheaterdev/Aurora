@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 
 const PUBLIC_URL: &str = "http://127.0.0.1:9";
 

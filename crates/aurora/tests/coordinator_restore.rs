@@ -2,7 +2,7 @@
 //! pin and the agent role come back, and a coordinator run started on the
 //! restored data file alone is told the notes, the handoffs and the board.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

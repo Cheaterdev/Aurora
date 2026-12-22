@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 
 const MEMBER_KEY: &str = "aur_comments_member_key_tests_only";
 

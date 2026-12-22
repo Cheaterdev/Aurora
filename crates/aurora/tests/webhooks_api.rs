@@ -16,7 +16,7 @@ use aurora_store::webhooks::{TryOutcome, UrlPolicy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-mod common;
+use crate::common;
 use common::harness::{Server, assert_checks_green, bootstrap, count, request};
 
 const READY: Duration = Duration::from_secs(60);

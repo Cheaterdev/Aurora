@@ -10,7 +10,7 @@ use aurora_store::ideas::{self, NewIdea, NewRequirement, RequirementKind, Stage,
 use aurora_store::{Store, projects};
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::harness::{Server, assert_checks_green, bootstrap, count, request};
 
 const READY: Duration = Duration::from_secs(60);

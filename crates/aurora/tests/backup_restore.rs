@@ -4,7 +4,7 @@
 //! of a restore; the scheduled backup and the restore drill run inside a live
 //! server; recovery picks the newest backup that still verifies.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

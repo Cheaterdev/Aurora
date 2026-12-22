@@ -7,7 +7,7 @@ use aurora_store::auth::{Principal, Role, Scope};
 use aurora_store::workers::{self, PairRequest};
 use serde_json::json;
 
-mod common;
+use crate::common;
 use common::harness::{Server, bootstrap, request};
 
 const READY: Duration = Duration::from_secs(60);

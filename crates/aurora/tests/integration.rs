@@ -1,0 +1,90 @@
+//! The crate's integration tests, built as one test binary.
+//!
+//! Each file in this folder used to be its own binary that linked the whole
+//! crate; linking ~80 of them dominated the build. `autotests = false` in
+//! Cargo.toml stops cargo from building the files on their own, so a new test
+//! file must be added to the list below.
+
+mod common;
+
+mod actor_api;
+mod agents_api;
+mod api_routes;
+mod areas_api;
+mod auth_api;
+mod automations_api;
+mod automations_pages;
+mod backup_restore;
+mod canvas_labels;
+mod changes_api;
+mod chat_assets;
+mod comments_api;
+mod completion_api;
+mod completion_crash;
+mod containment;
+mod context_pages;
+mod context_resume_api;
+mod contexts_api;
+mod contrast;
+mod coordinator_restore;
+mod crash_matrix;
+mod dashboard_api;
+mod dashboards_api;
+mod disk_full_api;
+mod documents_api;
+mod events_api;
+mod extensions_api;
+mod graceful_stop;
+mod health;
+mod idea_planner_api;
+mod ideas_api;
+mod ideas_pages;
+mod idempotency_api;
+mod import_cli;
+mod import_plan_cli;
+mod inbox_actions;
+mod inbox_api;
+mod inbox_crash;
+mod inbox_page;
+mod initiatives_api;
+mod intake_api;
+mod integrate_api;
+mod issues_api;
+mod keys_page;
+mod links_api;
+mod mcp_api;
+mod mention_api;
+mod notes_api;
+mod pages;
+mod projects_api;
+mod prompts_api;
+mod queue_api;
+mod removal_api;
+mod removal_review_api;
+mod reset_password;
+mod retention;
+mod review_page;
+mod reviewer_agent_api;
+mod reviews_api;
+mod runner_api;
+mod runner_crash;
+mod runs_page;
+mod search_api;
+mod secure_defaults;
+mod settings_page;
+mod soak;
+mod themes;
+mod transcript_api;
+mod triage_api;
+mod ui_polish;
+mod webhooks_api;
+mod webhooks_pages;
+mod worker_keys;
+mod worker_pairing;
+mod worker_runs_api;
+mod worker_runs_crash;
+mod workers_page;
+mod workflow_engine_api;
+mod workflow_pages;
+mod workflows_api;
+mod worktree_api;
