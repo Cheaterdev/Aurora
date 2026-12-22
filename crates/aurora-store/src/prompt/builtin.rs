@@ -19,7 +19,43 @@ Earlier work in this context exists: you are continuing a saved session. Paths f
 {{/if}}
 "#;
 
-pub const DEFAULT_TEMPLATE: &str = r#"You are {{agent.name}}. Your task is issue {{issue.key}} "{{issue.title}}" in project {{project.name}} ({{project.key}}).
+/// The task's checks under the validation policy; nothing without one. Put
+/// after a template that places no `validation.*` variable itself.
+macro_rules! validation_layer {
+    () => {
+        r#"{{#if validation.policy}}
+
+## Checks for this task
+The project's validation policy decides which checks this task needs. Run the checks listed here instead of the whole test suite, unless your instructions for this run ask for more. The MCP tool get_validation_policy shows the policy for {{issue.key}}, and get_test_definition gives the command of each check.
+{{#if validation.now}}
+Run now, for your change:
+{{#each validation.now}}
+- {{this}}
+{{/each}}
+{{else}}
+Run now, for your change: nothing.
+{{/if}}
+{{#if validation.completion}}
+Run before you finish the task (task completion):
+{{#each validation.completion}}
+- {{this}}
+{{/each}}
+{{/if}}
+{{#if validation.postponed}}
+Postponed, do not run these before the trigger named:
+{{#each validation.postponed}}
+- {{this.name}}: to {{this.to}}
+{{/each}}
+{{/if}}
+{{/if}}
+"#
+    };
+}
+
+pub const VALIDATION_LAYER: &str = validation_layer!();
+
+pub const DEFAULT_TEMPLATE: &str = concat!(
+    r#"You are {{agent.name}}. Your task is issue {{issue.key}} "{{issue.title}}" in project {{project.name}} ({{project.key}}).
 Issue page: {{issue.url}}
 {{#if trigger.assigned}}
 You were started because the issue was assigned to you{{#if trigger.actor}} by {{trigger.actor}}{{/if}}.
@@ -186,7 +222,9 @@ Before you start, check whether they really prevent the work. If they do, say so
 ## Project rules
 {{project.rules}}
 {{/if}}
-
+"#,
+    validation_layer!(),
+    r#"
 ## How to work
 1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({{server.url}}): get_issue, list_comments, update_issue, move_issue, add_comment and the others. Once you know the steps, keep a short plan with update_plan and send it again as each step starts and ends.
 2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type "started". When the Done-when conditions are met, move it to a column of state type "completed".
@@ -198,4 +236,5 @@ Before you start, check whether they really prevent the work. If they do, say so
 8. When you have finished, stop.
 
 If you need a person's decision, end with a line `NEEDS_PERSON: <one sentence>`.
-"#;
+"#
+);

@@ -24,7 +24,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use serde_json::json;
 
-use super::builtin::{CONTEXT_LAYER, DEFAULT_TEMPLATE};
+use super::builtin::{CONTEXT_LAYER, DEFAULT_TEMPLATE, VALIDATION_LAYER};
 use super::context::{PromptRequest, context_for};
 use super::lang::{self, MAX_TEMPLATE_CHARS, Template};
 use crate::StoreError;
@@ -318,6 +318,15 @@ pub fn render_prompt_with(
         if !front.text.trim().is_empty() {
             output.text = format!("{}\n{}", front.text.trim_end(), output.text);
             output.truncated |= front.truncated;
+        }
+    }
+    if !used.iter().any(|name| name.starts_with("validation.")) {
+        let block = lang::parse(VALIDATION_LAYER)
+            .map_err(|err| invalid(format!("the built-in validation layer: {err}")))?;
+        let back = lang::render(&block, &context.vars);
+        if !back.text.trim().is_empty() {
+            output.text = format!("{}\n{}", output.text.trim_end(), back.text);
+            output.truncated |= back.truncated;
         }
     }
     Ok(Rendered {

@@ -1645,6 +1645,89 @@ async fn rendering_changes_nothing() {
 // ---- render_prompt ----
 
 #[tokio::test]
+async fn the_first_message_states_the_validation_policy_only_when_there_is_one() {
+    use crate::test_definitions::{self, NewTestDefinition};
+    use crate::validation_policy::{Mode, Rule, Trigger, set_rules};
+
+    let fx = fixture().await;
+    let n = fx.issue("Checked", fx.task).await;
+    let (plain, scribe) = (fx.plain, fx.scribe);
+    let before = fx.render(base(plain, n)).await.text;
+    let own_before = fx.render(base(scribe, n)).await.text;
+    assert!(!before.contains("Checks for this task"));
+
+    fx.store
+        .write(|tx| {
+            for name in ["compile", "unit", "full"] {
+                let new = NewTestDefinition {
+                    name: name.into(),
+                    command: vec!["cargo".into()],
+                    ..NewTestDefinition::default()
+                };
+                test_definitions::create(tx, 1, &owner(), "TRK", new)?;
+            }
+            let rule = |trigger, name: &str, postpone_to| Rule {
+                trigger,
+                mode: Mode::Add,
+                definitions: vec![name.to_string()],
+                postpone_to,
+            };
+            let rules = [
+                rule(Trigger::Revision, "compile", None),
+                rule(Trigger::Revision, "unit", Some(Trigger::TaskCompletion)),
+                rule(
+                    Trigger::TaskCompletion,
+                    "full",
+                    Some(Trigger::InitiativeCompletion),
+                ),
+            ];
+            set_rules(tx, 2, &owner(), "TRK", None, &rules)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let checks = format!(
+        "shows the policy for TRK-{n}, and get_test_definition gives the command of each check.\n\
+         Run now, for your change:\n- compile\n\
+         Run before you finish the task (task completion):\n- unit\n\
+         Postponed, do not run these before the trigger named:\n\
+         - unit: to task completion\n- full: to initiative completion\n"
+    );
+    let built_in = fx.render(base(plain, n)).await.text;
+    assert!(built_in.contains(&checks), "{built_in}");
+    assert!(built_in.contains("MCP tool get_validation_policy"));
+    assert!(built_in.find("## Checks for this task") < built_in.find("## How to work"));
+    // Nothing else of the message changes.
+    let start = built_in.find("\n## Checks for this task").unwrap();
+    let end = built_in.find("\n## How to work").unwrap();
+    assert_eq!(
+        format!("{}{}", &built_in[..start], &built_in[end..]),
+        before
+    );
+
+    // A template that does not place the variables gets the section after it.
+    let own = fx.render(base(scribe, n)).await.text;
+    assert!(own.starts_with(own_before.trim_end()), "{own}");
+    assert!(own.contains(&checks), "{own}");
+
+    // One that does is left to say it its own way.
+    let placed = PromptRequest {
+        override_template: Some(
+            "{{validation.policy}}|{{#each validation.now}}{{this}}{{/each}}|\
+             {{#each validation.completion}}{{this}}{{/each}}|\
+             {{#each validation.postponed}}{{this.name}}>{{this.to}};{{/each}}",
+        ),
+        ..base(plain, n)
+    };
+    assert_eq!(
+        fx.render(placed).await.text,
+        "true|compile|unit|unit>task completion;full>initiative completion;"
+    );
+    fx.store.close().await;
+}
+
+#[tokio::test]
 async fn render_prompt_reports_its_source_and_variables() {
     let fx = fixture().await;
     let n = fx.issue("Rendered", fx.task).await;
@@ -1949,7 +2032,7 @@ fn the_default_template_is_valid_and_uses_only_known_variables() {
     for name in parsed.variables_used() {
         assert!(prompt::catalogue::find(&name).is_some(), "{name}");
     }
-    assert!(DEFAULT_TEMPLATE.lines().count() < 180);
+    assert!(DEFAULT_TEMPLATE.lines().count() < 220);
     assert!(DEFAULT_TEMPLATE.chars().count() < MAX_TEMPLATE_CHARS);
 }
 

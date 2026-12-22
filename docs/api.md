@@ -2829,6 +2829,10 @@ templates, and a test checks that every name is listed here.
 | `context.resumed` | boolean | True when the run continues the saved session of its context, so earlier work exists. |
 | `context.instructions` | text | The context's instructions when this run is to be told them (a fresh session, or the first run after they changed, and a person approved them); empty otherwise. |
 | `workflow.message` | text | The message of the [workflow](workflows.md) node that started the run; empty for any other run. |
+| `validation.policy` | boolean | True when the project's validation policy says something about the checks of this task. |
+| `validation.now` | list of text | Test definitions the policy runs for each change of the task. |
+| `validation.completion` | list of text | Test definitions the policy runs before the task is finished. |
+| `validation.postponed` | list | Test definitions left for a later trigger: `name` and `to`. |
 | `server.url` | text | The MCP endpoint: absolute with a public URL, otherwise `/mcp`. |
 | `now` | text | The current time, ISO-8601 UTC. |
 

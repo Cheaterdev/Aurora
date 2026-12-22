@@ -456,6 +456,70 @@ pub fn task_policy(
     })
 }
 
+/// What a run's first message says about the checks of its task.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Brief {
+    /// Due for each change (the revision trigger).
+    pub now: Vec<String>,
+    /// Due before the task is finished.
+    pub completion: Vec<String>,
+    /// Not due for a change, with the trigger each waits for.
+    pub postponed: Vec<(String, &'static str)>,
+}
+
+fn brief_of(policy: &EffectivePolicy) -> Brief {
+    let at = |trigger| policy.triggers.iter().find(|t| t.trigger == trigger);
+    let run = |trigger| at(trigger).map_or(&[][..], |t| &t.run[..]);
+    let names = |due: &[Due]| -> Vec<String> { due.iter().map(|d| d.definition.clone()).collect() };
+    let now = names(run(Trigger::Revision));
+    let completion = names(run(Trigger::TaskCompletion));
+    let held = |name: &str| {
+        at(Trigger::Revision).is_some_and(|t| t.postponed.iter().any(|p| p.definition == name))
+    };
+    let mut postponed = Vec::new();
+    for name in &completion {
+        if held(name) && !now.contains(name) {
+            postponed.push((name.clone(), "task completion"));
+        }
+    }
+    // Every postponement ends up running at its target, so this covers the rest.
+    for name in names(run(Trigger::InitiativeCompletion)) {
+        if !now.contains(&name) && !completion.contains(&name) {
+            postponed.push((name, "initiative completion"));
+        }
+    }
+    Brief {
+        now,
+        completion,
+        postponed,
+    }
+}
+
+/// `None` when no rule of an automatic trigger reaches the task: there is then
+/// no policy to tell an agent about. Rules that only switch a trigger off count.
+pub(crate) fn brief(
+    conn: &Connection,
+    project_id: i64,
+    issue: i64,
+    task_areas: &[String],
+) -> Result<Option<Brief>, StoreError> {
+    let layers = Layers {
+        project: stored(conn, project_id, None, "")?,
+        areas: stored_areas(conn, project_id)?,
+        task: stored(conn, project_id, Some(issue), "")?,
+    };
+    let map = areas::get_map(conn, project_id)?;
+    let automatic = |rules: &[Rule<i64>]| rules.iter().any(|r| r.trigger != Trigger::Manual);
+    let reached = layers.areas.iter().any(|(area, rules)| {
+        automatic(rules) && task_areas.iter().any(|task| reach(&map, area, task).0)
+    });
+    if !(reached || automatic(&layers.project) || automatic(&layers.task)) {
+        return Ok(None);
+    }
+    let names = definition_names(conn, project_id)?;
+    Ok(Some(brief_of(&resolve(&layers, &map, task_areas, &names))))
+}
+
 fn owner(actor: &Principal) -> Result<(), StoreError> {
     if actor.is_owner() {
         Ok(())

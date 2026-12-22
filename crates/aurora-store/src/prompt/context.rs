@@ -402,6 +402,10 @@ pub fn context_for(
         truncated |= flagged;
     }
 
+    let brief = crate::validation_policy::brief(conn, project.id, issue.id, &areas)?;
+    let stated = brief.is_some();
+    let brief = brief.unwrap_or_default();
+
     let base = request.public_url.map(|url| url.trim_end_matches('/'));
     let path = format!("/p/{key}/{}", request.number);
     let kind = request.trigger.kind;
@@ -429,6 +433,17 @@ pub fn context_for(
     );
     put("issue.children", Value::Array(children.items));
     put("issue.areas", json!(areas));
+    put("validation.policy", json!(stated));
+    put("validation.now", json!(brief.now));
+    put("validation.completion", json!(brief.completion));
+    put(
+        "validation.postponed",
+        brief
+            .postponed
+            .into_iter()
+            .map(|(name, to)| json!({ "name": name, "to": to }))
+            .collect(),
+    );
     put("parallel.can_run", plan_list(&plan.can_run));
     put("parallel.must_wait", plan_list(&plan.must_wait));
     put("parallel.undeclared", plan_list(&plan.undeclared));

@@ -128,6 +128,15 @@ const PLAN_FIELDS: &[Field] = &[
     ),
 ];
 
+const POSTPONED_FIELDS: &[Field] = &[
+    field("name", Scalar::Text, "the test definition"),
+    field(
+        "to",
+        Scalar::Text,
+        "task completion or initiative completion",
+    ),
+];
+
 const HANDOFF_FIELDS: &[Field] = &[
     field("key", Scalar::Text, "the issue key"),
     field("title", Scalar::Text, "the issue title"),
@@ -234,6 +243,29 @@ pub const VARIABLES: &[Variable] = &[
         ItemKind::Text,
         "The areas of code the issue says it touches: folders or files of the repository, or named areas such as @store (use {{this}}). Empty when none are declared.",
         "crates/aurora-store, docs/api.md",
+    ),
+    flag(
+        "validation.policy",
+        "True when the project's validation policy says something about the checks of this task.",
+        "true",
+    ),
+    list(
+        "validation.now",
+        ItemKind::Text,
+        "Names of the test definitions the policy runs for each change of the task (use {{this}}).",
+        "compile",
+    ),
+    list(
+        "validation.completion",
+        ItemKind::Text,
+        "Names of the test definitions the policy runs before the task is finished (use {{this}}).",
+        "unit",
+    ),
+    list(
+        "validation.postponed",
+        ItemKind::Record(POSTPONED_FIELDS),
+        "The test definitions the policy leaves for a later trigger, each with that trigger.",
+        "full: initiative completion",
     ),
     list(
         "parallel.can_run",

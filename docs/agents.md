@@ -340,6 +340,7 @@ Variables you will use most:
 | `workdir`, `run.branch` | The working copy. |
 | `artifacts.enabled` | True while artifacts are on (the default): the built-in text then tells the agent it may hand in a screenshot, report or build with the MCP tool `attach_artifact` (a path inside the working copy, or base64). The run, agent and commit are recorded by the server. |
 | `context.name`, `context.resumed`, `context.instructions` | The context (see below). |
+| `validation.policy`, `validation.now`, `validation.completion`, `validation.postponed` | The checks of the task under the validation policy. The message says which to run now and which are postponed, and to which trigger; a template that uses none of these variables gets that section after it. Without a policy the message has nothing about checks. |
 | `workflow.message` | The message of the [workflow](workflows.md) node that started the run. For an idea's planner it is followed by the idea, its discovery report or the request to record one first, and how to answer (see "Planning ideas" in workflows.md). |
 
 Save an override for a project and look at the result before any run uses it:
