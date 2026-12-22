@@ -800,7 +800,7 @@ async fn cancel_ends_the_process_tree_keeps_the_transcript_and_answers_with_the_
         .raw("POST", &path, Some(&server.owner), header, "")
         .await;
     assert_eq!(done.status, 200, "{}", done.body);
-    assert!(began.elapsed() < Duration::from_secs(8));
+    assert!(began.elapsed() < Duration::from_secs(25));
     let settled = done.json();
     assert_eq!(settled["status"], "canceled");
     assert_eq!(

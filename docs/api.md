@@ -4001,7 +4001,7 @@ with status `canceled`) and the request answers without waiting, with the run
 (no key to revoke, no transcript).
 The process tree is stopped right after the commit (`taskkill /T /F` on Windows,
 the process group elsewhere), the transcript gets its `run canceled` frame and
-the working copy is settled. The request waits for that, at most 5 seconds, and
+the working copy is settled. The request waits for that, at most 25 seconds, and
 answers `200` with the run as it is then (the detail, as `GET /runs/{id}` gives
 an owner; `worktree_state` is normally already `removed` or `kept`). If the
 runner does not settle in time the answer is the run as committed (its

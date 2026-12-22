@@ -112,9 +112,13 @@ const BATCH: i64 = 100;
 const FINISH_ATTEMPTS: u32 = 5;
 const READER_GRACE: Duration = Duration::from_secs(2);
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
-/// How long a cancel waits for the runner to stop the process tree and settle
-/// the run before it answers with what it has.
-const CANCEL_WAIT: Duration = Duration::from_secs(5);
+/// How long a stop of several runs (a pause, a removal) waits for each before
+/// it goes on to the next one.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+/// How long the cancel of one run waits for it to be settled, so that the
+/// answer can report it. Settling runs git several times, which takes seconds
+/// on a busy machine. Kept below the usual 30 s timeout of a client.
+const SETTLE_WAIT: Duration = Duration::from_secs(25);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(7);
 /// The longest the lease reaper sleeps between two looks.
 const REAP_AT_MOST: Duration = Duration::from_secs(2);
@@ -2114,13 +2118,22 @@ impl Runner {
     /// Stops the process of a run a person canceled. The cancel itself (the
     /// run becomes `canceled`, its key is revoked) is `runs::finish_run` in the
     /// request's own transaction; this only ends the process afterwards and
-    /// returns once it is gone (or after a few seconds).
+    /// returns once the run is settled (or after a few seconds).
     pub async fn stop_process(&self, run_id: i64, actor: Option<i64>) {
+        self.stop_and_wait(run_id, actor, STOP_WAIT).await;
+    }
+
+    /// [`Self::stop_process`] for a request that answers with the settled run.
+    pub(crate) async fn stop_and_settle(&self, run_id: i64, actor: Option<i64>) {
+        self.stop_and_wait(run_id, actor, SETTLE_WAIT).await;
+    }
+
+    async fn stop_and_wait(&self, run_id: i64, actor: Option<i64>, wait: Duration) {
         let control = lock(&self.inner.active).get(&run_id).cloned();
         if let Some(control) = control {
             let mut done = control.done.subscribe();
             control.stop.send_replace(Some(Stop::Cancel(actor)));
-            let _ = tokio::time::timeout(CANCEL_WAIT, done.wait_for(|d| *d)).await;
+            let _ = tokio::time::timeout(wait, done.wait_for(|d| *d)).await;
         }
     }
 

@@ -299,7 +299,7 @@ pub(crate) async fn get_dashboard(
 /// Cancels a run: it becomes `canceled` and its key is revoked in this
 /// request's transaction (that transaction also records the request id, so a
 /// repeat is replayed, not applied twice); the process tree is stopped right
-/// after the commit. The answer waits, for at most 5 seconds, until the runner
+/// after the commit. The answer waits, for at most 25 seconds, until the runner
 /// has ended the process, written the transcript's end marker and settled the
 /// working copy, and then reports the run as it is by then. When it does not
 /// settle in time, or on a replay, the answer is the run as it was committed
@@ -349,7 +349,7 @@ pub(crate) async fn cancel_run(
         // A queued run has no process: this returns at once and only the
         // wake matters (a running run's slot is free now, too).
         runner.wake();
-        runner.stop_process(id, Some(user)).await;
+        runner.stop_and_settle(id, Some(user)).await;
         if let Ok(settled) = store.read(move |c| runs::get_run(c, id)).await {
             return Ok((StatusCode::OK, Json(settled)).into_response());
         }
