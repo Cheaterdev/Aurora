@@ -2008,6 +2008,26 @@ fn samples(w: &World) -> Vec<Sample> {
             200,
         ),
         sample(
+            "PUT",
+            "/projects/{key}/validation-policy",
+            &format!("{p}/validation-policy"),
+            200,
+        )
+        .body(
+            json!({"rules": [{"trigger": "manual", "mode": "replace"}]}),
+            json!({"rules": [{"trigger": "revision", "mode": "replace"}]}),
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/issues/{number}/validation-policy",
+            &format!("{p}/issues/1/validation-policy"),
+            200,
+        )
+        .body(
+            json!({"rules": [{"trigger": "manual", "mode": "replace"}]}),
+            json!({"rules": [{"trigger": "revision", "mode": "replace"}]}),
+        ),
+        sample(
             "PATCH",
             "/projects/{key}/intake",
             "/projects/TRK/intake",

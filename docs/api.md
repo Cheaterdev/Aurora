@@ -300,7 +300,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 ### Projects, columns, issue types and labels
 
 [Projects](#projects), [Intake gate](#intake-gate),
-[Completion policy](#completion-policy), [Test definitions](#test-definitions)
+[Completion policy](#completion-policy), [Test definitions](#test-definitions),
+[Validation policy](#validation-policy)
 
 | Method | Path | Who | Extension |
 |---|---|---|---|
@@ -1006,7 +1007,64 @@ nothing writes no event.
 
 ### `DELETE /api/v1/projects/{key}/test-definitions/{id}`
 
-Owner only. `200` with what was removed, `403`, `404`.
+Owner only. `200` with what was removed, `403`, `404`, `409` (the validation
+policy uses it).
+
+### Validation policy
+
+Ordered rules saying which test definitions run at which trigger. Aurora
+resolves them; it does not start runs from them yet. Only the owner changes
+them; everyone who can read the project reads them.
+
+A rule is `{"trigger", "mode", "definitions", "postpone_to"}`:
+
+- `trigger`: `revision` (a new change revision touching an area),
+  `task_completion`, `initiative_completion` or `manual`.
+- `definitions`: names of test definitions.
+- `mode`: `add` (default) keeps what broader levels give for the trigger;
+  `replace` drops it. A `replace` rule with no definitions switches the trigger
+  off.
+- `postpone_to`: the definitions do not run at `trigger` but at this later one
+  (`revision`, then `task_completion`, then `initiative_completion`; `manual`
+  takes no part).
+
+The levels are the project, then areas (paths and `@names`), then the task. A
+later rule of the same scope about the same definition wins. When in doubt a
+check runs:
+
+- A task with several areas gets the union over them, and an area without rules
+  keeps the project's.
+- An area rule replaces only where its area contains the task's whole area;
+  where they merely overlap it adds. A task with no areas gets the project's
+  rules.
+- Among area rules, running a definition wins over postponing it.
+- A postponed definition runs at the later trigger even if a rule replaces that
+  trigger's list.
+
+A scope has at most 50 rules, a project rules for at most 100 areas. The event
+`validation_policy.changed` carries the area or task and the number of rules.
+
+### `GET /api/v1/projects/{key}/validation-policy`
+
+`{"project": [rules], "areas": [{"area", "rules"}]}`.
+
+### `PUT /api/v1/projects/{key}/validation-policy`
+
+Owner only. `{"rules": [...]}` replaces the project's rules; with `area` it
+replaces that area's. An empty list removes them. `200` with the policy, `403`,
+`404`, `422`.
+
+### `GET /api/v1/projects/{key}/issues/{number}/validation-policy`
+
+`{"rules", "effective": {"areas", "triggers"}}`: the task's own rules and what
+applies to it. Each of the four triggers has `run`, a list of
+`{"definition", "from", "postponed_from"}`, and `postponed`, a list of
+`{"definition", "to", "from"}`. `from` is `{"level", "area", "rule"}`: `project`,
+`area` or `task`, and the rule's position in that scope from 1.
+
+### `PUT /api/v1/projects/{key}/issues/{number}/validation-policy`
+
+Owner only. `{"rules": [...]}` replaces the task's rules. Answers like the `GET`.
 
 ### `GET /api/v1/projects/{key}/intake`
 

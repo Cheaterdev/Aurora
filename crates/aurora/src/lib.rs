@@ -46,6 +46,7 @@ pub mod supervise;
 mod test_definitions;
 pub mod tls;
 pub mod transcript;
+mod validation_policy;
 pub mod webhooks;
 mod why_blocked;
 mod worker_output;

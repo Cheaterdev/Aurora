@@ -317,6 +317,7 @@ async fn tools_list_describes_every_tool() {
         "get_artifact_review",
         "list_test_definitions",
         "get_test_definition",
+        "get_validation_policy",
         "attach_artifact",
         "edit_comment",
         "delete_comment",

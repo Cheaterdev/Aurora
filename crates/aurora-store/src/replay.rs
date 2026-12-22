@@ -937,6 +937,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // Stored commands, not state the log is compared with: the events leave
         // the command and the environment out on purpose.
         "test_definition.created" | "test_definition.updated" | "test_definition.deleted" => {}
+        // Rules over those definitions; no replayed record changes.
+        "validation_policy.changed" => {}
         // A note on the run that an artifact was attached; the run is unchanged.
         "run.artifact_attached" => {
             entry(&mut s.runs, e.entity_id, "run")?;

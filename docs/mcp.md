@@ -189,6 +189,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_artifact_review` | **artifact_id**, **revision**, issue or project | yes | not for extensions |
 | `list_test_definitions` | **project** | yes | not for extensions |
 | `get_test_definition` | **project**, **name** | yes | not for extensions |
+| `get_validation_policy` | ISSUE | yes | not for extensions |
 | `attach_artifact` | **name**, **media_type**, path or content_base64, kind, note, request_id | no | not for extensions; a run only |
 | `edit_comment` | **comment_id**, **body**, issue or project, request_id | no | comments.write |
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
@@ -462,6 +463,12 @@ creates and changes them over REST.
 ### `get_test_definition`
 
 `project` and `name`. One definition as `test_definition`.
+
+### `get_validation_policy`
+
+The issue. Its own rules and the effective policy as `validation_policy`, in the
+shape `docs/api.md` ("Validation policy") describes. Reading only: the owner
+changes the policy over REST.
 
 ### `attach_artifact`
 

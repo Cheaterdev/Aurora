@@ -104,6 +104,43 @@ fn an_agent_reads_definitions_and_cannot_write_them() {
         json!({"project": "TRK", "name": "unit"}),
     );
     assert_eq!(got["structuredContent"]["test_definition"], read.json());
+
+    let kind = call(
+        &server,
+        &owner,
+        "POST",
+        "/api/v1/projects/TRK/issue-types",
+        Some(&json!({"name": "Task"})),
+    );
+    assert_eq!(kind.status, 201, "{}", kind.body);
+    let issue = mcp(
+        &server,
+        &owner,
+        "create_issue",
+        json!({"project": "TRK", "title": "One", "type": "Task"}),
+    );
+    assert_eq!(issue["isError"], false, "{issue}");
+    let rules = json!({"rules": [{"trigger": "task_completion", "definitions": ["unit"]}]});
+    let project = "/api/v1/projects/TRK/validation-policy";
+    let own = "/api/v1/projects/TRK/issues/1/validation-policy";
+    for path in [project, own] {
+        let refused = call(&server, &agent, "PUT", path, Some(&rules));
+        assert_eq!(refused.status, 403, "{path}: {}", refused.body);
+    }
+    let set = call(&server, &owner, "PUT", project, Some(&rules));
+    assert_eq!(set.status, 200, "{}", set.body);
+    let effective = call(&server, &agent, "GET", own, None).json();
+    assert_eq!(
+        effective["effective"]["triggers"][1]["run"],
+        json!([{"definition": "unit", "from": {"level": "project", "rule": 1}}])
+    );
+    let got = mcp(
+        &server,
+        &agent,
+        "get_validation_policy",
+        json!({"issue": "TRK-1"}),
+    );
+    assert_eq!(got["structuredContent"]["validation_policy"], effective);
     assert_eq!(
         count(
             &db,

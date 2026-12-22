@@ -35,7 +35,7 @@ use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
-use aurora_store::{artifact_review, artifacts, test_definitions};
+use aurora_store::{artifact_review, artifacts, test_definitions, validation_policy};
 use aurora_store::{
     idea_delivery, idea_discovery, idea_planner, idea_planning, idea_replanning, workflow_limits,
 };
@@ -648,6 +648,11 @@ fn build_specs() -> Vec<Spec> {
                 vec![project(), ("name", string("Name of the definition"))],
                 &["project", "name"],
             ),
+        ),
+        read_spec(
+            "get_validation_policy",
+            "Which checks a task needs and when: for each trigger (revision, task_completion, initiative_completion, manual) the test definitions to run, those postponed to a later trigger, and the project, area or task rule each comes from. Also the task's own rules. Do not run postponed checks early. Reading only: the owner changes the policy.",
+            object(issue_props(), &[]),
         ),
         write_spec(
             "attach_artifact",
@@ -2674,6 +2679,7 @@ async fn run(
         "attach_artifact" => attach::attach_artifact(store, p, args, key).await,
         "list_test_definitions" => list_test_definitions(store, args).await,
         "get_test_definition" => get_test_definition(store, args).await,
+        "get_validation_policy" => get_validation_policy(store, args).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
         "link_issues" => link_issues(store, p, args, key).await,
@@ -3584,6 +3590,18 @@ async fn get_test_definition(store: &Store, mut args: Args) -> Outcome {
         format!("test definition {}", found.name),
         json!({ "test_definition": found }),
     )
+}
+
+async fn get_validation_policy(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let text = format!("validation policy of {key}-{number}");
+    let found = store
+        .read(move |c| validation_policy::task_policy(c, &key, number))
+        .await
+        .map_err(describe)?;
+    done(text, json!({ "validation_policy": found }))
 }
 
 async fn get_artifact(store: &Store, mut args: Args) -> Outcome {

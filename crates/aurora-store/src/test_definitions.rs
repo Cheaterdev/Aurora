@@ -25,7 +25,8 @@ use serde_json::json;
 use crate::StoreError;
 use crate::areas;
 use crate::auth::Principal;
-use crate::projects::{Rejection, emit, get_project, invalid, not_found, refusal};
+use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found, refusal};
+use crate::validation_policy;
 
 pub const MAX_DEFINITIONS: i64 = 200;
 pub const MAX_NAME_CHARS: usize = 100;
@@ -470,6 +471,12 @@ pub fn delete(
     owner(actor)?;
     let project = get_project(tx, project_key)?;
     let old = find(tx, project.id, id)?;
+    if validation_policy::uses(tx, project.id, id)? {
+        return Err(conflict(format!(
+            "the validation policy uses {}; take it out of the rules first",
+            old.name
+        )));
+    }
     tx.execute("DELETE FROM test_definition WHERE id = ?1", [id])?;
     emit(
         tx,

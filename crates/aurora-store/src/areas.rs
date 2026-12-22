@@ -368,7 +368,7 @@ pub fn overlaps(a: &str, b: &str) -> bool {
 }
 
 /// `outer` is the same path as `inner` or a folder above it.
-fn contains(outer: &str, inner: &str) -> bool {
+pub(crate) fn contains(outer: &str, inner: &str) -> bool {
     outer == "."
         || outer == inner
         || inner

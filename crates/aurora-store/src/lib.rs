@@ -79,6 +79,7 @@ pub mod search;
 pub mod settings;
 pub mod snapshot;
 pub mod test_definitions;
+pub mod validation_policy;
 pub mod webhooks;
 pub mod why_blocked;
 pub mod workers;
@@ -1272,6 +1273,8 @@ mod tests_settings;
 mod tests_test_definitions;
 #[cfg(test)]
 mod tests_triage;
+#[cfg(test)]
+mod tests_validation_policy;
 #[cfg(test)]
 mod tests_webhooks;
 #[cfg(test)]
