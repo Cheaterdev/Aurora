@@ -35,7 +35,8 @@ use crate::gitwork::{self, Git, Provider};
 use crate::ideas;
 use crate::{
     agents, areas, artifacts, auth, automations, contexts, dashboards, extensions, idem, inbox,
-    markdown, notes, prompts, runs, webhooks, why_blocked, worker_runs, workers, workflows,
+    markdown, notes, prompts, runs, test_definitions, webhooks, why_blocked, worker_runs, workers,
+    workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -295,6 +296,18 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/completion-policy",
             &["GET", "PATCH"],
             get(get_completion_policy).patch(update_completion_policy),
+        )
+        .route(
+            "/projects/{key}/test-definitions",
+            &["GET", "POST"],
+            get(test_definitions::list).post(test_definitions::create),
+        )
+        .route(
+            "/projects/{key}/test-definitions/{id}",
+            &["GET", "PATCH", "DELETE"],
+            get(test_definitions::get)
+                .patch(test_definitions::update)
+                .delete(test_definitions::delete),
         )
         .route(
             "/projects/{key}/intake",

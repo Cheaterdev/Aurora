@@ -1981,6 +1981,33 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"check_timeout_seconds": 90}),
         ),
         sample(
+            "POST",
+            "/projects/{key}/test-definitions",
+            &format!("{p}/test-definitions"),
+            201,
+        )
+        .body(
+            json!({"name": "unit", "command": ["cargo", "test"]}),
+            json!({"name": "lint", "command": ["cargo", "clippy"]}),
+        ),
+        // The definition the sample before made: the first of the world.
+        sample(
+            "PATCH",
+            "/projects/{key}/test-definitions/{id}",
+            &format!("{p}/test-definitions/1"),
+            200,
+        )
+        .body(
+            json!({"cost_class": "cheap"}),
+            json!({"cost_class": "expensive"}),
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/test-definitions/{id}",
+            &format!("{p}/test-definitions/1"),
+            200,
+        ),
+        sample(
             "PATCH",
             "/projects/{key}/intake",
             "/projects/TRK/intake",

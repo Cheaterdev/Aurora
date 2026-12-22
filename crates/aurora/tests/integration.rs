@@ -75,6 +75,7 @@ mod search_api;
 mod secure_defaults;
 mod settings_page;
 mod soak;
+mod test_definitions_api;
 mod themes;
 mod transcript_api;
 mod triage_api;

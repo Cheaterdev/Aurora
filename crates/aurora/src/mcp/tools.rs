@@ -35,7 +35,7 @@ use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
-use aurora_store::{artifact_review, artifacts};
+use aurora_store::{artifact_review, artifacts, test_definitions};
 use aurora_store::{
     idea_delivery, idea_discovery, idea_planner, idea_planning, idea_replanning, workflow_limits,
 };
@@ -634,6 +634,19 @@ fn build_specs() -> Vec<Spec> {
                     ("revision", integer("Revision number")),
                 ],
                 &["artifact_id", "revision"],
+            ),
+        ),
+        read_spec(
+            "list_test_definitions",
+            "List the test definitions of a project by name: the command and its arguments, working folder in the repository, environment, timeout, cost class, areas covered and evidence rule. Reading only: the owner changes them.",
+            object(vec![project()], &["project"]),
+        ),
+        read_spec(
+            "get_test_definition",
+            "Read one test definition of a project by its name. Reading only: the owner changes them.",
+            object(
+                vec![project(), ("name", string("Name of the definition"))],
+                &["project", "name"],
             ),
         ),
         write_spec(
@@ -2659,6 +2672,8 @@ async fn run(
         "get_artifact" => get_artifact(store, args).await,
         "get_artifact_review" => get_artifact_review(store, args).await,
         "attach_artifact" => attach::attach_artifact(store, p, args, key).await,
+        "list_test_definitions" => list_test_definitions(store, args).await,
+        "get_test_definition" => get_test_definition(store, args).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
         "link_issues" => link_issues(store, p, args, key).await,
@@ -3541,6 +3556,33 @@ async fn list_artifacts(store: &Store, mut args: Args) -> Outcome {
     done(
         format!("{} artifact(s)", found.len()),
         json!({ "artifacts": found }),
+    )
+}
+
+async fn list_test_definitions(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    args.finish()?;
+    let found = store
+        .read(move |c| test_definitions::list(c, &key))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} test definition(s)", found.len()),
+        json!({ "test_definitions": found }),
+    )
+}
+
+async fn get_test_definition(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let name = args.req_str("name")?;
+    args.finish()?;
+    let found = store
+        .read(move |c| test_definitions::get_by_name(c, &key, &name))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("test definition {}", found.name),
+        json!({ "test_definition": found }),
     )
 }
 

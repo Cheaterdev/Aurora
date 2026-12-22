@@ -300,7 +300,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 ### Projects, columns, issue types and labels
 
 [Projects](#projects), [Intake gate](#intake-gate),
-[Completion policy](#completion-policy)
+[Completion policy](#completion-policy), [Test definitions](#test-definitions)
 
 | Method | Path | Who | Extension |
 |---|---|---|---|
@@ -310,6 +310,11 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}` | Writer (`repo_path`, `base_branch`, `repo_url`: Owner) | - |
 | GET | `/projects/{key}/completion-policy` | Any | - |
 | PATCH | `/projects/{key}/completion-policy` | Owner | - |
+| GET | `/projects/{key}/test-definitions` | Any | - |
+| POST | `/projects/{key}/test-definitions` | Owner | - |
+| GET | `/projects/{key}/test-definitions/{id}` | Any | - |
+| PATCH | `/projects/{key}/test-definitions/{id}` | Owner | - |
+| DELETE | `/projects/{key}/test-definitions/{id}` | Owner | - |
 | GET | `/projects/{key}/intake` | Any | - |
 | PATCH | `/projects/{key}/intake` | Owner | - |
 | GET | `/projects/{key}/integration` | Any | - |
@@ -949,6 +954,59 @@ required.
 `200` with the policy, `403`, `404`, `422`. A request that changes nothing
 writes no event. The `completion_policy.updated` event says which rules are on
 and that the command or folder *changed*, never what they are.
+
+### Test definitions
+
+A test definition is a named command of a project that validates work. Aurora
+stores them; it does not run them yet. Only the owner creates, changes and
+removes them, because a definition is a command the server will run. Everyone
+who can read the project, agents included, reads them in full.
+
+**Environment values are not secrets.** They are stored as they are and shown
+to everyone who can read the project, so do not put passwords, tokens or keys
+in `env`.
+
+- `name`: 1-100 characters, unique in the project (ASCII case is ignored).
+- `command`: the program followed by its arguments, 1-64 strings, never a shell
+  string.
+- `dir`: the working folder, relative to the repository; empty (the default) is
+  its root. A root, a drive, `..` and names ending in a dot or space are
+  refused.
+- `env`: up to 64 variables, as an object of name to string.
+- `timeout_seconds`: 1-21600, default 600.
+- `cost_class`: `cheap`, `normal` (default) or `expensive`.
+- `areas`: the code it covers, as issues declare areas: paths and `@names`
+  (names must be in the project's area map, when it has one).
+- `evidence`: what decides that it passed; only `exit_code` (the default, 0
+  passes).
+
+A project has at most 200 definitions. The events `test_definition.created`,
+`test_definition.updated` (with the names of the `changed` fields) and
+`test_definition.deleted` carry the name and never the command or the
+environment.
+
+### `GET /api/v1/projects/{key}/test-definitions`
+
+`{"test_definitions": [...]}`, by name.
+
+### `POST /api/v1/projects/{key}/test-definitions`
+
+Owner only. Takes `name`, `command` and any of the other fields; `201` with the
+definition, `403`, `404`, `409` (the name is taken), `422`.
+
+### `GET /api/v1/projects/{key}/test-definitions/{id}`
+
+One definition, or `404`.
+
+### `PATCH /api/v1/projects/{key}/test-definitions/{id}`
+
+Owner only. Changes the fields present (`env` and `areas` are replaced whole);
+`200` with the definition, `403`, `404`, `409`, `422`. A request that changes
+nothing writes no event.
+
+### `DELETE /api/v1/projects/{key}/test-definitions/{id}`
+
+Owner only. `200` with what was removed, `403`, `404`.
 
 ### `GET /api/v1/projects/{key}/intake`
 

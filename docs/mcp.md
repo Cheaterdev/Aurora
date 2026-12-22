@@ -187,6 +187,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_artifacts` | ISSUE | yes | not for extensions |
 | `get_artifact` | **artifact_id**, issue or project | yes | not for extensions |
 | `get_artifact_review` | **artifact_id**, **revision**, issue or project | yes | not for extensions |
+| `list_test_definitions` | **project** | yes | not for extensions |
+| `get_test_definition` | **project**, **name** | yes | not for extensions |
 | `attach_artifact` | **name**, **media_type**, path or content_base64, kind, note, request_id | no | not for extensions; a run only |
 | `edit_comment` | **comment_id**, **body**, issue or project, request_id | no | comments.write |
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
@@ -450,6 +452,17 @@ the REST API with the headers described there.
 first: who, `actor_kind` (`person` or `agent`), `approve` or `reject`, the
 reason, and whether it `counted`. Reading only: deciding is a person's action
 (`docs/api.md`, "Artifacts").
+
+### `list_test_definitions`
+
+`project`. The project's test definitions by name, as `test_definitions`, in
+the shape `docs/api.md` ("Test definitions") describes. Reading only: the owner
+creates and changes them over REST.
+
+### `get_test_definition`
+
+`project` and `name`. One definition as `test_definition`.
+
 ### `attach_artifact`
 
 For an agent's run only: the call must use the key the run was started with.

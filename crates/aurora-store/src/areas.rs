@@ -278,7 +278,7 @@ pub fn set_map(
 /// Whether a name is known when a map exists; an issue's names are checked
 /// against it on save. With no map at all any name is accepted (it is unknown
 /// until the map says what it stands for).
-fn check_names_known(
+pub(crate) fn check_names_known(
     conn: &Connection,
     project_id: i64,
     areas: &[String],
@@ -436,9 +436,7 @@ pub fn normalize_all(list: &[String]) -> Result<Vec<String>, StoreError> {
         }
     }
     if out.len() > MAX_AREAS {
-        return Err(invalid(format!(
-            "an issue may declare at most {MAX_AREAS} areas"
-        )));
+        return Err(invalid(format!("at most {MAX_AREAS} areas may be listed")));
     }
     Ok(out)
 }

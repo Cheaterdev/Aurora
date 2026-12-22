@@ -43,6 +43,7 @@ pub mod shutdown;
 #[cfg_attr(not(windows), path = "signal/other.rs")]
 mod signal;
 pub mod supervise;
+mod test_definitions;
 pub mod tls;
 pub mod transcript;
 pub mod webhooks;
