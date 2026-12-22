@@ -637,6 +637,167 @@ async fn creating_and_adding_a_revision_leave_events() {
     assert!(kinds.contains(&"artifact.revision_added"), "{kinds:?}");
 }
 
+// ---- review ----
+
+#[tokio::test]
+async fn a_person_decides_a_revision_and_a_repeat_changes_nothing() {
+    let (_dir, api, _stop) = start().await;
+    let id = api.upload("a.png", "image/png", &png(1), None).await.json()["id"]
+        .as_i64()
+        .unwrap();
+    let base = format!("/projects/TRK/artifacts/{id}/revisions/1");
+
+    let pending = api.json("GET", &format!("{base}/review"), None).await;
+    assert_eq!(pending.json()["state"], "pending");
+    let seen = api
+        .json("GET", &format!("/projects/TRK/artifacts/{id}"), None)
+        .await;
+    assert_eq!(seen.json()["revisions"][0]["review_state"], "pending");
+
+    let body = json!({"decision": "approve", "reason": "fine"});
+    let headers = [
+        ("Content-Type", "application/json"),
+        ("Idempotency-Key", "decide-1"),
+    ];
+    let first = api
+        .raw(
+            Some(&api.key.clone()),
+            "POST",
+            &format!("{base}/review"),
+            &headers,
+            body.to_string().as_bytes(),
+        )
+        .await;
+    assert_eq!(first.status, 200, "{:?}", first.json());
+    assert_eq!(first.json()["state"], "approved");
+    let again = api
+        .raw(
+            Some(&api.key.clone()),
+            "POST",
+            &format!("{base}/review"),
+            &headers,
+            body.to_string().as_bytes(),
+        )
+        .await;
+    assert_eq!(again.header("idempotent-replay").as_deref(), Some("true"));
+    let review = api
+        .json("GET", &format!("{base}/review"), None)
+        .await
+        .json();
+    assert_eq!(review["state"], "approved");
+    assert_eq!(review["decisions"].as_array().unwrap().len(), 1);
+    assert_eq!(review["decisions"][0]["actor_kind"], "person");
+    assert_eq!(review["decisions"][0]["reason"], "fine");
+
+    // A new revision is pending again; the old one takes no decision.
+    api.raw(
+        Some(&api.key.clone()),
+        "POST",
+        &format!("/projects/TRK/artifacts/{id}/revisions"),
+        &[("Content-Type", "image/png")],
+        &png(2),
+    )
+    .await;
+    let second = api
+        .json(
+            "GET",
+            &format!("/projects/TRK/artifacts/{id}/revisions/2/review"),
+            None,
+        )
+        .await;
+    assert_eq!(second.json()["state"], "pending");
+    let stale = api
+        .json(
+            "POST",
+            &format!("{base}/review"),
+            Some(json!({"decision": "reject"})),
+        )
+        .await;
+    assert_eq!(stale.status, 409);
+
+    let bad = api
+        .json(
+            "POST",
+            &format!("{base}/review"),
+            Some(json!({"decision": "maybe"})),
+        )
+        .await;
+    assert!(bad.status >= 400 && bad.status < 500, "{}", bad.status);
+
+    let kinds = api.json("GET", "/events?limit=500", None).await.json();
+    let decided = kinds["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "artifact.revision_decided")
+        .count();
+    assert_eq!(decided, 1);
+}
+
+#[tokio::test]
+async fn a_read_key_cannot_decide_and_comments_are_listed_on_the_revision() {
+    let (_dir, api, _stop) = start().await;
+    let id = api.upload("a.png", "image/png", &png(1), None).await.json()["id"]
+        .as_i64()
+        .unwrap();
+    let base = format!("/projects/TRK/artifacts/{id}/revisions/1");
+    let headers = [("Content-Type", "application/json")];
+    let denied = api
+        .raw(
+            Some(READ_KEY),
+            "POST",
+            &format!("{base}/review"),
+            &headers,
+            br#"{"decision":"approve"}"#,
+        )
+        .await;
+    assert_eq!(denied.status, 403);
+    let denied = api
+        .raw(
+            Some(READ_KEY),
+            "POST",
+            &format!("{base}/comments"),
+            &headers,
+            br#"{"body":"hi"}"#,
+        )
+        .await;
+    assert_eq!(denied.status, 403);
+
+    let made = api
+        .json(
+            "POST",
+            &format!("{base}/comments"),
+            Some(json!({"body": "cut off"})),
+        )
+        .await;
+    assert_eq!(made.status, 201);
+    let listed = api.json("GET", &format!("{base}/comments"), None).await;
+    assert_eq!(listed.json().as_array().unwrap().len(), 1);
+    assert_eq!(listed.json()[0]["body"], "cut off");
+    let card = api
+        .json("GET", "/projects/TRK/issues/1/comments", None)
+        .await;
+    assert!(!card.json().to_string().contains("cut off"));
+}
+
+#[tokio::test]
+async fn the_policy_option_is_off_by_default_and_the_owner_turns_it_on() {
+    let (_dir, api, _stop) = start().await;
+    let before = api
+        .json("GET", "/projects/TRK/completion-policy", None)
+        .await;
+    assert_eq!(before.json()["require_artifacts_approved"], false);
+    let set = api
+        .json(
+            "PATCH",
+            "/projects/TRK/completion-policy",
+            Some(json!({"require_artifacts_approved": true})),
+        )
+        .await;
+    assert_eq!(set.status, 200, "{:?}", set.json());
+    assert_eq!(set.json()["require_artifacts_approved"], true);
+}
+
 // ---- a crash during an upload ----
 
 const READY: Duration = Duration::from_secs(60);

@@ -929,7 +929,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // Firings are history, not state; a rule may have been deleted since.
         "automation.fired" | "automation.refused" | "automation.rate_limited" => {}
         // Artifacts are files and rows with no state the log is compared with.
-        "artifact.created" | "artifact.revision_added" => {}
+        "artifact.created" | "artifact.revision_added" | "artifact.revision_decided" => {}
         // The engine's log of what a link did; the definition does not change.
         "workflow.fired"
         | "workflow.batched"

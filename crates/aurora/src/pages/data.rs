@@ -746,11 +746,22 @@ pub struct ArtifactsData {
     pub users: Vec<User>,
     /// The start of the shown revision's text, when it is a text file.
     pub text: Option<Result<(String, bool), String>>,
+    /// The decisions on the shown revision, oldest first.
+    pub decisions: Vec<aurora_store::artifact_review::Decision>,
+    /// The comments on the shown revision, oldest first.
+    pub comments: Vec<aurora_store::comments::Comment>,
+    /// Whether the reader's key may decide and comment.
+    pub may_write: bool,
+    /// Whether the project counts an agent's decision.
+    pub agent_counts: bool,
+    /// Why the last press did nothing.
+    pub notice: Option<String>,
 }
 
 pub fn load_artifacts(
     conn: &Connection,
     user_id: i64,
+    may_write: bool,
     key: &str,
     number: i64,
     artifact: Option<i64>,
@@ -773,9 +784,22 @@ pub fn load_artifacts(
                 .or_else(|| a.latest.as_ref().map(|r| r.number))
         })
         .unwrap_or(0);
+    let (decisions, comments) = match &selected {
+        Some(artifact) if shown > 0 => {
+            let revision = artifact.revisions.iter().find(|r| r.number == shown);
+            (
+                match revision {
+                    Some(r) => aurora_store::artifact_review::decisions(conn, r.id)?,
+                    None => Vec::new(),
+                },
+                aurora_store::artifact_review::list_comments(conn, key, artifact.id, shown)?,
+            )
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    let project = projects::get_project(conn, key)?;
     Ok(ArtifactsData {
         user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
         issue: issues::get_issue(conn, key, number)?.issue,
         artifacts,
         selected,
@@ -783,6 +807,12 @@ pub fn load_artifacts(
         actual_size: false,
         users: auth::list_users(conn)?,
         text: None,
+        decisions,
+        comments,
+        may_write,
+        agent_counts: aurora_store::reviews::agent_approvals_count(conn, project.id)?,
+        notice: None,
+        project,
     })
 }
 

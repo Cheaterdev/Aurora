@@ -9,6 +9,7 @@
 //! size limit, stores the file, then writes the row and its events in one
 //! transaction on the writer.
 
+use aurora_store::artifact_review;
 use aurora_store::artifacts::{
     self, Content, NewArtifact, NewRevision, SettingsChange, StorageSettings,
 };
@@ -21,6 +22,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::idem;
@@ -290,6 +292,84 @@ pub(crate) async fn put_settings(
     let db = store.path().to_path_buf();
     idem::json(&store, StatusCode::OK, move |tx| {
         artifacts::change_settings(tx, now_millis(), &actor, &db, &change)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DecisionBody {
+    decision: artifact_review::Verdict,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CommentBody {
+    body: String,
+}
+
+/// The review of a revision: `{revision, state, decisions}`.
+pub(crate) async fn get_review(
+    State(store): State<Store>,
+    Path((key, id, number)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    let found = store
+        .read(move |c| {
+            let (_, revision) = artifacts::get_revision(c, &key, id, number)?;
+            let decisions = artifact_review::decisions(c, revision.id)?;
+            Ok(json!({
+                "revision": revision.number,
+                "state": revision.review_state,
+                "decisions": decisions,
+            }))
+        })
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+/// Approves or rejects the newest revision of an artifact. An agent's
+/// decision is recorded but counts only when the project counts agent
+/// approvals.
+pub(crate) async fn decide(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, number)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<DecisionBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        artifact_review::decide(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            id,
+            number,
+            body.decision,
+            body.reason.as_deref(),
+        )
+    })
+    .await
+}
+
+pub(crate) async fn list_comments(
+    State(store): State<Store>,
+    Path((key, id, number)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    let found = store
+        .read(move |c| artifact_review::list_comments(c, &key, id, number))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+pub(crate) async fn add_comment(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, number)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<CommentBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        artifact_review::add_comment(tx, now_millis(), &actor, &key, id, number, &body.body)
     })
     .await
 }

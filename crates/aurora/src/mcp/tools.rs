@@ -13,7 +13,6 @@
 use std::sync::OnceLock;
 
 use aurora_store::agents;
-use aurora_store::artifacts;
 use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::comments::{self, NewComment};
@@ -36,6 +35,7 @@ use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
+use aurora_store::{artifact_review, artifacts};
 use aurora_store::{
     idea_delivery, idea_discovery, idea_planner, idea_planning, idea_replanning, workflow_limits,
 };
@@ -618,6 +618,19 @@ fn build_specs() -> Vec<Spec> {
                     ("artifact_id", integer("Artifact id from list_artifacts")),
                 ],
                 &["artifact_id"],
+            ),
+        ),
+        read_spec(
+            "get_artifact_review",
+            "Read the review state of one artifact revision (pending, approved or rejected) and every decision made on it: who, whether a person or an agent, approve or reject, the reason, and whether it counted. Reading only: deciding is a person's action in the UI or over REST.",
+            object(
+                vec![
+                    ("project", string("Project key (or pass issue)")),
+                    ("issue", string(ISSUE_HELP)),
+                    ("artifact_id", integer("Artifact id from list_artifacts")),
+                    ("revision", integer("Revision number")),
+                ],
+                &["artifact_id", "revision"],
             ),
         ),
         write_spec(
@@ -2600,6 +2613,7 @@ async fn run(
         "list_comments" => list_comments(store, args).await,
         "list_artifacts" => list_artifacts(store, args).await,
         "get_artifact" => get_artifact(store, args).await,
+        "get_artifact_review" => get_artifact_review(store, args).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
         "link_issues" => link_issues(store, p, args, key).await,
@@ -3503,6 +3517,25 @@ async fn get_artifact(store: &Store, mut args: Args) -> Outcome {
             found.name, found.issue.identifier, found.revision_count
         ),
         data,
+    )
+}
+
+async fn get_artifact_review(store: &Store, mut args: Args) -> Outcome {
+    let key = take_project_or_issue(&mut args)?;
+    let id = args.req_i64("artifact_id")?;
+    let number = args.req_i64("revision")?;
+    args.finish()?;
+    let found = store
+        .read(move |c| {
+            let (_, revision) = artifacts::get_revision(c, &key, id, number)?;
+            let decisions = artifact_review::decisions(c, revision.id)?;
+            Ok((revision.review_state, decisions))
+        })
+        .await
+        .map_err(describe)?;
+    done(
+        format!("revision {number}: {}", found.0.as_str()),
+        json!({ "revision": number, "state": found.0, "decisions": found.1 }),
     )
 }
 

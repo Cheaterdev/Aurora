@@ -350,3 +350,101 @@ async fn hostile_names_and_text_are_escaped_and_nothing_is_inline() {
         }
     }
 }
+
+fn field_of(page: &str, name: &str) -> String {
+    let marker = format!("name=\"{name}\" value=\"");
+    let start = page.find(&marker).expect("a hidden field") + marker.len();
+    page[start..].split('"').next().unwrap().to_string()
+}
+
+impl Server {
+    async fn post_form(&self, path: &str, form: &str) -> Resp {
+        send(
+            self.addr,
+            "POST",
+            path,
+            &[
+                ("Cookie", &self.cookie),
+                ("Origin", "http://localhost"),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            form,
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn approve_reject_and_comment_from_the_tab() {
+    let s = world().await;
+    let made = s
+        .upload(&format!("{UP}?name=shot.png"), "image/png", "png one")
+        .await;
+    let id = made["id"].as_i64().unwrap();
+
+    let tab = s.page("/p/AA/1/artifacts").await;
+    assert!(tab.contains("Waiting for review"), "{tab}");
+    assert!(tab.contains("/p/AA/1/artifacts/decide"));
+    assert!(tab.contains("value=\"approve\""));
+    assert!(tab.contains("value=\"reject\""));
+
+    let form = format!(
+        "request_id={}&artifact={id}&revision=1&decision=approve&reason=%3Cb%3Efine%3C%2Fb%3E",
+        field_of(&tab, "request_id")
+    );
+    let first = s.post_form("/p/AA/1/artifacts/decide", &form).await;
+    assert_eq!(first.status, 303, "{}", first.body);
+    // Pressing twice records one decision.
+    let again = s.post_form("/p/AA/1/artifacts/decide", &form).await;
+    assert_eq!(again.status, 303, "{}", again.body);
+
+    let shown = s.page("/p/AA/1/artifacts").await;
+    assert!(shown.contains("Approved"), "{shown}");
+    assert!(shown.contains("&lt;b&gt;fine&lt;/b&gt;"), "{shown}");
+    assert!(!shown.contains("<b>fine</b>"));
+    let review = s
+        .ok(
+            "GET",
+            &format!("/api/v1/projects/AA/artifacts/{id}/revisions/1/review"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(review["decisions"].as_array().unwrap().len(), 1);
+
+    // A comment shows on the revision, escaped.
+    let comment = format!(
+        "request_id={}&artifact={id}&revision=1&body=%3Cscript%3Ex%3C%2Fscript%3E+corner",
+        field_of(&shown, "request_id")
+    );
+    let posted = s.post_form("/p/AA/1/artifacts/comments", &comment).await;
+    assert_eq!(posted.status, 303, "{}", posted.body);
+    let with = s.page("/p/AA/1/artifacts").await;
+    assert!(with.contains("corner"), "{with}");
+    assert!(!with.contains("<script>x"), "{with}");
+
+    // A new revision is pending again and shows the earlier decision in
+    // history; the old revision offers no buttons.
+    s.upload(
+        &format!("/api/v1/projects/AA/artifacts/{id}/revisions"),
+        "image/png",
+        "png two",
+    )
+    .await;
+    let next = s.page("/p/AA/1/artifacts").await;
+    assert!(next.contains("Waiting for review"), "{next}");
+    let old = s
+        .page(&format!("/p/AA/1/artifacts?artifact={id}&revision=1"))
+        .await;
+    assert!(
+        old.contains("Only the newest revision takes a decision."),
+        "{old}"
+    );
+    let stale = s
+        .post_form(
+            "/p/AA/1/artifacts/decide",
+            &format!("request_id=stale-decision-000001&artifact={id}&revision=1&decision=reject"),
+        )
+        .await;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(stale.body.contains("Not recorded:"));
+}

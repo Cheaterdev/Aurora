@@ -314,6 +314,7 @@ async fn tools_list_describes_every_tool() {
         "list_comments",
         "list_artifacts",
         "get_artifact",
+        "get_artifact_review",
         "edit_comment",
         "delete_comment",
         "link_issues",

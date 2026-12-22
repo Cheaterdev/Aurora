@@ -926,6 +926,10 @@ required.
 - `require_blockers_done` (bool): an agent may move a card into a completed
   column only when every issue that blocks it is in a completed column
   (archived blockers are ignored; a canceled blocker is not done).
+- `require_artifacts_approved` (bool, off by default): an agent may do so only
+  when the newest revision of every artifact of the card is approved; the
+  refusal names the artifacts and their state. The policy also lists it in
+  the answer of `GET`.
 - `require_check` (bool): an agent may do so only when the project's check
   passes. It needs a `check_command` (`422` otherwise).
 - `check_command`: the program followed by its arguments, an array of 1-64
@@ -1974,10 +1978,35 @@ goes back to the default). Files already stored stay where they are: move
 them by hand when changing the folder. `200` with the settings, `403`,
 `422`. A change writes `setting.changed`.
 
+### Reviewing a revision
+
+Every revision has a `review_state`: `pending` (a new revision always starts
+here), `approved` or `rejected`.
+
+- `GET /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/review`:
+  `{revision, state, decisions}`; a decision is `{id, actor_id, actor_name,
+  actor_kind, decision, reason, counted, created}`.
+- `POST` the same path with `{decision: "approve" | "reject", reason?}`
+  (reason up to 2000 characters). Write key. Only the newest revision of an
+  artifact takes decisions (`409` otherwise). Answers `{artifact_id, revision,
+  state, decision_id, counted}`; deciding the same way again with the same
+  reason records nothing (`decision_id` is `null`), and a repeated request id
+  is answered from the request log. A person's decision sets the state. An
+  agent's decision is recorded (`actor_kind` `agent`, `counted` `false`) but
+  moves the state only while the project's "agent approvals count" setting is
+  on. Earlier revisions keep their decisions as history.
+- `GET` and `POST` `.../revisions/{number}/comments` (`{body}`, `201`):
+  comments on one revision. They are comments of the card that its own
+  discussion leaves out.
+
 Events (entity `issue`): `artifact.created` `{artifact_id, name, kind}` and
 `artifact.revision_added` `{artifact_id, revision_id, revision, storage,
-size, media_type, sha256, run_id}`; a new artifact writes both. Delivery is
-at least once. MCP has read tools only: see `docs/mcp.md`.
+size, media_type, sha256, run_id}`; a new artifact writes both.
+`artifact.revision_decided` `{artifact_id, revision_id, revision, decision_id,
+actor_id, actor_kind, decision, counted, from, to}` is written with the
+decision. Delivery is at least once. The inbox lists a card whose newest
+revision waits for review as a review request. MCP has read tools only
+(`get_artifact_review` for the state): see `docs/mcp.md`.
 
 ## Initiatives
 

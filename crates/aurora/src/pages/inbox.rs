@@ -302,7 +302,11 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {
                             @if let Some(link) = &signal.link {
                                 a.btn data-variant="primary" data-size="sm" href=(link) {
-                                    "Review the change"
+                                    @if signal.review_id.is_some() {
+                                        "Review the change"
+                                    } @else {
+                                        "Review the artifact"
+                                    }
                                     span.sr-only { " " (item.label) }
                                 }
                             }

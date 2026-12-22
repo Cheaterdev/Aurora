@@ -715,6 +715,16 @@ fn api_tables() -> (Table, Table) {
             get(artifacts::content),
         )
         .route(
+            "/projects/{key}/artifacts/{id}/revisions/{number}/review",
+            &["GET", "POST"],
+            get(artifacts::get_review).post(artifacts::decide),
+        )
+        .route(
+            "/projects/{key}/artifacts/{id}/revisions/{number}/comments",
+            &["GET", "POST"],
+            get(artifacts::list_comments).post(artifacts::add_comment),
+        )
+        .route(
             "/settings/artifacts",
             &["GET", "PUT"],
             get(artifacts::get_settings).put(artifacts::put_settings),

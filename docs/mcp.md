@@ -186,6 +186,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_comments` | ISSUE, limit, offset | yes | comments.read |
 | `list_artifacts` | ISSUE | yes | not for extensions |
 | `get_artifact` | **artifact_id**, issue or project | yes | not for extensions |
+| `get_artifact_review` | **artifact_id**, **revision**, issue or project | yes | not for extensions |
 | `edit_comment` | **comment_id**, **body**, issue or project, request_id | no | comments.write |
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
@@ -440,6 +441,14 @@ metadata, oldest first: number, `storage` (`file` or `external`), `sha256`,
 `size`, `media_type`, `run_id`, `source_revision`, who added it and when. The
 result's `download` is the path of the file (replace `{number}`), served by
 the REST API with the headers described there.
+
+### `get_artifact_review`
+
+`artifact_id`, `revision` and `project` or `issue`. The revision's approval
+`state` (`pending`, `approved` or `rejected`) and every decision on it, oldest
+first: who, `actor_kind` (`person` or `agent`), `approve` or `reject`, the
+reason, and whether it `counted`. Reading only: deciding is a person's action
+(`docs/api.md`, "Artifacts").
 
 ### `edit_comment`
 

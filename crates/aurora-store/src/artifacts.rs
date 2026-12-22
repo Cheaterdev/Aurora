@@ -52,6 +52,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::StoreError;
+use crate::artifact_review::ApprovalState;
 use crate::auth::Principal;
 use crate::links::IssueRef;
 use crate::projects::{Project, conflict, emit, get_project, invalid, not_found};
@@ -125,6 +126,8 @@ pub struct Revision {
     pub source_revision: Option<String>,
     pub created: i64,
     pub created_by: Option<i64>,
+    /// Whether a person approved or rejected it ([`crate::artifact_review`]).
+    pub review_state: ApprovalState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -407,7 +410,8 @@ pub fn put_file(folder: &Path, bytes: &[u8]) -> std::io::Result<String> {
 // ---- reads ----
 
 const REVISION_SELECT: &str = "SELECT r.id, r.artifact_id, r.number, r.storage, r.sha256,
-        r.reference, r.size, r.media_type, r.run_id, r.source_revision, r.created, r.created_by
+        r.reference, r.size, r.media_type, r.run_id, r.source_revision, r.created, r.created_by,
+        r.review_state
      FROM artifact_revision r";
 
 fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
@@ -424,6 +428,7 @@ fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
         source_revision: row.get(9)?,
         created: row.get(10)?,
         created_by: row.get(11)?,
+        review_state: row.get(12)?,
     })
 }
 

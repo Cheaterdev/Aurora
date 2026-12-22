@@ -10,6 +10,7 @@
 //! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 //! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
+//! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
 //! | `link_confirmation` | a workflow link waits for confirmation on the card | Confirm or Reject |
 //! | `workflow_limit` | a "Waiting for a person" marker is open on the card | Dismiss, or a person changing the workflow |
 //! | `held` | the card carries the hold label of an enabled workflow | removing the label, disabling the workflow, unsetting its hold label |
@@ -255,6 +256,23 @@ const SIGNALS: &str = concat!(
        AND NOT EXISTS (SELECT 1 FROM review_decision d
                        WHERE d.review_id = rv.id AND d.actor_id = rr.user_id)
      UNION ALL
+     SELECT 'review_request', p.key, 'card', i.number, i.title,
+            ar.created,
+            'revision ' || ar.number || ' of the artifact \"' || a.name || '\" waits for review',
+            'the artifact is not approved until a person decides',
+            NULL, NULL, NULL, NULL
+     FROM artifact_revision ar
+     JOIN artifact a ON a.id = ar.artifact_id
+     JOIN issue i ON i.id = a.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE ar.review_state = 'pending'
+       AND ar.number = (SELECT MAX(x.number) FROM artifact_revision x
+                        WHERE x.artifact_id = a.id)
+       AND ",
+    open_card!(),
+    "
+     UNION ALL
      SELECT 'link_confirmation', p.key, 'card', i.number, i.title,
             COALESCE(f.decided, f.due, f.created),
             'workflow \"' || f.workflow_name || '\", link \"' || f.link_key
@@ -410,7 +428,11 @@ pub fn items(
     for ((project, subject, number), (title, mut signals)) in grouped {
         signals.sort_by_key(|s| (s.kind, s.since, s.run_id, s.firing_id));
         for signal in signals.iter_mut().filter(|s| s.kind == Kind::ReviewRequest) {
-            signal.link = Some(format!("/p/{project}/{number}/changes#change-review"));
+            signal.link = Some(if signal.review_id.is_some() {
+                format!("/p/{project}/{number}/changes#change-review")
+            } else {
+                format!("/p/{project}/{number}/artifacts")
+            });
         }
         let Some(first) = signals.first() else {
             continue;

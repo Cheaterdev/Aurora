@@ -4,10 +4,13 @@
 //! same stored file on the server and goes through maud's escaping (markdown
 //! through the safe renderer). No script and no inline style.
 
+use aurora_store::artifact_review::{ApprovalState, MAX_REASON_CHARS, Verdict};
 use aurora_store::artifacts::{Artifact, Revision};
+use aurora_store::reviews::ActorKind;
 use maud::{Markup, html};
 
 use super::changes_view::issue_tabs;
+use super::contexts::fresh_request_id;
 use super::data::{ArtifactsData, TEXT_VIEW_BYTES};
 use super::time::when_tag;
 use super::view::{Frame, layout};
@@ -108,6 +111,7 @@ fn history_part(data: &ArtifactsData, artifact: &Artifact) -> Markup {
                         a href={ (page_url(key, data.issue.number, artifact.id, Some(revision.number), false)) "#artifact-view" } {
                             "Revision " (revision.number)
                         }
+                        (state_badge(revision.review_state))
                         span.meta {
                             (size_text(revision.size)) ", " (provenance(data, revision))
                             ", " (when_tag(revision.created)) ", " (revision.media_type)
@@ -195,6 +199,99 @@ fn viewer(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Mar
     }
 }
 
+fn state_badge(state: ApprovalState) -> Markup {
+    let (variant, text) = match state {
+        ApprovalState::Pending => ("secondary", "Waiting for review"),
+        ApprovalState::Approved => ("default", "Approved"),
+        ApprovalState::Rejected => ("destructive", "Rejected"),
+    };
+    html! { span.badge data-variant=(variant) { (text) } }
+}
+
+fn review_part(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Markup {
+    let key = data.project.key.as_str();
+    let number = data.issue.number;
+    let newest = artifact
+        .latest
+        .as_ref()
+        .is_some_and(|l| l.number == revision.number);
+    html! {
+        section #artifact-review aria-labelledby="artifact-review-title" {
+            h2 #artifact-review-title { "Review of revision " (revision.number) }
+            @if let Some(notice) = &data.notice {
+                p.field-msg role="alert" { (notice) }
+            }
+            p { (state_badge(revision.review_state)) }
+            @if data.decisions.is_empty() {
+                p.meta { "No decisions yet." }
+            } @else {
+                ul.artifact-decisions {
+                    @for d in &data.decisions {
+                        li {
+                            strong { (d.actor_name) }
+                            @if d.actor_kind == ActorKind::Agent { " (agent)" }
+                            " " (if d.decision == Verdict::Approve { "approved" } else { "rejected" })
+                            ", " (when_tag(d.created))
+                            @if !d.counted { " - recorded, does not count" }
+                            @if let Some(reason) = &d.reason {
+                                p.review-note { (reason) }
+                            }
+                        }
+                    }
+                }
+                @if !data.agent_counts && data.decisions.iter().any(|d| !d.counted) {
+                    p.hint { "An agent's decision is recorded but does not decide; a person has to." }
+                }
+            }
+            @if data.may_write && newest {
+                form.review-decide method="post" action={ "/p/" (key) "/" (number) "/artifacts/decide" } {
+                    input type="hidden" name="request_id" value=(fresh_request_id());
+                    input type="hidden" name="artifact" value=(artifact.id);
+                    input type="hidden" name="revision" value=(revision.number);
+                    div.field {
+                        label for="artifact-reason" { "Reason (optional)" }
+                        textarea.textarea #artifact-reason name="reason" rows="2"
+                            maxlength=(MAX_REASON_CHARS) {}
+                    }
+                    div.review-actions {
+                        button.btn type="submit" name="decision" value="approve" { "Approve" }
+                        button.btn data-variant="destructive" type="submit" name="decision" value="reject" {
+                            "Reject"
+                        }
+                    }
+                }
+            } @else if !newest {
+                p.hint { "Only the newest revision takes a decision." }
+            }
+            h3 #artifact-comments { "Comments" }
+            @if data.comments.is_empty() {
+                p.meta { "No comments on this revision." }
+            } @else {
+                ul.artifact-comments {
+                    @for c in &data.comments {
+                        li {
+                            strong { (c.author.name) } ", " (when_tag(c.created))
+                            div.markdown { (crate::markdown::render(&c.body)) }
+                        }
+                    }
+                }
+            }
+            @if data.may_write {
+                form.comment-form method="post" action={ "/p/" (key) "/" (number) "/artifacts/comments" } {
+                    input type="hidden" name="request_id" value=(fresh_request_id());
+                    input type="hidden" name="artifact" value=(artifact.id);
+                    input type="hidden" name="revision" value=(revision.number);
+                    div.field {
+                        label for="artifact-comment" { "Add a comment" }
+                        textarea.textarea #artifact-comment name="body" rows="3" required {}
+                    }
+                    button.btn type="submit" { "Comment" }
+                }
+            }
+        }
+    }
+}
+
 pub fn artifacts_page(data: &ArtifactsData) -> Markup {
     let key = data.project.key.as_str();
     let issue = &data.issue;
@@ -231,6 +328,7 @@ pub fn artifacts_page(data: &ArtifactsData) -> Markup {
                     (list_part(data))
                     @if let Some((artifact, revision)) = shown {
                         (viewer(data, artifact, revision))
+                        (review_part(data, artifact, revision))
                         (history_part(data, artifact))
                     }
                 }

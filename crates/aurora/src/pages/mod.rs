@@ -192,6 +192,14 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/{number}/changes/decide", post(decide_submit))
         .route("/p/{key}/{number}/changes/comments", post(comment_submit))
         .route(
+            "/p/{key}/{number}/artifacts/decide",
+            post(artifact_decide_submit),
+        )
+        .route(
+            "/p/{key}/{number}/artifacts/comments",
+            post(artifact_comment_submit),
+        )
+        .route(
             "/p/{key}/{number}/changes/comments/{comment}",
             post(thread_submit),
         )
@@ -1020,12 +1028,26 @@ async fn artifacts_page(
     Path((key, number)): Path<(String, i64)>,
     Query(query): Query<ArtifactsQuery>,
 ) -> PageResult {
+    artifacts_response(&store, principal, key, number, query, None).await
+}
+
+/// The Artifacts tab, with `notice` (status, text) when the last press did
+/// nothing.
+async fn artifacts_response(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    query: ArtifactsQuery,
+    notice: Option<(StatusCode, String)>,
+) -> PageResult {
     let db = store.path().to_path_buf();
     let (mut data, folder) = store
         .read(move |c| {
             let data = data::load_artifacts(
                 c,
                 principal.user_id,
+                principal.scope.allows_writes(),
                 &key,
                 number,
                 query.artifact,
@@ -1048,7 +1070,156 @@ async fn artifacts_page(
     if let Some(sha256) = wanted {
         data.text = Some(read_text(folder, sha256).await);
     }
-    Ok(ok(artifacts_view::artifacts_page(&data)))
+    match notice {
+        Some((status, text)) => {
+            data.notice = Some(text);
+            Ok(html_response(status, artifacts_view::artifacts_page(&data)))
+        }
+        None => Ok(ok(artifacts_view::artifacts_page(&data))),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArtifactDecideForm {
+    request_id: String,
+    artifact: i64,
+    /// The revision the page showed; a decision never lands on a newer one.
+    revision: i64,
+    decision: String,
+    reason: Option<String>,
+}
+
+fn artifact_back(key: &str, number: i64, artifact: i64, revision: i64) -> String {
+    format!("/p/{key}/{number}/artifacts?artifact={artifact}&revision={revision}#artifact-review")
+}
+
+/// Approve or reject from the Artifacts tab: a plain form post carrying the
+/// request id the page was drawn with, so pressing twice records one decision.
+async fn artifact_decide_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<ArtifactDecideForm>,
+) -> PageResult {
+    use aurora_store::artifact_review::{self, Verdict};
+    let shown = ArtifactsQuery {
+        artifact: Some(form.artifact),
+        revision: Some(form.revision),
+        size: None,
+    };
+    let verdict = match form.decision.as_str() {
+        "approve" => Verdict::Approve,
+        "reject" => Verdict::Reject,
+        _ => {
+            let text = "Choose approve or reject.".to_string();
+            return artifacts_response(
+                &store,
+                principal,
+                key,
+                number,
+                shown,
+                Some((StatusCode::UNPROCESSABLE_ENTITY, text)),
+            )
+            .await;
+        }
+    };
+    let reason = form.reason.unwrap_or_default();
+    let (k, text, by) = (key.clone(), reason.clone(), principal);
+    let (artifact, revision) = (form.artifact, form.revision);
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-artifact-decide",
+            key.as_bytes(),
+            artifact.to_string().as_bytes(),
+            revision.to_string().as_bytes(),
+            verdict.as_str().as_bytes(),
+            reason.as_bytes(),
+        ],
+        move |tx| {
+            artifact_review::decide(
+                tx,
+                aurora_store::now_millis(),
+                &by,
+                &k,
+                artifact,
+                revision,
+                verdict,
+                Some(&text),
+            )
+            .map(|_| ())
+        },
+    )
+    .await;
+    match applied {
+        Ok(()) => {
+            Ok(Redirect::to(&artifact_back(&key, number, artifact, revision)).into_response())
+        }
+        Err(err) => {
+            let notice = (err.status(), format!("Not recorded: {}", err.message()));
+            artifacts_response(&store, principal, key, number, shown, Some(notice)).await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ArtifactCommentForm {
+    request_id: String,
+    artifact: i64,
+    revision: i64,
+    body: String,
+}
+
+/// A comment on one revision from the Artifacts tab, once per request id.
+async fn artifact_comment_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<ArtifactCommentForm>,
+) -> PageResult {
+    let shown = ArtifactsQuery {
+        artifact: Some(form.artifact),
+        revision: Some(form.revision),
+        size: None,
+    };
+    let (k, text, by) = (key.clone(), form.body.clone(), principal);
+    let (artifact, revision) = (form.artifact, form.revision);
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-artifact-comment",
+            key.as_bytes(),
+            artifact.to_string().as_bytes(),
+            revision.to_string().as_bytes(),
+            form.body.as_bytes(),
+        ],
+        move |tx| {
+            aurora_store::artifact_review::add_comment(
+                tx,
+                aurora_store::now_millis(),
+                &by,
+                &k,
+                artifact,
+                revision,
+                &text,
+            )
+            .map(|_| ())
+        },
+    )
+    .await;
+    match applied {
+        Ok(()) => {
+            Ok(Redirect::to(&artifact_back(&key, number, artifact, revision)).into_response())
+        }
+        Err(err) => {
+            let notice = (err.status(), format!("Not saved: {}", err.message()));
+            artifacts_response(&store, principal, key, number, shown, Some(notice)).await
+        }
+    }
 }
 
 /// The start of a stored text file, and whether more follows.

@@ -379,7 +379,8 @@ pub fn list_comments(
     let project = get_project(conn, project_key)?;
     let issue_id = issue_id(conn, &project, issue_number)?;
     let mut stmt = conn.prepare(&format!(
-        "{COMMENT_SELECT} WHERE c.issue_id = ?1 AND c.review_id IS NULL ORDER BY c.id"
+        "{COMMENT_SELECT} WHERE c.issue_id = ?1 AND c.review_id IS NULL
+           AND c.artifact_revision_id IS NULL ORDER BY c.id"
     ))?;
     let all = stmt
         .query_map([issue_id], |row| comment_row(row, &project.key))?
@@ -390,6 +391,7 @@ pub fn list_comments(
          JOIN comment c ON c.id = m.comment_id
          JOIN user u ON u.id = m.user_id
          WHERE c.issue_id = ?1 AND c.review_id IS NULL
+           AND c.artifact_revision_id IS NULL
          ORDER BY m.comment_id, m.position",
         issue_id,
     )?;
@@ -520,7 +522,9 @@ pub fn add_comment(
             None => return Err(invalid(format!("comment {parent} not found"))),
         }
     }
-    insert(tx, now, actor, &project, issue_id, new.parent, &body, None)
+    insert(
+        tx, now, actor, &project, issue_id, new.parent, &body, None, None,
+    )
 }
 
 /// Where a review's comment sits: the review, and the line it is anchored to
@@ -543,13 +547,15 @@ pub(crate) fn insert(
     parent: Option<i64>,
     body: &str,
     review: Option<&ReviewPlace>,
+    artifact_revision: Option<i64>,
 ) -> Result<Comment, StoreError> {
     let mentions = resolve_mentions(tx, body)?;
     let anchor = review.and_then(|r| r.anchor.as_ref());
     tx.execute(
         "INSERT INTO comment (issue_id, parent_id, author_id, body, created,
-                              review_id, anchor_path, anchor_side, anchor_line)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                              review_id, anchor_path, anchor_side, anchor_line,
+                              artifact_revision_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             issue_id,
             parent,
@@ -560,6 +566,7 @@ pub(crate) fn insert(
             anchor.map(|a| a.0.as_str()),
             anchor.map(|a| a.1),
             anchor.map(|a| a.2),
+            artifact_revision,
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -575,6 +582,9 @@ pub(crate) fn insert(
         },
         "mentions": mentions.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
     });
+    if let Some(revision) = artifact_revision {
+        payload["artifact_revision_id"] = json!(revision);
+    }
     if let Some(review) = review {
         payload["review_id"] = json!(review.review_id);
         payload["anchor"] = match &review.anchor {

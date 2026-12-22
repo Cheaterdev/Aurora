@@ -1,10 +1,12 @@
 //! The completion policy of a project: what an *agent* must show before a card
 //! reaches a column of the completed kind.
 //!
-//! Two rules, both off by default (no row means no rule):
+//! Three rules, all off by default (no row means no rule):
 //!
 //! * `require_blockers_done`: every issue that blocks the card is in a completed
 //!   column (an archived blocker does not count; a canceled one is not done).
+//! * `require_artifacts_approved`: the newest revision of every artifact of the
+//!   card is approved ([`crate::artifact_review`]); the refusal names them.
 //! * `require_check`: a command configured on the project (an argument list, a
 //!   working folder and a time limit) exits 0. The store never runs it: the
 //!   server does, outside the writer, and hands the result to
@@ -24,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::StoreError;
+use crate::artifact_review::{self, Unapproved};
 use crate::auth::{Principal, Role};
 use crate::comments::{self, NewComment};
 use crate::confirmation;
@@ -42,6 +45,9 @@ const MAX_DIR_CHARS: usize = 1000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Policy {
     pub require_blockers_done: bool,
+    /// The newest revision of every artifact of the card is approved
+    /// ([`crate::artifact_review`]).
+    pub require_artifacts_approved: bool,
     pub require_check: bool,
     /// The program, then its arguments.
     pub check_command: Option<Vec<String>>,
@@ -53,6 +59,7 @@ impl Default for Policy {
     fn default() -> Self {
         Policy {
             require_blockers_done: false,
+            require_artifacts_approved: false,
             require_check: false,
             check_command: None,
             check_dir: None,
@@ -63,13 +70,14 @@ impl Default for Policy {
 
 impl Policy {
     pub fn active(&self) -> bool {
-        self.require_blockers_done || self.require_check
+        self.require_blockers_done || self.require_artifacts_approved || self.require_check
     }
 
     /// What an agent may read: the rules, not the command or its folder.
     pub fn for_agents(&self) -> Value {
         json!({
             "require_blockers_done": self.require_blockers_done,
+            "require_artifacts_approved": self.require_artifacts_approved,
             "require_check": self.require_check,
             "check_timeout_seconds": self.check_timeout_seconds,
         })
@@ -81,6 +89,7 @@ impl Policy {
 #[serde(deny_unknown_fields)]
 pub struct PolicyPatch {
     pub require_blockers_done: Option<bool>,
+    pub require_artifacts_approved: Option<bool>,
     pub require_check: Option<bool>,
     /// `null` clears the command (which needs `require_check` off).
     #[serde(default, deserialize_with = "present")]
@@ -100,7 +109,7 @@ fn policy_of(conn: &Connection, project_id: i64) -> Result<Policy, StoreError> {
     let row = conn
         .query_row(
             "SELECT require_blockers_done, require_check, check_command, check_dir,
-                    check_timeout_seconds
+                    check_timeout_seconds, require_artifacts_approved
              FROM completion_policy WHERE project_id = ?1",
             [project_id],
             |row| {
@@ -110,11 +119,12 @@ fn policy_of(conn: &Connection, project_id: i64) -> Result<Policy, StoreError> {
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((blockers, check, command, dir, timeout)) = row else {
+    let Some((blockers, check, command, dir, timeout, artifacts)) = row else {
         return Ok(Policy::default());
     };
     let check_command = command
@@ -123,6 +133,7 @@ fn policy_of(conn: &Connection, project_id: i64) -> Result<Policy, StoreError> {
         .map_err(|_| StoreError::Panicked)?;
     Ok(Policy {
         require_blockers_done: blockers,
+        require_artifacts_approved: artifacts,
         require_check: check,
         check_command,
         check_dir: dir,
@@ -175,14 +186,15 @@ pub fn set_policy(
         .into());
     }
     if patch.require_blockers_done.is_none()
+        && patch.require_artifacts_approved.is_none()
         && patch.require_check.is_none()
         && patch.check_command.is_none()
         && patch.check_dir.is_none()
         && patch.check_timeout_seconds.is_none()
     {
         return Err(invalid(
-            "give at least one of require_blockers_done, require_check, check_command, \
-             check_dir and check_timeout_seconds",
+            "give at least one of require_blockers_done, require_artifacts_approved, \
+             require_check, check_command, check_dir and check_timeout_seconds",
         ));
     }
     let project = get_project(tx, project_key)?;
@@ -190,6 +202,9 @@ pub fn set_policy(
     let mut next = current.clone();
     if let Some(on) = patch.require_blockers_done {
         next.require_blockers_done = on;
+    }
+    if let Some(on) = patch.require_artifacts_approved {
+        next.require_artifacts_approved = on;
     }
     if let Some(on) = patch.require_check {
         next.require_check = on;
@@ -225,10 +240,11 @@ pub fn set_policy(
     tx.execute(
         "INSERT INTO completion_policy
              (project_id, require_blockers_done, require_check, check_command, check_dir,
-              check_timeout_seconds)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+              check_timeout_seconds, require_artifacts_approved)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (project_id) DO UPDATE SET
              require_blockers_done = excluded.require_blockers_done,
+             require_artifacts_approved = excluded.require_artifacts_approved,
              require_check = excluded.require_check,
              check_command = excluded.check_command,
              check_dir = excluded.check_dir,
@@ -239,7 +255,8 @@ pub fn set_policy(
             next.require_check,
             command_json,
             next.check_dir,
-            next.check_timeout_seconds
+            next.check_timeout_seconds,
+            next.require_artifacts_approved
         ],
     )?;
     // The command and folder may hold secrets: the log only says they changed.
@@ -253,6 +270,7 @@ pub fn set_policy(
         "completion_policy.updated",
         &json!({
             "require_blockers_done": next.require_blockers_done,
+            "require_artifacts_approved": next.require_artifacts_approved,
             "require_check": next.require_check,
             "check_command": { "changed": next.check_command != current.check_command },
             "check_dir": { "changed": next.check_dir != current.check_dir },
@@ -305,6 +323,8 @@ pub struct CheckResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Blockers(Vec<OpenBlocker>),
+    /// The newest revision of these artifacts is not approved.
+    Artifacts(Vec<Unapproved>),
     Check {
         outcome: CheckOutcome,
         tail: String,
@@ -323,6 +343,7 @@ impl Refusal {
     pub fn rule(&self) -> &'static str {
         match self {
             Refusal::Blockers(_) => "blockers_done",
+            Refusal::Artifacts(_) => "artifacts_approved",
             Refusal::Check { .. } => "check",
             Refusal::Confirmation { .. } => "confirmation",
             Refusal::Readiness(_) => "readiness",
@@ -337,6 +358,11 @@ impl Refusal {
                 "refused": true,
                 "rule": self.rule(),
                 "blockers": blockers,
+            }),
+            Refusal::Artifacts(artifacts) => json!({
+                "refused": true,
+                "rule": self.rule(),
+                "artifacts": artifacts,
             }),
             Refusal::Confirmation { note } => json!({
                 "refused": true,
@@ -377,6 +403,13 @@ impl Refusal {
                     .map(|b| format!("{} \"{}\" (in {})", b.identifier, b.title, b.column))
                     .collect();
                 format!("these blockers are not done yet: {}", list.join(", "))
+            }
+            Refusal::Artifacts(artifacts) => {
+                let list: Vec<String> = artifacts.iter().map(Unapproved::describe).collect();
+                format!(
+                    "the newest revision of these artifacts is not approved: {}",
+                    list.join(", ")
+                )
             }
             Refusal::Confirmation { .. } => {
                 "only a person can confirm this card; it is now ready for confirmation".to_string()
@@ -525,6 +558,12 @@ fn plan(
         let open = open_blockers(conn, project, issue_id)?;
         if !open.is_empty() {
             return Ok(Plan::Refuse(Refusal::Blockers(open)));
+        }
+    }
+    if policy.require_artifacts_approved {
+        let open = artifact_review::unapproved(conn, issue_id)?;
+        if !open.is_empty() {
+            return Ok(Plan::Refuse(Refusal::Artifacts(open)));
         }
     }
     if policy.require_check

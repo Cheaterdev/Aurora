@@ -278,6 +278,7 @@ pub fn add(
         new.parent,
         &body,
         Some(&place),
+        None,
     )?;
     let root = new.parent.unwrap_or(comment.id);
     let thread = thread(tx, key, found.id, root)?;
