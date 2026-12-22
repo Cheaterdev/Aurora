@@ -334,6 +334,7 @@ async fn limits_default_to_25_mib_and_1_gib_and_can_be_changed_by_the_owner() {
         max_file_bytes: Some(10),
         max_project_bytes: Some(15),
         dir: None,
+        enabled: None,
     };
     let (d1, c1) = (db.clone(), change.clone());
     let denied = s

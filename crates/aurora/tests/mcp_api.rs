@@ -315,6 +315,7 @@ async fn tools_list_describes_every_tool() {
         "list_artifacts",
         "get_artifact",
         "get_artifact_review",
+        "attach_artifact",
         "edit_comment",
         "delete_comment",
         "link_issues",
@@ -1593,4 +1594,217 @@ async fn artifacts_can_be_listed_and_read() {
     assert_eq!(got["revisions"][0]["source_revision"], "abc");
     assert_eq!(got["revisions"][0]["reference"], "https://example.test/b/1");
     assert!(got["download"].as_str().unwrap().contains("/artifacts/"));
+}
+
+/// A registered agent with a key and one running run on TRK-1, working in
+/// `folder`; returns the run's key and id.
+async fn running_agent(server: &Server, folder: &std::path::Path) -> (String, i64) {
+    server.project().await;
+    server
+        .rest(
+            "POST",
+            "/projects/TRK/issues",
+            Some(json!({"title": "one"})),
+        )
+        .await;
+    let made = server
+        .rest(
+            "POST",
+            "/agents",
+            Some(
+                json!({"name": "painter", "command": "x", "projects": ["TRK"],
+                        "work_dir": folder.to_str().unwrap(), "create_key": true}),
+            ),
+        )
+        .await;
+    let key = made["key"].as_str().unwrap().to_string();
+    let run = server
+        .store
+        .write(|tx| {
+            let (agent, user): (i64, i64) =
+                tx.query_row("SELECT id, user_id FROM agent", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            let key_id: i64 =
+                tx.query_row("SELECT id FROM api_key WHERE user_id = ?1", [user], |r| {
+                    r.get(0)
+                })?;
+            tx.execute(
+                "INSERT INTO run (agent_id, issue_id, project_id, reason, status, boot_id,
+                                  message, created, key_id)
+                 SELECT ?1, i.id, i.project_id, 'manual', 'running', 'b', 'm', 1, ?2
+                 FROM issue i WHERE i.number = 1",
+                [agent, key_id],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    (key, run)
+}
+
+#[tokio::test]
+async fn an_agent_attaches_files_of_its_run_with_provenance_it_cannot_set() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(folder.path().join("out")).unwrap();
+    std::fs::write(folder.path().join("out/shot.png"), b"png-bytes").unwrap();
+    std::fs::write(folder.path().join("out/shot2.png"), b"other-bytes").unwrap();
+    let secret = folder.path().parent().unwrap().join("aurora-secret.txt");
+    std::fs::write(&secret, b"no").unwrap();
+    let server = Server::start().await;
+    let (key, run) = running_agent(&server, folder.path()).await;
+
+    let args = json!({"name": "shot", "media_type": "image/png", "path": "out/shot.png",
+                      "note": "first try", "request_id": "attach-request-1"});
+    let first = server.ok_as(&key, "attach_artifact", args.clone()).await;
+    assert_eq!(first["run_id"], run);
+    assert_eq!(first["agent"], "painter");
+    let latest = &first["artifact"]["latest"];
+    assert_eq!(latest["run_id"], run);
+    assert_eq!(latest["size"], 9);
+    assert_eq!(latest["note"], "first try");
+    assert_eq!(first["artifact"]["kind"], "image");
+    // The folder is not a git working copy: there is no source revision.
+    assert!(latest["source_revision"].is_null(), "{latest}");
+
+    // The same request id changes nothing.
+    let again = server.ok_as(&key, "attach_artifact", args).await;
+    assert_eq!(again["artifact"]["revision_count"], 1);
+    let listed = server
+        .ok_as(&key, "list_artifacts", json!({"issue": "TRK-1"}))
+        .await;
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["artifacts"][0]["revision_count"], 1);
+
+    // The same name adds a revision, content as base64 works too.
+    let second = server
+        .ok_as(
+            &key,
+            "attach_artifact",
+            json!({"name": "shot", "media_type": "image/png", "path": "out/shot2.png"}),
+        )
+        .await;
+    assert_eq!(second["artifact"]["revision_count"], 2);
+    let third = server
+        .ok_as(
+            &key,
+            "attach_artifact",
+            json!({"name": "notes", "media_type": "text/plain", "content_base64": "aGVsbG8="}),
+        )
+        .await;
+    assert_eq!(third["artifact"]["latest"]["size"], 5);
+
+    // The run record lists what it attached, with links.
+    let record = server.rest("GET", &format!("/runs/{run}"), None).await;
+    let attached = record["run"]["artifacts"]
+        .as_array()
+        .or_else(|| record["artifacts"].as_array())
+        .unwrap_or_else(|| panic!("{record}"));
+    assert_eq!(attached.len(), 3, "{record}");
+    assert!(
+        attached[0]["link"]
+            .as_str()
+            .unwrap()
+            .contains("/artifacts/")
+    );
+    let events = server
+        .rest("GET", "/events?limit=500", None)
+        .await
+        .to_string();
+    assert!(events.contains("run.artifact_attached"));
+
+    // Nothing names a run, a card or a source revision.
+    for forged in [
+        json!({"run_id": run + 1}),
+        json!({"source_revision": "deadbeef"}),
+        json!({"issue": "TRK-2"}),
+    ] {
+        let mut args =
+            json!({"name": "x", "media_type": "text/plain", "content_base64": "aGVsbG8="});
+        args.as_object_mut()
+            .unwrap()
+            .extend(forged.as_object().unwrap().clone());
+        server.err_as(&key, "attach_artifact", args).await;
+    }
+    assert_eq!(
+        server
+            .ok_as(&key, "list_artifacts", json!({"issue": "TRK-1"}))
+            .await["artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Paths outside the working copy are refused, whichever way they point.
+    for path in [
+        "../aurora-secret.txt".to_string(),
+        secret.to_str().unwrap().to_string(),
+        "out/../../aurora-secret.txt".to_string(),
+        "out".to_string(),
+        "missing.png".to_string(),
+    ] {
+        let why = server
+            .err_as(
+                &key,
+                "attach_artifact",
+                json!({"name": "leak", "media_type": "text/plain", "path": path}),
+            )
+            .await;
+        assert!(
+            !why.contains("aurora-secret") || why.contains("outside"),
+            "{why}"
+        );
+    }
+    let leaked = server
+        .ok_as(&key, "list_artifacts", json!({"issue": "TRK-1"}))
+        .await;
+    assert!(!leaked.to_string().contains("leak"));
+    let _ = std::fs::remove_file(secret);
+}
+
+#[tokio::test]
+async fn an_attachment_over_the_size_limit_is_refused_and_a_plain_key_cannot_attach() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = Server::start().await;
+    let (key, _) = running_agent(&server, folder.path()).await;
+    server
+        .rest(
+            "PUT",
+            "/settings/artifacts",
+            Some(json!({"max_file_bytes": 10})),
+        )
+        .await;
+    let why = server
+        .err_as(
+            &key,
+            "attach_artifact",
+            json!({"name": "big", "media_type": "text/plain",
+                   "content_base64": "aGVsbG8gd29ybGQh"}),
+        )
+        .await;
+    assert!(why.starts_with("too large"), "{why}");
+    std::fs::write(folder.path().join("big.txt"), b"hello world!").unwrap();
+    let why = server
+        .err_as(
+            &key,
+            "attach_artifact",
+            json!({"name": "big", "media_type": "text/plain", "path": "big.txt"}),
+        )
+        .await;
+    assert!(why.starts_with("too large"), "{why}");
+    let owner = server.owner.clone();
+    let listed = server
+        .ok_as(&owner, "list_artifacts", json!({"issue": "TRK-1"}))
+        .await;
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 0);
+    // A key that is not a running run's has no run to attach to.
+    let why = server
+        .err_as(
+            &owner,
+            "attach_artifact",
+            json!({"name": "x", "media_type": "text/plain", "content_base64": "aGk="}),
+        )
+        .await;
+    assert!(why.contains("running agent run"), "{why}");
 }

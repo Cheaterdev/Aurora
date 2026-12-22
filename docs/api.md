@@ -1968,13 +1968,14 @@ name with anything but letters, digits and `._- ` replaced by `_`.
 
 ### `GET /api/v1/settings/artifacts`
 
-`{max_file_bytes, max_project_bytes, dir, default_dir}`.
+`{max_file_bytes, max_project_bytes, dir, default_dir, enabled}`.
 
 ### `PUT /api/v1/settings/artifacts`
 
 Owner only. Body with any of `max_file_bytes`, `max_project_bytes` (bytes, 1
 to 10 TiB; `0` goes back to the default) and `dir` (an absolute path; empty
-goes back to the default). Files already stored stay where they are: move
+goes back to the default) and `enabled` (`false` stops the first message from
+telling agents about `attach_artifact` and refuses the tool). Files already stored stay where they are: move
 them by hand when changing the folder. `200` with the settings, `403`,
 `422`. A change writes `setting.changed`.
 
@@ -2004,9 +2005,12 @@ Events (entity `issue`): `artifact.created` `{artifact_id, name, kind}` and
 size, media_type, sha256, run_id}`; a new artifact writes both.
 `artifact.revision_decided` `{artifact_id, revision_id, revision, decision_id,
 actor_id, actor_kind, decision, counted, from, to}` is written with the
-decision. Delivery is at least once. The inbox lists a card whose newest
-revision waits for review as a review request. MCP has read tools only
-(`get_artifact_review` for the state): see `docs/mcp.md`.
+decision. Delivery is at least once. An attachment by an agent's run also writes
+`run.artifact_attached` `{artifact_id, name, revision, revision_id, issue}`
+(entity `run`), and a revision has a `note` when the agent left one. The inbox
+lists a card whose newest revision waits for review as a review request. MCP:
+`list_artifacts`, `get_artifact`, `get_artifact_review` (reading) and
+`attach_artifact`, see `docs/mcp.md`.
 
 ## Initiatives
 

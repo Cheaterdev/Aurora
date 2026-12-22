@@ -536,6 +536,10 @@ pub struct Run {
     /// What the first message says about continuing earlier work, or why the
     /// run started fresh although it could have continued.
     pub continue_note: Option<String>,
+    /// The files the run attached to its card; filled when one run is read
+    /// ([`get_run`]), empty in a list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<crate::artifacts::RunArtifact>,
 }
 
 /// A step of the plan an agent keeps while it works.
@@ -776,6 +780,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             restart_attempt: row.get(76)?,
             continues_run: row.get(77)?,
             continue_note: row.get(78)?,
+            artifacts: Vec::new(),
         },
         message: row.get(28)?,
         output_tail: row.get(29)?,
@@ -783,9 +788,12 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
 }
 
 pub fn get_run(conn: &Connection, id: i64) -> Result<RunDetail, StoreError> {
-    conn.query_row(&format!("{RUN_SELECT} WHERE r.id = ?1"), [id], run_row)
+    let mut found = conn
+        .query_row(&format!("{RUN_SELECT} WHERE r.id = ?1"), [id], run_row)
         .optional()?
-        .ok_or_else(|| not_found("run"))
+        .ok_or_else(|| not_found("run"))?;
+    found.run.artifacts = crate::artifacts::attached_by_run(conn, id)?;
+    Ok(found)
 }
 
 /// A random id for one server lifetime; see the module docs.

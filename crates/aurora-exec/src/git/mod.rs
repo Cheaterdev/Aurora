@@ -454,6 +454,17 @@ impl Git {
         Err(format!("git {what} failed: {}", clip(&said)))
     }
 
+    /// The commit checked out in the working copy at `path`, or `None` when it
+    /// is not a git working copy or has no commit yet. Read only.
+    pub async fn head_of(&self, path: &Path) -> Option<String> {
+        let out = self
+            .ok(argv!["-C", path, "rev-parse", "--verify", "HEAD"])
+            .await
+            .ok()?;
+        let head = out.text();
+        (head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit())).then_some(head)
+    }
+
     // ---- checking a project's settings ----
 
     /// Checks that `path` is an absolute path to a local git repository with a

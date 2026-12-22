@@ -338,6 +338,7 @@ Variables you will use most:
 | `handoffs`, `board.counts`, `board.needs_person` | Coordinator runs only: the last agent comment on each finished card (newest 20), the cards per state type, and the open cards that need a person. |
 | `trigger`, `trigger.comment`, `trigger.actor` | Why the run started. |
 | `workdir`, `run.branch` | The working copy. |
+| `artifacts.enabled` | True while artifacts are on (the default): the built-in text then tells the agent it may hand in a screenshot, report or build with the MCP tool `attach_artifact` (a path inside the working copy, or base64). The run, agent and commit are recorded by the server. |
 | `context.name`, `context.resumed`, `context.instructions` | The context (see below). |
 | `workflow.message` | The message of the [workflow](workflows.md) node that started the run. For an idea's planner it is followed by the idea, its discovery report or the request to record one first, and how to answer (see "Planning ideas" in workflows.md). |
 

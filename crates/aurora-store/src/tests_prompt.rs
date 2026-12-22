@@ -1976,6 +1976,7 @@ fn golden_absent(_number: i64) -> String {
         "You are coder. Your task is issue TRK-1 \"Bare issue\" in project Tracker (TRK).
 Issue page: /p/TRK/1
 A person started you by hand.
+To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 
 ## The task
 Type: Task. Column: Backlog (backlog).
@@ -1994,6 +1995,7 @@ Issue page: http://aurora.test:7878/p/TRK/2
 You were started because you were mentioned in a comment by test actor:
 @coder please take this
 Your working copy is C:/work/tree
+To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 
 ## The task
 Type: Task. Column: Backlog (backlog). Priority: high. Assignee: test actor.

@@ -46,6 +46,9 @@ use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::routes::LinkTarget;
 
+mod attach;
+pub(crate) use attach::with_run;
+
 /// What a successful tool returns: a short sentence and the data.
 struct Done {
     summary: String,
@@ -632,6 +635,47 @@ fn build_specs() -> Vec<Spec> {
                 ],
                 &["artifact_id", "revision"],
             ),
+        ),
+        write_spec(
+            "attach_artifact",
+            attach::DESCRIPTION,
+            object(
+                vec![
+                    (
+                        "name",
+                        string(
+                            "The artifact's name on the task, 1-200 characters; the same name adds a revision",
+                        ),
+                    ),
+                    (
+                        "media_type",
+                        string(
+                            "Media type of the file, e.g. image/png, text/markdown, application/zip; application/octet-stream for anything else",
+                        ),
+                    ),
+                    (
+                        "path",
+                        string("A file inside your working copy (relative to it, or absolute)"),
+                    ),
+                    (
+                        "content_base64",
+                        string("The file's content, base64, instead of path"),
+                    ),
+                    (
+                        "kind",
+                        string(
+                            "image, text, report, build or file; chosen from the media type when absent. Ignored for a new revision",
+                        ),
+                    ),
+                    (
+                        "note",
+                        string("A short note on this revision, up to 1000 characters"),
+                    ),
+                ],
+                &["name", "media_type"],
+            ),
+            false,
+            false,
         ),
         write_spec(
             "edit_comment",
@@ -2614,6 +2658,7 @@ async fn run(
         "list_artifacts" => list_artifacts(store, args).await,
         "get_artifact" => get_artifact(store, args).await,
         "get_artifact_review" => get_artifact_review(store, args).await,
+        "attach_artifact" => attach::attach_artifact(store, p, args, key).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
         "link_issues" => link_issues(store, p, args, key).await,

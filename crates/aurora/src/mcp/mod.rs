@@ -178,6 +178,28 @@ struct Session<'a> {
     /// projects before the node narrowed `access`.
     limits: Option<RunLimits>,
     own: Vec<String>,
+    /// The running agent run the presented key was made for, if any.
+    run: Option<aurora_store::artifacts::AttachRun>,
+}
+
+async fn run_of(
+    store: &Store,
+    principal: &Principal,
+    headers: &HeaderMap,
+) -> Result<Option<aurora_store::artifacts::AttachRun>, aurora_store::StoreError> {
+    if principal.role != aurora_store::auth::Role::Agent {
+        return Ok(None);
+    }
+    let Some(key) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(crate::auth::bearer_token)
+    else {
+        return Ok(None);
+    };
+    let key = key.to_string();
+    store
+        .read(move |c| aurora_store::artifacts::run_for_key(c, &key))
+        .await
 }
 
 enum Handled {
@@ -245,6 +267,10 @@ async fn post_mcp(
         Ok(limits) => limits,
         Err(err) => return ApiError::from(err).into_response(),
     };
+    let run = match run_of(&store, &principal, &headers).await {
+        Ok(run) => run,
+        Err(err) => return ApiError::from(err).into_response(),
+    };
     let own = access.allowed().unwrap_or_default().to_vec();
     let access = match &limits {
         Some(limits) => Access::Agent(limits.narrow_projects(&own).into()),
@@ -258,6 +284,7 @@ async fn post_mcp(
         access,
         limits,
         own,
+        run,
     };
     match message {
         Value::Array(items) => {
@@ -429,6 +456,7 @@ async fn call_tool(session: &Session<'_>, params: Value, id: Value) -> Value {
         name,
         arguments,
     );
+    let called = tools::with_run(session.run.clone(), called);
     let called = match &session.limits {
         Some(limits) => workflow_limits::writing_under(limits, called).await,
         None => called.await,

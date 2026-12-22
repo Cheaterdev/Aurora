@@ -36,7 +36,7 @@ A person started you by hand{{#if trigger.actor}} ({{trigger.actor}}){{/if}}.
 {{/if}}
 {{#if workdir}}
 Your working copy is {{workdir}}{{#if run.branch}} (git branch {{run.branch}}){{/if}}
-{{/if}}
+{{/if}}{{#if artifacts.enabled}}To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.{{/if}}
 {{#if context.name}}
 Your context for this task is "{{context.name}}".
 {{/if}}

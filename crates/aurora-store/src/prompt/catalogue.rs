@@ -411,6 +411,11 @@ pub const VARIABLES: &[Variable] = &[
         "backend",
     ),
     flag(
+        "artifacts.enabled",
+        "True when artifacts are turned on, so the agent may attach files to the task with the MCP tool attach_artifact.",
+        "true",
+    ),
+    flag(
         "context.resumed",
         "True when the run continues the saved session of its context, so earlier work exists.",
         "true",

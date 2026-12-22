@@ -493,6 +493,7 @@ pub fn context_for(
         text(request.run_id.map_or_else(String::new, |id| id.to_string())),
     );
     put("run.branch", text(request.branch.unwrap_or_default()));
+    put("artifacts.enabled", json!(crate::artifacts::enabled(conn)?));
     // A run that uses an agent context fills these in (see `ContextLayer`).
     put("context.name", text(""));
     put("context.resumed", json!(false));

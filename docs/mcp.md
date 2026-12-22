@@ -187,6 +187,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_artifacts` | ISSUE | yes | not for extensions |
 | `get_artifact` | **artifact_id**, issue or project | yes | not for extensions |
 | `get_artifact_review` | **artifact_id**, **revision**, issue or project | yes | not for extensions |
+| `attach_artifact` | **name**, **media_type**, path or content_base64, kind, note, request_id | no | not for extensions; a run only |
 | `edit_comment` | **comment_id**, **body**, issue or project, request_id | no | comments.write |
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
@@ -431,8 +432,8 @@ top-level comments; replies come with their comment. Oldest first.
 
 `issue` or `project` + `number`. The card's artifacts (screenshots, icons,
 reports, builds) in creation order, each with its newest revision as `latest`
-and its `revision_count`. Reading only: attaching a file is done over REST
-(`docs/api.md`, "Artifacts").
+and its `revision_count`. Reading only: an agent attaches a file with
+`attach_artifact`, a person or script over REST (`docs/api.md`, "Artifacts").
 
 ### `get_artifact`
 
@@ -449,6 +450,28 @@ the REST API with the headers described there.
 first: who, `actor_kind` (`person` or `agent`), `approve` or `reject`, the
 reason, and whether it `counted`. Reading only: deciding is a person's action
 (`docs/api.md`, "Artifacts").
+### `attach_artifact`
+
+For an agent's run only: the call must use the key the run was started with.
+`name`, `media_type` (one of the allowed types in api.md; `application/octet-stream`
+for anything else) and exactly one of `path` and `content_base64`; optional
+`kind` and `note` (up to 1000 characters). The file goes to the card the run
+works on, as a new artifact, or as the next revision when the card has one
+of that name. `path` is read by the server from inside the run's working
+copy (relative to it, or absolute); a path that leaves it, also through a
+link, is refused, and a run on a remote worker has no such folder and sends
+`content_base64`. The file is refused when it is over the size limit
+(`too large`, nothing is stored) or empty. With a `request_id` a retry
+attaches once.
+
+The run, the agent and the commit the working copy is at (`source_revision`,
+when it is a git working copy) are filled in by the server. There is no
+argument for them: an unknown argument is an error. The run's record
+(`GET /runs/{id}`, field `artifacts`) lists what it attached, with links,
+and a `run.artifact_attached` event is written on the run. The first message
+tells the agent about the tool while artifacts are on (the default;
+`PUT /settings/artifacts` with `enabled: false` turns it off, and the tool
+is then refused).
 
 ### `edit_comment`
 

@@ -64,6 +64,9 @@ pub const DEFAULT_MAX_PROJECT_BYTES: i64 = 1024 * 1024 * 1024;
 pub const SETTING_MAX_FILE: &str = "artifact_max_file_bytes";
 pub const SETTING_MAX_PROJECT: &str = "artifact_max_project_bytes";
 pub const SETTING_DIR: &str = "artifact_dir";
+/// `on` (the default) or `off`: whether agents are told about the attach tool.
+pub const SETTING_ENABLED: &str = "artifacts_enabled";
+pub const MAX_NOTE_CHARS: usize = 1000;
 pub const MAX_NAME_CHARS: usize = 200;
 pub const MAX_REFERENCE_CHARS: usize = 2000;
 pub const MAX_SOURCE_REVISION_CHARS: usize = 100;
@@ -128,6 +131,8 @@ pub struct Revision {
     pub created_by: Option<i64>,
     /// Whether a person approved or rejected it ([`crate::artifact_review`]).
     pub review_state: ApprovalState,
+    /// What the agent that attached it said about it.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -189,6 +194,8 @@ pub struct StorageSettings {
     /// The folder in effect; `default` says whether it is the built-in one.
     pub dir: String,
     pub default_dir: bool,
+    /// Agents are told about `attach_artifact` in their first message.
+    pub enabled: bool,
 }
 
 // ---- media types and serving ----
@@ -304,7 +311,13 @@ pub fn storage_settings(conn: &Connection, db: &Path) -> Result<StorageSettings,
         max_project_bytes: limits.max_project_bytes,
         default_dir: stored.is_none(),
         dir: stored.unwrap_or_else(|| default_folder(db).to_string_lossy().into_owned()),
+        enabled: enabled(conn)?,
     })
+}
+
+/// Whether artifacts are turned on (they are, until an owner turns them off).
+pub fn enabled(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(settings::get(conn, SETTING_ENABLED)?.as_deref() != Some("off"))
 }
 
 /// A change to the storage settings; `None` leaves a value alone, an empty
@@ -315,6 +328,7 @@ pub struct SettingsChange {
     pub max_file_bytes: Option<i64>,
     pub max_project_bytes: Option<i64>,
     pub dir: Option<String>,
+    pub enabled: Option<bool>,
 }
 
 /// Owner only; each value is checked by [`crate::settings::set`].
@@ -341,6 +355,15 @@ pub fn change_settings(
     if let Some(dir) = &change.dir {
         settings::set(tx, now, actor, SETTING_DIR, Some(dir))?;
     }
+    if let Some(on) = change.enabled {
+        settings::set(
+            tx,
+            now,
+            actor,
+            SETTING_ENABLED,
+            Some(if on { "on" } else { "off" }),
+        )?;
+    }
     storage_settings(tx, db)
 }
 
@@ -352,6 +375,10 @@ pub(crate) fn check_setting(key: &str, value: &str) -> Result<String, StoreError
             _ => Err(invalid(format!(
                 "{key} must be a number of bytes from 1 to {MAX_SETTING_BYTES}"
             ))),
+        },
+        SETTING_ENABLED => match value.trim() {
+            "on" | "off" => Ok(value.trim().to_string()),
+            _ => Err(invalid(format!("{key} must be on or off"))),
         },
         _ => {
             let value = value.trim();
@@ -411,7 +438,8 @@ pub fn put_file(folder: &Path, bytes: &[u8]) -> std::io::Result<String> {
 
 const REVISION_SELECT: &str = "SELECT r.id, r.artifact_id, r.number, r.storage, r.sha256,
         r.reference, r.size, r.media_type, r.run_id, r.source_revision, r.created, r.created_by,
-        r.review_state
+        r.review_state,
+        r.note
      FROM artifact_revision r";
 
 fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
@@ -429,6 +457,7 @@ fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
         created: row.get(10)?,
         created_by: row.get(11)?,
         review_state: row.get(12)?,
+        note: row.get(13)?,
     })
 }
 
@@ -828,4 +857,180 @@ pub fn add_revision(
     let revision = clean_revision(tx, &project, issue_id, new)?;
     insert_revision(tx, now, actor, &project, issue_id, artifact_id, &revision)?;
     load(tx, &project, artifact_id)
+}
+
+// ---- attaching from a run ----
+
+/// The run an agent's key was made for, as far as attaching a file needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachRun {
+    pub run_id: i64,
+    pub project: String,
+    pub issue_number: i64,
+    pub agent: String,
+    /// The folder the agent works in on this server: the run's own working
+    /// copy, else the agent's `work_dir`. `None` when there is none, or the run
+    /// is held by a remote worker (its folder is not on this machine).
+    pub working_copy: Option<String>,
+}
+
+/// The run, still going, that `key` (an API key secret) was made for. `None`
+/// for every other key.
+pub fn run_for_key(conn: &Connection, key: &str) -> Result<Option<AttachRun>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT r.id, p.key, i.number, u.name,
+                    CASE WHEN r.worker_id IS NOT NULL THEN NULL
+                         WHEN r.worktree_state IN ('created', 'kept') THEN r.worktree_path
+                         ELSE a.work_dir END
+             FROM api_key k
+             JOIN run r ON r.key_id = k.id
+             JOIN project p ON p.id = r.project_id
+             JOIN issue i ON i.id = r.issue_id
+             JOIN agent a ON a.id = r.agent_id
+             JOIN user u ON u.id = a.user_id
+             WHERE k.key_hash = ?1 AND r.status IN ('starting', 'running')",
+            [crate::auth::sha256_hex(key)],
+            |row| {
+                Ok(AttachRun {
+                    run_id: row.get(0)?,
+                    project: row.get(1)?,
+                    issue_number: row.get(2)?,
+                    agent: row.get(3)?,
+                    working_copy: row.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// What an agent hands over; the file is already in the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attach {
+    pub name: String,
+    pub kind: Option<String>,
+    pub media_type: String,
+    pub sha256: String,
+    pub size: i64,
+    pub note: Option<String>,
+    /// The commit the run's working copy is at, read by the server.
+    pub source_revision: Option<String>,
+}
+
+/// Attaches the file to the run's own card: a new artifact, or the next
+/// revision when the card already has one of that name. The run and the
+/// source revision are the server's, never the caller's. Also records the
+/// attachment on the run (`run.artifact_attached`, entity `run`, payload
+/// `{artifact_id, name, revision, revision_id, issue}`).
+pub fn attach_from_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    run: &AttachRun,
+    attach: Attach,
+) -> Result<Artifact, StoreError> {
+    let note = match attach.note.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(note) if note.chars().count() > MAX_NOTE_CHARS => {
+            return Err(invalid(format!(
+                "a note is at most {MAX_NOTE_CHARS} characters"
+            )));
+        }
+        Some(note) => Some(note.to_string()),
+    };
+    let name = clean_name(&attach.name)?;
+    let revision = NewRevision {
+        content: Content::File {
+            sha256: attach.sha256,
+            size: attach.size,
+        },
+        media_type: attach.media_type,
+        run_id: Some(run.run_id),
+        source_revision: attach.source_revision,
+    };
+    let project = get_project(tx, &run.project)?;
+    let issue = issue_id(tx, &project, run.issue_number)?;
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM artifact WHERE issue_id = ?1 AND name = ?2",
+            params![issue, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let artifact = match existing {
+        Some(id) => add_revision(tx, now, actor, &run.project, id, revision)?,
+        None => add_artifact(
+            tx,
+            now,
+            actor,
+            &run.project,
+            run.issue_number,
+            NewArtifact {
+                name,
+                kind: attach.kind,
+                revision,
+            },
+        )?,
+    };
+    let Some(latest) = artifact.latest.clone() else {
+        return Ok(artifact);
+    };
+    if note.is_some() {
+        tx.execute(
+            "UPDATE artifact_revision SET note = ?1 WHERE id = ?2",
+            params![note, latest.id],
+        )?;
+    }
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "run",
+        run.run_id,
+        "run.artifact_attached",
+        &json!({
+            "artifact_id": artifact.id,
+            "name": artifact.name,
+            "revision": latest.number,
+            "revision_id": latest.id,
+            "issue": artifact.issue.identifier,
+        }),
+    )?;
+    load(tx, &project, artifact.id)
+}
+
+/// One artifact a run attached, for the run's page and record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunArtifact {
+    pub artifact_id: i64,
+    pub name: String,
+    pub revision: i64,
+    /// A path under `/api/v1` that shows the artifact.
+    pub link: String,
+    pub created: i64,
+}
+
+/// The revisions `run_id` attached, oldest first.
+pub fn attached_by_run(conn: &Connection, run_id: i64) -> Result<Vec<RunArtifact>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.name, r.number, r.created, p.key
+         FROM artifact_revision r
+         JOIN artifact a ON a.id = r.artifact_id
+         JOIN issue i ON i.id = a.issue_id
+         JOIN project p ON p.id = i.project_id
+         WHERE r.run_id = ?1 ORDER BY r.id",
+    )?;
+    let rows = stmt.query_map([run_id], |row| {
+        let id: i64 = row.get(0)?;
+        let key: String = row.get(4)?;
+        Ok(RunArtifact {
+            artifact_id: id,
+            name: row.get(1)?,
+            revision: row.get(2)?,
+            link: format!("/api/v1/projects/{key}/artifacts/{id}"),
+            created: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
