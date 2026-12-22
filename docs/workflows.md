@@ -930,7 +930,8 @@ another workflow. It answers `200`, writes nothing and offers the update:
 
 ### The starter template
 
-Aurora ships one template: give `"starter"` as `template`. Its roles are
+Aurora ships two templates: give `"starter"` or `"batch-check"` as `template`
+(the second is described [below](#the-batch-check-template)). The starter's roles are
 Coordinator, Planner, Splitter, Dispatcher, Builder, Validator and Tester. Moving
 a card into an unstarted column starts the planner, and each successful run
 starts the next role. A later Aurora with a higher version of it offers the
@@ -961,6 +962,40 @@ a card moved on meanwhile is left alone. It starts again when a person
 - It reports one outcome with `triage_issue`: ready, questions, split,
   duplicate, backlog or reject, always with a reason (see the
   [API](api.md)). The card's original text is kept.
+
+### The batch-check template
+
+Use it to run the project's full checks once after a batch of work instead of
+after every card. Import it with `"template": "batch-check"` and one role,
+`Tester`, mapped to the agent you choose; it is saved turned off, and you turn
+it on. Nothing starts until you do.
+
+It has one node, `tester` (rights read, comment and create_cards), and one link
+on `initiative.completed` that waits 60 seconds, then makes the card "Batch
+check: <initiative name>" in the first unstarted column, in the initiative, and
+starts the tester on it. (A link's card title and description may contain
+`{{initiative.name}}`.) The node's message tells the agent to run the full
+checks once, report what it ran in one comment on the card, create one card per
+failure in the same initiative with the failing output, and fix nothing.
+
+- **Rounds.** The failure cards are in the initiative, so when they and the
+  check card are finished the initiative completes again and a new batch check
+  is made: only because work was added. The template's `round_limit` is 3; the
+  next completion is stopped and the people of the project are notified, so a
+  person decides. Edit the workflow's `round_limit` to change it.
+- The run budgets are 10 runs a day and 6 per workflow run.
+- Choose an agent with the rights it needs to run your checks; the template
+  does not give it any.
+
+To keep agents from running the long suites on every card, put text like this in
+the project's rules (the `{{project.rules}}` of every first message):
+
+```text
+Run only the quick checks of what you changed: formatting, the linter and the
+tests of the crate or page you touched. Do not run the whole test suite or other
+long checks on a card; the batch check runs them once when the initiative is
+completed. If a long check fails later, a card is made for it.
+```
 
 ## Removal review
 

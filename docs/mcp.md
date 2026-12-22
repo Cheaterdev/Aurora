@@ -990,7 +990,7 @@ workflow as a [template](workflows.md#templates). Changes nothing.
 
 ### `import_workflow_template`
 
-`project`, `template` (a file or `"starter"`), `roles` (role to agent name or
+`project`, `template` (a file, `"starter"` or `"batch-check"`), `roles` (role to agent name or
 `{"create": {...}}`), optionally `name`, `plan_document` and `update`. Saves the
 [template](workflows.md#templates) as a new workflow, off; refused until every
 role has an agent. A newer version of a workflow's template is only

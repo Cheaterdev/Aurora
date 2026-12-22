@@ -519,7 +519,7 @@ fn invalid(message: String) -> ApiError {
 
 fn request(form: &ImportForm) -> Result<Import, String> {
     let text = form.template.trim();
-    let template = if text == STARTER_NAME {
+    let template = if workflow_templates::shipped(text).is_some() {
         Value::from(text)
     } else {
         serde_json::from_str(text).map_err(|err| format!("The file is not a template: {err}"))?

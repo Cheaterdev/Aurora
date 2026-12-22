@@ -1,0 +1,34 @@
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "batch-check",
+  "version": 1,
+  "description": "When an initiative is completed, make the card \"Batch check: <initiative>\" in it and start a test agent that runs the project's full checks once and files one card per failure. At most 3 rounds, then a person decides.",
+  "roles": ["Tester"],
+  "workflow": {
+    "round_limit": 3,
+    "budget": { "max_runs_per_day": 10, "max_runs_per_workflow_run": 6 },
+    "nodes": [
+      {
+        "key": "tester",
+        "role": "Tester",
+        "message": "The cards of this initiative are finished. Run the project's full checks once: the build, the linter, the formatter check and the whole test suite, as the project's instructions say. Do not fix anything and do not change any card but the ones named here.\n\nRules of the project:\n{{project.rules}}\n\nReport what you ran and what you saw in one comment on this card: each command, whether it passed, and the counts. Then create one card per failure in the same initiative, with the failing command and its output in the description and a title that names the failing test or check. Create no card for something that passed, and none for a failure that an open card of the initiative already describes. If everything passed, say so in the comment and create no card.",
+        "rights": ["read", "comment", "create_cards"]
+      }
+    ],
+    "links": [
+      {
+        "key": "batch-check",
+        "on": "initiative.completed",
+        "action": {
+          "kind": "create_card",
+          "title": "Batch check: {{initiative.name}}",
+          "column_id": { "$column": { "state_type": "unstarted", "nth": 0 } },
+          "description": "Run the project's full checks once for the finished initiative \"{{initiative.name}}\" and report here."
+        },
+        "to": "tester",
+        "settle_seconds": 60
+      }
+    ]
+  }
+}

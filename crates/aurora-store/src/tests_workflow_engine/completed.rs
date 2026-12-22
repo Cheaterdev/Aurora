@@ -713,3 +713,155 @@ async fn a_link_that_needs_confirmation_asks_before_making_the_card() {
         1
     );
 }
+
+/// Imports the shipped template for testing a finished initiative, with the
+/// agent `bot` as its tester, turned on.
+async fn with_batch_check() -> (tempfile::TempDir, Store) {
+    let (dir, store) = world(0).await;
+    store
+        .write(|tx| {
+            let request = crate::workflow_templates::Import {
+                template: json!(crate::workflow_templates::BATCH_CHECK_NAME),
+                roles: [(
+                    "Tester".to_string(),
+                    crate::workflow_templates::Binding::Agent("bot".into()),
+                )]
+                .into(),
+                name: None,
+                plan_document: None,
+                update: None,
+            };
+            let made = crate::workflow_templates::import(tx, 20, &owner(), "TRK", request)?;
+            assert!(!made.workflow.enabled, "offered, never turned on");
+            workflows::set_enabled(
+                tx,
+                21,
+                &owner(),
+                "TRK",
+                &made.workflow.definition.name,
+                true,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (dir, store)
+}
+
+#[tokio::test]
+async fn the_batch_check_tests_a_finished_initiative_and_stops_at_its_round_limit() {
+    let (_dir, store) = with_batch_check().await;
+    store
+        .write(|tx| {
+            let initiative = initiatives::create_initiative(
+                tx,
+                100,
+                &owner(),
+                "TRK",
+                NewInitiative {
+                    name: "Alpha".into(),
+                    description: None,
+                    status: None,
+                    target_date: None,
+                },
+            )?
+            .initiative
+            .id;
+            issues::create_issue(
+                tx,
+                101,
+                "TRK",
+                NewIssue {
+                    title: "last card".into(),
+                    initiative: Some(initiative),
+                    ..NewIssue::default()
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let fired = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'fired'";
+    let stopped = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'";
+    let batch = "SELECT COUNT(*) FROM issue WHERE title = 'Batch check: Alpha'";
+
+    // The last card finished: the check card is made in the initiative and
+    // the tester is started on it.
+    finish(&store, 2, 150).await;
+    run_engine(&store, 1_000).await;
+    run_engine(&store, 100_000).await;
+    assert_eq!(number(&store, fired).await, 1);
+    assert_eq!(number(&store, batch).await, 1);
+    assert_eq!(number(&store, RUNS).await, 1);
+    let card: (i64, i64) = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT i.number, r.issue_id = i.id FROM issue i JOIN run r ON r.issue_id = i.id
+                 WHERE i.title = 'Batch check: Alpha' AND i.initiative_id IS NOT NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(card.1, 1);
+
+    // The fake tester files one failure card in the initiative; with the
+    // check card and the failure finished, the initiative completes again.
+    // That is a second round, and the third; the fourth is stopped.
+    let mut at = 200_000;
+    let mut check = card.0;
+    for round in 2..=4 {
+        store
+            .write(move |tx| {
+                let initiative: i64 =
+                    tx.query_row("SELECT id FROM initiative WHERE name = 'Alpha'", [], |r| {
+                        r.get(0)
+                    })?;
+                issues::create_issue(
+                    tx,
+                    at,
+                    "TRK",
+                    NewIssue {
+                        title: format!("Failure {round}"),
+                        initiative: Some(initiative),
+                        ..NewIssue::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let failure: i64 = store
+            .read(|c| Ok(c.query_row("SELECT MAX(number) FROM issue", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        finish(&store, check, at + 10).await;
+        finish(&store, failure, at + 20).await;
+        run_engine(&store, at + 1_000).await;
+        run_engine(&store, at + 100_000).await;
+        check = store
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT MAX(number) FROM issue WHERE title = 'Batch check: Alpha'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        at += 200_000;
+    }
+    assert_eq!(number(&store, fired).await, 3);
+    assert_eq!(number(&store, stopped).await, 1);
+    assert_eq!(number(&store, batch).await, 3);
+    assert_eq!(number(&store, RUNS).await, 3);
+    assert_eq!(
+        number(
+            &store,
+            "SELECT COUNT(*) FROM issue WHERE title LIKE 'Failure %'"
+        )
+        .await,
+        3
+    );
+}

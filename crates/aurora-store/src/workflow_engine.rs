@@ -1806,14 +1806,20 @@ fn act_completed(
         role: Role::Agent,
         scope: Scope::Write,
     };
+    let name: String = tx.query_row(
+        "SELECT name FROM initiative WHERE id = ?1",
+        [initiative],
+        |r| r.get(0),
+    )?;
+    let with_name = |text: &str| text.replace("{{initiative.name}}", &name);
     let made = issues::create_issue(
         tx,
         now,
         &actor,
         &due.project,
         NewIssue {
-            title: title.clone(),
-            description: Some(description.clone()),
+            title: with_name(title),
+            description: Some(with_name(description)),
             column_id: Some(*column_id),
             initiative: Some(initiative),
             ..NewIssue::default()

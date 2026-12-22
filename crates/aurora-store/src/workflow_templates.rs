@@ -31,11 +31,24 @@ pub const STARTER_NAME: &str = "starter";
 /// A change to this file needs a higher `version` in it, or projects that
 /// imported it are not offered the update.
 const STARTER: &str = include_str!("../templates/starter.json");
+/// Given instead of a file, means the template that tests a finished
+/// initiative. Same rule for its `version`.
+pub const BATCH_CHECK_NAME: &str = "batch-check";
+const BATCH_CHECK: &str = include_str!("../templates/batch-check.json");
 pub const FORMAT: &str = "aurora.workflow-template";
 pub const FORMAT_VERSION: i64 = 1;
 pub const MAX_TEMPLATE_VERSION: i64 = 1_000_000_000;
 /// Stands for the importing project in a node's project scope.
 const OWN_PROJECT: &str = "$own";
+
+/// The text of a template shipped with Aurora, by the name given as `template`.
+pub fn shipped(name: &str) -> Option<&'static str> {
+    match name {
+        STARTER_NAME => Some(STARTER),
+        BATCH_CHECK_NAME => Some(BATCH_CHECK),
+        _ => None,
+    }
+}
 
 /// The data file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,7 +96,8 @@ pub struct CreateBinding {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Import {
-    /// The file, or [`STARTER_NAME`].
+    /// The file, or the name of a shipped template ([`STARTER_NAME`],
+    /// [`BATCH_CHECK_NAME`]).
     pub template: Value,
     /// By role, ignoring case.
     #[serde(default)]
@@ -850,10 +864,9 @@ pub fn import(
     request: Import,
 ) -> Result<Imported, StoreError> {
     let project = workflows::managed(tx, actor, project_key)?;
-    let template = if request.template.as_str() == Some(STARTER_NAME) {
-        read_template(&serde_json::from_str(STARTER)?)?
-    } else {
-        read_template(&request.template)?
+    let template = match request.template.as_str().and_then(shipped) {
+        Some(text) => read_template(&serde_json::from_str(text)?)?,
+        None => read_template(&request.template)?,
     };
     let mut body = template.workflow.clone();
     let roles = roles_of(&body);

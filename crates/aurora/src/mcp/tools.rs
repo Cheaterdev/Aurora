@@ -1764,7 +1764,7 @@ fn build_specs() -> Vec<Spec> {
                     project(),
                     (
                         "template",
-                        json!({"type": ["object", "string"], "description": "The document export_workflow_template gave, or \"starter\" for the one shipped with Aurora"}),
+                        json!({"type": ["object", "string"], "description": "The document export_workflow_template gave, or \"starter\" or \"batch-check\" for one shipped with Aurora"}),
                     ),
                     (
                         "roles",
@@ -5353,7 +5353,12 @@ async fn import_workflow_template(
     let project = args.req_str("project")?;
     let template = match args.take("template") {
         Some(value @ (Value::Object(_) | Value::String(_))) => value,
-        Some(_) => return Err(expected("template", "an object or \"starter\"")),
+        Some(_) => {
+            return Err(expected(
+                "template",
+                "an object, \"starter\" or \"batch-check\"",
+            ));
+        }
         None => return Err("argument `template` is required".into()),
     };
     let roles = match args.take("roles") {
