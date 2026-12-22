@@ -2079,7 +2079,8 @@ fn samples(w: &World) -> Vec<Sample> {
             200,
         )
         .body(
-            json!({"rules": [{"trigger": "manual", "definitions": ["unit"]}]}),
+            json!({"rules": [{"trigger": "manual", "definitions": ["unit"]},
+                             {"trigger": "task_completion", "definitions": ["unit"]}]}),
             json!({"rules": [{"trigger": "manual", "definitions": ["lint"]}]}),
         ),
         sample(
@@ -2136,6 +2137,21 @@ fn samples(w: &World) -> Vec<Sample> {
             "POST",
             "/projects/{key}/issues/{number}/change/review-override",
             "/projects/REV/issues/1/change/review-override",
+            200,
+        )
+        .body(json!({"reason": "urgent"}), json!({"reason": "later"})),
+        // REV has a task_completion rule by now, so its revision is pending.
+        sample(
+            "PUT",
+            "/projects/{key}/validation-requirement",
+            "/projects/REV/validation-requirement",
+            200,
+        )
+        .body(json!({"required": true}), json!({"required": false})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/validation-override",
+            "/projects/REV/issues/1/change/validation-override",
             200,
         )
         .body(json!({"reason": "urgent"}), json!({"reason": "later"})),

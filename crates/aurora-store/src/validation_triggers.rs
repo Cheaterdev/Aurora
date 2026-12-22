@@ -121,7 +121,7 @@ pub fn handle(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<usize, St
 }
 
 /// A project without rules or without a repository has nothing to run.
-fn can_run(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+pub(crate) fn can_run(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
     let repo: bool = conn
         .query_row(
             "SELECT repo_path IS NOT NULL FROM project WHERE id = ?1",
@@ -175,7 +175,7 @@ fn newest_work(conn: &Connection, issue_id: i64) -> Result<Option<Work>, StoreEr
 /// The definitions due for the revisions matched by `column` = `id`: those of
 /// the paths they changed, or of the task's declared areas when none are
 /// recorded.
-fn due_for(
+pub(crate) fn due_for(
     conn: &Connection,
     project_id: i64,
     issue_id: i64,

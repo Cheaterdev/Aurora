@@ -211,6 +211,49 @@ fn integration_part(data: &ChangesData, change: &Change) -> Markup {
             }
             @if can_press {
                 (override_part(data, change))
+                (validation_override_part(data, change))
+            }
+        }
+    }
+}
+
+/// The same way past the validation gate.
+fn validation_override_part(data: &ChangesData, change: &Change) -> Markup {
+    let Some(newest) = change.revisions.last() else {
+        return html! {};
+    };
+    let n = ordinal(change, &newest.revision).unwrap_or(0);
+    if data.validation.required_before_integration && data.validation.overridden {
+        return html! {
+            p.meta.change-overridden {
+                "The owner allowed revision " (n) " to be integrated without passed validation."
+            }
+        };
+    }
+    if !(data.validation_blocks && data.may_override) {
+        return html! {};
+    }
+    html! {
+        details.change-override {
+            summary.btn data-variant="ghost" data-size="sm" { "Override the validation\u{2026}" }
+            form method="post"
+                action={ "/p/" (data.project.key) "/" (data.issue.number) "/changes/override" } {
+                input type="hidden" name="request_id" value=(fresh_request_id());
+                input type="hidden" name="revision" value=(newest.revision);
+                input type="hidden" name="gate" value="validation";
+                p.hint {
+                    "Revision " (n) " (" code { (short(&newest.revision)) } ") has not passed "
+                    "validation. Confirming lets it be integrated anyway and records this on the "
+                    "task under your name. It does not integrate it: press Integrate afterwards."
+                }
+                div.field {
+                    label for="validation-override-reason" { "Reason (optional)" }
+                    textarea.textarea #validation-override-reason name="reason" rows="2"
+                        maxlength=(aurora_store::review_gate::MAX_REASON_CHARS) {}
+                }
+                button.btn data-variant="destructive" type="submit" {
+                    "Confirm: allow without validation"
+                }
             }
         }
     }

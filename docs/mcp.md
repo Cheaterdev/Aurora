@@ -326,8 +326,9 @@ No arguments. `{"projects": [{id, key, name, created}]}`.
 
 `issue` or `project` + `number`. The issue with `children`, `links`
 (`blocks`, `blocked_by`, `related`, each with `link_id`), `documents`,
-`comments_count`, `label_names` and `column`. A card that covers requirements
-of an idea also has `serves`, as in `api.md`.
+`comments_count`, `label_names`, `column` and `validation` (see "Validation on
+a task" in `api.md`). A card that covers requirements of an idea also has
+`serves`, as in `api.md`.
 
 ### `create_issue`
 

@@ -1508,6 +1508,56 @@ fn review_requirement_form(required: bool) -> Markup {
     }
 }
 
+fn validation_requirement_form(required: bool) -> Markup {
+    html! {
+        form.settings-form data-form="validation-requirement-settings" {
+            h3 { "Validation before integration" }
+            p.hint {
+                "When this is on, a change is integrated only after the checks the validation "
+                "policy requires for its newest revision have passed. The owner can override it "
+                "for one revision, with a reason. Off by default."
+            }
+            div.field {
+                label.label.switch-line {
+                    input.input type="checkbox" role="switch" name="required" checked[required];
+                    "Validation required before integration"
+                }
+            }
+            button.btn data-variant="outline" type="submit" { "Save validation requirement" }
+            p.field-msg role="alert" {}
+        }
+    }
+}
+
+/// The task's validation, apart from its column.
+fn validation_field(validation: &aurora_store::validation_gate::Validation) -> Markup {
+    use aurora_store::validation_gate::Status;
+    let word = |state: Status| match state {
+        Status::NotRequired => "not required",
+        other => other.as_str(),
+    };
+    let short = |revision: &str| revision.chars().take(10).collect::<String>();
+    html! {
+        div.field.task-validation data-state=(validation.state.as_str()) {
+            span.label { "Validation" }
+            p { (word(validation.state)) }
+            @if let Some(revision) = &validation.revision
+                && validation.state != Status::NotRequired
+            {
+                p.meta { "Revision " code title=(revision) { (short(revision)) } }
+            }
+            @if !validation.failed.is_empty() {
+                p.meta { "Failed: " (validation.failed.join(", ")) }
+            }
+            @if let Some(earlier) = &validation.stale_pass {
+                p.meta {
+                    "The pass of revision " code title=(earlier) { (short(earlier)) } " is stale."
+                }
+            }
+        }
+    }
+}
+
 fn agent_approvals_form(counts: bool) -> Markup {
     html! {
         form.settings-form data-form="agent-approvals-settings" {
@@ -1678,6 +1728,7 @@ fn settings_sheet(data: &BoardData) -> Markup {
                                 (repository_form(&data.project))
                                 (integration_form(data.integration_allowed))
                                 (review_requirement_form(data.review_required))
+                                (validation_requirement_form(data.validation_required))
                                 (agent_approvals_form(data.agent_approvals_count))
                             }))
                         }
@@ -5901,6 +5952,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (conversation(data, &lookup))
                     }
                     aside.issue-side.surface-card aria-label="Fields" {
+                        (validation_field(&data.validation))
                         div.field {
                             label for="f-column" { "Column" }
                             select.select #f-column data-field="column" {

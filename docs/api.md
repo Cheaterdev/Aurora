@@ -330,6 +330,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/integration` | Owner | - |
 | GET | `/projects/{key}/review-requirement` | Any | - |
 | PUT | `/projects/{key}/review-requirement` | Owner | - |
+| GET | `/projects/{key}/validation-requirement` | Any | - |
+| PUT | `/projects/{key}/validation-requirement` | Owner | - |
 | GET | `/projects/{key}/agent-approvals` | Any | - |
 | PUT | `/projects/{key}/agent-approvals` | Owner | - |
 | GET | `/projects/{key}/columns` | Any | issues.read |
@@ -374,6 +376,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/change/diff` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/integrate` | Person, or a coordinator agent of the project | - |
 | POST | `/projects/{key}/issues/{number}/change/review-override` | Owner | - |
+| POST | `/projects/{key}/issues/{number}/change/validation-override` | Owner | - |
 | GET | `/projects/{key}/issues/{number}/change/reviews` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/reviews` | Writer | - |
 | GET | `/projects/{key}/issues/{number}/change/reviews/{review}` | Any | issues.read |
@@ -1143,6 +1146,46 @@ Send a request id to make a repeat safe.
 
 One run with its output, or `404`.
 
+### Validation on a task
+
+A task's read (`GET .../issues/{number}` and the MCP tool `get_issue`) has
+`validation`, apart from its column: `{"state", "revision_id", "revision",
+"checks": [{"definition", "state", "run_id"}], "failed", "stale_pass",
+"required_before_integration", "overridden"}`. It is about the newest revision
+of the task's change (`revision`; `null` without one, and the state is then
+`not_required`).
+
+The required checks are what the [policy](#validation-policy) makes due for that
+revision at `revision` and `task_completion`; checks left to
+`initiative_completion` or `manual` are not required of a task. For each, the
+newest run on that revision counts. `state` is `not_required` (nothing due),
+else the worst of the checks: `failed`, `inconclusive`, `pending` (queued,
+running or not run), else `passed`. `failed` names the definitions that failed.
+A newer revision makes an older pass stale: `stale_pass` is then the earlier
+revision that passed a required check.
+
+### `GET /api/v1/projects/{key}/validation-requirement`
+
+`{"required": bool}`: "validation required before integration". Off by default.
+
+### `PUT /api/v1/projects/{key}/validation-requirement`
+
+Owner only (`403` otherwise). Body `{"required": bool}`; `200` with
+`{"required"}`. While on, integration is blocked unless the state is `passed` or
+`not_required` (gate `validation_required`). A `task_completion` check runs when
+the card is completed; the owner can also start a run by definition and
+revision. A change writes `project.updated` `{require_validation}`. It takes a
+request id.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/validation-override`
+
+Owner only (`403` otherwise). Body `{"reason": "..."}` (1 to 500 characters).
+Lets the newest revision be integrated although its checks have not passed;
+`{"overridden": true}`, or `false` when it was overridden already. `409` when
+the change is no longer worked on or nothing blocks it, `422` for a missing or
+long reason. Records `gate.overridden` on the task's card with the person and
+the reason. A newer revision needs its own. It takes a request id.
+
 ### `GET /api/v1/projects/{key}/intake`
 
 The intake gate of the project (see "Intake gate" below): `{"enabled",
@@ -1530,7 +1573,8 @@ another project or invalid values.
 
 ### `GET /api/v1/projects/{key}/issues/{number}`
 
-The issue plus `children` (`{number, title, column_id, archived}`), `links`
+The issue plus `validation` (see [Validation on a task](#validation-on-a-task)),
+`children` (`{number, title, column_id, archived}`), `links`
 (`{blocks, blocked_by, related}`, see links below), `documents`
 (`{id, title, link_id}`) and `workflow_steps`: one `{run_id, workflow_id,
 workflow, version, node, link, round}` for each [agent workflow](#agent-workflows)

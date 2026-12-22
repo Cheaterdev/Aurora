@@ -1514,9 +1514,11 @@ struct OverrideForm {
     /// The revision the page showed; an override never lands on a newer one.
     revision: String,
     reason: Option<String>,
+    /// `validation` for the validation gate; the review gate otherwise.
+    gate: Option<String>,
 }
 
-/// The owner's confirmed override of the review gate, from the Changes tab.
+/// The owner's confirmed override of the review or validation gate, from the Changes tab.
 /// It only lifts the block; integrating stays its own press.
 async fn override_submit(
     State(store): State<Store>,
@@ -1530,12 +1532,18 @@ async fn override_submit(
         .to_string();
     let by = principal;
     let (k, rev, why) = (key.clone(), revision.clone(), reason.clone());
+    let validation = form.gate.as_deref() == Some("validation");
+    let what: &[u8] = if validation {
+        b"page-validation-override"
+    } else {
+        b"page-override"
+    };
     let applied = contexts::apply(
         &store,
         &principal,
         Some(&form.request_id),
         &[
-            b"page-override",
+            what,
             key.as_bytes(),
             number.to_string().as_bytes(),
             revision.as_bytes(),
@@ -1552,7 +1560,11 @@ async fn override_submit(
                 .into());
             }
             let now = aurora_store::now_millis();
-            aurora_store::review_gate::override_review(tx, now, &by, &k, number, &why)?;
+            if validation {
+                aurora_store::validation_gate::override_validation(tx, now, &by, &k, number, &why)?;
+            } else {
+                aurora_store::review_gate::override_review(tx, now, &by, &k, number, &why)?;
+            }
             Ok(())
         },
     )

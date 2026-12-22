@@ -618,6 +618,57 @@ async fn a_reader_without_an_approve_button_is_told_why_and_who_can() {
 }
 
 #[tokio::test]
+async fn the_card_page_shows_validation_and_the_owner_overrides_its_gate_from_the_page() {
+    let (s, _dir, _repo, [_, second]) = world().await;
+    let page = s.page(&s.cookie, "/p/AA/1").await;
+    assert!(page.contains("data-state=\"not_required\""), "{page}");
+    s.ok(
+        "POST",
+        "/api/v1/projects/AA/test-definitions",
+        json!({"name": "unit", "command": ["cargo", "test"]}),
+    )
+    .await;
+    s.ok(
+        "PUT",
+        "/api/v1/projects/AA/validation-policy",
+        json!({"rules": [{"trigger": "task_completion", "definitions": ["unit"]}]}),
+    )
+    .await;
+    let page = s.page(&s.cookie, "/p/AA/1").await;
+    assert!(page.contains("data-state=\"pending\""), "{page}");
+    assert!(page.contains(&second[..10]), "the revision tested");
+    let task = s
+        .ok("GET", "/api/v1/projects/AA/issues/1", Value::Null)
+        .await;
+    assert_eq!(task["validation"]["state"], "pending", "{task}");
+    assert_eq!(task["validation"]["revision"], second.as_str());
+
+    for path in ["integration", "validation-requirement"] {
+        let key = if path == "integration" {
+            "allowed"
+        } else {
+            "required"
+        };
+        s.ok(
+            "PUT",
+            &format!("/api/v1/projects/AA/{path}"),
+            json!({ key: true }),
+        )
+        .await;
+    }
+    let tab = s.page(&s.cookie, TAB).await;
+    assert!(tab.contains("Confirm: allow without validation"), "{tab}");
+    let form = format!("request_id=form-valid-000001&revision={second}&reason=&gate=validation");
+    let done = s
+        .post_form(&s.cookie, "/p/AA/1/changes/override", &form)
+        .await;
+    assert_eq!(done.status, 303, "{}", done.body);
+    assert_eq!(s.count("SELECT COUNT(*) FROM validation_override").await, 1);
+    let tab = s.page(&s.cookie, TAB).await;
+    assert!(tab.contains("without passed validation"), "{tab}");
+}
+
+#[tokio::test]
 async fn the_task_page_points_to_the_changes_tab_when_integration_is_allowed() {
     let (s, _dir, _repo, _) = world().await;
     let off = s.page(&s.cookie, "/p/AA/1").await;

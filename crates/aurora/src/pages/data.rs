@@ -58,6 +58,8 @@ pub struct BoardData {
     pub review_required: bool,
     /// The project's "agent approvals count" setting.
     pub agent_approvals_count: bool,
+    /// The project's "validation required before integration" setting.
+    pub validation_required: bool,
     /// The runs that are running now, newest first.
     pub running: Vec<Run>,
     /// The server's time, which the elapsed times of the running runs count from.
@@ -95,6 +97,8 @@ pub struct IssueData {
     pub limit_markers: Vec<aurora_store::workflow_engine::Firing>,
     /// Every block the execution gates hold on the card now.
     pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
+    /// Where the task stands with validation.
+    pub validation: aurora_store::validation_gate::Validation,
     /// `confirmed`, `rejected`, `gone`, `dismissed` or `unmarked`, right after
     /// a person decided.
     pub link_answer: Option<String>,
@@ -559,6 +563,10 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
             let id = projects::get_project(conn, key)?.id;
             aurora_store::integration::allowed(conn, id)?
         },
+        validation_required: {
+            let id = projects::get_project(conn, key)?.id;
+            aurora_store::validation_gate::required(conn, id)?
+        },
         review_required: {
             let id = projects::get_project(conn, key)?.id;
             aurora_store::review_gate::required(conn, id)?
@@ -636,6 +644,9 @@ pub struct ChangesData {
     pub review_standing: aurora_store::review_gate::Standing,
     /// The reader may override that gate.
     pub may_override: bool,
+    /// The newest revision's validation, and whether its gate blocks it.
+    pub validation: aurora_store::validation_gate::Validation,
+    pub validation_blocks: bool,
     /// Why the reader has no Approve button, and who has one.
     pub no_approval: Option<String>,
     /// Why the last press of Integrate did nothing, shown above the button.
@@ -739,6 +750,7 @@ pub fn load_changes(
         Some(change) => aurora_store::review_gate::standing(conn, project.id, change.id)?,
         None => aurora_store::review_gate::Standing::Clear,
     };
+    let project_id = project.id;
     Ok(ChangesData {
         earlier,
         since_review,
@@ -758,6 +770,11 @@ pub fn load_changes(
         may_decide: aurora_store::reviews::open_to(conn, principal, key, number)?,
         review_standing,
         may_override: principal.scope.allows_writes() && principal.is_owner(),
+        validation: aurora_store::validation_gate::for_issue(conn, key, number)?,
+        validation_blocks: match &change {
+            Some(change) => aurora_store::validation_gate::blocks(conn, project_id, change.id)?,
+            None => false,
+        },
         no_approval: aurora_store::reviews::why_no_approval(conn, principal, key, number)?,
         change,
         integration: latest,
@@ -904,6 +921,7 @@ pub fn load_issue(
         waiting_links: aurora_store::workflow_engine::waiting(conn, key, number)?,
         limit_markers: aurora_store::workflow_engine::limit_markers(conn, key, number)?,
         blocks: aurora_store::why_blocked::for_issue(conn, key, number)?.blocks,
+        validation: aurora_store::validation_gate::for_issue(conn, key, number)?,
         link_answer: None,
         last_event,
         artifact_count: aurora_store::artifacts::count_artifacts(conn, key, number)?,

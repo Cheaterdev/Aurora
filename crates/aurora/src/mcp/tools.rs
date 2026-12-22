@@ -341,7 +341,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_issue",
-            "Read one issue completely: fields, column, labels, children, links (blocks, blocked_by, related), linked documents and the number of comments. Use list_comments for the comments.",
+            "Read one issue completely: fields, column, labels, children, links (blocks, blocked_by, related), linked documents, the number of comments and `validation` (state not_required, pending, passed, failed or inconclusive for the newest revision, apart from the column; the revision, each required check and the failed ones). Use list_comments for the comments.",
             object(issue_props(), &[]),
         ),
         write_spec(
@@ -3118,11 +3118,12 @@ async fn get_issue(store: &Store, mut args: Args) -> Outcome {
             let count: usize = comments.iter().map(|top| 1 + top.replies.len()).sum();
             let columns = projects::list_columns(c, &key)?;
             let labels = projects::list_labels(c, &key)?;
-            Ok((detail, count, columns, labels))
+            let validation = aurora_store::validation_gate::for_issue(c, &key, number)?;
+            Ok((detail, count, columns, labels, validation))
         })
         .await
         .map_err(describe)?;
-    let (detail, count, columns, labels) = found;
+    let (detail, count, columns, labels, validation) = found;
     let column = columns.iter().find(|c| c.id == detail.issue.column_id);
     let label_names: Vec<&str> = labels
         .iter()
@@ -3130,7 +3131,7 @@ async fn get_issue(store: &Store, mut args: Args) -> Outcome {
         .map(|l| l.name.as_str())
         .collect();
     let summary = format!(
-        "{} {:?} in {} ({}){}; {} comment(s), {} child(ren)",
+        "{} {:?} in {} ({}){}; {} comment(s), {} child(ren); validation {}",
         detail.issue.identifier,
         detail.issue.title,
         column.map_or("?", |c| c.name.as_str()),
@@ -3141,9 +3142,11 @@ async fn get_issue(store: &Store, mut args: Args) -> Outcome {
             ""
         },
         count,
-        detail.children.len()
+        detail.children.len(),
+        validation.state.as_str()
     );
     let mut data = js(&detail);
+    data["validation"] = js(&validation);
     data["comments_count"] = json!(count);
     data["label_names"] = json!(label_names);
     data["column"] = column.map_or(Value::Null, js);

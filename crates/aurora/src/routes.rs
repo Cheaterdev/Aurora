@@ -691,6 +691,16 @@ fn api_tables() -> (Table, Table) {
             post(override_review),
         )
         .route(
+            "/projects/{key}/validation-requirement",
+            &["GET", "PUT"],
+            get(get_validation_requirement).put(put_validation_requirement),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/validation-override",
+            &["POST"],
+            post(override_validation),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -1679,10 +1689,17 @@ async fn get_issue(
     State(store): State<Store>,
     Path((key, number)): Path<(String, i64)>,
 ) -> ApiResult<Response> {
-    let issue = store
-        .read(move |c| issues::get_issue(c, &key, number))
+    let (issue, validation) = store
+        .read(move |c| {
+            Ok((
+                issues::get_issue(c, &key, number)?,
+                aurora_store::validation_gate::for_issue(c, &key, number)?,
+            ))
+        })
         .await?;
-    Ok(Json(issue).into_response())
+    let mut body = serde_json::to_value(issue).map_err(StoreError::from)?;
+    body["validation"] = serde_json::to_value(validation).map_err(StoreError::from)?;
+    Ok(Json(body).into_response())
 }
 
 async fn update_issue(
@@ -2186,6 +2203,57 @@ async fn override_review(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
         let done = aurora_store::review_gate::override_review(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            &body.reason,
+        )?;
+        Ok(json!({ "overridden": done }))
+    })
+    .await
+}
+
+/// Whether integration needs passed validation in the project: `{required}`.
+async fn get_validation_requirement(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let required = store
+        .read(move |c| {
+            let project = projects::get_project(c, &key)?;
+            aurora_store::validation_gate::required(c, project.id)
+        })
+        .await?;
+    Ok(Json(json!({ "required": required })).into_response())
+}
+
+/// Turns "validation required before integration" on or off (the owner only);
+/// answers `{required}`.
+async fn put_validation_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<ReviewRequirement>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::validation_gate::set_required(tx, now_millis(), &actor, &key, body.required)?;
+        Ok(json!({ "required": body.required }))
+    })
+    .await
+}
+
+/// The owner lets the change's newest revision be integrated without passed
+/// validation, with a reason: `{overridden}` (`false` when it was already).
+async fn override_validation(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ReviewOverride>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let done = aurora_store::validation_gate::override_validation(
             tx,
             now_millis(),
             &actor,
