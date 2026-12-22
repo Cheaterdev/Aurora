@@ -2048,6 +2048,28 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"rules": [{"trigger": "manual", "mode": "replace"}]}),
             json!({"rules": [{"trigger": "revision", "mode": "replace"}]}),
         ),
+        // Project REV has a repository set and change revisions: 2 is REV-1's,
+        // after the integration world's. Its definition is the second made.
+        sample(
+            "POST",
+            "/projects/{key}/test-definitions",
+            "/projects/REV/test-definitions",
+            201,
+        )
+        .body(
+            json!({"name": "unit", "command": ["cargo", "test"]}),
+            json!({"name": "lint", "command": ["cargo", "clippy"]}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/validation-runs",
+            "/projects/REV/validation-runs",
+            201,
+        )
+        .body(
+            json!({"definition_id": 2, "revision_id": 2}),
+            json!({"definition_id": 2, "revision_id": 3}),
+        ),
         sample(
             "PATCH",
             "/projects/{key}/intake",

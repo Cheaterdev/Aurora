@@ -301,7 +301,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 
 [Projects](#projects), [Intake gate](#intake-gate),
 [Completion policy](#completion-policy), [Test definitions](#test-definitions),
-[Validation policy](#validation-policy)
+[Validation policy](#validation-policy), [Validation runs](#validation-runs)
 
 | Method | Path | Who | Extension |
 |---|---|---|---|
@@ -316,6 +316,13 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/test-definitions/{id}` | Any | - |
 | PATCH | `/projects/{key}/test-definitions/{id}` | Owner | - |
 | DELETE | `/projects/{key}/test-definitions/{id}` | Owner | - |
+| GET | `/projects/{key}/validation-policy` | Any | - |
+| PUT | `/projects/{key}/validation-policy` | Owner | - |
+| GET | `/projects/{key}/issues/{number}/validation-policy` | Any | - |
+| PUT | `/projects/{key}/issues/{number}/validation-policy` | Owner | - |
+| GET | `/projects/{key}/validation-runs` | Any | - |
+| POST | `/projects/{key}/validation-runs` | Owner | - |
+| GET | `/projects/{key}/validation-runs/{id}` | Any | - |
 | GET | `/projects/{key}/intake` | Any | - |
 | PATCH | `/projects/{key}/intake` | Owner | - |
 | GET | `/projects/{key}/integration` | Any | - |
@@ -1065,6 +1072,49 @@ applies to it. Each of the four triggers has `run`, a list of
 ### `PUT /api/v1/projects/{key}/issues/{number}/validation-policy`
 
 Owner only. `{"rules": [...]}` replaces the task's rules. Answers like the `GET`.
+
+### Validation runs
+
+A validation run executes one test definition against one revision of a task's
+change, with no agent or AI involved. Runs are started by hand, by the owner
+only; policy triggers do not start them yet.
+
+The server makes a throwaway copy of the revision from the project's repository
+(under `validation/` in the data folder), runs the command in the definition's
+folder with the definition's variables over the server's environment (without
+its `AURORA_` settings), and deletes the copy. The command and whatever it
+starts are killed together at the time limit and at shutdown. It runs as the
+server's user and is not a sandbox: the revision's code runs with that user's
+rights. At most two runs execute at once; the rest wait, at most 200 per project.
+
+- `state`: `queued`, `running`, `passed` (exit code 0), `failed` (any other
+  end of the command) or `inconclusive` (no verdict: the time limit, a command,
+  folder or revision that is not there, a server that stopped). A run still
+  `running` after a restart becomes `inconclusive`; a queued one still runs.
+- `definition`: the whole definition as it was when the run was queued.
+- `revision_id`, `revision`, `number`: what was tested and its task.
+- `created`, `started`, `finished`, `duration_ms`, `exit_code`, `note` (why a
+  run is inconclusive).
+- `output`: the last 64 KiB of both pipes; `output_cut` when more was printed.
+
+A revision that only a worker machine holds cannot be copied, so its run is
+`inconclusive`. Events `validation_run.queued`, `validation_run.started` and
+`validation_run.finished` carry no command or output.
+
+### `GET /api/v1/projects/{key}/validation-runs`
+
+`{"validation_runs": [...]}`, the newest 100 without `output`; `?number=` keeps
+one task's.
+
+### `POST /api/v1/projects/{key}/validation-runs`
+
+Owner only. `{"definition_id", "revision_id"}`; `201` with the queued run,
+`403`, `404`, `422` (the project has no repository, or too many runs wait).
+Send a request id to make a repeat safe.
+
+### `GET /api/v1/projects/{key}/validation-runs/{id}`
+
+One run with its output, or `404`.
 
 ### `GET /api/v1/projects/{key}/intake`
 

@@ -237,6 +237,19 @@ pub fn is_run_worktree(path: &Path) -> bool {
     name_ok && parent_ok
 }
 
+/// A validation checkout is `<root>/validation/<digits>`.
+fn is_validation_checkout(path: &Path) -> bool {
+    let name_ok = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+    name_ok
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "validation")
+}
+
 /// The number of changed files in `git status --porcelain=v1 -z` output.
 pub fn count_status(raw: &[u8]) -> i64 {
     let mut count = 0;
@@ -774,6 +787,52 @@ impl Git {
         }
         let _ = git.run(argv!["-C", repo, "worktree", "prune"]).await;
         let _ = git.run(argv!["-C", repo, "branch", "-D", branch]).await;
+    }
+
+    // ---- a throwaway copy of one revision ----
+
+    pub(crate) async fn create_checkout(
+        &self,
+        repo: &Path,
+        path: &Path,
+        commit: &str,
+    ) -> Result<(), String> {
+        if !is_validation_checkout(path) || path.exists() {
+            return Err(format!("{} cannot be used for a checkout", path.display()));
+        }
+        let _turn = lock_repo(repo).await;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+        }
+        self.ok(argv![
+            "-C", repo, "worktree", "add", "--detach", path, commit
+        ])
+        .await
+        .map(drop)
+    }
+
+    /// Unlike a run's working copy, whatever was written into a checkout is
+    /// not work to keep.
+    pub(crate) async fn remove_checkout(&self, repo: &Path, path: &Path) -> Result<(), String> {
+        if !is_validation_checkout(path) {
+            return Err(format!("{} is not a checkout; left alone", path.display()));
+        }
+        let _turn = lock_repo(repo).await;
+        let git = self.unbounded();
+        if path.exists() {
+            let _ = git
+                .run(argv!["-C", repo, "worktree", "remove", "--force", path])
+                .await;
+        }
+        if path.exists() {
+            delete_folder(path)
+                .await
+                .map_err(|err| format!("could not delete {}: {err}", path.display()))?;
+        }
+        git.run(argv!["-C", repo, "worktree", "prune"])
+            .await
+            .map(drop)
     }
 
     // ---- looking at a worktree ----

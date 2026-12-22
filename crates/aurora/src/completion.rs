@@ -26,11 +26,11 @@ use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::{Semaphore, watch};
 
-use crate::runner::{self, SharedTail, Tail};
+use crate::contained::{self, End};
+use crate::runner;
 
 /// How many checks run at once unless told otherwise.
 pub const DEFAULT_CONCURRENT_CHECKS: usize = 2;
-const READER_GRACE: Duration = Duration::from_secs(2);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -142,64 +142,18 @@ impl Checks {
             }
             command.current_dir(dir);
         }
-        command.env_clear();
-        for (name, value) in std::env::vars_os() {
-            if !name
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("AURORA_")
-            {
-                command.env(name, value);
-            }
-        }
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        runner::prepare_command(&mut command);
-        let (mut child, contained) = match runner::spawn_contained(&mut command) {
-            Ok(started) => started,
-            Err(err) => return Ok(not_started(format!("could not start it: {err}"))),
-        };
-        let pid = child.id().unwrap_or(0);
-
-        let tail: SharedTail = Arc::new(Mutex::new(Tail::new(MAX_OUTPUT_TAIL_BYTES)));
-        let mut readers = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            readers.push(tokio::spawn(runner::pump(out, tail.clone(), None, None)));
-        }
-        if let Some(err) = child.stderr.take() {
-            readers.push(tokio::spawn(runner::pump(err, tail.clone(), None, None)));
-        }
-
+        contained::inherit_env(&mut command);
         let limit = Duration::from_secs(u64::try_from(spec.timeout_seconds).unwrap_or(600));
-        enum End {
-            Exited(std::io::Result<std::process::ExitStatus>),
-            TimedOut,
-            Stopped,
-        }
-        let end = tokio::select! {
-            status = child.wait() => End::Exited(status),
-            () = tokio::time::sleep(limit) => End::TimedOut,
-            _ = stop.wait_for(|stopping| *stopping) => End::Stopped,
-        };
-        match &end {
-            End::Exited(_) => contained.release(),
-            End::TimedOut | End::Stopped => {
-                contained.kill(pid).await;
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-        }
-        for reader in readers {
-            let abort = reader.abort_handle();
-            if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
-                abort.abort();
-            }
-        }
-        let (tail, truncated) = lock(&tail).finish();
-        let outcome = match end {
+        let finished = contained::run(
+            command,
+            limit,
+            &mut stop,
+            MAX_OUTPUT_TAIL_BYTES,
+            |_| async {},
+        )
+        .await;
+        let outcome = match finished.end {
+            End::NotStarted(why) => return Ok(not_started(why)),
             End::Exited(Ok(status)) if status.success() => CheckOutcome::Passed,
             End::Exited(Ok(status)) => CheckOutcome::Failed {
                 exit_code: status.code().map(i64::from),
@@ -212,8 +166,8 @@ impl Checks {
         };
         Ok(CheckResult {
             outcome,
-            tail,
-            truncated,
+            tail: finished.tail,
+            truncated: finished.truncated,
         })
     }
 }

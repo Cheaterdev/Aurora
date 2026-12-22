@@ -80,6 +80,7 @@ mod themes;
 mod transcript_api;
 mod triage_api;
 mod ui_polish;
+mod validation_api;
 mod webhooks_api;
 mod webhooks_pages;
 mod worker_keys;

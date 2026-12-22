@@ -11,6 +11,7 @@ pub mod claude_args;
 pub mod compact;
 pub mod completion;
 pub mod config;
+mod contained;
 pub mod contexts;
 pub mod dashboards;
 pub mod extensions;
@@ -46,6 +47,7 @@ pub mod supervise;
 mod test_definitions;
 pub mod tls;
 pub mod transcript;
+mod validation;
 mod validation_policy;
 pub mod webhooks;
 mod why_blocked;
@@ -80,6 +82,7 @@ pub use shield::{Security, Shield};
 pub use shutdown::ShutdownHooks;
 pub use signal::shutdown_signal;
 pub use supervise::spawn_supervised;
+use validation::Validations;
 
 /// How long in-flight requests get to finish once shutdown starts; after that
 /// the remaining connections are abandoned and shutdown continues.
@@ -108,7 +111,7 @@ fn app_routes(store: Store) -> Router<Store> {
         store,
         live,
         None,
-        Checks::default(),
+        (Checks::default(), Validations::default()),
         worker_runs::Polls::default(),
         Arc::new(shield),
         Arc::default(),
@@ -130,7 +133,8 @@ fn app_routes_with(
     store: Store,
     live: Live,
     runner: Option<Runner>,
-    checks: Checks,
+    // What runs the project's own commands.
+    (checks, validations): (Checks, Validations),
     polls: worker_runs::Polls,
     shield: Arc<Shield>,
     webhook_policy: Arc<aurora_store::webhooks::UrlPolicy>,
@@ -148,6 +152,7 @@ fn app_routes_with(
         .merge(pages::router(store, live))
         .layer(axum::Extension(runner))
         .layer(axum::Extension(checks))
+        .layer(axum::Extension(validations))
         .layer(axum::Extension(polls))
         .layer(axum::Extension(outputs))
         .layer(axum::Extension(webhook_policy));
@@ -244,6 +249,17 @@ pub async fn serve_secure(
     // A check that is still running must not hold the drain: it is killed as
     // shutdown starts, and its request is answered "repeat it".
     let checks = Checks::default();
+    // Before anything is served: what a previous server left is settled first.
+    let validations = Validations::default();
+    validations
+        .start(&store)
+        .await
+        .context("settling validation runs")?;
+    let draining = validations.clone();
+    hooks.register("validation", move || async move {
+        draining.drain().await;
+        Ok(())
+    });
     // Held worker polls answer at once, for the same reason.
     let polls = worker_runs::Polls::default();
     let facts = pages::ServerFacts {
@@ -256,7 +272,7 @@ pub async fn serve_secure(
             store.clone(),
             live,
             runner,
-            checks.clone(),
+            (checks.clone(), validations.clone()),
             polls.clone(),
             Arc::new(Shield::new(settings).with_public_url(store.live_public_url())),
             Arc::new(webhook_policy),
@@ -267,6 +283,7 @@ pub async fn serve_secure(
     let shutdown = async move {
         shutdown.await;
         checks.stop_all();
+        validations.stop_all();
         polls.stop_all();
         control.stop();
     };

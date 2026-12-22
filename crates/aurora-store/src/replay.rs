@@ -939,6 +939,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         "test_definition.created" | "test_definition.updated" | "test_definition.deleted" => {}
         // Rules over those definitions; no replayed record changes.
         "validation_policy.changed" => {}
+        // Results of those commands; they change nothing the log is compared with.
+        "validation_run.queued" | "validation_run.started" | "validation_run.finished" => {}
         // A note on the run that an artifact was attached; the run is unchanged.
         "run.artifact_attached" => {
             entry(&mut s.runs, e.entity_id, "run")?;

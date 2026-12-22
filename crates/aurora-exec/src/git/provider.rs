@@ -404,6 +404,41 @@ impl Provider for Git {
         })
     }
 
+    async fn checkout(
+        &self,
+        repo: &Path,
+        path: &Path,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> Result<(), ProviderError> {
+        let git = self.bounded(limit);
+        if !git
+            .has_commit(repo, revision)
+            .await
+            .map_err(|why| error(why, ErrorKind::Failed))?
+        {
+            return Err(ProviderError::new(
+                ErrorKind::NotFound,
+                format!("the revision {revision} is not in the repository"),
+            ));
+        }
+        git.create_checkout(repo, path, revision.as_str())
+            .await
+            .map_err(making)
+    }
+
+    async fn discard(
+        &self,
+        repo: &Path,
+        path: &Path,
+        limit: Duration,
+    ) -> Result<(), ProviderError> {
+        self.bounded(limit)
+            .remove_checkout(repo, path)
+            .await
+            .map_err(|why| error(why, ErrorKind::Failed))
+    }
+
     async fn changes(
         &self,
         copy: &Path,

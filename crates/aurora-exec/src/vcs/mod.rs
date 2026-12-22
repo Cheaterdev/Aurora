@@ -419,6 +419,43 @@ pub trait Provider: Send + Sync {
         }
     }
 
+    /// Makes a throwaway copy of `revision` at `path`, on no line of its own:
+    /// for running commands against exactly that revision. A revision that is
+    /// not in `repo` is [`ErrorKind::NotFound`]. New. Without it a provider is
+    /// [`ErrorKind::Unsupported`].
+    fn checkout(
+        &self,
+        repo: &Path,
+        path: &Path,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send {
+        let _ = (repo, path, revision, limit);
+        async {
+            Err(ProviderError::new(
+                ErrorKind::Unsupported,
+                "this provider cannot check out a revision",
+            ))
+        }
+    }
+
+    /// Deletes a [`Provider::checkout`] copy and whatever was written into it.
+    /// A repeat once it is gone does nothing. New.
+    fn discard(
+        &self,
+        repo: &Path,
+        path: &Path,
+        limit: Duration,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send {
+        let _ = (repo, path, limit);
+        async {
+            Err(ProviderError::new(
+                ErrorKind::Unsupported,
+                "this provider cannot discard a checkout",
+            ))
+        }
+    }
+
     /// What the working copy holds beyond `base`. Used today (run end, the
     /// changed files checked against declared areas). Read only.
     fn changes(
