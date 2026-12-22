@@ -13,6 +13,7 @@ extension system.
 3. [operations.md](operations.md): checks, backups, restore, retention, TLS, service.
 4. [agents.md](agents.md): register agents and run them.
 5. [security.md](security.md): who can do what, and what to protect.
+6. [validation.md](validation.md): have the server check an agent's work.
 
 **Extend Aurora (extension author):**
 
@@ -43,6 +44,7 @@ extension system.
 | [gates.md](gates.md) | Execution gates: every rule that stops a run or a workflow link, and the gate interface |
 | [inbox.md](inbox.md) | The attention inbox: the kinds of open decision, how each one is resolved, acting from the inbox, assignment, deferral and history |
 | [import.md](import.md) | `aurora import-plan` and `aurora import`: moving a project in from It's a Plan or a bundle file |
+| [validation.md](validation.md) | Validation: test definitions, policy rules and triggers, runs and task states, the gate on integration, what agents are told, output, and a sample policy. A definition runs on the server |
 | [review.md](review.md) | Code review: reviews, states, who may decide, comments, the agent reviewer, the approval gate on integration and its override, calls and events |
 | [version-control.md](version-control.md) | Version control: the provider interface, a task's change and revisions, the Changes tab, integration with its setting and gate, events, limits, and writing another provider |
 | [git-extension.md](git-extension.md) | The git integration extension |

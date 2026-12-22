@@ -969,10 +969,11 @@ and that the command or folder *changed*, never what they are.
 
 ### Test definitions
 
-A test definition is a named command of a project that validates work. Aurora
-stores them; it does not run them yet. Only the owner creates, changes and
-removes them, because a definition is a command the server will run. Everyone
-who can read the project, agents included, reads them in full.
+A test definition is a named command of a project that validates work, run by
+[validation runs](#validation-runs); [validation.md](validation.md) explains how
+the parts fit. Only the owner creates, changes and removes them, because a
+definition is a command the server runs. Everyone who can read the project,
+agents included, reads them in full.
 
 **Environment values are not secrets.** They are stored as they are and shown
 to everyone who can read the project, so do not put passwords, tokens or keys
