@@ -2881,6 +2881,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB/contexts",
         "/p/WEB/automations",
         "/p/WEB/workflows",
+        "/p/WEB/validation",
         "/p/WEB/webhooks",
     ];
     for (path, in_project) in [("/dashboard", false), ("/p/WEB/webhooks", true)] {

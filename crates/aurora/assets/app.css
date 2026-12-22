@@ -10148,3 +10148,70 @@ a.diff-num:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Validation pages */
+.validation-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.validation-page .settings-form {
+  max-width: 40rem;
+  margin: var(--space-2) 0 var(--space-3);
+}
+
+.validation-page summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.validation-list {
+  list-style: none;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.validation-card {
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.validation-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.validation-command,
+.validation-note,
+.validation-effective {
+  overflow-wrap: anywhere;
+}
+
+.validation-effective dt {
+  font-weight: 600;
+}
+
+.validation-effective dd {
+  margin: 0 0 var(--space-2);
+}
+
+.validation-output {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}

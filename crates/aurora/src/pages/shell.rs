@@ -70,7 +70,7 @@ const GLOBAL: [Entry; 7] = [
     },
 ];
 
-const PROJECT: [Entry; 10] = [
+const PROJECT: [Entry; 11] = [
     Entry {
         name: "Board",
         path: "",
@@ -124,6 +124,12 @@ const PROJECT: [Entry; 10] = [
         path: "/workflows",
         icon: "M6 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M18 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M9 6h5a4 4 0 0 1 4 4v5",
         pages: &["workflows"],
+    },
+    Entry {
+        name: "Validation",
+        path: "/validation",
+        icon: "M4 4h16v16H4z M8 12l3 3 5-6",
+        pages: &["validation"],
     },
     Entry {
         name: "Webhooks",

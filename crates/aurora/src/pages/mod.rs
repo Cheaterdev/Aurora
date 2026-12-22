@@ -54,6 +54,8 @@ mod shell;
 mod stream;
 mod theme;
 pub(crate) mod time;
+mod validation;
+mod validation_view;
 mod view;
 mod webhooks;
 mod webhooks_view;
@@ -149,6 +151,9 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/contexts", get(project_contexts::page))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/webhooks", get(webhooks::page))
+        .route("/p/{key}/validation", get(validation::page))
+        .route("/p/{key}/validation/runs", get(validation::runs_page))
+        .route("/p/{key}/validation/runs/{id}", get(validation::run_page))
         .route("/p/{key}/workflows", get(workflow_editor::list))
         .route("/p/{key}/workflows/{name}", get(workflow_editor::edit_page))
         .route("/p/{key}/workflow-new", get(workflow_editor::new_page))
@@ -285,6 +290,20 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/workflows/{name}/toggle",
             post(workflow_editor::toggle),
         )
+        .route(
+            "/p/{key}/validation/definitions",
+            post(validation::add_definition),
+        )
+        .route(
+            "/p/{key}/validation/definitions/{id}/save",
+            post(validation::save_definition),
+        )
+        .route(
+            "/p/{key}/validation/definitions/{id}/remove",
+            post(validation::remove_definition),
+        )
+        .route("/p/{key}/validation/rules", post(validation::save_rule))
+        .route("/p/{key}/validation/run", post(validation::run_now))
         .route("/p/{key}/webhooks/new", post(webhooks::create))
         .route("/p/{key}/webhooks/{id}/save", post(webhooks::save))
         .route("/p/{key}/webhooks/{id}/toggle", post(webhooks::toggle))

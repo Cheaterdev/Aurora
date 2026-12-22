@@ -468,6 +468,27 @@ pub fn task_policy(
     })
 }
 
+/// What applies to work touching `areas` when a task adds no rule of its own.
+pub fn effective_for_areas(
+    conn: &Connection,
+    project_key: &str,
+    areas: &[String],
+) -> Result<EffectivePolicy, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let areas = areas::normalize_all(areas)?;
+    let layers = Layers {
+        project: stored(conn, project.id, None, "")?,
+        areas: stored_areas(conn, project.id)?,
+        task: Vec::new(),
+    };
+    Ok(resolve(
+        &layers,
+        &areas::get_map(conn, project.id)?,
+        &areas,
+        &definition_names(conn, project.id)?,
+    ))
+}
+
 /// Whether the project has any rule at all.
 pub(crate) fn has_rules(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(

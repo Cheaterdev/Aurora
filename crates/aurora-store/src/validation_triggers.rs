@@ -484,6 +484,38 @@ fn on_initiative(
     Ok(queued)
 }
 
+/// Queues one definition against a task's newest revision. Owner only.
+pub fn run_on_newest(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    definition_id: i64,
+) -> Result<ValidationRun, StoreError> {
+    // Before the task is looked up, so that others learn nothing from a refusal.
+    if !actor.is_owner() {
+        return Err(
+            Rejection::Forbidden("only the owner can start a validation run".into()).into(),
+        );
+    }
+    let project = get_project(tx, project_key)?;
+    let issue: i64 = tx
+        .query_row(
+            "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+            params![project.id, number],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| not_found("issue"))?;
+    let work = newest_work(tx, issue)?.ok_or_else(|| invalid("the task has no revision"))?;
+    let new = validation_runs::NewValidationRun {
+        definition_id,
+        revision_id: work.revision_id,
+    };
+    validation_runs::create(tx, now, actor, project_key, new)
+}
+
 /// Queues what the policy lists under `manual` for a task's newest revision,
 /// and answers those runs, the ones queued before included. Owner only.
 pub fn run_manual(
