@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod areas;
+mod artifacts;
 pub mod auth;
 pub mod automations;
 pub mod backups;

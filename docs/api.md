@@ -393,6 +393,13 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/comments/{id}` | Any | comments.read |
 | PATCH | `/projects/{key}/comments/{id}` | Writer (the author, or Owner) | comments.write |
 | DELETE | `/projects/{key}/comments/{id}` | Writer (the author, or Owner) | comments.write |
+| GET | `/projects/{key}/issues/{number}/artifacts` | Any | - |
+| POST | `/projects/{key}/issues/{number}/artifacts` | Writer | - |
+| GET | `/projects/{key}/artifacts/{id}` | Any | - |
+| POST | `/projects/{key}/artifacts/{id}/revisions` | Writer | - |
+| GET | `/projects/{key}/artifacts/{id}/revisions/{number}/content` | Any | - |
+| GET | `/settings/artifacts` | Any | - |
+| PUT | `/settings/artifacts` | Owner | - |
 
 ### Initiatives and documents
 
@@ -1883,6 +1890,94 @@ Body `{"body"}`. Author or owner only (`403`). `200`.
 ### `DELETE /api/v1/projects/{key}/comments/{id}`
 
 Soft delete. Author or owner only. `204`.
+
+## Artifacts
+
+An artifact is a name on a card (unique per card) for a result that is not
+source code: a screenshot, an icon, a report, a build. Each upload under it is
+a numbered **revision**; revisions are never replaced or removed. An artifact
+is `{id, issue: {number, identifier}, kind, name, created, created_by,
+revision_count, latest, revisions}`; `kind` is `image`, `text`, `report`,
+`build`, `file` or `link` (chosen from the media type when not given). A
+revision is `{id, artifact_id, number, storage, sha256, reference, size,
+media_type, run_id, source_revision, created, created_by}`. `storage` is
+`file` (kept under the artifact folder by its SHA-256, so equal files are
+stored once; `sha256` is set) or `external` (a URL or id in `reference`,
+which is never fetched; size 0). `run_id` and `source_revision` say where the
+file came from when known. Listing a card's artifacts leaves `revisions`
+empty and gives the newest in `latest`.
+
+A file is written to a temporary name, flushed and renamed to its hash
+before the row and its events are written in one transaction, so a crash
+leaves no partial file under a final name and no row without its file. A
+whole file that no row points at (a crash between the two) is harmless.
+
+Defaults, changed with `PUT /settings/artifacts`: at most 25 MiB per file
+(`max_file_bytes`) and 1 GiB per project (`max_project_bytes`, every
+revision counts, also a repeated file). The folder is `artifacts` beside the
+database unless the setting `dir` (an absolute path) says otherwise.
+
+### `GET /api/v1/projects/{key}/issues/{number}/artifacts`
+
+The card's artifacts in creation order, each with `latest`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/artifacts`
+
+The body is the file itself. Query: `name` (required, 1-200 characters, no
+control characters), `kind`, `media_type` (else the `Content-Type` header),
+`run` (a run of this card that made the file), `source_revision` (up to 100
+characters). `201` with the artifact and its first revision. `409` when the
+card already has an artifact of that name (add a revision instead), `413`
+when the file or the project total would go over the limit (the message says
+which; nothing is stored), `422` for an empty file, a bad name or kind, a run
+that is not the card's, or a media type that is not allowed. Allowed media
+types: images (png, jpeg, gif, webp, avif, bmp, svg+xml), text (plain,
+markdown, csv, html, xml), json, xml, pdf, zip, gzip, tar and
+`application/octet-stream` for anything else. The request is not buffered by
+the request-id layer; `Idempotency-Key` still works (the key is tied to the
+method, path and query and to the file's hash and media type), so a repeated
+upload answers the first result with `Idempotent-Replay: true`. `507` when the
+disk is full.
+
+### `GET /api/v1/projects/{key}/artifacts/{id}`
+
+The artifact with all revisions, oldest first.
+
+### `POST /api/v1/projects/{key}/artifacts/{id}/revisions`
+
+The next revision: the body is the file; query as above except `name` and
+`kind`. `201` with the artifact. Errors and repeat behaviour as for a new
+artifact.
+
+### `GET /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/content`
+
+The stored file. `404` for an unknown revision or an `external` one, `410`
+when the file is missing from the folder. The answer states a media type only
+if it is on the allow-list above (else `application/octet-stream`) and always
+carries `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
+default-src 'none'; sandbox` and `Cross-Origin-Resource-Policy:
+same-origin`. Plain raster images (png, jpeg, gif, webp, avif, bmp) and plain
+text (plain, markdown, csv) are `Content-Disposition: inline`; everything
+else, SVG and HTML included, is an `attachment`, so an uploaded file cannot
+run script in the page's origin. The file name in the header is the artifact's
+name with anything but letters, digits and `._- ` replaced by `_`.
+
+### `GET /api/v1/settings/artifacts`
+
+`{max_file_bytes, max_project_bytes, dir, default_dir}`.
+
+### `PUT /api/v1/settings/artifacts`
+
+Owner only. Body with any of `max_file_bytes`, `max_project_bytes` (bytes, 1
+to 10 TiB; `0` goes back to the default) and `dir` (an absolute path; empty
+goes back to the default). Files already stored stay where they are: move
+them by hand when changing the folder. `200` with the settings, `403`,
+`422`. A change writes `setting.changed`.
+
+Events (entity `issue`): `artifact.created` `{artifact_id, name, kind}` and
+`artifact.revision_added` `{artifact_id, revision_id, revision, storage,
+size, media_type, sha256, run_id}`; a new artifact writes both. Delivery is
+at least once. MCP has read tools only: see `docs/mcp.md`.
 
 ## Initiatives
 

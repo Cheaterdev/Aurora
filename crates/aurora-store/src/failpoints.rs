@@ -34,6 +34,8 @@
 //! | `integration_after_provider`   | integrating a change: the attempt committed as `pending`, the provider answered (the base branch may have moved), nothing of the answer recorded | the attempt still `pending`, the change as it was; the base branch at its old or its new revision, never between; a repeat with the same request id records the outcome once, with no second merge |
 //! | `integration_mid_finish`       | integrating a change: the attempt's outcome (and the change's new state) written, the outcome's event not yet, `COMMIT` not yet issued | the same as `integration_after_provider` |
 //! | `review_mid_decision`          | recording a review decision: the decision and the review's new state written, the event not yet, `COMMIT` not yet issued | nothing of it: no decision, the review's state as it was, no event; a retry with the same request id applies once |
+//! | `artifact_mid_upload`          | storing an uploaded file: written to its temporary name and flushed, not yet renamed | no file under its final name, no row; the temporary name is not served or counted; the upload can be repeated |
+//! | `artifact_before_row`          | an uploaded file is in place under its hash, the revision row not yet written | a whole file that no row points at, no row, no event; a retry with the same request id applies once |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -87,10 +89,12 @@ pub enum Point {
     IntegrationAfterProvider,
     IntegrationMidFinish,
     ReviewMidDecision,
+    ArtifactMidUpload,
+    ArtifactBeforeRow,
 }
 
 impl Point {
-    pub const ALL: [Point; 29] = [
+    pub const ALL: [Point; 31] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -120,6 +124,8 @@ impl Point {
         Point::IntegrationAfterProvider,
         Point::IntegrationMidFinish,
         Point::ReviewMidDecision,
+        Point::ArtifactMidUpload,
+        Point::ArtifactBeforeRow,
     ];
 
     pub fn name(self) -> &'static str {
@@ -153,6 +159,8 @@ impl Point {
             Point::IntegrationAfterProvider => "integration_after_provider",
             Point::IntegrationMidFinish => "integration_mid_finish",
             Point::ReviewMidDecision => "review_mid_decision",
+            Point::ArtifactMidUpload => "artifact_mid_upload",
+            Point::ArtifactBeforeRow => "artifact_before_row",
         }
     }
 

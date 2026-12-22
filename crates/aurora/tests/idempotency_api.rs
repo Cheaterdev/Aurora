@@ -2285,6 +2285,26 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"body": "hello"}), json!({"body": "hello again"})),
+        // The body of an upload is the file; the JSON of the sample is stored as one.
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/artifacts",
+            &format!("{p}/issues/9/artifacts?name=report.json"),
+            201,
+        )
+        .body(json!({"report": "one"}), json!({"report": "two"})),
+        // The artifact the sample before made: the first of the world.
+        sample(
+            "POST",
+            "/projects/{key}/artifacts/{id}/revisions",
+            &format!("{p}/artifacts/1/revisions"),
+            201,
+        )
+        .body(json!({"report": "three"}), json!({"report": "four"})),
+        sample("PUT", "/settings/artifacts", "/settings/artifacts", 200).body(
+            json!({"max_file_bytes": 5_000_000}),
+            json!({"max_file_bytes": 6_000_000}),
+        ),
         sample(
             "PATCH",
             "/projects/{key}/comments/{id}",

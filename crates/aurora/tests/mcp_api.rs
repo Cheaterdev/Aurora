@@ -312,6 +312,8 @@ async fn tools_list_describes_every_tool() {
         "unarchive_issue",
         "add_comment",
         "list_comments",
+        "list_artifacts",
+        "get_artifact",
         "edit_comment",
         "delete_comment",
         "link_issues",
@@ -1527,4 +1529,67 @@ async fn webhook_tools_follow_the_rights_of_the_api_and_show_the_secret_once() {
         .await
         .unwrap();
     assert_eq!(kept, 0);
+}
+
+#[tokio::test]
+async fn artifacts_can_be_listed_and_read() {
+    use aurora_store::artifacts::{Content, NewArtifact, NewRevision, add_artifact};
+    use aurora_store::auth::{Principal, Role, Scope};
+
+    let server = Server::start().await;
+    server.project().await;
+    server
+        .rest(
+            "POST",
+            "/projects/TRK/issues",
+            Some(json!({"title": "one"})),
+        )
+        .await;
+    let owner = Principal {
+        user_id: 1,
+        role: Role::Owner,
+        scope: Scope::Write,
+    };
+    server
+        .store
+        .write(move |tx| {
+            add_artifact(
+                tx,
+                10,
+                &owner,
+                "TRK",
+                1,
+                NewArtifact {
+                    name: "build".into(),
+                    kind: None,
+                    revision: NewRevision {
+                        content: Content::External {
+                            reference: "https://example.test/b/1".into(),
+                        },
+                        media_type: "application/zip".into(),
+                        run_id: None,
+                        source_revision: Some("abc".into()),
+                    },
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let key = server.owner.clone();
+    let listed = server
+        .ok_as(&key, "list_artifacts", json!({"issue": "TRK-1"}))
+        .await;
+    assert_eq!(listed["artifacts"][0]["name"], "build");
+    assert_eq!(listed["artifacts"][0]["latest"]["number"], 1);
+    let id = listed["artifacts"][0]["id"].as_i64().unwrap();
+    let got = server
+        .ok_as(
+            &key,
+            "get_artifact",
+            json!({"project": "TRK", "artifact_id": id}),
+        )
+        .await;
+    assert_eq!(got["revisions"][0]["source_revision"], "abc");
+    assert_eq!(got["revisions"][0]["reference"], "https://example.test/b/1");
+    assert!(got["download"].as_str().unwrap().contains("/artifacts/"));
 }

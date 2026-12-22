@@ -12,6 +12,7 @@ macro_rules! open_blocker {
 
 pub mod agents;
 pub mod areas;
+pub mod artifacts;
 pub mod auth;
 pub mod automations;
 mod backup;
@@ -1168,6 +1169,8 @@ mod tests_actor;
 mod tests_agents;
 #[cfg(test)]
 mod tests_areas;
+#[cfg(test)]
+mod tests_artifacts;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]

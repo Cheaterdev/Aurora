@@ -13,6 +13,7 @@
 use std::sync::OnceLock;
 
 use aurora_store::agents;
+use aurora_store::artifacts;
 use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::comments::{self, NewComment};
@@ -600,6 +601,23 @@ fn build_specs() -> Vec<Spec> {
                     ],
                 ),
                 &[],
+            ),
+        ),
+        read_spec(
+            "list_artifacts",
+            "List the artifacts of an issue (screenshots, icons, reports, builds), each with its newest revision. Revisions are never replaced; `get_artifact` lists them all.",
+            object(issue_props(), &[]),
+        ),
+        read_spec(
+            "get_artifact",
+            "Read one artifact with every revision's metadata: number, storage (file or external), SHA-256, size, media type, the run and source revision it came from, who added it and when. The file itself is downloaded from `download` (a path under /api/v1).",
+            object(
+                vec![
+                    ("project", string("Project key (or pass issue)")),
+                    ("issue", string(ISSUE_HELP)),
+                    ("artifact_id", integer("Artifact id from list_artifacts")),
+                ],
+                &["artifact_id"],
             ),
         ),
         write_spec(
@@ -2580,6 +2598,8 @@ async fn run(
         "unarchive_issue" => set_archived(store, p, args, key, false).await,
         "add_comment" => add_comment(store, p, args, key).await,
         "list_comments" => list_comments(store, args).await,
+        "list_artifacts" => list_artifacts(store, args).await,
+        "get_artifact" => get_artifact(store, args).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
         "link_issues" => link_issues(store, p, args, key).await,
@@ -3446,6 +3466,41 @@ async fn list_comments(store: &Store, mut args: Args) -> Outcome {
         format!(
             "{} of {total} top-level comment(s) from offset {offset}",
             page.len()
+        ),
+        data,
+    )
+}
+
+async fn list_artifacts(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let found = store
+        .read(move |c| artifacts::list_artifacts(c, &key, number))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} artifact(s)", found.len()),
+        json!({ "artifacts": found }),
+    )
+}
+
+async fn get_artifact(store: &Store, mut args: Args) -> Outcome {
+    let key = take_project_or_issue(&mut args)?;
+    let id = args.req_i64("artifact_id")?;
+    args.finish()?;
+    let project = key.clone();
+    let found = store
+        .read(move |c| artifacts::get_artifact(c, &project, id))
+        .await
+        .map_err(describe)?;
+    let download = format!("/api/v1/projects/{key}/artifacts/{id}/revisions/{{number}}/content");
+    let mut data = js(&found);
+    data["download"] = json!(download);
+    done(
+        format!(
+            "{} on {}: {} revision(s)",
+            found.name, found.issue.identifier, found.revision_count
         ),
         data,
     )

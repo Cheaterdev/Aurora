@@ -49,6 +49,18 @@ const KEY_NOTE: &str = "this request was already applied and its key was shown o
 struct Context {
     key: RequestKey,
     used: Arc<AtomicBool>,
+    /// Set for an upload, whose body the layer does not read (it may be far
+    /// larger than [`MAX_BODY_BYTES`]): the handler completes the fingerprint
+    /// with the digest of the body ([`json_upload`]).
+    upload: Option<Upload>,
+}
+
+#[derive(Clone)]
+struct Upload {
+    principal: i64,
+    id: String,
+    method: String,
+    target: String,
 }
 
 tokio::task_local! {
@@ -84,6 +96,20 @@ fn invalid(reason: String) -> ApiError {
     StoreError::from(Rejection::Invalid(reason)).into()
 }
 
+/// A request whose body is a file: `POST` of an artifact or of a revision of
+/// one. `path` is the request path, with or without `/api/v1`.
+pub fn is_upload(method: &Method, path: &str) -> bool {
+    if method != Method::POST {
+        return false;
+    }
+    let path = path.strip_prefix("/api/v1").unwrap_or(path);
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    matches!(
+        segments.as_slice(),
+        ["projects", _, "issues", _, "artifacts"] | ["projects", _, "artifacts", _, "revisions"]
+    )
+}
+
 /// The layer: reads `Idempotency-Key` on a changing request and makes it
 /// available to the write the handler runs.
 pub(crate) async fn layer(req: Request, next: Next) -> Response {
@@ -109,6 +135,33 @@ pub(crate) async fn layer(req: Request, next: Next) -> Response {
         )
         .unwrap_or_default();
     let id = id.to_string();
+
+    if is_upload(&method, req.uri().path()) {
+        let key = match RequestKey::new(
+            principal.user_id,
+            &id,
+            &[method.as_str().as_bytes(), target.as_bytes()],
+        ) {
+            Ok(key) => key,
+            Err(rejection) => return ApiError::from(StoreError::from(rejection)).into_response(),
+        };
+        let used = Arc::new(AtomicBool::new(false));
+        let context = Context {
+            key,
+            used: used.clone(),
+            upload: Some(Upload {
+                principal: principal.user_id,
+                id,
+                method: method.as_str().to_string(),
+                target,
+            }),
+        };
+        let response = CONTEXT.scope(context, next.run(req)).await;
+        if response.status().is_success() && !used.load(Ordering::SeqCst) {
+            tracing::error!(%method, "a request id was sent to an upload that does not honour it");
+        }
+        return response;
+    }
 
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
@@ -136,6 +189,7 @@ pub(crate) async fn layer(req: Request, next: Next) -> Response {
     let context = Context {
         key,
         used: used.clone(),
+        upload: None,
     };
     let req = Request::from_parts(parts, Body::from(bytes));
     let response = CONTEXT.scope(context, next.run(req)).await;
@@ -247,6 +301,41 @@ async fn run_keyed(
         Run::Fresh(reply) => answer(reply.status, reply.body, false),
         Run::Replayed(replayed) => replay(replayed),
     })
+}
+
+/// [`json`] for an upload: the request id is fingerprinted with `digest`, the
+/// hash of the body (and of whatever else the request says, such as its name),
+/// so the same id with another file is refused like any changed request.
+pub(crate) async fn json_upload<T, F>(
+    store: &Store,
+    status: StatusCode,
+    digest: &[u8],
+    change: F,
+) -> ApiResult<Response>
+where
+    T: Serialize,
+    F: FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
+{
+    let Some(context) = CONTEXT.try_with(Clone::clone).ok() else {
+        return json(store, status, change).await;
+    };
+    context.used.store(true, Ordering::SeqCst);
+    let key = match &context.upload {
+        Some(upload) => Some(
+            RequestKey::new(
+                upload.principal,
+                &upload.id,
+                &[upload.method.as_bytes(), upload.target.as_bytes(), digest],
+            )
+            .map_err(|rejection| ApiError::from(StoreError::from(rejection)))?,
+        ),
+        None => Some(context.key),
+    };
+    run_keyed(store, key, move |tx| {
+        let body = serde_json::to_string(&change(tx)?)?;
+        Ok(Reply::new(status.as_u16(), body))
+    })
+    .await
 }
 
 /// A write whose result is the JSON body of a response with `status`.

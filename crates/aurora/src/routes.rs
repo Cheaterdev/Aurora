@@ -34,8 +34,8 @@ use crate::completion::{self, Checks};
 use crate::gitwork::{self, Git, Provider};
 use crate::ideas;
 use crate::{
-    agents, areas, auth, automations, contexts, dashboards, extensions, idem, inbox, markdown,
-    notes, prompts, runs, webhooks, why_blocked, worker_runs, workers, workflows,
+    agents, areas, artifacts, auth, automations, contexts, dashboards, extensions, idem, inbox,
+    markdown, notes, prompts, runs, webhooks, why_blocked, worker_runs, workers, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -693,6 +693,31 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/issues/{number}/comments",
             &["GET", "POST"],
             get(list_comments).post(add_comment),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/artifacts",
+            &["GET", "POST"],
+            get(artifacts::list).post(artifacts::upload),
+        )
+        .route(
+            "/projects/{key}/artifacts/{id}",
+            &["GET"],
+            get(artifacts::get),
+        )
+        .route(
+            "/projects/{key}/artifacts/{id}/revisions",
+            &["POST"],
+            post(artifacts::add_revision),
+        )
+        .route(
+            "/projects/{key}/artifacts/{id}/revisions/{number}/content",
+            &["GET"],
+            get(artifacts::content),
+        )
+        .route(
+            "/settings/artifacts",
+            &["GET", "PUT"],
+            get(artifacts::get_settings).put(artifacts::put_settings),
         )
         .route(
             "/projects/{key}/mention-candidates",

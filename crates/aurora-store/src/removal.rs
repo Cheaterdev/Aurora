@@ -400,6 +400,7 @@ fn withdrawable(
                AND NOT EXISTS (SELECT 1 FROM document_link d WHERE d.issue_id = i.id)
                AND NOT EXISTS (SELECT 1 FROM comment m WHERE m.issue_id = i.id)
                AND NOT EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id)
+               AND NOT EXISTS (SELECT 1 FROM artifact a WHERE a.issue_id = i.id)
                AND NOT EXISTS (SELECT 1 FROM removal_request q WHERE q.issue_id = i.id))",
         params![issue_id, wanted, actor.user_id],
         |row| row.get(0),

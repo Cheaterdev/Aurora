@@ -132,6 +132,9 @@ fn checked(key: &str, value: Option<&str>) -> Result<Option<String>, StoreError>
         PUBLIC_URL => crate::normalize_public_url(value)
             .map(Some)
             .map_err(|reason| invalid(format!("the public address {reason}"))),
+        crate::artifacts::SETTING_MAX_FILE
+        | crate::artifacts::SETTING_MAX_PROJECT
+        | crate::artifacts::SETTING_DIR => crate::artifacts::check_setting(key, value).map(Some),
         _ => Err(invalid(format!("there is no setting named {key:?}"))),
     }
 }

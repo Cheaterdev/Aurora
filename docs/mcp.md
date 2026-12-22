@@ -184,6 +184,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `unarchive_issue` | ISSUE, request_id | no | issues.write |
 | `add_comment` | ISSUE, **body**, parent, request_id | no | comments.write |
 | `list_comments` | ISSUE, limit, offset | yes | comments.read |
+| `list_artifacts` | ISSUE | yes | not for extensions |
+| `get_artifact` | **artifact_id**, issue or project | yes | not for extensions |
 | `edit_comment` | **comment_id**, **body**, issue or project, request_id | no | comments.write |
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
@@ -423,6 +425,21 @@ and emits `mention.created`, which an agent user's runner is woken by.
 
 `issue` or `project` + `number`; `limit` (30, max 100) and `offset` count
 top-level comments; replies come with their comment. Oldest first.
+
+### `list_artifacts`
+
+`issue` or `project` + `number`. The card's artifacts (screenshots, icons,
+reports, builds) in creation order, each with its newest revision as `latest`
+and its `revision_count`. Reading only: attaching a file is done over REST
+(`docs/api.md`, "Artifacts").
+
+### `get_artifact`
+
+`artifact_id` and `project` or `issue`. The artifact with every revision's
+metadata, oldest first: number, `storage` (`file` or `external`), `sha256`,
+`size`, `media_type`, `run_id`, `source_revision`, who added it and when. The
+result's `download` is the path of the file (replace `{number}`), served by
+the REST API with the headers described there.
 
 ### `edit_comment`
 
