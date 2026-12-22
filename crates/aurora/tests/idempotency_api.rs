@@ -214,7 +214,7 @@ impl Server {
                         "SELECT COUNT(*) FROM run
                          WHERE id <> ?1 AND worker_id IS NULL
                            AND (status IN ('starting', 'running')
-                            OR (status = 'queued'
+                            OR (status = 'queued' AND not_before IS NULL
                                 AND (SELECT status FROM run WHERE id = ?1)
                                     NOT IN ('queued', 'starting', 'running')))",
                         [held],
@@ -320,6 +320,8 @@ struct World {
     /// A queued run held back because its issue touches the same code as the
     /// cancel sample's, for the override sample.
     run_held: i64,
+    /// A queued run waiting for a time, for the start-now sample.
+    run_waiting: i64,
     /// Contexts of `agent_runs`: edit, reset (holding a session) and archive,
     /// for the REST samples, then the same three for the MCP cases.
     contexts: Vec<i64>,
@@ -730,6 +732,47 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // A queued run waiting for a time (a usage-limit restart), for the
+    // start-now sample.
+    let boot = s.runner.boot_id().to_string();
+    let run_waiting = s
+        .store
+        .write(move |tx| {
+            let made = aurora_store::runs::create_run(
+                tx,
+                aurora_store::now_millis(),
+                None,
+                aurora_store::runs::NewRun {
+                    agent_id: agent_runs,
+                    project: "TRK".into(),
+                    number: 7,
+                    reason: aurora_store::runs::RunReason::Manual,
+                    trigger_event_id: None,
+                    message: Some("waiting".into()),
+                    template_source: None,
+                    template_id: None,
+                    edited: false,
+                    boot_id: boot,
+                    failed: None,
+                    worktree_root: None,
+                    base_branch: None,
+                    comment_id: None,
+                    // No room at all, as for a usage-limit restart: it waits.
+                    limits: Some(aurora_store::runs::Limits {
+                        max_runs: 0,
+                        max_queued_per_agent: i64::MAX,
+                        max_queue_wait_ms: 0,
+                    }),
+                },
+            )?;
+            tx.execute(
+                "UPDATE run SET not_before = 4102444800000 WHERE id = ?1",
+                [made.run.id],
+            )?;
+            Ok(made.run.id)
+        })
+        .await
+        .unwrap();
     let mut contexts = Vec::new();
     for n in 0..8 {
         let made = s
@@ -1053,6 +1096,7 @@ async fn build_world(s: &Server) -> World {
         agent_runs,
         run_cancel,
         run_held,
+        run_waiting,
         contexts,
         project_context,
         rules,
@@ -1867,6 +1911,12 @@ fn samples(w: &World) -> Vec<Sample> {
             "POST",
             "/runs/{id}/override-hold",
             &format!("/runs/{}/override-hold", w.run_held),
+            200,
+        ),
+        sample(
+            "POST",
+            "/runs/{id}/start-now",
+            &format!("/runs/{}/start-now", w.run_waiting),
             200,
         ),
         sample("POST", "/notifications/read", "/notifications/read", 200)
