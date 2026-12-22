@@ -743,6 +743,12 @@ pub struct ArtifactsData {
     /// The revision number shown.
     pub shown: i64,
     pub actual_size: bool,
+    /// The viewer asked for.
+    pub view: super::artifact_images::ImageView,
+    /// The revisions picked for comparison.
+    pub compare: (Option<i64>, Option<i64>),
+    /// Whether the shown picture is as wide as it is high.
+    pub square: bool,
     pub users: Vec<User>,
     /// The start of the shown revision's text, when it is a text file.
     pub text: Option<Result<(String, bool), String>>,
@@ -805,6 +811,9 @@ pub fn load_artifacts(
         selected,
         shown,
         actual_size: false,
+        view: Default::default(),
+        compare: (None, None),
+        square: false,
         users: auth::list_users(conn)?,
         text: None,
         decisions,

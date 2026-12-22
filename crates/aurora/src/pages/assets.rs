@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 const CSS: &str = include_str!("../../assets/app.css");
 const JS: &str = include_str!("../../assets/app.js");
+const ARTIFACTS_JS: &str = include_str!("../../assets/artifacts.js");
 const ICON: &str = include_str!("../../assets/icon.svg");
 const BASECOAT_CSS: &str = include_str!("../../assets/basecoat/basecoat.css");
 const BASECOAT_JS: &str = include_str!("../../assets/basecoat/basecoat.js");
@@ -31,6 +32,7 @@ const fn fingerprint(bytes: &[u8]) -> u64 {
 
 const CSS_HASH: u64 = fingerprint(CSS.as_bytes());
 const JS_HASH: u64 = fingerprint(JS.as_bytes());
+const ARTIFACTS_JS_HASH: u64 = fingerprint(ARTIFACTS_JS.as_bytes());
 const ICON_HASH: u64 = fingerprint(ICON.as_bytes());
 const BASECOAT_CSS_HASH: u64 = fingerprint(BASECOAT_CSS.as_bytes());
 const BASECOAT_JS_HASH: u64 = fingerprint(BASECOAT_JS.as_bytes());
@@ -58,6 +60,10 @@ pub fn js_url() -> String {
     format!("/assets/app.js?v={JS_HASH:016x}")
 }
 
+pub fn artifacts_js_url() -> String {
+    format!("/assets/artifacts.js?v={ARTIFACTS_JS_HASH:016x}")
+}
+
 pub fn basecoat_css_url() -> String {
     format!("/assets/basecoat.css?v={BASECOAT_CSS_HASH:016x}")
 }
@@ -83,6 +89,11 @@ pub async fn serve_asset(
     let (body, content_type, hash) = match name.as_str() {
         "app.css" => (CSS, "text/css; charset=utf-8", CSS_HASH),
         "app.js" => (JS, "text/javascript; charset=utf-8", JS_HASH),
+        "artifacts.js" => (
+            ARTIFACTS_JS,
+            "text/javascript; charset=utf-8",
+            ARTIFACTS_JS_HASH,
+        ),
         "basecoat.css" => (BASECOAT_CSS, "text/css; charset=utf-8", BASECOAT_CSS_HASH),
         "basecoat.js" => (
             BASECOAT_JS,

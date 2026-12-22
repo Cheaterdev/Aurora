@@ -351,6 +351,104 @@ async fn hostile_names_and_text_are_escaped_and_nothing_is_inline() {
     }
 }
 
+/// The header of a GIF of that size, which is all the page reads.
+fn gif(width: u8, height: u8) -> String {
+    format!("GIF89a{}\0{}\0", width as char, height as char)
+}
+
+#[tokio::test]
+async fn comparison_and_icon_viewers_only_where_they_fit() {
+    let s = world().await;
+    let made = s
+        .upload(
+            &format!("{UP}?name=icon.gif"),
+            "image/gif",
+            &gif(b' ', b' '),
+        )
+        .await;
+    let id = made["id"].as_i64().unwrap();
+    let tab = format!("/p/AA/1/artifacts?artifact={id}");
+    let more = format!("/api/v1/projects/AA/artifacts/{id}/revisions");
+
+    // One square revision: icons, nothing to compare.
+    let page = s.page(&tab).await;
+    assert!(page.contains("Icon sizes"), "{page}");
+    assert!(!page.contains("Compare revisions"), "{page}");
+    assert!(!page.contains("artifacts.js"), "{page}");
+    let asked = s.page(&format!("{tab}&view=compare")).await;
+    assert!(!asked.contains("artifact-compare"), "{asked}");
+    assert!(asked.contains("Actual size"), "{asked}");
+
+    let icons = s.page(&format!("{tab}&view=icons")).await;
+    for size in [16, 24, 32, 48, 64, 128] {
+        let wanted = format!("width=\"{size}\" height=\"{size}\"");
+        assert_eq!(icons.matches(&wanted).count(), 2, "{size}: {icons}");
+    }
+    assert!(icons.contains("data-tone=\"light\""));
+    assert!(icons.contains("data-tone=\"dark\""));
+
+    // Two more revisions, the newest not square.
+    s.upload(&more, "image/gif", &gif(b'0', b'0')).await;
+    s.upload(&more, "image/gif", &gif(b'0', b' ')).await;
+    let page = s.page(&tab).await;
+    assert!(page.contains("Compare revisions"), "{page}");
+    assert!(!page.contains("Icon sizes"), "{page}");
+    let asked = s.page(&format!("{tab}&view=icons")).await;
+    assert!(!asked.contains("artifact-icons"), "{asked}");
+
+    // Newest against previous by default, any two when picked.
+    let content = |n: i64| format!("<img src=\"{more}/{n}/content\"");
+    let latest = s.page(&format!("{tab}&view=compare")).await;
+    assert!(latest.contains(&content(2)) && latest.contains(&content(3)));
+    assert!(!latest.contains(&content(1)), "{latest}");
+    assert!(latest.contains("type=\"range\""));
+    assert!(latest.contains("value=\"difference\""));
+    let picked = s.page(&format!("{tab}&view=compare&from=1&to=2")).await;
+    assert!(picked.contains(&content(1)) && picked.contains(&content(2)));
+    assert!(!picked.contains(&content(3)), "{picked}");
+
+    // No inline script or style, and the script is a file of this origin
+    // under the same policy as the page.
+    assert!(!latest.contains(" style=\""), "{latest}");
+    for tag in latest.split("<script").skip(1) {
+        assert!(tag.trim_start().starts_with("src="), "inline script: {tag}");
+    }
+    let start = latest.find("/assets/artifacts.js?v=").expect("the script");
+    let url = latest[start..].split('"').next().unwrap().to_string();
+    let script = send(s.addr, "GET", &url, &[], "").await;
+    assert_eq!(script.status, 200);
+    assert!(
+        script
+            .header("content-type")
+            .is_some_and(|v| v.starts_with("text/javascript"))
+    );
+    let shown = send(s.addr, "GET", &tab, &[("Cookie", &s.cookie)], "").await;
+    let compared = send(
+        s.addr,
+        "GET",
+        &format!("{tab}&view=compare"),
+        &[("Cookie", &s.cookie)],
+        "",
+    )
+    .await;
+    let policy = shown.header("content-security-policy");
+    assert!(policy.is_some_and(|p| p.contains("script-src 'self';")));
+    assert_eq!(compared.header("content-security-policy"), policy);
+
+    // Other kinds of file keep their own viewer.
+    let text = s
+        .upload(&format!("{UP}?name=a.txt"), "text/plain", "words")
+        .await;
+    let other = s
+        .page(&format!(
+            "/p/AA/1/artifacts?artifact={}&view=compare",
+            text["id"]
+        ))
+        .await;
+    assert!(!other.contains("Image viewer") && !other.contains("artifact-compare"));
+    assert!(other.contains("artifact-text"), "{other}");
+}
+
 fn field_of(page: &str, name: &str) -> String {
     let marker = format!("name=\"{name}\" value=\"");
     let start = page.find(&marker).expect("a hidden field") + marker.len();

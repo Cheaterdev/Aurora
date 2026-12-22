@@ -14,6 +14,7 @@
 
 mod appearance;
 mod area_map;
+mod artifact_images;
 mod artifacts_view;
 mod assets;
 mod automations;
@@ -33,6 +34,7 @@ mod graph;
 mod ideas;
 mod ideas_graph;
 mod ideas_view;
+mod image_size;
 mod inbox;
 mod inbox_actions;
 mod keys;
@@ -1020,6 +1022,11 @@ struct ArtifactsQuery {
     artifact: Option<i64>,
     revision: Option<i64>,
     size: Option<String>,
+    /// `compare` or `icons`, for a picture that offers it.
+    view: Option<String>,
+    /// The two revisions compared.
+    from: Option<i64>,
+    to: Option<i64>,
 }
 
 async fn artifacts_page(
@@ -1053,22 +1060,35 @@ async fn artifacts_response(
                 query.artifact,
                 query.revision,
             )?;
-            Ok(((data, query.size), aurora_store::artifacts::folder(c, &db)?))
+            Ok(((data, query), aurora_store::artifacts::folder(c, &db)?))
         })
         .await
-        .map(|((data, size), folder)| {
+        .map(|((data, query), folder)| {
             let mut data = data;
-            data.actual_size = size.as_deref() == Some("actual");
+            data.actual_size = query.size.as_deref() == Some("actual");
+            data.view = artifact_images::ImageView::from_query(query.view.as_deref());
+            data.compare = (query.from, query.to);
             (data, folder)
         })?;
-    let wanted = data
+    let shown = data
         .selected
         .as_ref()
-        .and_then(|a| a.revisions.iter().find(|r| r.number == data.shown))
+        .and_then(|a| a.revisions.iter().find(|r| r.number == data.shown));
+    let wanted = shown
         .filter(|r| r.media_type.starts_with("text/"))
+        .and_then(|r| r.sha256.clone());
+    let picture = shown
+        .filter(|r| artifact_images::is_picture(r))
         .and_then(|r| r.sha256.clone());
     if let Some(sha256) = wanted {
         data.text = Some(read_text(folder, sha256).await);
+    } else if let Some(sha256) = picture {
+        // An unreadable file only means the icon viewer is not offered.
+        data.square = read_start(folder, sha256, IMAGE_HEADER_BYTES)
+            .await
+            .ok()
+            .and_then(|bytes| image_size::dimensions(&bytes))
+            .is_some_and(|(width, height)| width == height);
     }
     match notice {
         Some((status, text)) => {
@@ -1105,7 +1125,7 @@ async fn artifact_decide_submit(
     let shown = ArtifactsQuery {
         artifact: Some(form.artifact),
         revision: Some(form.revision),
-        size: None,
+        ..ArtifactsQuery::default()
     };
     let verdict = match form.decision.as_str() {
         "approve" => Verdict::Approve,
@@ -1182,7 +1202,7 @@ async fn artifact_comment_submit(
     let shown = ArtifactsQuery {
         artifact: Some(form.artifact),
         revision: Some(form.revision),
-        size: None,
+        ..ArtifactsQuery::default()
     };
     let (k, text, by) = (key.clone(), form.body.clone(), principal);
     let (artifact, revision) = (form.artifact, form.revision);
@@ -1222,22 +1242,35 @@ async fn artifact_comment_submit(
     }
 }
 
-/// The start of a stored text file, and whether more follows.
-async fn read_text(folder: std::path::PathBuf, sha256: String) -> Result<(String, bool), String> {
+/// How far into a picture its dimensions are looked for; metadata may come
+/// before them.
+const IMAGE_HEADER_BYTES: u64 = 1024 * 1024;
+
+/// The first `limit` bytes of a stored file.
+async fn read_start(
+    folder: std::path::PathBuf,
+    sha256: String,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let read = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let path =
             aurora_store::artifacts::file_path(&folder, &sha256).map_err(|e| e.to_string())?;
         let file = std::fs::File::open(path)
             .map_err(|_| "The file is missing from the artifact folder.".to_string())?;
         let mut bytes = Vec::new();
-        file.take(data::TEXT_VIEW_BYTES as u64 + 1)
+        file.take(limit)
             .read_to_end(&mut bytes)
             .map_err(|_| "The file could not be read.".to_string())?;
         Ok::<_, String>(bytes)
     })
     .await
-    .map_err(|_| "The file could not be read.".to_string())??;
+    .map_err(|_| "The file could not be read.".to_string())?
+}
+
+/// The start of a stored text file, and whether more follows.
+async fn read_text(folder: std::path::PathBuf, sha256: String) -> Result<(String, bool), String> {
+    let read = read_start(folder, sha256, data::TEXT_VIEW_BYTES as u64 + 1).await?;
     let cut = read.len() > data::TEXT_VIEW_BYTES;
     let shown = &read[..read.len().min(data::TEXT_VIEW_BYTES)];
     Ok((String::from_utf8_lossy(shown).into_owned(), cut))

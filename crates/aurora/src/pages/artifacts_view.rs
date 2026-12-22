@@ -2,20 +2,22 @@
 //! a viewer for the revision shown. Images and downloads load from the file
 //! route of the artifacts API, never from the page; text is read from the
 //! same stored file on the server and goes through maud's escaping (markdown
-//! through the safe renderer). No script and no inline style.
+//! through the safe renderer). Pictures may offer the viewers of
+//! `artifact_images`. No inline script or style.
 
 use aurora_store::artifact_review::{ApprovalState, MAX_REASON_CHARS, Verdict};
 use aurora_store::artifacts::{Artifact, Revision};
 use aurora_store::reviews::ActorKind;
 use maud::{Markup, html};
 
+use super::artifact_images::{self, Comparison, ImageView};
 use super::changes_view::issue_tabs;
 use super::contexts::fresh_request_id;
 use super::data::{ArtifactsData, TEXT_VIEW_BYTES};
 use super::time::when_tag;
 use super::view::{Frame, layout};
 
-const RASTER: &[&str] = &[
+pub(super) const RASTER: &[&str] = &[
     "image/png",
     "image/jpeg",
     "image/gif",
@@ -24,7 +26,7 @@ const RASTER: &[&str] = &[
     "image/bmp",
 ];
 
-fn content_url(key: &str, artifact: i64, revision: i64) -> String {
+pub(super) fn content_url(key: &str, artifact: i64, revision: i64) -> String {
     format!("/api/v1/projects/{key}/artifacts/{artifact}/revisions/{revision}/content")
 }
 
@@ -156,16 +158,49 @@ fn facts(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Mark
     }
 }
 
-fn viewer(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Markup {
+/// The picture, or one of the other viewers when it was asked for and fits;
+/// the links offer only the viewers that fit.
+fn picture(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Markup {
     let key = data.project.key.as_str();
     let number = data.issue.number;
-    let stored = revision.sha256.is_some();
+    let numbers = artifact_images::comparable(artifact, revision);
+    let view = match data.view {
+        ImageView::Compare if !numbers.is_empty() => ImageView::Compare,
+        ImageView::Icons if data.square => ImageView::Icons,
+        _ => ImageView::Plain,
+    };
+    let here = page_url(key, number, artifact.id, Some(revision.number), false);
     html! {
-        section #artifact-view aria-labelledby="artifact-view-title" {
-            h2 #artifact-view-title { (artifact.name) ", revision " (revision.number) }
-            @if stored && RASTER.contains(&revision.media_type.as_str()) {
+        @if !numbers.is_empty() || data.square {
+            nav.artifact-tools aria-label="Image viewer" {
+                a.btn href={ (here) "#artifact-view" } data-variant="outline" data-size="sm"
+                    aria-current=[(view == ImageView::Plain).then_some("page")] { "Image" }
+                @if !numbers.is_empty() {
+                    a.btn href={ (here) "&view=compare#artifact-view" } data-variant="outline" data-size="sm"
+                        aria-current=[(view == ImageView::Compare).then_some("page")] { "Compare revisions" }
+                }
+                @if data.square {
+                    a.btn href={ (here) "&view=icons#artifact-view" } data-variant="outline" data-size="sm"
+                        aria-current=[(view == ImageView::Icons).then_some("page")] { "Icon sizes" }
+                }
+            }
+        }
+        @match view {
+            ImageView::Compare => {
+                (artifact_images::compare(&Comparison {
+                    key,
+                    number,
+                    artifact,
+                    shown: revision.number,
+                    numbers: &numbers,
+                    from: data.compare.0,
+                    to: data.compare.1,
+                }))
+            }
+            ImageView::Icons => { (artifact_images::icons(key, artifact, revision)) }
+            ImageView::Plain => {
                 div.artifact-tools role="group" aria-label="Image size" {
-                    a.btn href={ (page_url(key, number, artifact.id, Some(revision.number), false)) "#artifact-view" }
+                    a.btn href={ (here) "#artifact-view" }
                         data-variant="outline" data-size="sm" aria-pressed=(!data.actual_size) { "Fit" }
                     a.btn href={ (page_url(key, number, artifact.id, Some(revision.number), true)) "#artifact-view" }
                         data-variant="outline" data-size="sm" aria-pressed=(data.actual_size) { "Actual size" }
@@ -174,6 +209,18 @@ fn viewer(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Mar
                     role="group" aria-label={ "Image " (artifact.name) } {
                     img src=(content_url(key, artifact.id, revision.number)) alt=(artifact.name);
                 }
+            }
+        }
+    }
+}
+
+fn viewer(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Markup {
+    let stored = revision.sha256.is_some();
+    html! {
+        section #artifact-view aria-labelledby="artifact-view-title" {
+            h2 #artifact-view-title { (artifact.name) ", revision " (revision.number) }
+            @if artifact_images::is_picture(revision) {
+                (picture(data, artifact, revision))
                 (facts(data, artifact, revision))
             } @else if let (true, Some(text)) = (stored, &data.text) {
                 @match text {
