@@ -97,6 +97,8 @@ pub struct IssueData {
     /// a person decided.
     pub link_answer: Option<String>,
     pub last_event: i64,
+    /// Shown on the Artifacts tab.
+    pub artifact_count: i64,
 }
 
 /// How many runs the issue page lists.
@@ -595,6 +597,7 @@ pub fn load_initiative(
 
 /// The task's Changes tab: the task, its change and the project's repository.
 pub struct ChangesData {
+    pub artifact_count: i64,
     pub user: User,
     pub project: Project,
     pub issue: Issue,
@@ -723,6 +726,63 @@ pub fn load_changes(
         integration: latest,
         notice: None,
         review_notice: None,
+        artifact_count: aurora_store::artifacts::count_artifacts(conn, key, number)?,
+    })
+}
+
+/// How much of a text file the page shows; the rest is a download.
+pub const TEXT_VIEW_BYTES: usize = 256 * 1024;
+
+pub struct ArtifactsData {
+    pub user: User,
+    pub project: Project,
+    pub issue: Issue,
+    pub artifacts: Vec<aurora_store::artifacts::Artifact>,
+    /// The artifact whose history is shown, with every revision.
+    pub selected: Option<aurora_store::artifacts::Artifact>,
+    /// The revision number shown.
+    pub shown: i64,
+    pub actual_size: bool,
+    pub users: Vec<User>,
+    /// The start of the shown revision's text, when it is a text file.
+    pub text: Option<Result<(String, bool), String>>,
+}
+
+pub fn load_artifacts(
+    conn: &Connection,
+    user_id: i64,
+    key: &str,
+    number: i64,
+    artifact: Option<i64>,
+    revision: Option<i64>,
+) -> Result<ArtifactsData, StoreError> {
+    let artifacts = aurora_store::artifacts::list_artifacts(conn, key, number)?;
+    let chosen = artifact
+        .and_then(|id| artifacts.iter().find(|a| a.id == id))
+        .or(artifacts.first())
+        .map(|a| a.id);
+    let selected = match chosen {
+        Some(id) => Some(aurora_store::artifacts::get_artifact(conn, key, id)?),
+        None => None,
+    };
+    let shown = selected
+        .as_ref()
+        .and_then(|a| {
+            revision
+                .filter(|n| a.revisions.iter().any(|r| r.number == *n))
+                .or_else(|| a.latest.as_ref().map(|r| r.number))
+        })
+        .unwrap_or(0);
+    Ok(ArtifactsData {
+        user: auth::get_user(conn, user_id)?,
+        project: projects::get_project(conn, key)?,
+        issue: issues::get_issue(conn, key, number)?.issue,
+        artifacts,
+        selected,
+        shown,
+        actual_size: false,
+        users: auth::list_users(conn)?,
+        text: None,
     })
 }
 
@@ -767,6 +827,7 @@ pub fn load_issue(
         blocks: aurora_store::why_blocked::for_issue(conn, key, number)?.blocks,
         link_answer: None,
         last_event,
+        artifact_count: aurora_store::artifacts::count_artifacts(conn, key, number)?,
     })
 }
 

@@ -19,7 +19,7 @@ use super::view::{Frame, layout};
 use crate::gitwork::diff::{BASE, ChangeDiff, DiffError};
 
 /// The tabs of a task: its page and its Changes tab, one address each.
-pub(super) fn issue_tabs(key: &str, number: i64, current: &str) -> Markup {
+pub(super) fn issue_tabs(key: &str, number: i64, current: &str, artifacts: i64) -> Markup {
     html! {
         nav.issue-tabs aria-label="Task sections" {
             a href={ "/p/" (key) "/" (number) } aria-current=[(current == "task").then_some("page")] {
@@ -28,6 +28,11 @@ pub(super) fn issue_tabs(key: &str, number: i64, current: &str) -> Markup {
             a href={ "/p/" (key) "/" (number) "/changes" }
                 aria-current=[(current == "changes").then_some("page")] {
                 "Changes"
+            }
+            a href={ "/p/" (key) "/" (number) "/artifacts" }
+                aria-current=[(current == "artifacts").then_some("page")] {
+                "Artifacts"
+                span.tab-count { " (" (artifacts) ")" }
             }
         }
     }
@@ -305,7 +310,7 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
                 div.issue-head {
                     h1 { span.ident { (issue.identifier) } " " (issue.title) }
                 }
-                (issue_tabs(key, issue.number, "changes"))
+                (issue_tabs(key, issue.number, "changes", data.artifact_count))
                 @match (&data.change, diff) {
                     (Some(change), Some(diff)) => {
                         p.meta {

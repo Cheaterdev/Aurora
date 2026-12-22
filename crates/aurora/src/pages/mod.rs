@@ -14,6 +14,7 @@
 
 mod appearance;
 mod area_map;
+mod artifacts_view;
 mod assets;
 mod automations;
 mod automations_view;
@@ -156,6 +157,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/runs/{id}/live", get(run_fragment))
         .route("/p/{key}/{number}", get(issue_page))
         .route("/p/{key}/{number}/changes", get(changes_page))
+        .route("/p/{key}/{number}/artifacts", get(artifacts_page))
         .route("/p/{key}/{number}/runs", get(runs_fragment))
         .route("/p/{key}/{number}/activity", get(activity_fragment))
         .route("/p/{key}/{number}/comments", get(comments_fragment))
@@ -1003,6 +1005,71 @@ async fn issue_page(
         .await?;
     issue.link_answer = query.link;
     Ok(ok(view::issue_page(&issue)))
+}
+
+#[derive(Deserialize, Default)]
+struct ArtifactsQuery {
+    artifact: Option<i64>,
+    revision: Option<i64>,
+    size: Option<String>,
+}
+
+async fn artifacts_page(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Query(query): Query<ArtifactsQuery>,
+) -> PageResult {
+    let db = store.path().to_path_buf();
+    let (mut data, folder) = store
+        .read(move |c| {
+            let data = data::load_artifacts(
+                c,
+                principal.user_id,
+                &key,
+                number,
+                query.artifact,
+                query.revision,
+            )?;
+            Ok(((data, query.size), aurora_store::artifacts::folder(c, &db)?))
+        })
+        .await
+        .map(|((data, size), folder)| {
+            let mut data = data;
+            data.actual_size = size.as_deref() == Some("actual");
+            (data, folder)
+        })?;
+    let wanted = data
+        .selected
+        .as_ref()
+        .and_then(|a| a.revisions.iter().find(|r| r.number == data.shown))
+        .filter(|r| r.media_type.starts_with("text/"))
+        .and_then(|r| r.sha256.clone());
+    if let Some(sha256) = wanted {
+        data.text = Some(read_text(folder, sha256).await);
+    }
+    Ok(ok(artifacts_view::artifacts_page(&data)))
+}
+
+/// The start of a stored text file, and whether more follows.
+async fn read_text(folder: std::path::PathBuf, sha256: String) -> Result<(String, bool), String> {
+    use std::io::Read;
+    let read = tokio::task::spawn_blocking(move || {
+        let path =
+            aurora_store::artifacts::file_path(&folder, &sha256).map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(path)
+            .map_err(|_| "The file is missing from the artifact folder.".to_string())?;
+        let mut bytes = Vec::new();
+        file.take(data::TEXT_VIEW_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "The file could not be read.".to_string())?;
+        Ok::<_, String>(bytes)
+    })
+    .await
+    .map_err(|_| "The file could not be read.".to_string())??;
+    let cut = read.len() > data::TEXT_VIEW_BYTES;
+    let shown = &read[..read.len().min(data::TEXT_VIEW_BYTES)];
+    Ok((String::from_utf8_lossy(shown).into_owned(), cut))
 }
 
 #[derive(Deserialize, Default)]

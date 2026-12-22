@@ -12,6 +12,7 @@ mod agents_api;
 mod api_routes;
 mod areas_api;
 mod artifacts_api;
+mod artifacts_page;
 mod auth_api;
 mod automations_api;
 mod automations_pages;

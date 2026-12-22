@@ -496,6 +496,21 @@ pub fn list_artifacts(
     Ok(found)
 }
 
+/// How many artifacts a card has.
+pub fn count_artifacts(
+    conn: &Connection,
+    project_key: &str,
+    issue_number: i64,
+) -> Result<i64, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let issue_id = issue_id(conn, &project, issue_number)?;
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM artifact WHERE issue_id = ?1",
+        [issue_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// One artifact of the project with all its revisions.
 pub fn get_artifact(
     conn: &Connection,

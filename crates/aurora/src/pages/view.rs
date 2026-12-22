@@ -5865,7 +5865,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (issue_menu())
                     }
                 }
-                (super::changes_view::issue_tabs(key, issue.number, "task"))
+                (super::changes_view::issue_tabs(key, issue.number, "task", data.artifact_count))
                 p.field-msg #page-msg role="alert" {}
                 (workflow_confirmations(data))
                 (workflow_limits(data))
