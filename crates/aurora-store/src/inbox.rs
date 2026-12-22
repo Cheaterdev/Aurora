@@ -11,19 +11,21 @@
 //! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
+//! | `validation_failed` | a validation run failed on the card's change (also on a completed card) | a later run of the same definition on the card passing; archiving or canceling the card |
 //! | `link_confirmation` | a workflow link waits for confirmation on the card | Confirm or Reject |
 //! | `workflow_limit` | a "Waiting for a person" marker is open on the card | Dismiss, or a person changing the workflow |
 //! | `held` | the card carries the hold label of an enabled workflow | removing the label, disabling the workflow, unsetting its hold label |
 //! | `idea_questions` | the idea is at `needs_answers` | answering the questions, or dropping the idea |
 //! | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, or dropping the idea |
 //!
-//! Every card kind also ends when the card is archived or enters a completed
-//! or canceled column. Several signals about the same card or idea collapse
+//! Every card kind but `validation_failed` also ends when the card is archived
+//! or enters a completed or canceled column. Several signals about the same card or idea collapse
 //! into one item; the item shows the most pressing one (the order of [`Kind`])
 //! and keeps the others in `signals`. Its age is that of its oldest signal.
 //!
 //! A `review_request` is personal: only the requested person sees it (the
-//! `viewer` of [`items`] and [`count`]); every other kind is shared. An agent
+//! `viewer` of [`items`] and [`count`]). So is a `validation_failed` on a card
+//! assigned to a person; every other kind is shared. An agent
 //! asked to review gets no inbox item.
 //!
 //! Each source is one short index scan (see the migration `inbox`), so the
@@ -53,6 +55,8 @@ pub enum Kind {
     /// The viewer was asked to review the current revision of the card's
     /// change and has not decided yet.
     ReviewRequest,
+    /// A validation run failed.
+    ValidationFailed,
     /// A workflow link waits for a person to confirm or reject it.
     LinkConfirmation,
     /// A workflow stopped at a limit and left a "Waiting for a person" marker.
@@ -67,10 +71,11 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
         Kind::ReviewRequest,
+        Kind::ValidationFailed,
         Kind::LinkConfirmation,
         Kind::WorkflowLimit,
         Kind::Held,
@@ -83,6 +88,7 @@ impl Kind {
             Kind::Confirmation => "confirmation",
             Kind::NeedsPerson => "needs_person",
             Kind::ReviewRequest => "review_request",
+            Kind::ValidationFailed => "validation_failed",
             Kind::LinkConfirmation => "link_confirmation",
             Kind::WorkflowLimit => "workflow_limit",
             Kind::Held => "held",
@@ -96,6 +102,7 @@ impl Kind {
             "confirmation" => Kind::Confirmation,
             "needs_person" => Kind::NeedsPerson,
             "review_request" => Kind::ReviewRequest,
+            "validation_failed" => Kind::ValidationFailed,
             "link_confirmation" => Kind::LinkConfirmation,
             "workflow_limit" => Kind::WorkflowLimit,
             "held" => Kind::Held,
@@ -272,6 +279,31 @@ const SIGNALS: &str = concat!(
        AND ",
     open_card!(),
     "
+     UNION ALL
+     SELECT 'validation_failed', p.key, 'card', i.number, i.title,
+            r.finished,
+            'validation \"' || json_extract(r.definition, '$.name') || '\" failed on revision '
+                || substr(COALESCE(r.tested, v.revision), 1, 12)
+                || COALESCE((SELECT ', in a batch covering ' || group_concat(t.label, ', ')
+                             FROM (SELECT p.key || '-' || ci.number AS label
+                                   FROM validation_run_covers vc
+                                   JOIN issue ci ON ci.id = vc.issue_id
+                                   WHERE vc.run_id = r.id ORDER BY ci.number) t), ''),
+            'the change is not validated until a later run of the definition passes',
+            NULL, NULL, NULL,
+            (SELECT u.id FROM user u WHERE u.id = i.assignee_id AND u.kind = 'human')
+     FROM validation_run r
+     JOIN change_revision v ON v.id = r.revision_id
+     JOIN change ch ON ch.id = v.change_id
+     JOIN issue i ON i.id = ch.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE r.state = 'failed' AND i.archived = 0 AND c.state_type <> 'canceled'
+       AND NOT EXISTS (SELECT 1 FROM validation_run n
+                       JOIN change_revision nv ON nv.id = n.revision_id
+                       JOIN change nc ON nc.id = nv.change_id
+                       WHERE n.definition_id = r.definition_id AND n.id > r.id
+                         AND n.state IN ('passed', 'failed') AND nc.issue_id = i.id)
      UNION ALL
      SELECT 'link_confirmation', p.key, 'card', i.number, i.title,
             COALESCE(f.decided, f.due, f.created),

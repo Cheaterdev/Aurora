@@ -234,6 +234,44 @@ fn runs_end_as_the_command_did() {
 }
 
 #[test]
+fn completing_a_task_runs_what_the_policy_lists_for_it() {
+    let world = world();
+    let server = serve(&world);
+    let call = |method: &str, path: &str, body: Option<Value>| {
+        let done = request(
+            &server.addr,
+            &world.owner,
+            method,
+            path,
+            body.as_ref(),
+            None,
+        )
+        .unwrap();
+        assert!(done.status < 300, "{}", done.body);
+        done.json()
+    };
+    let rules = json!({"rules": [{"trigger": "task_completion", "definitions": ["pass"]}]});
+    call("PUT", "/api/v1/projects/TRK/validation-policy", Some(rules));
+    let columns = call("GET", "/api/v1/projects/TRK/columns", None);
+    let done = columns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|column| column["state_type"] == "completed")
+        .unwrap()["id"]
+        .clone();
+    let path = "/api/v1/projects/TRK/issues/1/move";
+    call("POST", path, Some(json!({ "column_id": done })));
+
+    let mut run = Value::Null;
+    wait_for("the triggered run", || {
+        run = call("GET", RUNS, None)["validation_runs"][0].clone();
+        run["state"] == "passed"
+    });
+    assert_eq!(run["trigger"], "task_completion", "{run}");
+}
+
+#[test]
 fn a_run_cut_off_by_a_killed_server_is_inconclusive_after_the_restart() {
     let world = world();
     let mut server = serve(&world);

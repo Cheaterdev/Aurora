@@ -8,7 +8,8 @@
 //! a second end is ignored.
 //!
 //! Starting a run makes the server execute a command on the revision's code, so
-//! only the owner may do it.
+//! only the owner may do it, directly or through the policy the owner wrote
+//! ([`crate::validation_triggers`]). A project's runs execute one at a time.
 //!
 //! Events (entity `validation_run`): `validation_run.queued`
 //! `{definition, revision_id}`, `validation_run.started` `{}` and
@@ -23,6 +24,7 @@ use crate::StoreError;
 use crate::auth::Principal;
 use crate::projects::{Rejection, emit, emit_as, get_project, invalid, not_found};
 use crate::test_definitions::{self, TestDefinition};
+use crate::validation_policy::Trigger;
 
 /// The most output of one run that is kept: its last bytes.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
@@ -65,6 +67,13 @@ pub struct ValidationRun {
     pub revision: String,
     /// The task whose change holds the revision.
     pub number: i64,
+    /// The policy trigger that queued it; absent for a run started by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Trigger>,
+    /// The tasks an initiative's completion run covers, by number. Their work
+    /// is in the tested revision; none of them was proven by itself.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub covered: Vec<i64>,
     pub state: State,
     pub created: i64,
     pub started: Option<i64>,
@@ -129,9 +138,13 @@ pub struct Stray {
     pub started_at: i64,
 }
 
-const SELECT: &str = "SELECT r.id, r.definition, r.revision_id, v.revision, i.number, r.state,
+const SELECT: &str = "SELECT r.id, r.definition, r.revision_id,
+        COALESCE(r.tested, v.revision), i.number, r.state,
         r.created, r.started, r.finished, r.duration_ms, r.exit_code, r.note, r.output_cut,
-        r.output
+        r.output, r.trigger_kind,
+        (SELECT json_group_array(t.number) FROM
+            (SELECT ci.number FROM validation_run_covers vc JOIN issue ci ON ci.id = vc.issue_id
+             WHERE vc.run_id = r.id ORDER BY ci.number) t)
     FROM validation_run r
     JOIN change_revision v ON v.id = r.revision_id
     JOIN change c ON c.id = v.change_id
@@ -150,6 +163,14 @@ fn run_row(row: &Row<'_>, with_output: bool) -> rusqlite::Result<ValidationRun> 
         revision_id: row.get(2)?,
         revision: row.get(3)?,
         number: row.get(4)?,
+        trigger: row
+            .get::<_, Option<String>>(14)?
+            .map(|text| serde_json::from_value(json!(text)))
+            .transpose()
+            .map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(14, Type::Text, Box::new(err))
+            })?,
+        covered: json_column(row, 15)?,
         state: serde_json::from_value(json!(state)).map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(5, Type::Text, Box::new(err))
         })?,
@@ -188,7 +209,9 @@ pub fn list(
 ) -> Result<Vec<ValidationRun>, StoreError> {
     let project = get_project(conn, project_key)?;
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE r.project_id = ?1 AND (?2 IS NULL OR i.number = ?2)
+        "{SELECT} WHERE r.project_id = ?1 AND (?2 IS NULL OR i.number = ?2
+             OR EXISTS (SELECT 1 FROM validation_run_covers vc JOIN issue ci ON ci.id = vc.issue_id
+                        WHERE vc.run_id = r.id AND ci.number = ?2))
          ORDER BY r.id DESC LIMIT ?3"
     ))?;
     let rows = stmt.query_map(params![project.id, number, MAX_LISTED], |row| {
@@ -227,27 +250,83 @@ pub fn create(
             "the project has no repository to take the revision from",
         ));
     }
-    let waiting: i64 = tx.query_row(
+    if full(tx, project.id)? {
+        return Err(queue_full());
+    }
+    let queued = Queued {
+        project_id: project.id,
+        definition: &definition,
+        revision_id: new.revision_id,
+        trigger: None,
+        tested: None,
+    };
+    let id = insert(tx, now, actor, &queued)?;
+    find(tx, project.id, id)
+}
+
+pub(crate) fn full(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+    let waiting: i64 = conn.query_row(
         "SELECT COUNT(*) FROM validation_run WHERE project_id = ?1 AND state = 'queued'",
-        [project.id],
+        [project_id],
         |row| row.get(0),
     )?;
-    if waiting >= MAX_QUEUED {
-        return Err(invalid(format!(
-            "{MAX_QUEUED} validation runs are waiting already"
-        )));
-    }
+    Ok(waiting >= MAX_QUEUED)
+}
+
+pub(crate) fn queue_full() -> StoreError {
+    invalid(format!("{MAX_QUEUED} validation runs are waiting already"))
+}
+
+/// A run about to be queued, already checked.
+pub(crate) struct Queued<'a> {
+    pub project_id: i64,
+    pub definition: &'a TestDefinition,
+    pub revision_id: i64,
+    pub trigger: Option<Trigger>,
+    pub tested: Option<&'a str>,
+}
+
+/// The run a trigger queued before for the same work.
+pub(crate) fn queued_before(
+    conn: &Connection,
+    run: &Queued<'_>,
+) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM validation_run
+             WHERE definition_id = ?1 AND revision_id = ?2 AND trigger_kind = ?3
+               AND COALESCE(tested, '') = COALESCE(?4, '')",
+            params![
+                run.definition.id,
+                run.revision_id,
+                run.trigger.map(Trigger::as_str),
+                run.tested
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub(crate) fn insert(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    run: &Queued<'_>,
+) -> Result<i64, StoreError> {
     tx.execute(
         "INSERT INTO validation_run
-             (project_id, definition_id, definition, revision_id, state, requested_by, created)
-         VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6)",
+             (project_id, definition_id, definition, revision_id, state, requested_by, created,
+              trigger_kind, tested)
+         VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8)",
         params![
-            project.id,
-            definition.id,
-            serde_json::to_string(&definition)?,
-            new.revision_id,
+            run.project_id,
+            run.definition.id,
+            serde_json::to_string(run.definition)?,
+            run.revision_id,
             actor.user_id,
             now,
+            run.trigger.map(Trigger::as_str),
+            run.tested,
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -255,24 +334,36 @@ pub fn create(
         tx,
         now,
         actor,
-        project.id,
+        run.project_id,
         ENTITY,
         id,
         "validation_run.queued",
-        &json!({ "definition": definition.name, "revision_id": new.revision_id }),
+        &json!({ "definition": run.definition.name, "revision_id": run.revision_id }),
     )?;
-    find(tx, project.id, id)
+    Ok(id)
 }
 
-/// Marks the oldest queued run `running` and says what to execute.
+pub(crate) fn by_id(
+    conn: &Connection,
+    project_id: i64,
+    id: i64,
+) -> Result<ValidationRun, StoreError> {
+    find(conn, project_id, id)
+}
+
+/// Marks the oldest queued run of a project with nothing running `running` and
+/// says what to execute.
 pub fn claim_next(tx: &Transaction<'_>, now: i64) -> Result<Option<Job>, StoreError> {
     let found = tx
         .query_row(
-            "SELECT r.id, r.project_id, p.repo_path, v.revision, r.definition
+            "SELECT r.id, r.project_id, p.repo_path, COALESCE(r.tested, v.revision), r.definition
              FROM validation_run r
              JOIN project p ON p.id = r.project_id
              JOIN change_revision v ON v.id = r.revision_id
-             WHERE r.state = 'queued' ORDER BY r.id LIMIT 1",
+             WHERE r.state = 'queued'
+               AND NOT EXISTS (SELECT 1 FROM validation_run x
+                               WHERE x.state = 'running' AND x.project_id = r.project_id)
+             ORDER BY r.id LIMIT 1",
             [],
             |row| {
                 let job = Job {

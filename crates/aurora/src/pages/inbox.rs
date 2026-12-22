@@ -57,6 +57,12 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             3,
         ),
         Kind::ReviewRequest => ("Review request", "Changes to review", listing::ICON_HAND, 5),
+        Kind::ValidationFailed => (
+            "Validation failed",
+            "Failed validation runs",
+            listing::ICON_WARN,
+            6,
+        ),
         Kind::LinkConfirmation => (
             "Link to confirm",
             "Workflow links to confirm",
@@ -311,6 +317,9 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                                 }
                             }
                         }
+                    }
+                    Kind::ValidationFailed => {
+                        p.hint { "It leaves the inbox when a later run of the definition passes." }
                     }
                     Kind::LinkConfirmation => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {

@@ -323,6 +323,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/validation-runs` | Any | - |
 | POST | `/projects/{key}/validation-runs` | Owner | - |
 | GET | `/projects/{key}/validation-runs/{id}` | Any | - |
+| POST | `/projects/{key}/issues/{number}/validation-runs` | Owner | - |
 | GET | `/projects/{key}/intake` | Any | - |
 | PATCH | `/projects/{key}/intake` | Owner | - |
 | GET | `/projects/{key}/integration` | Any | - |
@@ -1020,8 +1021,8 @@ policy uses it).
 ### Validation policy
 
 Ordered rules saying which test definitions run at which trigger. Aurora
-resolves them; it does not start runs from them yet. Only the owner changes
-them; everyone who can read the project reads them.
+resolves them and queues [validation runs](#validation-runs) at the triggers.
+Only the owner changes them; everyone who can read the project reads them.
 
 A rule is `{"trigger", "mode", "definitions", "postpone_to"}`:
 
@@ -1076,8 +1077,25 @@ Owner only. `{"rules": [...]}` replaces the task's rules. Answers like the `GET`
 ### Validation runs
 
 A validation run executes one test definition against one revision of a task's
-change, with no agent or AI involved. Runs are started by hand, by the owner
-only; policy triggers do not start them yet.
+change, with no agent or AI involved. The owner starts runs by hand, and the
+[validation policy](#validation-policy) queues them at its triggers:
+
+- `revision`: a new change revision, tested against the areas of the files it
+  changed (the task's declared areas when none are recorded).
+- `task_completion`: the task enters a completed column; its newest revision.
+- `initiative_completion`: one batch tests the newest integration result among
+  the completed tasks and lists in `covered` the tasks integrated into that
+  branch up to then. Their work is in that commit; none is thereby proven by
+  itself. A completed task whose newest revision was not integrated is tested on
+  its own revision.
+- `manual`: only on request, see below.
+
+A trigger queues one run per definition, revision, tested commit and trigger,
+however often its event is delivered. A project without rules or repository
+queues nothing, and history from before the server first ran this is not
+replayed. When 200 runs already wait, the run is not queued and the task gets a
+`validation_run.skipped` event. A failed run is one item in the
+[inbox](inbox.md) until a later run of the definition on the task passes.
 
 The server makes a throwaway copy of the revision from the project's repository
 (under `validation/` in the data folder), runs the command in the definition's
@@ -1085,7 +1103,8 @@ folder with the definition's variables over the server's environment (without
 its `AURORA_` settings), and deletes the copy. The command and whatever it
 starts are killed together at the time limit and at shutdown. It runs as the
 server's user and is not a sandbox: the revision's code runs with that user's
-rights. At most two runs execute at once; the rest wait, at most 200 per project.
+rights. At most two runs execute at once and one per project; the rest wait, at
+most 200 per project.
 
 - `state`: `queued`, `running`, `passed` (exit code 0), `failed` (any other
   end of the command) or `inconclusive` (no verdict: the time limit, a command,
@@ -1093,6 +1112,8 @@ rights. At most two runs execute at once; the rest wait, at most 200 per project
   `running` after a restart becomes `inconclusive`; a queued one still runs.
 - `definition`: the whole definition as it was when the run was queued.
 - `revision_id`, `revision`, `number`: what was tested and its task.
+- `trigger` (absent for a run started by hand) and `covered` (task numbers,
+  only for an initiative's completion).
 - `created`, `started`, `finished`, `duration_ms`, `exit_code`, `note` (why a
   run is inconclusive).
 - `output`: the last 64 KiB of both pipes; `output_cut` when more was printed.
@@ -1104,7 +1125,13 @@ A revision that only a worker machine holds cannot be copied, so its run is
 ### `GET /api/v1/projects/{key}/validation-runs`
 
 `{"validation_runs": [...]}`, the newest 100 without `output`; `?number=` keeps
-one task's.
+one task's, including batches that cover it.
+
+### `POST /api/v1/projects/{key}/issues/{number}/validation-runs`
+
+Owner only. Queues what the task's policy lists under `manual` for its newest
+revision; `201` with `{"validation_runs": [...]}`, runs queued before included.
+`403`, `404`, `422` (no repository, no revision, or too many runs wait).
 
 ### `POST /api/v1/projects/{key}/validation-runs`
 
@@ -4137,7 +4164,8 @@ for a person. Reading only; the actions, assignment and deferral are on the
 
 Read scope. The items of the `/inbox` page, with its filters as query
 parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
-`review_request`, `link_confirmation`, `workflow_limit`, `held`, `idea_questions`,
+`review_request`, `validation_failed`, `link_confirmation`, `workflow_limit`,
+`held`, `idea_questions`,
 `idea_breakdown`; an item matches when any of its signals has that kind). An
 empty value is no filter. The answer is `{"count", "items", "deferred"}`:
 
@@ -4157,7 +4185,8 @@ the card or idea; `since` (milliseconds) is the oldest signal's start and
 for `needs_person`, `firing_id` for the two workflow kinds, `review_id` and
 `link`, the card's change page, for `review_request`, else `null`). A
 `review_request` item is in the inbox of the requested person only: the key's
-own user.
+own user. A `validation_failed` item of a card assigned to a person is in that
+person's only.
 `blocked_cards` is how many open cards wait on the card through `blocks` links
 (0 for an idea). `assignee` is `null` or `{id, name}`; `deferred_until` is
 `null` or the instant (milliseconds, start of a UTC day) the item comes back.

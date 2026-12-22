@@ -2,9 +2,10 @@
 //! command in a fresh copy of the revision under `<data folder>/validation/<id>`.
 //! The rules of a run live in `aurora_store::validation_runs`.
 //!
-//! One task takes queued runs oldest first, a few at a time. It does not exist
-//! until [`Validations::start`], which first settles what a previous server
-//! left: a run still `running` becomes `inconclusive`, its process is killed if
+//! One task takes queued runs oldest first, a few at a time and one per
+//! project, and another queues what the policy makes due
+//! (`aurora_store::validation_triggers`). Neither exists until
+//! [`Validations::start`], which first settles what a previous server left: a run still `running` becomes `inconclusive`, its process is killed if
 //! it is still the same one, and left-over copies are deleted.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use aurora_store::auth::Principal;
 use aurora_store::validation_runs::{
     self, Finish, Job, MAX_OUTPUT_BYTES, NewValidationRun, State as RunState, Stray,
 };
-use aurora_store::{Store, StoreError, now_millis};
+use aurora_store::{Store, StoreError, now_millis, validation_triggers};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -39,6 +40,8 @@ const CONCURRENT_RUNS: u32 = 2;
 const GIT_LIMIT: Duration = Duration::from_secs(300);
 /// How long shutdown waits for killed runs to be recorded.
 const STOP_WAIT: Duration = Duration::from_secs(7);
+/// How long the trigger consumer sleeps when it has caught up.
+const IDLE: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub(crate) struct Validations {
@@ -72,7 +75,7 @@ impl Validations {
     pub(crate) async fn start(&self, store: &Store) -> Result<(), StoreError> {
         let now = now_millis();
         let strays = store
-            .write(move |tx| validation_runs::reconcile(tx, now))
+            .write_background(move |tx| validation_runs::reconcile(tx, now))
             .await?;
         for Stray { pid, started_at } in strays {
             // The id may belong to another program by now.
@@ -81,6 +84,17 @@ impl Validations {
             }
         }
         remove_left_over(store).await;
+
+        if store.read(validation_triggers::unregistered).await? {
+            store
+                .write_background(move |tx| validation_triggers::register_consumer(tx, now))
+                .await?;
+        }
+        let (this, events) = (self.clone(), store.clone());
+        crate::supervise::spawn_supervised("validation triggers", async move {
+            this.follow_events(events).await;
+            Ok(())
+        });
 
         let (this, store) = (self.clone(), store.clone());
         crate::supervise::spawn_supervised("validation", async move {
@@ -109,6 +123,50 @@ impl Validations {
         }
     }
 
+    /// Queues what the policy makes due, until the server stops. A pass is one
+    /// transaction, so a stop loses nothing.
+    async fn follow_events(&self, store: Store) {
+        let mut stop = self.inner.stop.subscribe();
+        let mut failing = false;
+        loop {
+            if *stop.borrow() {
+                return;
+            }
+            let passed = match store.read(validation_triggers::pending).await {
+                Ok(true) => {
+                    let now = now_millis();
+                    store
+                        .write_background(move |tx| validation_triggers::step(tx, now))
+                        .await
+                }
+                Ok(false) => Ok(Default::default()),
+                Err(err) => Err(err),
+            };
+            match passed {
+                Ok(step) => {
+                    failing = false;
+                    if step.queued > 0 {
+                        self.kick();
+                    }
+                    if step.more {
+                        continue;
+                    }
+                }
+                Err(StoreError::Closed) => return,
+                Err(err) => {
+                    if !failing {
+                        tracing::warn!(error = %err, "could not queue validation runs; retrying");
+                    }
+                    failing = true;
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(IDLE) => {}
+                _ = stop.wait_for(|stopping| *stopping) => return,
+            }
+        }
+    }
+
     async fn take_runs(&self, store: Store) {
         let mut stop = self.inner.stop.subscribe();
         loop {
@@ -120,13 +178,14 @@ impl Validations {
             let Ok(slot) = slot else { return };
             let now = now_millis();
             match store
-                .write(move |tx| validation_runs::claim_next(tx, now))
+                .write_background(move |tx| validation_runs::claim_next(tx, now))
                 .await
             {
                 Ok(Some(job)) => {
                     let id = job.id;
                     let run = tokio::spawn(execute(store.clone(), job, stop.clone()));
                     let store = store.clone();
+                    let this = self.clone();
                     tokio::spawn(async move {
                         let end = match run.await {
                             Ok(end) => end,
@@ -137,6 +196,8 @@ impl Validations {
                         };
                         record(&store, id, end).await;
                         drop(slot);
+                        // The project's next run may start now.
+                        this.kick();
                     });
                 }
                 Ok(None) => {
@@ -160,7 +221,7 @@ impl Validations {
 async fn record(store: &Store, id: i64, end: Finish) {
     let now = now_millis();
     let written = store
-        .write(move |tx| validation_runs::finish(tx, now, id, &end))
+        .write_background(move |tx| validation_runs::finish(tx, now, id, &end))
         .await;
     if let Err(err) = written {
         tracing::error!(id, error = %err, "could not record the end of a validation run");
@@ -276,7 +337,7 @@ async fn run_command(
         };
         let process = Stray { pid, started_at };
         let written = store
-            .write(move |tx| validation_runs::set_process(tx, id, process))
+            .write_background(move |tx| validation_runs::set_process(tx, id, process))
             .await;
         if let Err(err) = written {
             tracing::warn!(id, error = %err, "could not record a validation process");
@@ -337,6 +398,22 @@ pub(crate) async fn get(
         .read(move |c| validation_runs::get(c, &key, id))
         .await?;
     Ok(Json(found).into_response())
+}
+
+/// The owner asks for what the policy lists under `manual`.
+pub(crate) async fn run_manual(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Extension(validations): Extension<Validations>,
+    UrlPath((key, number)): UrlPath<(String, i64)>,
+) -> ApiResult<Response> {
+    let response = idem::json(&store, StatusCode::CREATED, move |tx| {
+        let runs = validation_triggers::run_manual(tx, now_millis(), &actor, &key, number)?;
+        Ok(json!({ "validation_runs": runs }))
+    })
+    .await?;
+    validations.kick();
+    Ok(response)
 }
 
 pub(crate) async fn create(

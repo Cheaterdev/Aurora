@@ -320,6 +320,11 @@ fn api_tables() -> (Table, Table) {
             get(validation_policy::get_task).put(validation_policy::put_task),
         )
         .route(
+            "/projects/{key}/issues/{number}/validation-runs",
+            &["POST"],
+            post(validation::run_manual),
+        )
+        .route(
             "/projects/{key}/validation-runs",
             &["GET", "POST"],
             get(validation::list).post(validation::create),

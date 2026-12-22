@@ -198,9 +198,9 @@ impl Server {
                     Ok(())
                 };
                 for table in tables {
-                    // The runner's own cursor moves in the background.
+                    // The server's own cursors move in the background.
                     let filter = if table == "consumer_cursor" {
-                        " WHERE name <> 'runner'"
+                        " WHERE name NOT IN ('runner', 'validation')"
                     } else {
                         ""
                     };
@@ -228,12 +228,14 @@ impl Server {
                 .store
                 .read(move |c| {
                     Ok(c.query_row(
-                        "SELECT COUNT(*) FROM run
+                        "SELECT (SELECT COUNT(*) FROM run
                          WHERE id <> ?1 AND worker_id IS NULL
                            AND (status IN ('starting', 'running')
                             OR (status = 'queued' AND not_before IS NULL
                                 AND (SELECT status FROM run WHERE id = ?1)
-                                    NOT IN ('queued', 'starting', 'running')))",
+                                    NOT IN ('queued', 'starting', 'running'))))
+                         + (SELECT COUNT(*) FROM validation_run
+                            WHERE state IN ('queued', 'running'))",
                         [held],
                         |r| r.get(0),
                     )?)
@@ -2069,6 +2071,22 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(
             json!({"definition_id": 2, "revision_id": 2}),
             json!({"definition_id": 2, "revision_id": 3}),
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/validation-policy",
+            "/projects/REV/validation-policy",
+            200,
+        )
+        .body(
+            json!({"rules": [{"trigger": "manual", "definitions": ["unit"]}]}),
+            json!({"rules": [{"trigger": "manual", "definitions": ["lint"]}]}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/validation-runs",
+            "/projects/REV/issues/1/validation-runs",
+            201,
         ),
         sample(
             "PATCH",

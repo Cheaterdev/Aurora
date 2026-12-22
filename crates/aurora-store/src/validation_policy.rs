@@ -1,5 +1,6 @@
 //! Validation policy: which test definitions run at which trigger. This module
-//! stores the rules and resolves them; nothing here starts a run.
+//! stores the rules and resolves them; [`crate::validation_triggers`] queues
+//! the runs they ask for.
 //!
 //! Rules are kept per scope: the project, an area of it (a path or `@name`, see
 //! [`crate::areas`]) and a task. Narrower scopes add to what they inherit, or
@@ -47,6 +48,17 @@ pub enum Trigger {
     TaskCompletion,
     InitiativeCompletion,
     Manual,
+}
+
+impl Trigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Trigger::Revision => "revision",
+            Trigger::TaskCompletion => "task_completion",
+            Trigger::InitiativeCompletion => "initiative_completion",
+            Trigger::Manual => "manual",
+        }
+    }
 }
 
 pub const TRIGGERS: [Trigger; 4] = [
@@ -456,6 +468,43 @@ pub fn task_policy(
     })
 }
 
+/// Whether the project has any rule at all.
+pub(crate) fn has_rules(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM validation_policy WHERE project_id = ?1)",
+        [project_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The ids of the definitions due at `trigger` for a task whose work touches
+/// `areas`.
+pub(crate) fn due(
+    conn: &Connection,
+    project_id: i64,
+    issue: i64,
+    areas: &[String],
+    trigger: Trigger,
+) -> Result<Vec<i64>, StoreError> {
+    let layers = Layers {
+        project: stored(conn, project_id, None, "")?,
+        areas: stored_areas(conn, project_id)?,
+        task: stored(conn, project_id, Some(issue), "")?,
+    };
+    let names = definition_names(conn, project_id)?;
+    let effective = resolve(&layers, &areas::get_map(conn, project_id)?, areas, &names);
+    let due = effective.triggers.iter().filter(|t| t.trigger == trigger);
+    Ok(due
+        .flat_map(|t| &t.run)
+        .filter_map(|d| {
+            names
+                .iter()
+                .find(|(_, name)| **name == d.definition)
+                .map(|(id, _)| *id)
+        })
+        .collect())
+}
+
 /// What a run's first message says about the checks of its task.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Brief {
@@ -597,6 +646,7 @@ fn replace_scope(
         params![project_id, issue_id, area],
     )?;
     if !rules.is_empty() {
+        crate::validation_triggers::register_consumer(tx, now)?;
         tx.execute(
             "INSERT INTO validation_policy (project_id, issue_id, area, rules, updated)
              VALUES (?1, ?2, ?3, ?4, ?5)",

@@ -44,6 +44,7 @@ permission checks:
 | `confirmation` | Confirm, Send back (with a reason) | `confirmation::confirm`, `confirmation::send_back` (the confirmation endpoints) |
 | `needs_person` | Answer: a comment on the card | `comments::add_comment` (a comment on the card) |
 | `review_request` | Review the change: a link to the card's change page, where the decision is made | `reviews::decide` (the change page's review form) |
+| `validation_failed` | none: a later run of the definition on the card must pass | |
 | `link_confirmation` | Confirm link, Reject link | `workflow_engine::confirm`, `workflow_engine::reject` (the card's workflow confirmations) |
 | `workflow_limit` | Dismiss marker | `workflow_engine::dismiss` |
 | `held` | none: remove the hold label on the card | |
@@ -104,18 +105,20 @@ refused.
 | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 | `review_request` | the viewer, a person, was asked to review the newest revision of the card's change and has not decided on it | their decision, a newer revision (its review asks again, as one item), the review rejected, the change integrated or abandoned |
+| `validation_failed` | a validation run failed on the card's change; also on a completed card | a later run of the same definition on the card passing; archiving or canceling the card |
 | `link_confirmation` | a workflow link waits for confirmation on the card | Confirm or Reject |
 | `workflow_limit` | a "Waiting for a person" marker is open on the card | Dismiss, a person changing or deleting the workflow |
 | `held` | the card carries the hold label of an enabled workflow | removing the label, turning the workflow off, unsetting its hold label |
 | `idea_questions` | the idea is at `needs_answers` | answering the questions, dropping the idea |
 | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, dropping the idea |
 
-Every card kind also ends when the card is archived or enters a completed or
-canceled column.
+Every card kind but `validation_failed` also ends when the card is archived or
+enters a completed or canceled column.
 
 `review_request` is personal: only the requested person sees it, in the list
-and in the navigation's number. Every other kind is the same for everybody. An
-agent asked to review gets no item.
+and in the navigation's number. An agent asked to review gets no item. A
+`validation_failed` on a card assigned to a person is theirs alone too. Every
+other kind is the same for everybody.
 
 ## Items
 
