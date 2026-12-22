@@ -5391,7 +5391,10 @@ fn run_side(data: &RunPageData) -> Markup {
                     }
                 }
                 @if let (true, Some(branch)) = (run.has_changes, &run.branch) {
-                    (merge_hint(run.id, branch, run.base_ref.as_deref(), data.remote_copy.as_ref(), None))
+                    @let changes_tab = data.integrates_here.then(|| {
+                        format!("/p/{}/{}/changes", data.project.key, run.issue_number)
+                    });
+                    (merge_hint(run.id, branch, run.base_ref.as_deref(), data.remote_copy.as_ref(), changes_tab.as_deref()))
                 }
             }
         }

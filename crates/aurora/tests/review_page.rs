@@ -622,6 +622,46 @@ async fn the_task_page_points_to_the_changes_tab_when_integration_is_allowed() {
     assert!(on.contains("<a href=\"/p/AA/1/changes\">Changes tab</a>"));
 }
 
+#[tokio::test]
+async fn the_run_page_points_to_the_changes_tab_except_for_a_run_on_a_worker() {
+    let (s, _dir, _repo, _) = world().await;
+    let off = s.page(&s.cookie, "/p/AA/runs/2").await;
+    assert!(off.contains("Aurora does not merge it."), "{off}");
+    s.ok(
+        "PUT",
+        "/api/v1/projects/AA/integration",
+        json!({"allowed": true}),
+    )
+    .await;
+    for path in ["/p/AA/runs/2", "/p/AA/runs/2/live"] {
+        let on = s.page(&s.cookie, path).await;
+        assert!(!on.contains("Aurora does not merge it."), "{on}");
+        assert!(!on.contains("git merge --no-ff"));
+        assert!(on.contains("<a href=\"/p/AA/1/changes\">Changes tab</a>"));
+    }
+
+    // Its commits may be on that computer only.
+    s.reader().await;
+    s.store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO workers (name, user_id, key_id, created)
+                 SELECT 'laptop', user_id, id, 0 FROM api_key WHERE name = 'reader key'",
+                [],
+            )?;
+            Ok(tx.execute(
+                "UPDATE run SET worker_id = last_insert_rowid() WHERE id = 2",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+    let worker = s.page(&s.cookie, "/p/AA/runs/2").await;
+    assert!(worker.contains("ran on the worker"), "{worker}");
+    assert!(worker.contains("git merge --no-ff"));
+    assert!(!worker.contains("<a href=\"/p/AA/1/changes\">Changes tab</a>"));
+}
+
 fn stylesheet() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.css"))
         .unwrap()

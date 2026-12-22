@@ -398,7 +398,9 @@ with changes, the files it changed are compared with the declared areas and a
 mismatch is shown on the issue (and, for a task with no areas, the folders of
 the changed files are offered to declare). The issue and the run page then show
 "Next step for a person": the branch of the kept working copy and the
-`git switch` and `git merge --no-ff` commands to bring it in. Two working copies
+`git switch` and `git merge --no-ff` commands to bring it in. Where integration
+is allowed and the task has a change, they point to its Changes tab instead,
+except for a run on a worker, which keeps its commands. Two working copies
 can still conflict when they are merged. Aurora never merges by itself: a person
 runs those commands, or, where the owner has turned on "allow integration", a
 person or a coordinator agent integrates the task's change from its Changes tab,

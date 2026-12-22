@@ -146,6 +146,22 @@ pub struct RunPageData {
     pub issue_title: String,
     /// The worker and folder of the run's working copy, when it ran on one.
     pub remote_copy: Option<aurora_store::remote_runs::RemoteCopy>,
+    /// The task's change can be integrated from its Changes tab.
+    pub integrates_here: bool,
+}
+
+/// The project allows integration and the task has a change to integrate
+/// (or one already integrated) on its Changes tab.
+fn integrates_here(
+    conn: &Connection,
+    project_id: i64,
+    key: &str,
+    number: i64,
+) -> Result<bool, StoreError> {
+    Ok(aurora_store::integration::allowed(conn, project_id)?
+        && aurora_store::changes::for_issue(conn, key, number)?.is_some_and(|c| {
+            !c.revisions.is_empty() && c.state != aurora_store::changes::ChangeState::Abandoned
+        }))
 }
 
 /// A run is shown under its own project only.
@@ -164,9 +180,15 @@ pub fn load_run(
     let issue_title = issues::get_issue(conn, key, detail.run.issue_number)
         .map(|found| found.issue.title)
         .unwrap_or_default();
+    let project = projects::get_project(conn, key)?;
+    // Like the title, not worth losing the run page over: without it the
+    // commands are shown.
+    let integrates_here =
+        integrates_here(conn, project.id, key, detail.run.issue_number).unwrap_or(false);
     Ok(RunPageData {
+        integrates_here,
         user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
+        project,
         detail,
         last_event,
         hold,
@@ -859,10 +881,7 @@ pub fn load_issue(
         None => None,
     };
     let project_id = projects::get_project(conn, key)?.id;
-    let integrates_here = aurora_store::integration::allowed(conn, project_id)?
-        && aurora_store::changes::for_issue(conn, key, number)?.is_some_and(|c| {
-            !c.revisions.is_empty() && c.state != aurora_store::changes::ChangeState::Abandoned
-        });
+    let integrates_here = integrates_here(conn, project_id, key, number)?;
     Ok(IssueData {
         integrates_here,
         contexts: aurora_store::project_contexts::list(conn, key)?,
