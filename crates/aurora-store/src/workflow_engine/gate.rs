@@ -125,7 +125,9 @@ impl Gate for WorkflowLimit {
             return Ok(Verdict::Allow);
         };
         let action = &firing.body.link.action;
-        let starts_run = matches!(action, LinkAction::StartNode | LinkAction::Delegate);
+        // A link on a completed initiative makes a card and starts its node.
+        let starts_run = matches!(action, LinkAction::StartNode | LinkAction::Delegate)
+            || firing.body.link.on == crate::initiatives::COMPLETED_KIND;
         // A comment that mentions an agent starts a run too.
         let wakes_agent = match action {
             LinkAction::Comment { text } => mentions_agent(conn, text)?,

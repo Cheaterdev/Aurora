@@ -373,6 +373,25 @@ fn origin_of(
                WHERE workflow_id = 0 AND link_key = '>' AND event_id = ?1)",
         [event.id],
     )?);
+    // Whoever finishes them, an initiative completes again through the cards
+    // links made in it: that completion is caused by those links.
+    if event.kind == crate::initiatives::COMPLETED_KIND && event.entity_kind == "initiative" {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT w.firing_id
+             FROM issue i
+             JOIN event e ON e.entity_kind = 'issue' AND e.entity_id = i.id
+                         AND e.kind = 'issue.created'
+             JOIN workflow_firing_event w
+               ON w.workflow_id = 0 AND w.link_key = '' AND w.event_id = e.id
+             WHERE i.initiative_id = ?1 AND i.archived = 0",
+        )?;
+        let firings = stmt
+            .query_map([event.entity_id], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for firing in firings {
+            ways.extend(way_through(conn, "id = ?1", [firing])?);
+        }
+    }
     // The longest way, so that a missed cause cannot shorten a loop.
     ways.extend(by_write);
     Ok(ways
@@ -642,9 +661,9 @@ pub(crate) fn is_own_note(
 fn raise_marker(tx: &Transaction<'_>, now: i64, due: &Due, reason: &str) -> Result<(), StoreError> {
     let open: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM workflow_firing
-                        WHERE issue_id = ?1 AND marker = 'open' AND workflow_id = ?2
-                          AND reason = ?3)",
-        params![due.issue_id, due.workflow_id, reason],
+                        WHERE COALESCE(issue_id, 0) = ?1 AND initiative_id IS ?4
+                          AND marker = 'open' AND workflow_id = ?2 AND reason = ?3)",
+        params![due.issue_id, due.workflow_id, reason, due.initiative],
         |r| r.get(0),
     )?;
     if open {
@@ -1149,7 +1168,11 @@ struct Due {
     link_key: String,
     project_id: i64,
     project: String,
+    /// 0 for a firing on a completed initiative: its card does not exist
+    /// until the firing makes it, and no card has that id.
     issue_id: i64,
+    /// The completed initiative a card-less firing is about.
+    initiative: Option<i64>,
     event_id: i64,
     column_id: i64,
     assignee: Option<i64>,
@@ -1175,6 +1198,11 @@ enum No {
 /// What a firing wrote.
 enum Done {
     Started(Box<runs::Created>),
+    /// A card made for a completed initiative, and the run started on it.
+    Seeded {
+        run: Box<runs::Created>,
+        issue: i64,
+    },
     Board {
         created_issue: Option<i64>,
     },
@@ -1185,8 +1213,9 @@ enum Done {
     Collect(String),
 }
 
-const DUE: &str = "SELECT f.id, f.workflow_id, f.link_key, f.project_id, p.key, f.issue_id,
-        f.latest_event_id, f.column_id, f.assignee_id, f.body_json, f.workflow_version
+const DUE: &str = "SELECT f.id, f.workflow_id, f.link_key, f.project_id, p.key,
+        COALESCE(f.issue_id, 0), f.latest_event_id, COALESCE(f.column_id, 0), f.assignee_id,
+        f.body_json, f.workflow_version, f.initiative_id
     FROM workflow_firing f JOIN project p ON p.id = f.project_id";
 
 fn due_row(r: &Row<'_>) -> rusqlite::Result<Due> {
@@ -1202,6 +1231,7 @@ fn due_row(r: &Row<'_>) -> rusqlite::Result<Due> {
         assignee: r.get(8)?,
         body: r.get(9)?,
         version: r.get(10)?,
+        initiative: r.get(11)?,
     })
 }
 
@@ -1215,9 +1245,6 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         let mut stmt = tx.prepare(&format!(
             "{DUE}
                  WHERE f.state = 'pending' AND f.due <= ?1
-                   -- Everything below acts on a card, which a firing on a completed
-                   -- initiative has not got: it stays pending.
-                   AND f.issue_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id AND w.validating_run IS NOT NULL)
@@ -1248,7 +1275,11 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     };
     let before = events::latest_event_id(tx)?;
     tx.execute_batch("SAVEPOINT workflow_fire")?;
-    let mut decision = act(tx, now, starter, &due);
+    let mut decision = if due.initiative.is_some() {
+        act_completed(tx, now, starter, &due)
+    } else {
+        act(tx, now, starter, &due)
+    };
     // Whatever did not act leaves nothing behind but the record.
     if !matches!(decision, Ok(Ok(_))) {
         tx.execute_batch("ROLLBACK TO workflow_fire")?;
@@ -1300,6 +1331,11 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
             started = Some(*created);
             ("fired", String::new())
         }
+        Ok(Ok(Done::Seeded { run, issue })) => {
+            started = Some(*run);
+            created_issue = Some(issue);
+            ("fired", String::new())
+        }
         Ok(Ok(Done::Board {
             created_issue: made,
         })) => {
@@ -1337,9 +1373,16 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         tx.execute(
             "UPDATE workflow_firing
              SET state = 'skipped_stale', reason = 'a newer event asks again', decided = ?1
-             WHERE workflow_id = ?2 AND link_key = ?3 AND issue_id = ?4 AND state = 'waiting'
-               AND id <> ?5",
-            params![now, due.workflow_id, due.link_key, due.issue_id, due.id],
+             WHERE workflow_id = ?2 AND link_key = ?3 AND COALESCE(issue_id, 0) = ?4
+               AND initiative_id IS ?6 AND state = 'waiting' AND id <> ?5",
+            params![
+                now,
+                due.workflow_id,
+                due.link_key,
+                due.issue_id,
+                due.id,
+                due.initiative
+            ],
         )?;
         crate::notifications::add_for_firing(tx, now, due.id, "confirmation")?;
     }
@@ -1356,7 +1399,11 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     // An unreadable body is already `failed`; failing here would retry it for ever.
     let board = serde_json::from_str::<Body>(&due.body)
         .is_ok_and(|b| b.link.action != LinkAction::StartNode);
-    if state == "stopped_limit" || (state == "refused" && board && !told) {
+    // A firing on a completed initiative has no card to comment on: the
+    // activity list and the marker tell.
+    if due.initiative.is_none()
+        && (state == "stopped_limit" || (state == "refused" && board && !told))
+    {
         report(tx, now, &due, state, &reason)?;
     }
     tx.execute(
@@ -1652,6 +1699,169 @@ fn act(
         idea_planner::run_starting(tx, due.issue_id)?;
     }
     Ok(Ok(Done::Started(Box::new(created))))
+}
+
+/// A firing on a completed initiative: makes the card in the initiative and
+/// starts the link's `to` node on it, in the firing's transaction. The checks
+/// are those of a card firing that creates a card and starts a run.
+fn act_completed(
+    tx: &Transaction<'_>,
+    now: i64,
+    starter: &dyn NodeStarter,
+    due: &Due,
+) -> Result<Result<Done, No>, StoreError> {
+    let stale = |why: &str| Ok(Err(No::Stale(why.to_string())));
+    let refused = |why: String| Ok(Err(No::Refused(why)));
+    let body: Body = serde_json::from_str(&due.body)?;
+    let Some(workflow) = workflows::enabled_workflows(tx, &due.project)?
+        .into_iter()
+        .find(|w| w.id == due.workflow_id)
+    else {
+        return stale("the workflow is off or was deleted");
+    };
+    let Some(initiative) = due.initiative else {
+        return refused("the firing names no initiative".into());
+    };
+    let complete: Option<bool> = tx
+        .query_row(
+            "SELECT completion_reported FROM initiative WHERE id = ?1",
+            [initiative],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match complete {
+        None => return stale("the initiative is gone"),
+        Some(false) => return stale("the initiative is no longer complete"),
+        Some(true) => {}
+    }
+    let found = events::read_events(tx, due.event_id - 1, Some(1), &EventFilter::default())?;
+    let Some(event) = found.first().filter(|e| e.id == due.event_id) else {
+        return stale("the event is no longer kept");
+    };
+    if !crate::automations::condition_holds(tx, &body.link.condition, event)? {
+        return stale("the link's condition no longer holds");
+    }
+    let LinkAction::CreateCard {
+        title,
+        column_id,
+        description,
+    } = &body.link.action
+    else {
+        return refused("a link on a completed initiative can only create a card".into());
+    };
+    let Some(node) = &body.node else {
+        return refused("the link names no node to start".into());
+    };
+    if batch::setting(&workflow, &node.key).is_some() {
+        return refused("a batching node takes work from cards, not from an initiative".into());
+    }
+    if let Some(problem) = workflows::problems_now(tx, &workflow)?.first() {
+        return refused(format!("{}: {}", problem.path, problem.message));
+    }
+    let current = workflow.definition.nodes.iter();
+    for held in std::iter::once(node).chain(current.filter(|n| n.key == node.key)) {
+        if !held.scope.cards.is_empty()
+            || !held.scope.labels.is_empty()
+            || !workflow_limits::node_covers(tx, &held.scope, &due.project, &due.project, 0)?
+        {
+            return refused(format!(
+                "a new card is outside the scope of node \"{}\"",
+                node.key
+            ));
+        }
+    }
+    let agent: Option<(i64, i64, bool)> = tx
+        .query_row(
+            "SELECT a.id, u.id, a.enabled = 1 AND u.disabled = 0
+             FROM agent a JOIN user u ON u.id = a.user_id
+             WHERE u.name = ?1 COLLATE NOCASE",
+            [&node.agent],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((agent_id, agent_user, agent_on)) = agent else {
+        return refused(format!("unknown agent {:?}", node.agent));
+    };
+    let limits = gate::ask(tx, &WorkflowLimit::at(now), due.project_id, due.id)?;
+    if !limits.allowed() {
+        return Ok(Err(No::Limit(Box::new(limits))));
+    }
+    let capped = gate::ask(tx, &CreationCap::at(now), due.project_id, due.id)?;
+    if !capped.allowed() {
+        return Ok(Err(No::Capped(Box::new(capped))));
+    }
+    // Last of the checks: nobody is asked about what would not happen anyway.
+    if body.link.requires_confirmation && body.confirmed_by.is_none() {
+        return Ok(Err(No::Ask));
+    }
+    // The plan check runs on a card, and this card is not made yet.
+    if workflow_check::needed(tx, due.project_id, &workflow)?.is_some() {
+        return refused("the plan of the workflow has not been checked".into());
+    }
+    if !agent_on {
+        return refused(format!("agent {} is disabled", node.agent));
+    }
+    let actor = Principal {
+        user_id: agent_user,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    let made = issues::create_issue(
+        tx,
+        now,
+        &actor,
+        &due.project,
+        NewIssue {
+            title: title.clone(),
+            description: Some(description.clone()),
+            column_id: Some(*column_id),
+            initiative: Some(initiative),
+            ..NewIssue::default()
+        },
+    )?;
+    let number = made.issue.number;
+    let issue: i64 = tx.query_row(
+        "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+        params![due.project_id, number],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE issue SET workflow_id = ?1, workflow_node = ?2 WHERE id = ?3",
+        params![workflow.id, node.key, issue],
+    )?;
+    let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
+    let run = starter.start_node(
+        tx,
+        now,
+        &StartNode {
+            agent_id,
+            project: &due.project,
+            number,
+            trigger_event_id: Some(due.event_id),
+            actor: event.actor,
+            context_name: node.context.as_deref(),
+            mark: Mark {
+                workflow_id: workflow.id,
+                version: due.version,
+                node: &node.key,
+                link: &due.link_key,
+                round: round_of(workflow.id, &body.origin),
+                message: &node.message,
+                plan_version: validated.as_deref(),
+                batch: None,
+            },
+        },
+    )?;
+    if run.duplicate {
+        return refused(format!(
+            "this event already started a run of agent {}",
+            node.agent
+        ));
+    }
+    Ok(Ok(Done::Seeded {
+        run: Box::new(run),
+        issue,
+    }))
 }
 
 /// The node right a link's action needs. Starting a node's run is what the

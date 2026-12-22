@@ -30,21 +30,20 @@ fn definition(column: i64) -> serde_json::Value {
 }
 
 /// The `world` plus a second, enabled workflow with a link on a completed
-/// initiative.
+/// initiative that waits so long that nothing acts on its firings.
 async fn with_link() -> (tempfile::TempDir, Store) {
+    with_link_edited(|def| def["links"][0]["settle_seconds"] = json!(86_400)).await
+}
+
+/// [`with_link`] with the link acting at once, after `edit` of its definition.
+async fn with_link_edited(edit: impl FnOnce(&mut serde_json::Value)) -> (tempfile::TempDir, Store) {
     let (dir, store) = world(0).await;
     let column = todo_column(&store).await;
+    let mut definition = definition(column);
+    edit(&mut definition);
     store
         .write(move |tx| {
-            workflows::create_workflow(
-                tx,
-                20,
-                &owner(),
-                "TRK",
-                Draft {
-                    definition: definition(column),
-                },
-            )?;
+            workflows::create_workflow(tx, 20, &owner(), "TRK", Draft { definition })?;
             workflows::set_enabled(tx, 21, &owner(), "TRK", "after", true)?;
             Ok(())
         })
@@ -179,7 +178,7 @@ async fn a_completed_initiative_records_one_pending_firing() {
         })
         .await
         .unwrap();
-    run_engine(&store, 100_000_000).await;
+    run_engine(&store, 50_000_000).await;
     assert_eq!(firings_of_after(&store).await, expected);
     assert_eq!(number(&store, RUNS).await, 0);
     // A card firing is not affected: the workflow `build` saw no card event.
@@ -487,4 +486,230 @@ async fn rebuilding_the_table_keeps_the_rows_that_point_at_it() {
     assert_eq!(kept.0, [1, 1, 1, 1]);
     assert_eq!(kept.1, 10, "the sequence kept the deleted row 9");
     assert_eq!(kept.2, [0, 0, 0], "deleting a firing still cascades");
+}
+
+const AFTER_FIRED: &str = "SELECT COUNT(*) FROM workflow_firing
+    WHERE workflow_name = 'after' AND state = 'fired'";
+
+/// Ends the runs on the card `number` (a person closing a card with a run in
+/// flight pauses the workflow), then moves it to the first completed column.
+async fn finish(store: &Store, number: i64, at: i64) {
+    store
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE run SET status = 'succeeded', finished = ?2 - 1
+                 WHERE status IN ('queued', 'starting', 'running')
+                   AND issue_id = (SELECT id FROM issue WHERE number = ?1)",
+                [number, at],
+            )?;
+            let to: i64 = tx.query_row(
+                "SELECT id FROM \"column\" WHERE state_type = 'completed' ORDER BY position LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            let target = crate::issues::MoveTarget {
+                column_id: to,
+                ..crate::issues::MoveTarget::default()
+            };
+            crate::issues::move_issue(tx, at, &owner(), "TRK", number, target)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_link_makes_the_card_and_starts_the_node_once() {
+    let (_dir, store) = with_link_edited(|_| {}).await;
+    let initiative = complete(&store, "Alpha", 100).await;
+    run_engine(&store, 200).await;
+    assert_eq!(number(&store, AFTER_FIRED).await, 1);
+    assert_eq!(number(&store, RUNS).await, 1);
+    let made: (String, Option<i64>, String, i64) = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT i.title, i.initiative_id, i.workflow_node, r.issue_id = i.id
+                 FROM issue i JOIN run r ON r.issue_id = i.id WHERE i.title = 'Test it'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        made,
+        ("Test it".into(), Some(initiative), "build".into(), 1)
+    );
+    // The card's creation is on the firing's chain, and the firing says what it made.
+    let on_chain = "SELECT COUNT(*) FROM workflow_firing_event w
+        JOIN event e ON e.id = w.event_id
+        WHERE w.workflow_id = 0 AND w.link_key = '' AND e.kind = 'issue.created'";
+    assert_eq!(number(&store, on_chain).await, 1);
+    let made_issue = "SELECT COUNT(*) FROM workflow_firing
+        WHERE workflow_name = 'after' AND json_extract(body_json, '$.created_issue') IS NOT NULL";
+    assert_eq!(number(&store, made_issue).await, 1);
+
+    // The whole log again: still one card and one run.
+    store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE consumer_cursor SET last_event_id = 0 WHERE name = ?1",
+                [engine::CONSUMER],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 300).await;
+    assert_eq!(number(&store, AFTER_FIRED).await, 1);
+    assert_eq!(number(&store, RUNS).await, 1);
+    assert_eq!(
+        number(&store, "SELECT COUNT(*) FROM issue WHERE title = 'Test it'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn the_round_limit_stops_a_complete_reopen_complete_loop() {
+    let (_dir, store) = with_link_edited(|def| def["links"][0]["round_limit"] = json!(2)).await;
+    // Complete through its cards, so that a card added reopens it.
+    store
+        .write(|tx| {
+            let initiative = initiatives::create_initiative(
+                tx,
+                100,
+                &owner(),
+                "TRK",
+                NewInitiative {
+                    name: "Alpha".into(),
+                    description: None,
+                    status: None,
+                    target_date: None,
+                },
+            )?
+            .initiative
+            .id;
+            issues::create_issue(
+                tx,
+                101,
+                "TRK",
+                NewIssue {
+                    title: "first".into(),
+                    initiative: Some(initiative),
+                    ..NewIssue::default()
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    finish(&store, 2, 150).await;
+    run_engine(&store, 200).await;
+    assert_eq!(number(&store, AFTER_FIRED).await, 1);
+
+    // The card the link made is the initiative's only one; finishing it
+    // completes the initiative again, and that is caused by the link.
+    let mut at = 300;
+    for expected in [2, 2] {
+        let card: i64 = store
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT MAX(number) FROM issue WHERE title = 'Test it'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        finish(&store, card, at).await;
+        run_engine(&store, at + 1).await;
+        assert_eq!(number(&store, AFTER_FIRED).await, expected);
+        at += 100;
+    }
+    let stopped = "SELECT COUNT(*) FROM workflow_firing
+        WHERE workflow_name = 'after' AND state = 'stopped_limit'";
+    assert_eq!(number(&store, stopped).await, 1);
+    assert_eq!(
+        number(&store, "SELECT COUNT(*) FROM issue WHERE title = 'Test it'").await,
+        2
+    );
+    assert_eq!(number(&store, RUNS).await, 2);
+}
+
+#[tokio::test]
+async fn a_paused_workflow_makes_no_card_until_resumed() {
+    let (_dir, store) = with_link_edited(|_| {}).await;
+    store
+        .write(|tx| {
+            workflows::pause(
+                tx,
+                50,
+                &owner(),
+                "TRK",
+                "after",
+                PauseRequest {
+                    reason: "later".into(),
+                    stop_runs: false,
+                },
+            )
+            .map(|_| ())
+        })
+        .await
+        .unwrap();
+    complete(&store, "Alpha", 100).await;
+    run_engine(&store, 200).await;
+    assert_eq!(number(&store, AFTER_FIRED).await, 0);
+    assert_eq!(number(&store, RUNS).await, 0);
+    assert_eq!(
+        number(&store, "SELECT COUNT(*) FROM issue WHERE title = 'Test it'").await,
+        0
+    );
+    store
+        .write(|tx| workflows::resume(tx, 300, &owner(), "TRK", "after").map(|_| ()))
+        .await
+        .unwrap();
+    run_engine(&store, 400).await;
+    assert_eq!(number(&store, AFTER_FIRED).await, 1);
+    assert_eq!(number(&store, RUNS).await, 1);
+}
+
+#[tokio::test]
+async fn a_link_that_needs_confirmation_asks_before_making_the_card() {
+    let (_dir, store) =
+        with_link_edited(|def| def["links"][0]["requires_confirmation"] = json!(true)).await;
+    complete(&store, "Alpha", 100).await;
+    run_engine(&store, 200).await;
+    let waiting = "SELECT COUNT(*) FROM workflow_firing
+        WHERE workflow_name = 'after' AND state = 'waiting'";
+    assert_eq!(number(&store, waiting).await, 1);
+    assert_eq!(number(&store, RUNS).await, 0);
+    assert_eq!(
+        number(&store, "SELECT COUNT(*) FROM issue WHERE title = 'Test it'").await,
+        0
+    );
+    let asked = "SELECT COUNT(*) FROM notification WHERE kind = 'confirmation'";
+    let people = "SELECT COUNT(*) FROM user WHERE role IN ('owner', 'member')";
+    assert_eq!(number(&store, asked).await, number(&store, people).await);
+
+    let firing: i64 = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM workflow_firing WHERE workflow_name = 'after'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    store
+        .write(move |tx| engine::confirm(tx, 300, &owner(), "TRK", firing))
+        .await
+        .unwrap();
+    run_engine(&store, 400).await;
+    assert_eq!(number(&store, AFTER_FIRED).await, 1);
+    assert_eq!(number(&store, RUNS).await, 1);
+    assert_eq!(
+        number(&store, "SELECT COUNT(*) FROM issue WHERE title = 'Test it'").await,
+        1
+    );
 }
