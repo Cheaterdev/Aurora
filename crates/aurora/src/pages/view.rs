@@ -4263,8 +4263,22 @@ fn merge_hint(
     branch: &str,
     base: Option<&str>,
     remote: Option<&aurora_store::remote_runs::RemoteCopy>,
+    changes_tab: Option<&str>,
 ) -> Markup {
     let base = base.unwrap_or("<the branch the run started from>");
+    // A worker's commits may be on that computer only, so its commands stay.
+    if let (None, Some(href)) = (remote, changes_tab) {
+        return html! {
+            div.merge-hint #merge-hint {
+                h3 { "Next step for a person" }
+                p.hint {
+                    "Run " (run) " kept its work on the branch " code { (branch) }
+                    ". Integration is on for this project: review it and integrate it on the "
+                    a href=(href) { "Changes tab" } "."
+                }
+            }
+        };
+    }
     html! {
         div.merge-hint #merge-hint {
             h3 { "Next step for a person" }
@@ -4300,6 +4314,7 @@ fn merge_hint(
 fn areas_section(
     check: &aurora_store::areas::IssueAreaCheck,
     remote: Option<&aurora_store::remote_runs::RemoteCopy>,
+    changes_tab: Option<&str>,
 ) -> Markup {
     use aurora_store::areas::CheckState;
     // With nothing declared and no run to report on, only the form is left.
@@ -4343,7 +4358,7 @@ fn areas_section(
                 }
             }
             @if let (Some(run), Some(branch)) = (check.run_id, &check.branch) {
-                (merge_hint(run, branch, check.base_ref.as_deref(), remote))
+                (merge_hint(run, branch, check.base_ref.as_deref(), remote, changes_tab))
             }
             @if empty {
                 (folded("Declare areas", None, form))
@@ -4495,7 +4510,10 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
         }
         (links_section(&data.detail.links, issue.blocked, key, lookup))
         (served_section(&data.detail.serves, key))
-        (areas_section(&data.areas, data.areas_copy.as_ref()))
+        @let changes_tab = data
+            .integrates_here
+            .then(|| format!("/p/{key}/{}/changes", issue.number));
+        (areas_section(&data.areas, data.areas_copy.as_ref(), changes_tab.as_deref()))
         (documents_section(&data.detail.documents, key))
     }
 }
@@ -5373,7 +5391,7 @@ fn run_side(data: &RunPageData) -> Markup {
                     }
                 }
                 @if let (true, Some(branch)) = (run.has_changes, &run.branch) {
-                    (merge_hint(run.id, branch, run.base_ref.as_deref(), data.remote_copy.as_ref()))
+                    (merge_hint(run.id, branch, run.base_ref.as_deref(), data.remote_copy.as_ref(), None))
                 }
             }
         }

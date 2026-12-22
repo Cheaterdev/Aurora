@@ -85,7 +85,9 @@ pub struct IssueData {
     /// The worker and folder of the run the areas check names, when it ran
     /// on a worker: the merge hint says where the branch is.
     pub areas_copy: Option<aurora_store::remote_runs::RemoteCopy>,
-    /// The workflow (if it still exists) and node that created the card.
+    /// The task's change can be integrated from its Changes tab.
+    pub integrates_here: bool,
+    ///The workflow (if it still exists) and node that created the card.
     pub created_by_workflow: Option<(Option<String>, String)>,
     /// Workflow links on the card that wait for a person.
     pub waiting_links: Vec<aurora_store::workflow_engine::Firing>,
@@ -608,6 +610,12 @@ pub struct ChangesData {
     pub integration_allowed: bool,
     /// The reader may ask to integrate.
     pub may_integrate: bool,
+    /// Where the newest revision stands with the review gate.
+    pub review_standing: aurora_store::review_gate::Standing,
+    /// The reader may override that gate.
+    pub may_override: bool,
+    /// Why the reader has no Approve button, and who has one.
+    pub no_approval: Option<String>,
     /// Why the last press of Integrate did nothing, shown above the button.
     pub notice: Option<String>,
     /// The reviews of the change, oldest first.
@@ -705,6 +713,10 @@ pub fn load_changes(
                 }),
         );
     }
+    let review_standing = match &change {
+        Some(change) => aurora_store::review_gate::standing(conn, project.id, change.id)?,
+        None => aurora_store::review_gate::Standing::Clear,
+    };
     Ok(ChangesData {
         earlier,
         since_review,
@@ -722,6 +734,9 @@ pub fn load_changes(
         project,
         reviews,
         may_decide: aurora_store::reviews::open_to(conn, principal, key, number)?,
+        review_standing,
+        may_override: principal.scope.allows_writes() && principal.is_owner(),
+        no_approval: aurora_store::reviews::why_no_approval(conn, principal, key, number)?,
         change,
         integration: latest,
         notice: None,
@@ -843,7 +858,13 @@ pub fn load_issue(
         Some(run_id) => aurora_store::remote_runs::remote_copy(conn, run_id)?,
         None => None,
     };
+    let project_id = projects::get_project(conn, key)?.id;
+    let integrates_here = aurora_store::integration::allowed(conn, project_id)?
+        && aurora_store::changes::for_issue(conn, key, number)?.is_some_and(|c| {
+            !c.revisions.is_empty() && c.state != aurora_store::changes::ChangeState::Abandoned
+        });
     Ok(IssueData {
+        integrates_here,
         contexts: aurora_store::project_contexts::list(conn, key)?,
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,

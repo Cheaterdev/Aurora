@@ -504,6 +504,124 @@ async fn a_person_decides_from_the_page_once_and_the_decision_shows_in_the_activ
     );
 }
 
+#[tokio::test]
+async fn the_owner_overrides_the_review_gate_from_the_page_with_a_confirm_step() {
+    const OVERRIDE: &str = "/p/AA/1/changes/override";
+    let (s, _dir, _repo, [first, second]) = world().await;
+    let (_, mia_cookie) = s.member("Mia").await;
+
+    // Nothing to override while integration is off.
+    assert!(!s.page(&s.cookie, TAB).await.contains(OVERRIDE));
+    s.ok(
+        "PUT",
+        "/api/v1/projects/AA/integration",
+        json!({"allowed": true}),
+    )
+    .await;
+
+    // Only the owner gets the control, folded so that confirming is a second
+    // step; a forged press by anyone else is refused.
+    let tab = s.page(&s.cookie, TAB).await;
+    assert!(tab.contains("<details class=\"change-override\">"), "{tab}");
+    assert!(tab.contains("Confirm: allow without approval"));
+    assert!(tab.contains("Reason (optional)"));
+    assert!(!s.page(&mia_cookie, TAB).await.contains(OVERRIDE));
+    let form = |revision: &str, id: &str| format!("request_id={id}&revision={revision}&reason=");
+    let forged = s
+        .post_form(&mia_cookie, OVERRIDE, &form(&second, "form-over-000001"))
+        .await;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    assert!(forged.body.contains("Not overridden:"));
+    let stale = s
+        .post_form(&s.cookie, OVERRIDE, &form(&first, "form-over-000002"))
+        .await;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert_eq!(s.count("SELECT COUNT(*) FROM review_override").await, 0);
+
+    let press = form(&second, "form-over-000003");
+    for _ in 0..2 {
+        let done = s.post_form(&s.cookie, OVERRIDE, &press).await;
+        assert_eq!(done.status, 303, "{}", done.body);
+    }
+    assert_eq!(s.count("SELECT COUNT(*) FROM review_override").await, 1);
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM review_override WHERE reason = 'No reason given.'")
+            .await,
+        1
+    );
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM event WHERE kind = 'gate.overridden'")
+            .await,
+        1
+    );
+    let tab = s.page(&s.cookie, TAB).await;
+    assert!(!tab.contains(OVERRIDE));
+    assert!(tab.contains("to be integrated without an approval"));
+}
+
+#[tokio::test]
+async fn a_reader_without_an_approve_button_is_told_why_and_who_can() {
+    let (s, _dir, _repo, _) = world().await;
+    let (mia, mia_cookie) = s.member("Mia").await;
+    let tab = s.page(&mia_cookie, TAB).await;
+    assert!(
+        tab.contains(
+            "you are not a requested reviewer of this revision. Who can approve: the owner."
+        ),
+        "{tab}"
+    );
+
+    s.store
+        .write(|tx| Ok(tx.execute("UPDATE run SET created_by = 1", [])?))
+        .await
+        .unwrap();
+    let tab = s.page(&s.cookie, TAB).await;
+    assert_eq!(buttons(&tab), ["request_changes", "reject"]);
+    assert!(
+        tab.contains("you started the run that made this revision. Nobody can approve it yet"),
+        "{tab}"
+    );
+
+    let opened = s
+        .ok(
+            "POST",
+            "/api/v1/projects/AA/issues/1/change/reviews",
+            json!({}),
+        )
+        .await;
+    let id = opened["review"]["id"].as_i64().unwrap();
+    s.ok(
+        "POST",
+        &format!("/api/v1/projects/AA/issues/1/change/reviews/{id}/reviewers"),
+        json!({"user_id": mia}),
+    )
+    .await;
+    let tab = s.page(&s.cookie, TAB).await;
+    assert!(tab.contains("Who can approve: Mia."), "{tab}");
+    assert!(
+        !s.page(&mia_cookie, TAB)
+            .await
+            .contains("You cannot approve")
+    );
+}
+
+#[tokio::test]
+async fn the_task_page_points_to_the_changes_tab_when_integration_is_allowed() {
+    let (s, _dir, _repo, _) = world().await;
+    let off = s.page(&s.cookie, "/p/AA/1").await;
+    assert!(off.contains("Aurora does not merge it."), "{off}");
+    s.ok(
+        "PUT",
+        "/api/v1/projects/AA/integration",
+        json!({"allowed": true}),
+    )
+    .await;
+    let on = s.page(&s.cookie, "/p/AA/1").await;
+    assert!(!on.contains("Aurora does not merge it."), "{on}");
+    assert!(!on.contains("git merge --no-ff"));
+    assert!(on.contains("<a href=\"/p/AA/1/changes\">Changes tab</a>"));
+}
+
 fn stylesheet() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.css"))
         .unwrap()

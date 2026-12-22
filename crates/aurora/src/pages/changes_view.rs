@@ -5,6 +5,7 @@
 
 use aurora_store::changes::{Change, Revision};
 use aurora_store::integration::{Attempt, AttemptState};
+use aurora_store::review_gate::Standing;
 use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
@@ -208,7 +209,50 @@ fn integration_part(data: &ChangesData, change: &Change) -> Markup {
             } @else if !data.may_integrate && change.state.is_active() {
                 p.hint { "Only a person or a coordinator agent can integrate a change." }
             }
+            @if can_press {
+                (override_part(data, change))
+            }
         }
+    }
+}
+
+/// The owner's way past the review gate for the revision shown: a folded
+/// form, so that opening it is one step and confirming another.
+fn override_part(data: &ChangesData, change: &Change) -> Markup {
+    let Some(newest) = change.revisions.last() else {
+        return html! {};
+    };
+    let n = ordinal(change, &newest.revision).unwrap_or(0);
+    match data.review_standing {
+        Standing::Overridden => html! {
+            p.meta.change-overridden {
+                "The owner allowed revision " (n) " to be integrated without an approval."
+            }
+        },
+        Standing::Blocked if data.may_override => html! {
+            details.change-override {
+                summary.btn data-variant="ghost" data-size="sm" { "Override the review\u{2026}" }
+                form method="post"
+                    action={ "/p/" (data.project.key) "/" (data.issue.number) "/changes/override" } {
+                    input type="hidden" name="request_id" value=(fresh_request_id());
+                    input type="hidden" name="revision" value=(newest.revision);
+                    p.hint {
+                        "Revision " (n) " (" code { (short(&newest.revision)) } ") has no approval. "
+                        "Confirming lets it be integrated anyway and records this on the task "
+                        "under your name. It does not integrate it: press Integrate afterwards."
+                    }
+                    div.field {
+                        label for="override-reason" { "Reason (optional)" }
+                        textarea.textarea #override-reason name="reason" rows="2"
+                            maxlength=(aurora_store::review_gate::MAX_REASON_CHARS) {}
+                    }
+                    button.btn data-variant="destructive" type="submit" {
+                        "Confirm: allow without approval"
+                    }
+                }
+            }
+        },
+        _ => html! {},
     }
 }
 

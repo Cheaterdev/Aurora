@@ -123,6 +123,14 @@ task's card (so it is in the task's activity) with the person, the gate
 `review_approval` and the reason, and the next `gate.decided` for the
 change is `allowed`.
 
+On the Changes tab the owner has the same override beside the Integrate
+button while the gate blocks: opening "Override the review" and then
+confirming. The reason may be left empty there ("No reason given." is
+recorded). It does not integrate; that stays its own press.
+
+A reader who has no Approve button is told why (they made or started the run,
+or were not asked) and who can approve.
+
 ## Reading it afterwards
 
 Nothing is deleted when the task is done: the Changes tab keeps the closed

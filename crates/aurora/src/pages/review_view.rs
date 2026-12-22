@@ -235,10 +235,13 @@ pub fn review_part(data: &ChangesData, change: &Change) -> Markup {
                 }
                 div.review-act {
                     (forms::flash(None, data.review_notice.as_deref()))
-                    @if data.may_decide.is_empty() {
-                        p.hint { (no_buttons(change, current)) }
-                    } @else {
+                    @if let Some(why) = &data.no_approval {
+                        p.hint.review-no-approval { (why) }
+                    }
+                    @if !data.may_decide.is_empty() {
                         (decide_form(data, change))
+                    } @else if data.no_approval.is_none() {
+                        p.hint { (no_buttons(change, current)) }
                     }
                 }
             }

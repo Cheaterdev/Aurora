@@ -194,6 +194,35 @@ fn missing(
     Ok(Some(why))
 }
 
+/// Where the change's newest revision stands with this gate, for a page that
+/// offers the override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The gate asks nothing more of it.
+    Clear,
+    /// The gate blocks it, and the owner may override.
+    Blocked,
+    /// The owner overrode the gate for it.
+    Overridden,
+}
+
+pub fn standing(
+    conn: &Connection,
+    project_id: i64,
+    change_id: i64,
+) -> Result<Standing, StoreError> {
+    if required(conn, project_id)?
+        && let Some(revision_id) = newest_revision(conn, change_id)?
+        && overridden(conn, revision_id)?
+    {
+        return Ok(Standing::Overridden);
+    }
+    Ok(match missing(conn, project_id, change_id)? {
+        Some(_) => Standing::Blocked,
+        None => Standing::Clear,
+    })
+}
+
 /// Lets the newest revision of the task's change be integrated without the
 /// approval the project asks for; the owner only, with a reason. Records
 /// `gate.overridden` on the task's card. A newer revision needs its own.

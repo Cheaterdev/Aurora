@@ -650,6 +650,91 @@ pub fn open_to(
     Ok(open)
 }
 
+/// Why `actor` has no approval to give on the newest revision of the task's
+/// change, and who has, in plain words. `None` when they may approve, and
+/// when nobody could: a read-only key, no revision, a change no longer worked
+/// on or a rejected revision.
+pub fn why_no_approval(
+    conn: &Connection,
+    actor: &Principal,
+    key: &str,
+    number: i64,
+) -> Result<Option<String>, StoreError> {
+    if !actor.scope.allows_writes() {
+        return Ok(None);
+    }
+    let Some(change) = crate::changes::for_issue(conn, key, number)? else {
+        return Ok(None);
+    };
+    let Some(newest) = change.revisions.last() else {
+        return Ok(None);
+    };
+    if !change.state.is_active() {
+        return Ok(None);
+    }
+    let review: Option<(i64, ReviewState)> = conn
+        .query_row(
+            "SELECT id, state FROM review WHERE revision_id = ?1",
+            [newest.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if review.is_some_and(|(_, state)| state == ReviewState::Rejected) {
+        return Ok(None);
+    }
+    let review_id = review.map(|(id, _)| id);
+    if refusal(conn, actor, review_id, newest.run_id, Verdict::Approve)?.is_none() {
+        return Ok(None);
+    }
+    let (maker, starter): (i64, Option<i64>) = conn.query_row(
+        "SELECT a.user_id, r.created_by FROM run r JOIN agent a ON a.id = r.agent_id
+         WHERE r.id = ?1",
+        [newest.run_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let why = if starter == Some(actor.user_id) {
+        "you started the run that made this revision"
+    } else if maker == actor.user_id {
+        "your own run made this revision"
+    } else {
+        "you are not a requested reviewer of this revision"
+    };
+    let project = get_project(conn, key)?;
+    let agents_count = agent_approvals_count(conn, project.id)?;
+    let mut who = Vec::new();
+    if let Some(id) = review_id {
+        let mut stmt = conn.prepare(
+            "SELECT u.name FROM review_reviewer v JOIN user u ON u.id = v.user_id
+             WHERE v.review_id = ?1 AND u.disabled = 0 AND u.role <> 'owner'
+               AND u.id <> ?2 AND u.id IS NOT ?3 AND (v.kind = 'person' OR ?4)
+             ORDER BY u.name",
+        )?;
+        let names = stmt.query_map(params![id, maker, starter, agents_count], |row| {
+            row.get::<_, String>(0)
+        })?;
+        for name in names {
+            who.push(name?);
+        }
+    }
+    let owner_may: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM user WHERE role = 'owner' AND disabled = 0
+                        AND id <> ?1 AND id IS NOT ?2)",
+        params![maker, starter],
+        |row| row.get(0),
+    )?;
+    if owner_may {
+        who.push("the owner".to_string());
+    }
+    let who = if who.is_empty() {
+        "Nobody can approve it yet: someone who did not make or start that run has to be \
+         asked to review it."
+            .to_string()
+    } else {
+        format!("Who can approve: {}.", who.join(", "))
+    };
+    Ok(Some(format!("You cannot approve: {why}. {who}")))
+}
+
 /// Each actor's newest decision on the review, counted:
 /// `(rejects, change requests, person approvals, agent approvals)`.
 fn tally(conn: &Connection, review_id: i64) -> Result<(i64, i64, i64, i64), StoreError> {

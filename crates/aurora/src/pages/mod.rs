@@ -204,6 +204,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/{number}/changes/integrate",
             post(integrate_submit),
         )
+        .route("/p/{key}/{number}/changes/override", post(override_submit))
         .route("/p/{key}/{number}/changes/decide", post(decide_submit))
         .route("/p/{key}/{number}/changes/comments", post(comment_submit))
         .route(
@@ -1505,6 +1506,77 @@ async fn integrate_submit(
         )),
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct OverrideForm {
+    request_id: String,
+    /// The revision the page showed; an override never lands on a newer one.
+    revision: String,
+    reason: Option<String>,
+}
+
+/// The owner's confirmed override of the review gate, from the Changes tab.
+/// It only lifts the block; integrating stays its own press.
+async fn override_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<OverrideForm>,
+) -> PageResult {
+    let revision = form.revision.trim().to_string();
+    let reason = filled(form.reason.as_deref())
+        .unwrap_or("No reason given.")
+        .to_string();
+    let by = principal;
+    let (k, rev, why) = (key.clone(), revision.clone(), reason.clone());
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-override",
+            key.as_bytes(),
+            number.to_string().as_bytes(),
+            revision.as_bytes(),
+            reason.as_bytes(),
+        ],
+        move |tx| {
+            let newest = aurora_store::changes::for_issue(tx, &k, number)?
+                .and_then(|c| c.revisions.last().map(|r| r.revision.clone()));
+            if newest.as_deref().is_some_and(|newest| newest != rev) {
+                return Err(Rejection::Conflict(
+                    "a newer revision arrived after this page was drawn; read its diff first"
+                        .into(),
+                )
+                .into());
+            }
+            let now = aurora_store::now_millis();
+            aurora_store::review_gate::override_review(tx, now, &by, &k, number, &why)?;
+            Ok(())
+        },
+    )
+    .await;
+    match applied {
+        Ok(()) => Ok(
+            Redirect::to(&format!("/p/{key}/{number}/changes#change-integration")).into_response(),
+        ),
+        Err(err) => {
+            let notice = (
+                err.status(),
+                Notice::Integration(format!("Not overridden: {}", err.message())),
+            );
+            changes_response(
+                &store,
+                principal,
+                key,
+                number,
+                ChangesQuery::default(),
+                Some(notice),
+            )
+            .await
+        }
+    }
 }
 
 #[derive(Deserialize)]
