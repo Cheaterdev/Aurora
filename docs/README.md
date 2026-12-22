@@ -33,6 +33,7 @@ extension system.
 | [agents.md](agents.md) | Agents, the runner, contexts, completion, troubleshooting |
 | [api.md](api.md) | The REST API |
 | [mcp.md](mcp.md) | The MCP endpoint and its tools |
+| [artifacts.md](artifacts.md) | Artifacts: revisions, viewers, approval, limits, retention, where the files live and backup |
 | [extensions.md](extensions.md) | The Extension API v1 |
 | [extension-guide.md](extension-guide.md) | Writing an extension, with the sample extension |
 | [webhooks.md](webhooks.md) | Webhooks: deliveries, signatures, retries, the log |

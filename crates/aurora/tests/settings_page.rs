@@ -9,13 +9,14 @@ use aurora_store::{OpenOptions, Store, auth, now_millis};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const TABS: [(&str, &str); 8] = [
+const TABS: [(&str, &str); 9] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
     ("agents", "Agents"),
     ("workers", "Workers"),
+    ("artifacts", "Artifacts"),
     ("mcp", "MCP"),
     ("appearance", "Appearance"),
 ];

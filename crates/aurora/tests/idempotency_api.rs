@@ -2301,9 +2301,37 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"report": "three"}), json!({"report": "four"})),
+        sample(
+            "POST",
+            "/projects/{key}/artifacts/{id}/revisions/{number}/review",
+            &format!("{p}/artifacts/1/revisions/3/review"),
+            200,
+        )
+        .body(json!({"decision": "approve"}), json!({"decision": "reject"})),
+        sample(
+            "POST",
+            "/projects/{key}/artifacts/{id}/revisions/{number}/comments",
+            &format!("{p}/artifacts/1/revisions/3/comments"),
+            201,
+        )
+        .body(json!({"body": "cut off"}), json!({"body": "too dark"})),
         sample("PUT", "/settings/artifacts", "/settings/artifacts", 200).body(
             json!({"max_file_bytes": 5_000_000}),
             json!({"max_file_bytes": 6_000_000}),
+        ),
+        sample(
+            "PUT",
+            "/projects/{key}/artifacts/retention",
+            &format!("{p}/artifacts/retention"),
+            200,
+        )
+        // One revision kept, so that the pass below has a file to remove.
+        .body(json!({"max_revisions": 1}), json!({"max_revisions": 6})),
+        sample(
+            "POST",
+            "/projects/{key}/artifacts/retention/run",
+            &format!("{p}/artifacts/retention/run"),
+            200,
         ),
         sample(
             "PATCH",
@@ -3159,7 +3187,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
                 tool["inputSchema"]["properties"]["request_id"].is_object(),
                 "{name} must declare request_id"
             );
-            write_tools.insert(name);
+            // Only a running run's own key may call it; `mcp_api` covers
+            // its repeat.
+            if name != "attach_artifact" {
+                write_tools.insert(name);
+            }
         } else {
             let name = tool["name"].as_str().unwrap();
             assert!(

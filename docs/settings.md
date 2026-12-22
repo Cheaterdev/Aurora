@@ -12,6 +12,7 @@ its own address, so links and the back button work without a script.
 | API keys | `/settings/keys` | Owner and members |
 | Agents | `/settings/agents` | Owner and members |
 | Workers | `/settings/workers` | Owner |
+| Artifacts | `/settings/artifacts` | Owner |
 | MCP | `/settings/mcp` | Owner and members |
 | Appearance | `/settings/appearance` | Owner and members |
 
@@ -86,6 +87,13 @@ The workers page (owner only): each worker with its state, tools, runs,
 settings form and history, why worker runs wait, **Add worker** for a pairing
 code, and revoking a worker. When no public address is set it says so and
 links to Network. See [workers.md](workers.md).
+
+## Artifacts
+
+The size limits (largest file, total per project, with the defaults 25 MiB and
+1 GiB) and, for each project, its own total, the revisions kept per artifact,
+the list of files retention would remove and **Free space now**. See
+[artifacts.md](artifacts.md).
 
 ## MCP
 

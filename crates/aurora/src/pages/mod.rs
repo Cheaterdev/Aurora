@@ -15,6 +15,7 @@
 mod appearance;
 mod area_map;
 mod artifact_images;
+mod artifact_settings;
 mod artifacts_view;
 mod assets;
 mod automations;
@@ -172,6 +173,18 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/settings/network/public-address",
             post(settings::save_network),
+        )
+        .route(
+            "/settings/artifacts/limits",
+            post(artifact_settings::save_limits),
+        )
+        .route(
+            "/settings/artifacts/project",
+            post(artifact_settings::save_project),
+        )
+        .route(
+            "/settings/artifacts/free",
+            post(artifact_settings::free_now),
         )
         .route("/settings/mcp/check", post(settings::check_mcp))
         .route("/settings/users/agents", post(settings::create_agent_user))
@@ -1075,7 +1088,7 @@ async fn artifacts_response(
         .as_ref()
         .and_then(|a| a.revisions.iter().find(|r| r.number == data.shown));
     let wanted = shown
-        .filter(|r| r.media_type.starts_with("text/"))
+        .filter(|r| r.media_type.starts_with("text/") && r.has_file())
         .and_then(|r| r.sha256.clone());
     let picture = shown
         .filter(|r| artifact_images::is_picture(r))

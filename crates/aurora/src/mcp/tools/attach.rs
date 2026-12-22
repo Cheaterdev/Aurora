@@ -12,6 +12,7 @@ use std::path::Path;
 
 use aurora_exec::git::Git;
 use aurora_store::Store;
+use aurora_store::artifact_retention;
 use aurora_store::artifacts::{self, Attach, AttachRun};
 use aurora_store::auth::Principal;
 use aurora_store::now_millis;
@@ -88,14 +89,22 @@ pub(super) async fn attach_artifact(
     }
     let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
     let key = project.clone();
+    let (number, wanted) = (run.issue_number, name.trim().to_string());
     let refusal = store
-        .read(move |c| artifacts::check_room(c, &key, size))
+        .read(move |c| {
+            let replaces = artifacts::list_artifacts(c, &key, number)?
+                .into_iter()
+                .find(|a| a.name == wanted)
+                .map(|a| a.id);
+            artifact_retention::check_room(c, &key, size, replaces)
+        })
         .await
         .map_err(describe)?;
     if let Some(reason) = refusal {
         return Err(format!("too large: {reason}"));
     }
-    let sha256 = tokio::task::spawn_blocking(move || artifacts::put_file(&folder, &bytes))
+    let target = folder.clone();
+    let sha256 = tokio::task::spawn_blocking(move || artifacts::put_file(&target, &bytes))
         .await
         .map_err(|_| "storing the file failed".to_string())?
         .map_err(|err| {
@@ -116,7 +125,8 @@ pub(super) async fn attach_artifact(
         note,
         source_revision,
     };
-    write_tool(store, request, move |tx| {
+    let outcome = write_tool(store, request, move |tx| {
+        artifact_retention::require_file(&folder, &attach.sha256)?;
         let artifact = artifacts::attach_from_run(tx, now_millis(), &p, &run, attach)?;
         let number = artifact.latest.as_ref().map_or(0, |r| r.number);
         Ok(made(
@@ -127,7 +137,9 @@ pub(super) async fn attach_artifact(
             json!({ "artifact": artifact, "run_id": run.run_id, "agent": run.agent }),
         ))
     })
-    .await
+    .await;
+    crate::artifacts::sweep(store).await;
+    outcome
 }
 
 /// Reads the file `given` if it is inside `root` once links are followed.

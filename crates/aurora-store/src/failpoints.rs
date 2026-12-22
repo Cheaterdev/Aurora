@@ -36,6 +36,7 @@
 //! | `review_mid_decision`          | recording a review decision: the decision and the review's new state written, the event not yet, `COMMIT` not yet issued | nothing of it: no decision, the review's state as it was, no event; a retry with the same request id applies once |
 //! | `artifact_mid_upload`          | storing an uploaded file: written to its temporary name and flushed, not yet renamed | no file under its final name, no row; the temporary name is not served or counted; the upload can be repeated |
 //! | `artifact_before_row`          | an uploaded file is in place under its hash, the revision row not yet written | a whole file that no row points at, no row, no event; a retry with the same request id applies once |
+//! | `artifact_before_delete`       | retention: rows marked as removed and committed, their files not yet deleted | the revisions read as removed and nothing is lost that was kept; the next start deletes the files |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -91,10 +92,11 @@ pub enum Point {
     ReviewMidDecision,
     ArtifactMidUpload,
     ArtifactBeforeRow,
+    ArtifactBeforeDelete,
 }
 
 impl Point {
-    pub const ALL: [Point; 31] = [
+    pub const ALL: [Point; 32] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -126,6 +128,7 @@ impl Point {
         Point::ReviewMidDecision,
         Point::ArtifactMidUpload,
         Point::ArtifactBeforeRow,
+        Point::ArtifactBeforeDelete,
     ];
 
     pub fn name(self) -> &'static str {
@@ -161,6 +164,7 @@ impl Point {
             Point::ReviewMidDecision => "review_mid_decision",
             Point::ArtifactMidUpload => "artifact_mid_upload",
             Point::ArtifactBeforeRow => "artifact_before_row",
+            Point::ArtifactBeforeDelete => "artifact_before_delete",
         }
     }
 

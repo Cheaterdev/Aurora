@@ -533,6 +533,8 @@ pub fn page(data: &PageData) -> Markup {
                 (users(&data.user, users_data))
             } @else if let Some(mcp_data) = &data.mcp {
                 (mcp(mcp_data))
+            } @else {
+                (super::artifact_settings::view(data))
             }
         },
     )

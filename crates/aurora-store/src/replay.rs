@@ -929,7 +929,11 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // Firings are history, not state; a rule may have been deleted since.
         "automation.fired" | "automation.refused" | "automation.rate_limited" => {}
         // Artifacts are files and rows with no state the log is compared with.
-        "artifact.created" | "artifact.revision_added" | "artifact.revision_decided" => {}
+        "artifact.created"
+        | "artifact.revision_added"
+        | "artifact.revision_decided"
+        | "artifact.file_removed"
+        | "artifact.retention_changed" => {}
         // A note on the run that an artifact was attached; the run is unchanged.
         "run.artifact_attached" => {
             entry(&mut s.runs, e.entity_id, "run")?;

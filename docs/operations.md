@@ -176,7 +176,8 @@ running and writing), `files/transcripts/` (run transcripts) and
 file). It is built under a `.tmp` name, flushed and renamed, so a folder with
 the final name is complete. Working copies (`worktrees/`) are not included; they
 are git checkouts and their branches live in the repository. A transcript that
-is still being written is copied as it is at that moment.
+is still being written is copied as it is at that moment. Artifact files are not
+included either; [artifacts.md](artifacts.md) says how to copy them.
 
 `--to` defaults to the backup folder (`<db>.backups`, or `--backup-dir`). With
 `--keep n`, older backups beyond n in that folder are deleted afterwards; only

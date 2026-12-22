@@ -951,3 +951,70 @@ fn a_crash_during_an_upload_leaves_no_partial_file_and_no_row() {
         assert_checks_green(&db, &format!("after the retry at {point}"));
     }
 }
+
+fn call(
+    server: &Server,
+    key: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> std::io::Result<Answer> {
+    let kind = [("Content-Type", "application/json")];
+    send(&server.addr, Some(key), method, path, &kind, body)
+}
+
+#[test]
+fn a_crash_between_marking_and_deleting_is_finished_at_the_next_start() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (db, key) = prepare(dir.path());
+    let mut server = Server::spawn(&db, Some("artifact_before_delete:1"));
+    server.wait_ready(READY).expect("ready");
+    assert_eq!(upload_once(&server, &key, &png(1)).unwrap().status, 201);
+    let added = send(
+        &server.addr,
+        Some(&key),
+        "POST",
+        "/projects/DEMO/artifacts/1/revisions",
+        &[("Content-Type", "image/png")],
+        &png(2),
+    )
+    .unwrap();
+    assert_eq!(added.status, 201);
+    let set = call(
+        &server,
+        &key,
+        "PUT",
+        "/projects/DEMO/artifacts/retention",
+        br#"{"max_revisions":1}"#,
+    )
+    .unwrap();
+    assert_eq!(set.json()["would_remove"][0]["revision"], 1);
+    let run = "/projects/DEMO/artifacts/retention/run";
+    assert!(call(&server, &key, "POST", run, b"").is_err());
+    assert!(server.wait_exit(DIES).is_some(), "still running");
+    drop(server);
+
+    let marked = "SELECT COUNT(*) FROM artifact_revision WHERE file_removed IS NOT NULL";
+    assert_eq!(count(&db, marked), 1);
+    assert_eq!(finals(&db).len(), 2, "marked, not yet deleted");
+
+    let mut server = Server::spawn(&db, None);
+    server.wait_ready(READY).expect("ready again");
+    for _ in 0..2 {
+        assert_eq!(call(&server, &key, "POST", run, b"").unwrap().status, 200);
+    }
+    let gone = call(
+        &server,
+        &key,
+        "GET",
+        "/projects/DEMO/artifacts/1/revisions/1/content",
+        b"",
+    )
+    .unwrap();
+    assert_eq!(gone.status, 410);
+    let page = call(&server, &key, "GET", "/projects/DEMO/artifacts/1", b"").unwrap();
+    assert!(page.json()["revisions"][0]["file_removed"].is_i64());
+    server.kill();
+    assert_eq!(finals(&db).len(), 1);
+    assert_checks_green(&db, "after retention");
+}

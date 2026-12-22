@@ -30,7 +30,7 @@ impl ImageView {
 }
 
 pub fn is_picture(revision: &Revision) -> bool {
-    revision.sha256.is_some() && RASTER.contains(&revision.media_type.as_str())
+    revision.has_file() && RASTER.contains(&revision.media_type.as_str())
 }
 
 /// The revision numbers that can be compared, oldest first. Empty when the

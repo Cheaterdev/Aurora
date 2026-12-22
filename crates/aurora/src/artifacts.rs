@@ -9,6 +9,9 @@
 //! size limit, stores the file, then writes the row and its events in one
 //! transaction on the writer.
 
+use std::path::PathBuf;
+
+use aurora_store::artifact_retention::{self, RetentionChange};
 use aurora_store::artifact_review;
 use aurora_store::artifacts::{
     self, Content, NewArtifact, NewRevision, SettingsChange, StorageSettings,
@@ -82,8 +85,9 @@ pub(crate) async fn upload(
         )));
     };
     let kind = query.kind.clone();
-    let (revision, digest) = receive(&store, &key, &headers, &query, body).await?;
-    idem::json_upload(&store, StatusCode::CREATED, &digest, move |tx| {
+    let (revision, digest, stored) = receive(&store, &key, None, &headers, &query, body).await?;
+    let response = idem::json_upload(&store, StatusCode::CREATED, &digest, move |tx| {
+        stored.require()?;
         artifacts::add_artifact(
             tx,
             now_millis(),
@@ -97,7 +101,29 @@ pub(crate) async fn upload(
             },
         )
     })
-    .await
+    .await;
+    sweep(&store).await;
+    response
+}
+
+/// Deletes what retention marked. A failure only leaves files for the next
+/// pass, so it does not fail the request that asked.
+pub(crate) async fn sweep(store: &Store) {
+    if let Err(err) = store.sweep_artifact_files().await {
+        tracing::warn!(error = %err, "could not delete removed artifact files");
+    }
+}
+
+/// The file an upload stored, to be checked inside the write of its row.
+struct Stored {
+    folder: PathBuf,
+    sha256: String,
+}
+
+impl Stored {
+    fn require(&self) -> Result<(), StoreError> {
+        artifact_retention::require_file(&self.folder, &self.sha256)
+    }
 }
 
 pub(crate) async fn add_revision(
@@ -108,11 +134,15 @@ pub(crate) async fn add_revision(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
-    let (revision, digest) = receive(&store, &key, &headers, &query, body).await?;
-    idem::json_upload(&store, StatusCode::CREATED, &digest, move |tx| {
+    let (revision, digest, stored) =
+        receive(&store, &key, Some(id), &headers, &query, body).await?;
+    let response = idem::json_upload(&store, StatusCode::CREATED, &digest, move |tx| {
+        stored.require()?;
         artifacts::add_revision(tx, now_millis(), &actor, &key, id, revision)
     })
-    .await
+    .await;
+    sweep(&store).await;
+    response
 }
 
 /// Reads the body within the limits, stores the file and returns the revision
@@ -120,10 +150,11 @@ pub(crate) async fn add_revision(
 async fn receive(
     store: &Store,
     key: &str,
+    replaces: Option<i64>,
     headers: &HeaderMap,
     query: &UploadQuery,
     body: Body,
-) -> ApiResult<(NewRevision, Vec<u8>)> {
+) -> ApiResult<(NewRevision, Vec<u8>, Stored)> {
     let declared = query
         .media_type
         .clone()
@@ -155,12 +186,13 @@ async fn receive(
     let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
     let project = key.to_string();
     if let Some(reason) = store
-        .read(move |c| artifacts::check_room(c, &project, size))
+        .read(move |c| artifact_retention::check_room(c, &project, size, replaces))
         .await?
     {
         return Err(too_large(reason));
     }
 
+    let target = folder.clone();
     let stored = tokio::task::spawn_blocking(move || {
         let sha256 = artifacts::put_file(&folder, &bytes)?;
         Ok::<_, std::io::Error>(sha256)
@@ -183,6 +215,10 @@ async fn receive(
     let mut digest = Sha256::new();
     digest.update(sha256.as_bytes());
     digest.update(media_type.as_bytes());
+    let file = Stored {
+        folder: target,
+        sha256: sha256.clone(),
+    };
     Ok((
         NewRevision {
             content: Content::File { sha256, size },
@@ -191,6 +227,7 @@ async fn receive(
             source_revision: query.source_revision.clone(),
         },
         digest.finalize().to_vec(),
+        file,
     ))
 }
 
@@ -215,6 +252,12 @@ pub(crate) async fn content(
             Ok((name, revision, artifacts::folder(c, &at)?))
         })
         .await?;
+    if revision.file_removed.is_some() {
+        return Err(ApiError::new(
+            StatusCode::GONE,
+            "the file was removed by retention; the revision keeps its hash, size and origin",
+        ));
+    }
     let Some(sha256) = revision.sha256 else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -294,6 +337,44 @@ pub(crate) async fn put_settings(
         artifacts::change_settings(tx, now_millis(), &actor, &db, &change)
     })
     .await
+}
+
+/// A project's limits, its use and what a pass would remove now.
+pub(crate) async fn get_retention(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let found = store
+        .read(move |c| artifact_retention::status(c, &key))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+pub(crate) async fn put_retention(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(change): ApiJson<RetentionChange>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        artifact_retention::change(tx, now_millis(), &actor, &key, &change)
+    })
+    .await
+}
+
+/// Removes now what the dry run lists.
+pub(crate) async fn run_retention(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let response = idem::json(&store, StatusCode::OK, move |tx| {
+        let removed = artifact_retention::free_now(tx, now_millis(), &actor, &key)?;
+        Ok(json!({ "removed": removed }))
+    })
+    .await;
+    sweep(&store).await;
+    response
 }
 
 #[derive(Deserialize)]

@@ -23,10 +23,12 @@
 //!
 //! At most [`DEFAULT_MAX_FILE_BYTES`] (25 MiB) per file and
 //! [`DEFAULT_MAX_PROJECT_BYTES`] (1 GiB) of revisions per project, counting
-//! every revision (a repeated file counts again: simple and on the safe side).
-//! Both, and the folder, are server settings ([`SETTING_MAX_FILE`],
-//! [`SETTING_MAX_PROJECT`], [`SETTING_DIR`]); the folder defaults to
-//! `artifacts` beside the database. External references have size 0.
+//! every revision that has its file (a repeated file counts again: simple and
+//! on the safe side). Both, and the folder, are server settings
+//! ([`SETTING_MAX_FILE`], [`SETTING_MAX_PROJECT`], [`SETTING_DIR`]); the folder
+//! defaults to `artifacts` beside the database. External references have size
+//! 0. A file that does not fit makes [`crate::artifact_retention`] remove older
+//! ones in the same transaction, and is refused only when that is not enough.
 //!
 //! # Serving
 //!
@@ -52,6 +54,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::StoreError;
+use crate::artifact_retention;
 use crate::artifact_review::ApprovalState;
 use crate::auth::Principal;
 use crate::links::IssueRef;
@@ -133,6 +136,15 @@ pub struct Revision {
     pub review_state: ApprovalState,
     /// What the agent that attached it said about it.
     pub note: Option<String>,
+    /// When retention removed the file; the hash and size stay.
+    pub file_removed: Option<i64>,
+}
+
+impl Revision {
+    /// The revision is a stored file that is still there.
+    pub fn has_file(&self) -> bool {
+        self.sha256.is_some() && self.file_removed.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -439,7 +451,7 @@ pub fn put_file(folder: &Path, bytes: &[u8]) -> std::io::Result<String> {
 const REVISION_SELECT: &str = "SELECT r.id, r.artifact_id, r.number, r.storage, r.sha256,
         r.reference, r.size, r.media_type, r.run_id, r.source_revision, r.created, r.created_by,
         r.review_state,
-        r.note
+        r.note, r.file_removed
      FROM artifact_revision r";
 
 fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
@@ -458,6 +470,7 @@ fn revision_row(row: &Row<'_>) -> rusqlite::Result<Revision> {
         created_by: row.get(11)?,
         review_state: row.get(12)?,
         note: row.get(13)?,
+        file_removed: row.get(14)?,
     })
 }
 
@@ -596,19 +609,21 @@ pub fn get_revision(
     Ok((name, revision))
 }
 
-/// Bytes used by the revisions of a project's artifacts.
+/// Bytes used by the revisions that have their file.
 pub fn project_usage(conn: &Connection, project_id: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "SELECT COALESCE(SUM(r.size), 0) FROM artifact_revision r
          JOIN artifact a ON a.id = r.artifact_id
-         JOIN issue i ON i.id = a.issue_id WHERE i.project_id = ?1",
+         JOIN issue i ON i.id = a.issue_id
+         WHERE i.project_id = ?1 AND r.file_removed IS NULL",
         [project_id],
         |row| row.get(0),
     )?)
 }
 
-/// The refusal for a file of `size` bytes in a project that has `used`, or
-/// `None` when it fits. The text names the limit that was hit.
+/// The refusal for a file of `size` bytes in a project that has `used` that
+/// cannot be freed, or `None` when it fits. The text names the limit that was
+/// hit.
 pub fn size_refusal(limits: &Limits, used: i64, size: i64) -> Option<String> {
     if size > limits.max_file_bytes {
         Some(format!(
@@ -623,20 +638,6 @@ pub fn size_refusal(limits: &Limits, used: i64, size: i64) -> Option<String> {
     } else {
         None
     }
-}
-
-/// [`size_refusal`] for `size` more bytes in the project `project_key`.
-pub fn check_room(
-    conn: &Connection,
-    project_key: &str,
-    size: i64,
-) -> Result<Option<String>, StoreError> {
-    let project = get_project(conn, project_key)?;
-    Ok(size_refusal(
-        &limits(conn)?,
-        project_usage(conn, project.id)?,
-        size,
-    ))
 }
 
 // ---- writes ----
@@ -723,13 +724,6 @@ fn insert_revision(
         Content::File { sha256, size } => ("file", Some(sha256.as_str()), None, *size),
         Content::External { reference } => ("external", None, Some(reference.as_str()), 0),
     };
-    if storage == "file" {
-        let limits = limits(tx)?;
-        let used = project_usage(tx, project.id)?;
-        if let Some(reason) = size_refusal(&limits, used, size) {
-            return Err(conflict(reason));
-        }
-    }
     let number: i64 = tx.query_row(
         "SELECT COALESCE(MAX(number), 0) + 1 FROM artifact_revision WHERE artifact_id = ?1",
         [artifact_id],
@@ -772,7 +766,18 @@ fn insert_revision(
             "sha256": sha256,
             "run_id": new.run_id,
         }),
-    )
+    )?;
+    if storage == "file" {
+        // With the new row in, so that the one before it can make room; a
+        // refusal rolls all of it back.
+        artifact_retention::apply(tx, now, actor, project)?;
+        let limits = artifact_retention::limits_for(tx, project.id)?;
+        let others = project_usage(tx, project.id)? - size;
+        if let Some(reason) = size_refusal(&limits, others, size) {
+            return Err(conflict(reason));
+        }
+    }
+    Ok(())
 }
 
 /// Adds an artifact to a card with its first revision. A name already used on

@@ -398,8 +398,15 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/artifacts/{id}` | Any | - |
 | POST | `/projects/{key}/artifacts/{id}/revisions` | Writer | - |
 | GET | `/projects/{key}/artifacts/{id}/revisions/{number}/content` | Any | - |
+| GET | `/projects/{key}/artifacts/{id}/revisions/{number}/review` | Any | - |
+| POST | `/projects/{key}/artifacts/{id}/revisions/{number}/review` | Writer | - |
+| GET | `/projects/{key}/artifacts/{id}/revisions/{number}/comments` | Any | - |
+| POST | `/projects/{key}/artifacts/{id}/revisions/{number}/comments` | Writer | - |
 | GET | `/settings/artifacts` | Any | - |
 | PUT | `/settings/artifacts` | Owner | - |
+| GET | `/projects/{key}/artifacts/retention` | Any | - |
+| PUT | `/projects/{key}/artifacts/retention` | Owner | - |
+| POST | `/projects/{key}/artifacts/retention/run` | Owner | - |
 
 ### Initiatives and documents
 
@@ -1899,12 +1906,14 @@ Soft delete. Author or owner only. `204`.
 
 An artifact is a name on a card (unique per card) for a result that is not
 source code: a screenshot, an icon, a report, a build. Each upload under it is
-a numbered **revision**; revisions are never replaced or removed. An artifact
+a numbered **revision**; revisions are never replaced or removed, though
+retention can remove an old one's file (see [artifacts.md](artifacts.md)). An artifact
 is `{id, issue: {number, identifier}, kind, name, created, created_by,
 revision_count, latest, revisions}`; `kind` is `image`, `text`, `report`,
 `build`, `file` or `link` (chosen from the media type when not given). A
 revision is `{id, artifact_id, number, storage, sha256, reference, size,
-media_type, run_id, source_revision, created, created_by}`. `storage` is
+media_type, run_id, source_revision, created, created_by, file_removed}`
+(`file_removed` is when retention removed the file, else `null`). `storage` is
 `file` (kept under the artifact folder by its SHA-256, so equal files are
 stored once; `sha256` is set) or `external` (a URL or id in `reference`,
 which is never fetched; size 0). `run_id` and `source_revision` say where the
@@ -1918,7 +1927,7 @@ whole file that no row points at (a crash between the two) is harmless.
 
 Defaults, changed with `PUT /settings/artifacts`: at most 25 MiB per file
 (`max_file_bytes`) and 1 GiB per project (`max_project_bytes`, every
-revision counts, also a repeated file). The folder is `artifacts` beside the
+revision that has its file counts, also a repeated file). The folder is `artifacts` beside the
 database unless the setting `dir` (an absolute path) says otherwise.
 
 ### `GET /api/v1/projects/{key}/issues/{number}/artifacts`
@@ -1932,8 +1941,8 @@ control characters), `kind`, `media_type` (else the `Content-Type` header),
 `run` (a run of this card that made the file), `source_revision` (up to 100
 characters). `201` with the artifact and its first revision. `409` when the
 card already has an artifact of that name (add a revision instead), `413`
-when the file or the project total would go over the limit (the message says
-which; nothing is stored), `422` for an empty file, a bad name or kind, a run
+when the file is over the file limit, or does not fit the project total even
+after retention (the message says which; nothing is stored), `422` for an empty file, a bad name or kind, a run
 that is not the card's, or a media type that is not allowed. Allowed media
 types: images (png, jpeg, gif, webp, avif, bmp, svg+xml), text (plain,
 markdown, csv, html, xml), json, xml, pdf, zip, gzip, tar and
@@ -1956,7 +1965,7 @@ artifact.
 ### `GET /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/content`
 
 The stored file. `404` for an unknown revision or an `external` one, `410`
-when the file is missing from the folder. The answer states a media type only
+when retention removed the file or it is missing from the folder. The answer states a media type only
 if it is on the allow-list above (else `application/octet-stream`) and always
 carries `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
 default-src 'none'; sandbox` and `Cross-Origin-Resource-Policy:
@@ -1979,26 +1988,62 @@ telling agents about `attach_artifact` and refuses the tool). Files already stor
 them by hand when changing the folder. `200` with the settings, `403`,
 `422`. A change writes `setting.changed`.
 
+### Retention of a project
+
+The rules are in [artifacts.md](artifacts.md).
+
+### `GET /api/v1/projects/{key}/artifacts/retention`
+
+`{settings: {max_total_bytes, max_revisions}, max_total_bytes, used_bytes,
+would_free_bytes, would_remove}`. `settings` holds the project's own limits
+(`null`: the server's size limit, no revision limit). `would_remove` is the
+dry run: `{artifact_id, artifact, issue, revision, revision_id, size, sha256,
+reason}`, `reason` being `too_many_revisions` or `over_size`.
+
+### `PUT /api/v1/projects/{key}/artifacts/retention`
+
+Owner only. Any of `max_total_bytes` and `max_revisions` (`0` clears). Answers
+as `GET`; removes nothing. Writes `artifact.retention_changed` (entity
+`project`).
+
+### `POST /api/v1/projects/{key}/artifacts/retention/run`
+
+Owner only. Removes what the dry run lists and answers `{removed}`. Each
+removal writes `artifact.file_removed` `{artifact_id, revision_id, revision,
+size, sha256, reason}` (entity `issue`).
+
 ### Reviewing a revision
 
 Every revision has a `review_state`: `pending` (a new revision always starts
 here), `approved` or `rejected`.
 
-- `GET /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/review`:
-  `{revision, state, decisions}`; a decision is `{id, actor_id, actor_name,
-  actor_kind, decision, reason, counted, created}`.
-- `POST` the same path with `{decision: "approve" | "reject", reason?}`
-  (reason up to 2000 characters). Write key. Only the newest revision of an
-  artifact takes decisions (`409` otherwise). Answers `{artifact_id, revision,
-  state, decision_id, counted}`; deciding the same way again with the same
-  reason records nothing (`decision_id` is `null`), and a repeated request id
-  is answered from the request log. A person's decision sets the state. An
-  agent's decision is recorded (`actor_kind` `agent`, `counted` `false`) but
-  moves the state only while the project's "agent approvals count" setting is
-  on. Earlier revisions keep their decisions as history.
-- `GET` and `POST` `.../revisions/{number}/comments` (`{body}`, `201`):
-  comments on one revision. They are comments of the card that its own
-  discussion leaves out.
+### `GET /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/review`
+
+`{revision, state, decisions}`; a decision is `{id, actor_id, actor_name,
+actor_kind, decision, reason, counted, created}`.
+
+### `POST /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/review`
+
+`{decision: "approve" | "reject", reason?}` (reason up to 2000 characters).
+Write key. Only the newest revision of an artifact takes decisions (`409`
+otherwise). Answers `{artifact_id, revision, state, decision_id, counted}`;
+deciding the same way again with the same reason records nothing (`decision_id`
+is `null`), and a repeated request id is answered from the request log. A
+person's decision sets the state. An agent's decision is recorded (`actor_kind`
+`agent`, `counted` `false`) but moves the state only while the project's "agent
+approvals count" setting is on. Earlier revisions keep their decisions as
+history.
+
+### `GET /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/comments`
+
+The comments on one revision. They are comments of the card that its own
+discussion leaves out.
+
+### `POST /api/v1/projects/{key}/artifacts/{id}/revisions/{number}/comments`
+
+`{body}`; a new comment on the revision, `201`.
+
+### Artifact events
 
 Events (entity `issue`): `artifact.created` `{artifact_id, name, kind}` and
 `artifact.revision_added` `{artifact_id, revision_id, revision, storage,

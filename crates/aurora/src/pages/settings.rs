@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
 
+use super::artifact_settings::{self, ArtifactsTab};
 use super::contexts::{apply, fresh_request_id};
 use super::{PageResult, html_response, not_found, ok, view};
 use crate::routes::ApiError;
@@ -43,13 +44,14 @@ pub struct ServerFacts {
 }
 
 /// The tabs, in order: the address after `/settings/` and the name.
-pub const TABS: [(&str, &str); 8] = [
+pub const TABS: [(&str, &str); 9] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
     ("agents", "Agents"),
     ("workers", "Workers"),
+    ("artifacts", "Artifacts"),
     ("mcp", "MCP"),
     ("appearance", "Appearance"),
 ];
@@ -152,6 +154,8 @@ pub struct PageData {
     pub users: Option<UsersData>,
     /// Only for the MCP tab.
     pub mcp: Option<McpData>,
+    /// Only for the Artifacts tab.
+    pub(super) artifacts: Option<ArtifactsTab>,
 }
 
 fn notice_text(tab: &str, code: Option<&str>) -> Option<&'static str> {
@@ -164,7 +168,7 @@ fn notice_text(tab: &str, code: Option<&str>) -> Option<&'static str> {
 }
 
 /// The normal refusal page, inside the person's frame.
-async fn denied(store: &Store, principal: Principal) -> Response {
+pub(super) async fn denied(store: &Store, principal: Principal) -> Response {
     let err = ApiError::from(StoreError::from(Rejection::Forbidden(
         "only the owner can change server settings".into(),
     )));
@@ -182,7 +186,7 @@ fn tab_of(name: &str) -> Option<&'static str> {
     TABS.iter().map(|(tab, _)| *tab).find(|tab| *tab == name)
 }
 
-async fn load(
+pub(super) async fn load(
     store: &Store,
     principal: Principal,
     tab: &'static str,
@@ -223,7 +227,12 @@ async fn load(
             local_install: false,
         }
     });
+    let artifacts = match tab {
+        "artifacts" => Some(artifact_settings::load(store, done).await?),
+        _ => None,
+    };
     Ok(PageData {
+        artifacts,
         user,
         owner: principal.is_owner(),
         tab,

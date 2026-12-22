@@ -319,12 +319,12 @@ async fn limits_default_to_25_mib_and_1_gib_and_can_be_changed_by_the_owner() {
     assert_eq!(limits.max_file_bytes, DEFAULT_MAX_FILE_BYTES);
 
     let refusal = s
-        .read(|c| artifacts::check_room(c, "TRK", 25 * 1024 * 1024 + 1))
+        .read(|c| crate::artifact_retention::check_room(c, "TRK", 25 * 1024 * 1024 + 1, None))
         .await
         .unwrap();
     assert!(refusal.unwrap().contains("at most"));
     assert!(
-        s.read(|c| artifacts::check_room(c, "TRK", 25 * 1024 * 1024))
+        s.read(|c| crate::artifact_retention::check_room(c, "TRK", 25 * 1024 * 1024, None))
             .await
             .unwrap()
             .is_none()
@@ -359,7 +359,7 @@ async fn limits_default_to_25_mib_and_1_gib_and_can_be_changed_by_the_owner() {
         .unwrap_err();
     assert!(matches!(rejection(err), Rejection::Conflict(_)));
     let too_big = s
-        .read(|c| artifacts::check_room(c, "TRK", 11))
+        .read(|c| crate::artifact_retention::check_room(c, "TRK", 11, None))
         .await
         .unwrap();
     assert!(too_big.is_some());

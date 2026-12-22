@@ -725,6 +725,16 @@ fn api_tables() -> (Table, Table) {
             get(artifacts::list_comments).post(artifacts::add_comment),
         )
         .route(
+            "/projects/{key}/artifacts/retention",
+            &["GET", "PUT"],
+            get(artifacts::get_retention).put(artifacts::put_retention),
+        )
+        .route(
+            "/projects/{key}/artifacts/retention/run",
+            &["POST"],
+            post(artifacts::run_retention),
+        )
+        .route(
             "/settings/artifacts",
             &["GET", "PUT"],
             get(artifacts::get_settings).put(artifacts::put_settings),

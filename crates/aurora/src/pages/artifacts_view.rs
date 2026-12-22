@@ -17,6 +17,8 @@ use super::data::{ArtifactsData, TEXT_VIEW_BYTES};
 use super::time::when_tag;
 use super::view::{Frame, layout};
 
+const REMOVED: &str = "File removed by retention";
+
 pub(super) const RASTER: &[&str] = &[
     "image/png",
     "image/jpeg",
@@ -118,7 +120,9 @@ fn history_part(data: &ArtifactsData, artifact: &Artifact) -> Markup {
                             (size_text(revision.size)) ", " (provenance(data, revision))
                             ", " (when_tag(revision.created)) ", " (revision.media_type)
                         }
-                        @if revision.sha256.is_some() {
+                        @if revision.file_removed.is_some() {
+                            span.meta { (REMOVED) }
+                        } @else if revision.has_file() {
                             a.btn href=(content_url(key, artifact.id, revision.number))
                                 data-variant="outline" data-size="sm" download
                                 aria-label={ "Download revision " (revision.number) " of " (artifact.name) } {
@@ -149,7 +153,9 @@ fn facts(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Mark
             }
             dt { "Made" } dd { (provenance(data, revision)) ", " (when_tag(revision.created)) }
         }
-        @if revision.sha256.is_some() {
+        @if revision.file_removed.is_some() {
+            p.meta { (REMOVED) }
+        } @else if revision.has_file() {
             p {
                 a.btn href=(content_url(key, artifact.id, revision.number)) data-variant="default" download
                     aria-label={ "Download " (artifact.name) } { "Download" }
@@ -215,7 +221,7 @@ fn picture(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Ma
 }
 
 fn viewer(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -> Markup {
-    let stored = revision.sha256.is_some();
+    let stored = revision.has_file();
     html! {
         section #artifact-view aria-labelledby="artifact-view-title" {
             h2 #artifact-view-title { (artifact.name) ", revision " (revision.number) }

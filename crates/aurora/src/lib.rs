@@ -227,6 +227,9 @@ pub async fn serve_secure(
         &mut hooks,
         idem::spawn_purge(store.clone(), idem::PURGE_INTERVAL),
     );
+    // Files a crash left between marking and deleting go now.
+    let sweeping = store.clone();
+    tokio::spawn(async move { artifacts::sweep(&sweeping).await });
     if let Some(runner) = runner.clone() {
         hooks.register("runner", move || async move {
             runner.shutdown().await;
