@@ -12,6 +12,7 @@ const CSS: &str = include_str!("../../assets/app.css");
 const JS: &str = include_str!("../../assets/app.js");
 const ARTIFACTS_JS: &str = include_str!("../../assets/artifacts.js");
 const ICON: &str = include_str!("../../assets/icon.svg");
+const CHECKER: &str = include_str!("../../assets/checker.svg");
 const BASECOAT_CSS: &str = include_str!("../../assets/basecoat/basecoat.css");
 const BASECOAT_JS: &str = include_str!("../../assets/basecoat/basecoat.js");
 const CHAT_CSS: &str = include_str!("../../assets/chat/chat.css");
@@ -34,6 +35,7 @@ const CSS_HASH: u64 = fingerprint(CSS.as_bytes());
 const JS_HASH: u64 = fingerprint(JS.as_bytes());
 const ARTIFACTS_JS_HASH: u64 = fingerprint(ARTIFACTS_JS.as_bytes());
 const ICON_HASH: u64 = fingerprint(ICON.as_bytes());
+const CHECKER_HASH: u64 = fingerprint(CHECKER.as_bytes());
 const BASECOAT_CSS_HASH: u64 = fingerprint(BASECOAT_CSS.as_bytes());
 const BASECOAT_JS_HASH: u64 = fingerprint(BASECOAT_JS.as_bytes());
 const CHAT_CSS_HASH: u64 = fingerprint(CHAT_CSS.as_bytes());
@@ -108,6 +110,7 @@ pub async fn serve_asset(
             SCROLLER_JS_HASH,
         ),
         "icon.svg" => (ICON, "image/svg+xml", ICON_HASH),
+        "checker.svg" => (CHECKER, "image/svg+xml", CHECKER_HASH),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let etag = format!("\"{hash:016x}\"");
