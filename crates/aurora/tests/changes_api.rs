@@ -546,7 +546,9 @@ fn the_diff_scrolls_inside_its_box_at_any_width() {
     assert!(rule("\n.diff {").contains("white-space: pre"));
     assert!(rule("\n.changes-page,\n.diff-file {").contains("min-width: 0"));
     assert!(rule("\n\n.diff-file {").contains("overflow: hidden"));
-    assert!(rule("\n.settings-tabs,\n.issue-tabs {").contains("overflow-x: auto"));
+    let tabs = rule("\n.settings-tabs,\n.issue-tabs {");
+    assert!(tabs.contains("overflow-x: auto") && tabs.contains("overflow-y: hidden"));
+    assert!(!rule("\n.settings-tabs a,\n.issue-tabs a {").contains("margin-bottom"));
 }
 
 /// Killed after the change and its revision are written and before their
