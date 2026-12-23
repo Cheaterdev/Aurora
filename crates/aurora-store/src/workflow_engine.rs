@@ -553,7 +553,7 @@ fn limit_reached(
                                  json_extract(f.body_json, '$.link.action.assignee_id')))
                          OR EXISTS (SELECT 1 FROM json_each(f.body_json, '$.chain') c
                              JOIN agent a ON a.user_id =
-                                 json_extract(c.value, '$.action.assignee_id'))))
+                                 json_extract(c.value, '$.action.assignee_id')))))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
         params![workflow.id, origin.root, runs::CONSUMER],
         |r| Ok((r.get(0)?, r.get(1)?)),
