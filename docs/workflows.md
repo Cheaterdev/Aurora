@@ -255,6 +255,11 @@ a straight line.
 - [Round limits](#limits) count firings: set `round_limit` on the first block of
   a run; a block applied with the one before it takes none. Budgets and creation
   caps count what the whole run does.
+- A run budget must cover every agent run that the blocks applied together would
+  start: each new assignment of an agent and each agent a comment mentions. If it
+  does not, none of them is applied and the firing is `stopped_limit`. A block
+  that waits or asks is counted when its own firing is due. Cost budgets stop
+  only a firing that comes after the money is spent.
 - The loop checks look at the whole chain: a first block without a condition is
   refused when any block of the chain writes its event.
 - Refused: an `after` that names no block or goes round in a circle. After a

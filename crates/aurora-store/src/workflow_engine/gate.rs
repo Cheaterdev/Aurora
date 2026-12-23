@@ -90,15 +90,31 @@ impl Gate for WorkflowPause {
 /// marker or raises the limit.
 pub struct WorkflowLimit {
     at: Option<i64>,
+    /// How many runs the firing starts, when that is known.
+    runs: Option<i64>,
 }
 
 impl WorkflowLimit {
     /// Counting up to the present moment.
-    pub const NOW: WorkflowLimit = WorkflowLimit { at: None };
+    pub const NOW: WorkflowLimit = WorkflowLimit {
+        at: None,
+        runs: None,
+    };
 
     /// Counting up to `now`.
     pub fn at(now: i64) -> Self {
-        WorkflowLimit { at: Some(now) }
+        WorkflowLimit {
+            at: Some(now),
+            runs: None,
+        }
+    }
+
+    /// [`Self::at`] for a firing that starts `runs` runs.
+    pub(super) fn covering(now: i64, runs: i64) -> Self {
+        WorkflowLimit {
+            at: Some(now),
+            runs: Some(runs),
+        }
     }
 }
 
@@ -147,7 +163,7 @@ impl Gate for WorkflowLimit {
             &firing.link_key,
             &firing.body.link,
             &firing.body.origin,
-            starts_run || wakes,
+            self.runs.unwrap_or(i64::from(starts_run || wakes)),
         )?;
         Ok(verdict(reached))
     }

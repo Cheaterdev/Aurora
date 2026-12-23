@@ -465,8 +465,71 @@ pub(crate) fn inherit_mark(
     Ok(())
 }
 
-/// The limit that following `link` now would pass, in words, and whether it
-/// clears by itself. The words name the limit and not the amount spent: one
+/// How many runs the runner will start for the events after `after`.
+fn runs_asked(conn: &Connection, mut after: i64) -> Result<i64, StoreError> {
+    let mut asked = 0_i64;
+    loop {
+        let limit = Some(events::MAX_LIMIT);
+        let found = events::read_events(conn, after, limit, &EventFilter::default())?;
+        let Some(last) = found.last() else {
+            return Ok(asked);
+        };
+        after = last.id;
+        for event in &found {
+            asked = asked.saturating_add(runs_of(conn, event)?);
+        }
+    }
+}
+
+fn runs_of(conn: &Connection, event: &Event) -> Result<i64, StoreError> {
+    let asked = crate::agents::triggers_for_event(conn, event)?.len();
+    Ok(i64::try_from(asked).unwrap_or(i64::MAX))
+}
+
+/// The runs the workflow's firings asked for that the runner has yet to start:
+/// all of them, and those of the pass of work that began with firing `root`.
+/// Without these, links acting in quick succession would all be under the
+/// budget.
+fn runs_coming(
+    conn: &Connection,
+    workflow_id: i64,
+    root: Option<i64>,
+) -> Result<(i64, i64), StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT e.id, MAX(COALESCE(f.id = ?2
+                    OR json_extract(f.body_json, '$.origin.root') = ?2, 0))
+         FROM event e
+         JOIN workflow_firing_event w
+           ON w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = e.id
+         JOIN workflow_firing f ON f.id = w.firing_id
+         WHERE e.id > (SELECT last_event_id FROM consumer_cursor WHERE name = ?3)
+           AND f.workflow_id = ?1 AND f.state = 'fired'
+           AND (e.kind = 'mention.created'
+                OR (w.link_key = '' AND e.kind IN ('issue.created', 'issue.updated')))
+           AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)
+         GROUP BY e.id",
+    )?;
+    let waiting = stmt
+        .query_map(params![workflow_id, root, runs::CONSUMER], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let (mut day, mut pass) = (0_i64, 0_i64);
+    for (id, in_pass) in waiting {
+        let found = events::read_events(conn, id - 1, Some(1), &EventFilter::default())?;
+        for event in found.iter().filter(|e| e.id == id) {
+            let asked = runs_of(conn, event)?;
+            day = day.saturating_add(asked);
+            if in_pass {
+                pass = pass.saturating_add(asked);
+            }
+        }
+    }
+    Ok((day, pass))
+}
+
+/// The limit that following `link` now, starting `starts` runs, would pass, in
+/// words, and whether it clears by itself. The words name the limit and not the amount spent: one
 /// comment per card and wording. A per-day budget clears as the day passes;
 /// a round limit or a per-run budget holds for the rest of that pass of work.
 fn limit_reached(
@@ -476,7 +539,7 @@ fn limit_reached(
     link_key: &str,
     matched: &Link,
     origin: &Origin,
-    starts_run: bool,
+    starts: i64,
 ) -> Result<Option<(String, Lasting)>, StoreError> {
     let definition = &workflow.definition;
     // The limits as they are now, so that a person can raise them.
@@ -501,7 +564,7 @@ fn limit_reached(
             Lasting::Permanent,
         )));
     }
-    if !starts_run {
+    if starts == 0 {
         return Ok(None);
     }
     let budget = &definition.budget;
@@ -532,32 +595,7 @@ fn limit_reached(
         )?,
         None => (0, 0),
     };
-    // What the runner has yet to read: without these, links acting in quick
-    // succession would all be under the budget.
-    let (day_coming, pass_coming): (i64, i64) = conn.query_row(
-        "SELECT COUNT(DISTINCT f.id),
-                COUNT(DISTINCT CASE WHEN f.id = ?2
-                    OR json_extract(f.body_json, '$.origin.root') = ?2 THEN f.id END)
-         FROM event e
-         JOIN workflow_firing_event w
-           ON w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = e.id
-         JOIN workflow_firing f ON f.id = w.firing_id
-         WHERE e.id > (SELECT last_event_id FROM consumer_cursor WHERE name = ?3)
-           AND f.workflow_id = ?1 AND f.state = 'fired'
-           AND ((e.kind = 'mention.created'
-                 AND json_extract(e.payload_json, '$.user_kind') = 'agent')
-                OR (e.kind = 'issue.updated' AND w.link_key = ''
-                    AND (json_extract(f.body_json, '$.link.action.kind') = 'delegate'
-                         OR (json_extract(f.body_json, '$.link.action.kind') = 'assign'
-                             AND EXISTS (SELECT 1 FROM agent a WHERE a.user_id =
-                                 json_extract(f.body_json, '$.link.action.assignee_id')))
-                         OR EXISTS (SELECT 1 FROM json_each(f.body_json, '$.chain') c
-                             JOIN agent a ON a.user_id =
-                                 json_extract(c.value, '$.action.assignee_id')))))
-           AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
-        params![workflow.id, origin.root, runs::CONSUMER],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (day_coming, pass_coming) = runs_coming(conn, workflow.id, origin.root)?;
     let day_runs = day_runs.saturating_add(day_coming);
     let pass_runs = pass_runs.saturating_add(pass_coming);
     let budgets = [
@@ -588,7 +626,14 @@ fn limit_reached(
     ];
     Ok(budgets.into_iter().find_map(|(name, max, used, lasting)| {
         let max = max?;
-        (used >= max).then(|| (format!("budget {name} reached ({max})"), lasting))
+        // Each run takes one of a run budget; a cost is known only afterwards.
+        let wanted = if name.starts_with("max_runs") {
+            starts
+        } else {
+            1
+        };
+        (used.saturating_add(wanted) > max)
+            .then(|| (format!("budget {name} reached ({max})"), lasting))
     }))
 }
 
@@ -1986,6 +2031,7 @@ fn act_block(
         .map(|limits| UnderLimits::enter(Some(limits)));
     let own = workflow_plan::before_own_write(tx, workflow.id)?;
     let alone = body.segment().nth(1).is_none();
+    let before = events::latest_event_id(tx)?;
     let mut created = None;
     let mut cards = 0_i64;
     // Anything but done returns at once: the caller rolls all of it back.
@@ -2022,6 +2068,16 @@ fn act_block(
                 return Ok(Err(No::Refused(format!("block \"{}\": {why}", link.key))));
             }
             other => return Ok(other),
+        }
+    }
+    // How many runs all of it starts is known only now; the caller rolls it
+    // back when the budget does not cover them.
+    let asked = runs_asked(tx, before)?;
+    if asked > 0 {
+        let gate = WorkflowLimit::covering(now, asked);
+        let limits = gate::ask(tx, &gate, due.project_id, due.id)?;
+        if !limits.allowed() {
+            return Ok(Err(No::Limit(Box::new(limits))));
         }
     }
     if let Some(own) = own {

@@ -322,6 +322,90 @@ async fn a_block_that_waits_acts_later_with_those_after_it() {
 }
 
 #[tokio::test]
+async fn a_run_of_blocks_needs_budget_for_every_agent_run_it_starts() {
+    for (budget, max, applied) in [
+        ("max_runs_per_day", 1, false),
+        ("max_runs_per_day", 2, true),
+        ("max_runs_per_workflow_run", 1, false),
+        ("max_runs_per_workflow_run", 2, true),
+    ] {
+        let case = format!("{budget} {max}");
+        let (_dir, store) = world(0).await;
+        run_engine(&store, 10).await;
+        let call = json!({"kind": "comment", "text": "@bot look"});
+        let definition = json!({
+            "name": "rules",
+            "budget": { budget: max },
+            "links": [
+                block("one", "issue.updated", by_person("two"), call.clone()),
+                then("note", "one", json!({"kind": "comment", "text": "noted"})),
+                then("two", "note", call),
+            ],
+        });
+        store
+            .write(move |tx| {
+                workflows::set_enabled(tx, 20, &owner(), "TRK", "build", false)?;
+                workflows::create_workflow(tx, 21, &owner(), "TRK", Draft { definition })?;
+                workflows::set_enabled(tx, 22, &owner(), "TRK", "rules", true)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        retitle(&store, "two").await;
+        run_engine(&store, 100).await;
+        let (state, reason) = state(&store).await;
+        let comments = number(&store, "SELECT COUNT(*) FROM comment").await;
+        if applied {
+            assert_eq!(state, "fired", "{case}: {reason}");
+            assert_eq!(comments, 3, "{case}");
+        } else {
+            assert_eq!(state, "stopped_limit", "{case}: {reason}");
+            assert!(reason.contains(budget), "{case}: {reason}");
+            // Only the note that says so.
+            assert_eq!(comments, 1, "{case}");
+            assert_eq!(number(&store, NOTES).await, 0, "{case}");
+            let mentions = "SELECT COUNT(*) FROM event WHERE kind = 'mention.created'";
+            assert_eq!(number(&store, mentions).await, 0, "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn runs_a_block_chain_asked_for_count_before_they_start() {
+    let (_dir, store) = world(0).await;
+    run_engine(&store, 10).await;
+    let call = json!({"kind": "comment", "text": "@bot look"});
+    let definition = json!({
+        "name": "rules",
+        "budget": {"max_runs_per_day": 3},
+        "links": [
+            block("one", "issue.updated", json!({"field": "actor_id", "op": "eq",
+                "value": crate::tests_support::TEST_USER_ID}), call.clone()),
+            then("two", "one", call),
+        ],
+    });
+    store
+        .write(move |tx| {
+            crate::events::register_consumer(tx, 15, runs::CONSUMER, crate::events::Start::Latest)?;
+            workflows::set_enabled(tx, 20, &owner(), "TRK", "build", false)?;
+            workflows::create_workflow(tx, 21, &owner(), "TRK", Draft { definition })?;
+            workflows::set_enabled(tx, 22, &owner(), "TRK", "rules", true)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for title in ["two", "three"] {
+        retitle(&store, title).await;
+        run_engine(&store, 100).await;
+    }
+    assert_eq!(number(&store, DONE_FIRINGS).await, 1);
+    let stopped = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'";
+    assert_eq!(number(&store, stopped).await, 1);
+    let mentions = "SELECT COUNT(*) FROM event WHERE kind = 'mention.created'";
+    assert_eq!(number(&store, mentions).await, 2);
+}
+
+#[tokio::test]
 async fn a_chain_that_sets_itself_off_stops_at_the_round_limit() {
     let (_dir, store) = world(0).await;
     let todo = number(
