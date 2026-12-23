@@ -272,8 +272,12 @@ pub struct Link {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// The event kind.
+    /// The event kind. Empty for a block after another, which has `after`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub on: String,
+    /// The key of the action block this one follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
     #[serde(default = "always")]
     pub condition: Value,
     pub action: LinkAction,
@@ -297,10 +301,22 @@ impl Link {
     }
 
     pub fn settle_millis(&self) -> i64 {
+        // A block after another goes on at once unless it asks to wait.
+        let unset = if self.after.is_some() {
+            0
+        } else {
+            DEFAULT_SETTLE_SECONDS
+        };
         self.settle_seconds
-            .unwrap_or(DEFAULT_SETTLE_SECONDS)
+            .unwrap_or(unset)
             .clamp(0, MAX_SETTLE_SECONDS)
             * 1000
+    }
+
+    /// Whether this block is applied together with the one before it: it comes
+    /// after one, and neither waits nor asks a person.
+    pub fn joined(&self) -> bool {
+        self.after.is_some() && self.settle_millis() == 0 && !self.requires_confirmation
     }
 }
 
@@ -360,6 +376,22 @@ pub struct Definition {
     pub nodes: Vec<Node>,
     #[serde(default)]
     pub links: Vec<Link>,
+}
+
+impl Definition {
+    /// The blocks after the link `key`, in order.
+    pub fn followers(&self, key: &str) -> Vec<Link> {
+        let mut out: Vec<Link> = Vec::new();
+        let mut at = key;
+        while out.len() < self.links.len() {
+            let Some(next) = self.links.iter().find(|l| l.after.as_deref() == Some(at)) else {
+                break;
+            };
+            at = &next.key;
+            out.push(next.clone());
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -682,7 +714,11 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 );
             }
         }
-        if link.on == idea_planner::TRIGGER {
+        // What set off the chain this link is on.
+        let trigger = head_of(def, link).map_or("", |head| head.on.as_str());
+        if link.after.is_some() {
+            check_after(&mut p, &at, link, def);
+        } else if link.on == idea_planner::TRIGGER {
             check_planner_link(&mut p, &at, link, def);
         } else if link.on == crate::initiatives::COMPLETED_KIND {
             check_completion_link(&mut p, &at, link);
@@ -717,7 +753,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 );
             }
         };
-        if link.is_block() {
+        if link.is_block() && link.after.is_none() {
             check_block(&mut p, &at, link, def, world);
         }
         match &link.action {
@@ -755,7 +791,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                         format!("{id} is not an issue type of project {}", world.project),
                     );
                 }
-                if !in_initiative && link.on != crate::initiatives::COMPLETED_KIND {
+                if !in_initiative && trigger != crate::initiatives::COMPLETED_KIND {
                     p.add(
                         format!("{at}.action.in_initiative"),
                         "only a card made for a completed initiative can stay out of it",
@@ -826,13 +862,103 @@ fn check_block_only(p: &mut Problems, at: &str, link: &Link) {
     }
 }
 
-/// The loops a block could make that are certain from the definition alone, as
-/// for an automation rule. The others end at the round limit.
+/// The first link of the chain `link` is on; `None` when `after` leads nowhere
+/// or round in a circle.
+fn head_of<'a>(def: &'a Definition, link: &'a Link) -> Option<&'a Link> {
+    let mut at = link;
+    for _ in 0..=def.links.len() {
+        let Some(key) = &at.after else {
+            return Some(at);
+        };
+        at = def.links.iter().find(|l| &l.key == key)?;
+    }
+    None
+}
+
+fn check_after(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
+    let Some(after) = &link.after else {
+        return;
+    };
+    if !link.is_block() {
+        p.add(
+            format!("{at}.after"),
+            "only an action block (no `from`, no `to`, a board action) can follow a block",
+        );
+    }
+    if !link.on.is_empty() {
+        p.add(
+            format!("{at}.on"),
+            "a block after another takes no event: it follows the block in `after`",
+        );
+    }
+    if link.condition.as_object().is_none_or(|c| !c.is_empty()) {
+        p.add(
+            format!("{at}.condition"),
+            "a block after another takes no condition: set it on the first block",
+        );
+    }
+    if !def.links.iter().any(|l| &l.key == after && l.is_block()) {
+        p.add(
+            format!("{at}.after"),
+            format!("{after:?} is not an action block of this workflow"),
+        );
+        return;
+    }
+    let siblings = def.links.iter().filter(|l| l.after.as_ref() == Some(after));
+    if siblings
+        .take_while(|l| !std::ptr::eq(*l, link))
+        .next()
+        .is_some()
+    {
+        p.add(
+            format!("{at}.after"),
+            format!("another block already follows {after:?}"),
+        );
+    }
+    if link.joined() && link.round_limit.is_some() {
+        p.add(
+            format!("{at}.round_limit"),
+            "this block is applied with the one before it: set the limit on the first",
+        );
+    }
+    let Some(head) = head_of(def, link) else {
+        p.add(
+            format!("{at}.after"),
+            "these blocks follow each other in a circle",
+        );
+        return;
+    };
+    // The first card made reopens the initiative, so nothing may come later,
+    // and there is no card to do anything else to.
+    if head.on == crate::initiatives::COMPLETED_KIND {
+        if !matches!(link.action, LinkAction::CreateCard { .. }) {
+            p.add(
+                format!("{at}.action"),
+                "a completed initiative has no card: blocks here can only create_card",
+            );
+        }
+        if !link.joined() {
+            p.add(
+                format!("{at}.after"),
+                "blocks on a completed initiative cannot wait or ask for confirmation",
+            );
+        }
+    }
+}
+
+/// The loops a block and those after it could make that are certain from the
+/// definition alone, as for an automation rule. The others end at the round
+/// limit.
 fn check_block(p: &mut Problems, at: &str, link: &Link, def: &Definition, world: &World) {
     if link.condition.as_object().is_none_or(|c| !c.is_empty()) {
         return;
     }
-    if link.action.writes() == Some(link.on.as_str()) {
+    let mut chain = vec![link.clone()];
+    chain.extend(def.followers(&link.key));
+    if chain
+        .iter()
+        .any(|l| l.action.writes() == Some(link.on.as_str()))
+    {
         p.add(
             format!("{at}.condition"),
             format!(
@@ -844,7 +970,7 @@ fn check_block(p: &mut Problems, at: &str, link: &Link, def: &Definition, world:
     }
     if link.on.starts_with("run.")
         && link.round_limit.or(def.round_limit).is_none()
-        && starts_run(&link.action, world)
+        && chain.iter().any(|l| starts_run(&l.action, world))
     {
         p.add(
             format!("{at}.round_limit"),
@@ -2246,6 +2372,64 @@ mod tests {
             found.iter().any(|p| p.contains("trigger itself")),
             "{found:?}"
         );
+    }
+
+    fn chain(links: Value) -> Vec<String> {
+        block_problems(json!({"name": "rules", "links": links}))
+    }
+
+    fn says(found: &[String], path: &str, words: &str) {
+        assert!(
+            found
+                .iter()
+                .any(|p| p.starts_with(path) && p.contains(words)),
+            "{path} {words}: {found:?}"
+        );
+    }
+
+    #[test]
+    fn blocks_follow_a_block_in_a_straight_line() {
+        let head = json!({"key": "a", "on": "issue.created",
+                          "action": {"kind": "comment", "text": "hi"}});
+        let then = |key: &str, after: &str| json!({"key": key, "after": after, "action": {"kind": "add_label", "label_id": 7}});
+        assert!(chain(json!([head, then("b", "a"), then("c", "b")])).is_empty());
+
+        says(
+            &chain(json!([head, then("b", "x")])),
+            "links[1].after",
+            "not an action block",
+        );
+        says(
+            &chain(json!([head, then("b", "c"), then("c", "b")])),
+            "links[1].after",
+            "circle",
+        );
+        says(
+            &chain(json!([head, then("b", "a"), then("c", "a")])),
+            "links[2].after",
+            "already follows",
+        );
+        let mut both = then("b", "a");
+        both["on"] = json!("issue.created");
+        says(&chain(json!([head, both])), "links[1].on", "no event");
+        let mut limited = then("b", "a");
+        limited["round_limit"] = json!(2);
+        says(
+            &chain(json!([head, limited.clone()])),
+            "links[1].round_limit",
+            "first",
+        );
+        limited["settle_seconds"] = json!(5);
+        assert!(chain(json!([head, limited])).is_empty());
+    }
+
+    #[test]
+    fn a_chain_that_would_trigger_itself_is_refused() {
+        let found = chain(json!([
+            {"key": "a", "on": "comment.created", "action": {"kind": "add_label", "label_id": 7}},
+            {"key": "b", "after": "a", "action": {"kind": "comment", "text": "again"}},
+        ]));
+        says(&found, "links[0].condition", "trigger itself");
     }
 
     #[test]

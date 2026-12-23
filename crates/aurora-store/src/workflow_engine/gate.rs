@@ -16,7 +16,7 @@ use super::{Body, cap_reached, limit_reached, wakes_agent};
 use crate::StoreError;
 use crate::events;
 use crate::gates::{self, Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
-use crate::workflows::{self, LinkAction, Workflow};
+use crate::workflows::{self, Link, LinkAction, Workflow};
 
 /// The names of the gates in decision events.
 pub const PAUSE_GATE: &str = "workflow_pause";
@@ -133,15 +133,13 @@ impl Gate for WorkflowLimit {
                 && !firing.body.link.is_block());
         // A mention or an assignment of an agent starts a run too.
         let found = events::read_events(conn, firing.event_id - 1, Some(1), &Default::default())?;
-        let wakes_agent = match found.first() {
-            Some(event) => wakes_agent(
-                conn,
-                &firing.workflow.definition.name,
-                &firing.body.link,
-                event,
-            )?,
-            None => false,
-        };
+        let mut wakes = false;
+        if let Some(event) = found.first() {
+            let name = &firing.workflow.definition.name;
+            for link in firing.body.segment() {
+                wakes |= wakes_agent(conn, name, link, event)?;
+            }
+        }
         let reached = limit_reached(
             conn,
             self.at.unwrap_or_else(crate::now_millis),
@@ -149,7 +147,7 @@ impl Gate for WorkflowLimit {
             &firing.link_key,
             &firing.body.link,
             &firing.body.origin,
-            starts_run || wakes_agent,
+            starts_run || wakes,
         )?;
         Ok(verdict(reached))
     }
@@ -194,7 +192,8 @@ impl Gate for CreationCap {
         let Some(firing) = look(conn, subject)? else {
             return Ok(Verdict::Allow);
         };
-        if !matches!(firing.body.link.action, LinkAction::CreateCard { .. }) {
+        let creates = |l: &Link| matches!(l.action, LinkAction::CreateCard { .. });
+        if !firing.body.segment().any(creates) {
             return Ok(Verdict::Allow);
         }
         let reached = cap_reached(
@@ -202,6 +201,7 @@ impl Gate for CreationCap {
             self.at.unwrap_or_else(crate::now_millis),
             &firing.workflow,
             &firing.body.origin,
+            firing.id,
         )?;
         Ok(verdict(reached))
     }
@@ -224,6 +224,7 @@ fn verdict(reached: Option<(String, Lasting)>) -> Verdict {
 /// A firing with its link as it was when the event matched, and its workflow
 /// as it is now.
 struct Looked {
+    id: i64,
     workflow: Workflow,
     link_key: String,
     body: Body,
@@ -257,6 +258,7 @@ fn look(conn: &Connection, subject: &Subject) -> Result<Option<Looked>, StoreErr
         .into_iter()
         .find(|w| w.id == workflow_id);
     Ok(workflow.map(|workflow| Looked {
+        id: firing_id,
         workflow,
         link_key,
         body,

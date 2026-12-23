@@ -496,7 +496,10 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
     let trigger = from.is_empty();
     let completed = text(link, "on") == COMPLETED_KIND;
     let kind = link.get("action").map_or("", |a| text(a, "kind"));
-    let title = if trigger {
+    let after = text(link, "after");
+    let title = if !after.is_empty() {
+        format!("After: {after}")
+    } else if trigger {
         format!("When: {}", trigger_words(text(link, "on")))
     } else {
         format!(

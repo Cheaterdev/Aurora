@@ -166,7 +166,8 @@ by posting the page, and deleting does not ask.
 |---|---|---|
 | `key` | Unique among the links. | required |
 | `from` | Node whose work the event belongs to. Absent: any event of the project. | none |
-| `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required |
+| `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
+| `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
 | `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
@@ -206,10 +207,11 @@ thing on the board, and no agent is needed for it.
 - `settle_seconds` (120 unless set), `requires_confirmation`, `round_limit`,
   pause, the held label, the creation caps and the plan check (for a block
   that would start a run) apply as for any link.
-- One block has one action, applied in the firing's transaction: all of it or
-  nothing, once, also when the event is delivered twice or the server is killed.
-  Blocks on the same trigger are separate firings, so a move or an assignment by
-  one makes the others that wait on the card stale.
+- One block has one action, applied in the firing's transaction: once, also when
+  the event is delivered twice or the server is killed. To do several things in
+  order, [chain blocks](#blocks-after-blocks). Blocks on the same trigger are
+  separate firings, so a move or an assignment by one makes the others that wait
+  on the card stale.
 - A workflow of blocks only needs no `budget`, unless a block can start a run by
   assigning an agent or mentioning one. If placeholders bring a mention into a
   workflow without a budget, the firing is `refused`.
@@ -222,6 +224,44 @@ thing on the board, and no agent is needed for it.
   [round limit](#limits).
 - Templates cannot carry `assign`, the label actions or `type_id` yet, and the
   canvas has no fields for them: edit the definition as text.
+
+### Blocks after blocks
+
+A block with `after`, the key of another block, follows it instead of an event.
+It has no `on` and no `condition`. At most one block follows each, so a chain is
+a straight line.
+
+```json
+{ "name": "rules",
+  "links": [
+    { "key": "note", "on": "issue.moved",
+      "condition": { "field": "to_state_type", "op": "eq", "value": "completed" },
+      "action": { "kind": "comment", "text": "{issue} is done" } },
+    { "key": "unassign", "after": "note",
+      "action": { "kind": "assign", "assignee_id": null } } ] }
+```
+
+- A following block is applied **with the one before it** when its
+  `settle_seconds` is absent or 0 and it has no `requires_confirmation`. Such a
+  run is one firing under the first block's key, in one transaction: all of it
+  or nothing, also when the server is killed. If one block is refused (a creation
+  cap, a completion rule, a limit), nothing of the run is done and the reason is
+  recorded on the firing. A move that needs a person's confirmation then marks
+  the card ready only when it is the only block of the run.
+- A following block that **waits or asks** gets a firing of its own, recorded
+  when the run before it is applied, and takes the blocks after it along. It is
+  checked like any firing: the card may have gone stale meanwhile. What was
+  applied before stays.
+- [Round limits](#limits) count firings: set `round_limit` on the first block of
+  a run; a block applied with the one before it takes none. Budgets and creation
+  caps count what the whole run does.
+- The loop checks look at the whole chain: a first block without a condition is
+  refused when any block of the chain writes its event.
+- Refused: an `after` that names no block or goes round in a circle. After a
+  block on `initiative.completed` only `create_card` can follow, without a wait
+  or a confirmation.
+- The canvas draws these as blocks without a step and cannot add them yet: edit
+  the definition as text.
 
 ## Completed initiatives
 

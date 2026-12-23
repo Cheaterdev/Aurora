@@ -241,9 +241,9 @@ pub fn carry_renames(before: &Value, after: &mut Value) {
     }
     if let Some(list) = after.get_mut("links").and_then(Value::as_array_mut) {
         for link in list {
-            for side in ["from", "to"] {
+            for (side, names) in [("from", &nodes), ("to", &nodes), ("after", &links)] {
                 if let Some(end) = link.get_mut(side)
-                    && let Some(new) = end.as_str().and_then(|key| nodes.get(key))
+                    && let Some(new) = end.as_str().and_then(|key| names.get(key))
                 {
                     *end = Value::from(new.as_str());
                 }

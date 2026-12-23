@@ -14,14 +14,15 @@ async fn blocks(store: &Store, links: Value) {
     store
         .write(move |tx| {
             workflows::set_enabled(tx, 20, &owner(), "TRK", "build", false)?;
-            let definition = json!({"name": "rules", "links": links});
-            workflows::create_workflow(tx, 21, &owner(), "TRK", Draft { definition })?;
-            workflows::set_enabled(tx, 22, &owner(), "TRK", "rules", true)?;
+            // Before the workflow: a definition names only labels that exist.
             tx.execute(
                 "INSERT INTO label (project_id, name, color)
                  SELECT id, 'seen', '#000000' FROM project",
                 [],
             )?;
+            let definition = json!({"name": "rules", "links": links});
+            workflows::create_workflow(tx, 21, &owner(), "TRK", Draft { definition })?;
+            workflows::set_enabled(tx, 22, &owner(), "TRK", "rules", true)?;
             Ok(())
         })
         .await
@@ -217,6 +218,150 @@ async fn a_block_and_a_rule_that_undo_each_other_stop_at_the_round_limit() {
         assert!(number(&store, stopped).await >= 1, "{rules_first}");
         assert!(number(&store, FIRINGS).await <= 2 * engine::DEFAULT_ROUNDS + 2);
     }
+}
+
+fn then(key: &str, after: &str, action: Value) -> Value {
+    json!({"key": key, "after": after, "action": action})
+}
+
+const DONE_FIRINGS: &str = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'fired'";
+const NOTES: &str = "SELECT COUNT(*) FROM comment WHERE body = 'noted'";
+const LABELLED: &str = "SELECT COUNT(*) FROM issue_label WHERE issue_id = 1";
+
+#[tokio::test]
+async fn a_straight_run_of_blocks_is_applied_once_by_one_firing() {
+    let (_dir, store) = world(0).await;
+    blocks(
+        &store,
+        json!([
+            block(
+                "note",
+                "issue.updated",
+                by_person("two"),
+                json!({"kind": "comment", "text": "noted"})
+            ),
+            then("mark", "note", json!({"kind": "add_label", "label_id": 1})),
+            then("mine", "mark", json!({"kind": "assign", "assignee_id": 1})),
+        ]),
+    )
+    .await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    redeliver(&store, 200).await;
+    assert_eq!(number(&store, FIRINGS).await, 1);
+    assert_eq!(number(&store, DONE_FIRINGS).await, 1);
+    assert_eq!(number(&store, NOTES).await, 1);
+    assert_eq!(number(&store, LABELLED).await, 1);
+    let assigned = "SELECT COUNT(*) FROM issue WHERE number = 1 AND assignee_id = 1";
+    assert_eq!(number(&store, assigned).await, 1);
+}
+
+#[tokio::test]
+async fn a_block_that_cannot_act_takes_the_whole_run_with_it() {
+    let (_dir, store) = world(0).await;
+    let column = number(&store, STARTED).await;
+    run_engine(&store, 10).await;
+    let make = |title: &str| json!({"kind": "create_card", "title": title, "column_id": column});
+    // The second card is one past the cap.
+    let definition = json!({
+        "name": "rules",
+        "caps": {"cards_per_run": 1},
+        "links": [
+            block("one", "issue.updated", by_person("two"), make("first")),
+            then("note", "one", json!({"kind": "comment", "text": "noted"})),
+            then("two", "note", make("second")),
+        ],
+    });
+    store
+        .write(move |tx| {
+            workflows::set_enabled(tx, 20, &owner(), "TRK", "build", false)?;
+            workflows::create_workflow(tx, 21, &owner(), "TRK", Draft { definition })?;
+            workflows::set_enabled(tx, 22, &owner(), "TRK", "rules", true)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    let (state, reason) = state(&store).await;
+    assert_eq!(state, "refused", "{reason}");
+    assert!(reason.contains("cards_per_run"), "{reason}");
+    assert_eq!(number(&store, NOTES).await, 0);
+    assert_eq!(number(&store, "SELECT COUNT(*) FROM issue").await, 1);
+}
+
+#[tokio::test]
+async fn a_block_that_waits_acts_later_with_those_after_it() {
+    let (_dir, store) = world(0).await;
+    let mut later = then("mark", "note", json!({"kind": "add_label", "label_id": 1}));
+    later["settle_seconds"] = json!(60);
+    blocks(
+        &store,
+        json!([
+            block(
+                "note",
+                "issue.updated",
+                by_person("two"),
+                json!({"kind": "comment", "text": "noted"})
+            ),
+            later,
+            then("mine", "mark", json!({"kind": "assign", "assignee_id": 1})),
+        ]),
+    )
+    .await;
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    assert_eq!(number(&store, NOTES).await, 1);
+    assert_eq!(number(&store, LABELLED).await, 0);
+    assert_eq!(number(&store, FIRINGS).await, 2);
+    run_engine(&store, 100_000).await;
+    redeliver(&store, 100_100).await;
+    assert_eq!(number(&store, DONE_FIRINGS).await, 2);
+    assert_eq!(number(&store, NOTES).await, 1);
+    assert_eq!(number(&store, LABELLED).await, 1);
+}
+
+#[tokio::test]
+async fn a_chain_that_sets_itself_off_stops_at_the_round_limit() {
+    let (_dir, store) = world(0).await;
+    let todo = number(
+        &store,
+        "SELECT id FROM \"column\" WHERE state_type = 'unstarted' LIMIT 1",
+    )
+    .await;
+    let started = number(&store, STARTED).await;
+    blocks(
+        &store,
+        json!([
+            block(
+                "back",
+                "issue.moved",
+                json!({"field": "to_state_type", "op": "eq", "value": "started"}),
+                json!({"kind": "move", "column_id": todo})
+            ),
+            then(
+                "again",
+                "back",
+                json!({"kind": "move", "column_id": started})
+            ),
+        ]),
+    )
+    .await;
+    store
+        .write(move |tx| {
+            let target = MoveTarget {
+                column_id: started,
+                ..MoveTarget::default()
+            };
+            crate::issues::move_issue(tx, 30, &owner(), "TRK", 1, target)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 100).await;
+    let stopped = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'";
+    assert_eq!(number(&store, stopped).await, 1);
+    assert_eq!(number(&store, DONE_FIRINGS).await, engine::DEFAULT_ROUNDS);
 }
 
 #[tokio::test]

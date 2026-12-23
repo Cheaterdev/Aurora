@@ -174,14 +174,18 @@ fn edge_words(link: &Value) -> String {
     words
 }
 
+/// What a link with no step before it waits for: an event, or a block.
+fn start_words(link: &Value) -> String {
+    match text(link, "after") {
+        "" => trigger_words(text(link, "on")).to_string(),
+        after => format!("after {after}"),
+    }
+}
+
 /// The whole of a link, for its tooltip.
 fn link_words(link: &Value) -> String {
     let kind = link.get("action").map_or("", |a| text(a, "kind"));
-    let mut words = format!(
-        "{}: {}",
-        trigger_words(text(link, "on")),
-        action_words(kind)
-    );
+    let mut words = format!("{}: {}", start_words(link), action_words(kind));
     let condition = condition_of(link);
     if !condition.is_empty() {
         words = format!("{words}, if {condition}");
@@ -376,7 +380,7 @@ fn pill(links: &[Value], own: &[usize], problems: &[Problem], to: Option<&str>) 
                 rect.wf-pill-hit width=(NODE_W) height=(PILL_H) rx=(PILL_H / 2) {}
                 text.wf-pill-title x="50" y=(if condition.is_empty() && wait == 0 { 31 } else { 23 }) {
                     @if !bad.is_empty() { "\u{26a0} " }
-                    (short(&capital(trigger_words(text(link, "on"))), 22))
+                    (short(&capital(&start_words(link)), 22))
                 }
                 @let under = match (condition.is_empty(), wait) {
                     (true, 0) => String::new(),
@@ -421,7 +425,10 @@ fn chips<'a>(links: &'a [Value], own: &[usize]) -> Vec<(usize, i32, &'a str, i32
     let mut x = 50;
     let mut out = Vec::new();
     for &i in own {
-        let words = trigger_words(text(&links[i], "on")).trim_start_matches("card ");
+        let words = match text(&links[i], "after") {
+            "" => trigger_words(text(&links[i], "on")).trim_start_matches("card "),
+            _ => "then",
+        };
         let width = chip_width(words);
         if x + width > NODE_W - 8 {
             break;

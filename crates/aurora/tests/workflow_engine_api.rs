@@ -586,6 +586,65 @@ fn a_kill_around_a_limit_marker_loses_and_repeats_nothing() {
     assert_checks_green(&db, "after the dismissal");
 }
 
+/// The first fire is the run of blocks; the second the block that waits.
+#[test]
+fn a_kill_in_the_middle_of_a_run_of_blocks_keeps_all_or_none() {
+    for (failpoint, waits) in [
+        ("workflow_mid_fire:1", false),
+        ("workflow_mid_fire:2", true),
+    ] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let db = dir.path().join("test.db");
+        let owner = bootstrap(&db);
+        let mut server = start(&db, Some(failpoint));
+        let addr = server.addr.clone();
+        project(&addr, &owner, &[]);
+        let columns = ok(&addr, &owner, "GET", "/api/v1/projects/TRK/columns", None);
+        let target = columns[1]["id"].as_i64().expect("a second column");
+        let mut make = json!({"key": "make", "after": "note",
+            "action": {"kind": "create_card", "title": "next", "column_id": target}});
+        if waits {
+            make["settle_seconds"] = json!(1);
+        }
+        enable(
+            &addr,
+            &owner,
+            json!({
+                "name": "chain",
+                "links": [
+                    {"key": "note", "on": "issue.created", "settle_seconds": 0,
+                     "condition": {"field": "title", "op": "eq", "value": "one"},
+                     "action": {"kind": "comment", "text": "noted"}},
+                    make,
+                    {"key": "shift", "after": "make",
+                     "action": {"kind": "move", "column_id": target}},
+                ],
+            }),
+        );
+        card(&addr, &owner);
+        assert!(
+            server.wait_exit(Duration::from_secs(60)).is_some(),
+            "{failpoint}: the failpoint never hit"
+        );
+        drop(server);
+        let note = "SELECT COUNT(*) FROM comment WHERE body = 'noted'";
+        let made = "SELECT COUNT(*) FROM issue WHERE title = 'next'";
+        let moved = "SELECT COUNT(*) FROM event WHERE kind = 'issue.moved'";
+        assert_eq!(count(&db, note), i64::from(waits), "{failpoint}");
+        assert_eq!(count(&db, made), 0, "{failpoint}: half a run was kept");
+        assert_eq!(count(&db, moved), 0, "{failpoint}: half a run was kept");
+
+        let again = start(&db, None);
+        wait_for(&db, moved, 1);
+        std::thread::sleep(Duration::from_millis(1000));
+        for effect in [note, made, moved] {
+            assert_eq!(count(&db, effect), 1, "{failpoint}: {effect}");
+        }
+        drop(again);
+        assert_checks_green(&db, failpoint);
+    }
+}
+
 #[test]
 fn a_kill_in_the_middle_of_a_board_action_loses_and_repeats_nothing() {
     for kind in ["create_card", "comment", "move", "delegate"] {

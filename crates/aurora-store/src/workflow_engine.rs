@@ -14,6 +14,10 @@
 //! them; an action block, which has neither, acts as the automation user. A
 //! start for a batching node waits for its batch: see `batch`.
 //!
+//! Blocks that follow a block without a wait or a confirmation are applied by
+//! its firing, all or none. The first one that waits or asks gets a firing of
+//! its own, recorded in the same transaction, which takes the rest with it.
+//!
 //! # Confirmation
 //!
 //! A due firing of a link that needs confirmation becomes `waiting` instead of
@@ -143,6 +147,16 @@ struct Body {
     /// The person who confirmed this firing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmed_by: Option<i64>,
+    /// The blocks after `link`, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chain: Vec<Link>,
+}
+
+impl Body {
+    /// What this firing applies: its link and the blocks joined to it.
+    fn segment(&self) -> impl Iterator<Item = &Link> {
+        std::iter::once(&self.link).chain(self.chain.iter().take_while(|l| l.joined()))
+    }
 }
 
 /// The way through the links that led to a firing.
@@ -536,7 +550,10 @@ fn limit_reached(
                     AND (json_extract(f.body_json, '$.link.action.kind') = 'delegate'
                          OR (json_extract(f.body_json, '$.link.action.kind') = 'assign'
                              AND EXISTS (SELECT 1 FROM agent a WHERE a.user_id =
-                                 json_extract(f.body_json, '$.link.action.assignee_id'))))))
+                                 json_extract(f.body_json, '$.link.action.assignee_id')))
+                         OR EXISTS (SELECT 1 FROM json_each(f.body_json, '$.chain') c
+                             JOIN agent a ON a.user_id =
+                                 json_extract(c.value, '$.action.assignee_id'))))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
         params![workflow.id, origin.root, runs::CONSUMER],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -995,6 +1012,9 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
 enum Target<'a> {
     Card(i64, &'a Card),
     Initiative(i64),
+    /// A card, for a block that waits or asks after the blocks before it: with
+    /// the way to it and the blocks after it.
+    Follower(i64, &'a Card, &'a Origin, &'a [Link]),
 }
 
 /// A completed initiative: each enabled workflow with a link on it records one
@@ -1048,7 +1068,9 @@ fn record(
     at: Target<'_>,
 ) -> Result<(), StoreError> {
     let (issue_id, card, initiative_id) = match at {
-        Target::Card(issue_id, card) => (Some(issue_id), Some(card), None),
+        Target::Card(issue_id, card) | Target::Follower(issue_id, card, ..) => {
+            (Some(issue_id), Some(card), None)
+        }
         Target::Initiative(id) => (None, None, Some(id)),
     };
     let seen: bool = tx.query_row(
@@ -1066,10 +1088,18 @@ fn record(
         .or(link.from.as_ref())
         .and_then(|key| workflow.definition.nodes.iter().find(|n| &n.key == key))
         .cloned();
+    let (origin, chain) = match at {
+        Target::Follower(_, _, way, chain) => (way.clone(), chain.to_vec()),
+        _ => (
+            origin_of(tx, event, issue_id)?,
+            workflow.definition.followers(&link.key),
+        ),
+    };
     let mut body = Body {
         link: link.clone(),
         node,
-        origin: origin_of(tx, event, issue_id)?,
+        origin,
+        chain,
         comment_id: None,
         created_issue: None,
         confirmed_by: None,
@@ -1403,6 +1433,9 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     // An unreadable body is already `failed`; failing here would retry it for ever.
     let board = serde_json::from_str::<Body>(&due.body)
         .is_ok_and(|b| b.link.action != LinkAction::StartNode);
+    if state == "fired" && due.initiative.is_none() {
+        follow_on(tx, now, &due)?;
+    }
     // A firing on a completed initiative has no card to comment on: the
     // activity list and the marker tell.
     if due.initiative.is_none()
@@ -1448,6 +1481,35 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         more: true,
         started: started.into_iter().collect(),
     })
+}
+
+/// After a block's firing acted: records the firing of the first block after it
+/// that waits or asks, if there is one, about the card as it is now.
+fn follow_on(tx: &Transaction<'_>, now: i64, due: &Due) -> Result<(), StoreError> {
+    let Ok(body) = serde_json::from_str::<Body>(&due.body) else {
+        return Ok(());
+    };
+    let mut rest = body.chain.iter().skip_while(|l| l.joined());
+    let Some(next) = rest.next() else {
+        return Ok(());
+    };
+    let rest: Vec<Link> = rest.cloned().collect();
+    let Some(workflow) = workflows::enabled_workflows(tx, &due.project)?
+        .into_iter()
+        .find(|w| w.id == due.workflow_id)
+    else {
+        return Ok(());
+    };
+    let found = events::read_events(tx, due.event_id - 1, Some(1), &EventFilter::default())?;
+    let (Some(event), Some(card), Some(way)) = (
+        found.first(),
+        card(tx, due.issue_id)?,
+        way_through(tx, "id = ?1", [due.id])?,
+    ) else {
+        return Ok(());
+    };
+    let at = Target::Follower(due.issue_id, &card, &way, &rest);
+    record(tx, now, due.project_id, &workflow, next, event, at)
 }
 
 /// The run whose end `event` tells of: a run's own event, or the mark of a
@@ -1646,7 +1708,7 @@ fn act(
                 actor,
                 workflow: &workflow,
                 node: Some(node),
-                body: &body,
+                link: &body.link,
                 due,
                 number: Some(card.number),
                 event,
@@ -1897,7 +1959,10 @@ fn act_block(
         return refused(&format!("{}: {}", problem.path, problem.message));
     }
     // Placeholders can bring a mention in that the definition does not show.
-    let wakes = wakes_agent(tx, &workflow.definition.name, &body.link, event)?;
+    let mut wakes = false;
+    for link in body.segment() {
+        wakes |= wakes_agent(tx, &workflow.definition.name, link, event)?;
+    }
     if wakes && workflow.definition.budget == workflows::Budget::default() {
         return refused("this would start a run, and the workflow has no budget");
     }
@@ -1920,23 +1985,51 @@ fn act_block(
     let _under = crate::workflow_limits::answering(tx, event)?
         .map(|limits| UnderLimits::enter(Some(limits)));
     let own = workflow_plan::before_own_write(tx, workflow.id)?;
-    let done = board_action(
-        tx,
-        now,
-        &BoardAction {
-            actor,
-            workflow,
-            node: None,
-            body,
-            due,
-            number,
-            event,
-        },
-    )?;
+    let alone = body.segment().nth(1).is_none();
+    let mut created = None;
+    let mut cards = 0_i64;
+    // Anything but done returns at once: the caller rolls all of it back.
+    for link in body.segment() {
+        let done = board_action(
+            tx,
+            now,
+            &BoardAction {
+                actor,
+                workflow,
+                node: None,
+                link,
+                due,
+                number,
+                event,
+            },
+        )?;
+        match done {
+            Ok(Done::Board { created_issue }) => {
+                if let Some(id) = created_issue {
+                    created = Some(id);
+                    cards += 1;
+                    // Written at once, so that the cap counts it for the next.
+                    tx.execute(
+                        "UPDATE workflow_firing
+                         SET body_json = json_set(body_json, '$.created_issue', ?1, '$.cards', ?2)
+                         WHERE id = ?3",
+                        params![id, cards, due.id],
+                    )?;
+                }
+            }
+            // The mark for a person may stay only when nothing else was due.
+            Ok(Done::AskedPerson(why)) if !alone => {
+                return Ok(Err(No::Refused(format!("block \"{}\": {why}", link.key))));
+            }
+            other => return Ok(other),
+        }
+    }
     if let Some(own) = own {
         workflow_plan::keep(tx, &own)?;
     }
-    Ok(done)
+    Ok(Ok(Done::Board {
+        created_issue: created,
+    }))
 }
 
 /// The description of a new card: as written, but for the initiative's name.
@@ -2012,7 +2105,7 @@ struct BoardAction<'a> {
     workflow: &'a Workflow,
     /// Absent for an action block.
     node: Option<&'a Node>,
-    body: &'a Body,
+    link: &'a Link,
     due: &'a Due,
     /// The card's number; absent for a completed initiative.
     number: Option<i64>,
@@ -2031,7 +2124,7 @@ fn board_action(
         actor,
         workflow,
         node,
-        body,
+        link,
         due,
         number,
         event,
@@ -2052,7 +2145,7 @@ fn board_action(
         description,
         type_id,
         in_initiative,
-    } = &body.link.action
+    } = &link.action
     {
         let capped = gate::ask(tx, &CreationCap::at(now), due.project_id, due.id)?;
         if !capped.allowed() {
@@ -2117,7 +2210,7 @@ fn board_action(
             },
         )
     };
-    match &body.link.action {
+    match &link.action {
         // The card was made above.
         LinkAction::StartNode | LinkAction::CreateCard { .. } => {
             return Ok(Err(No::Refused("not a board action".into())));
@@ -2129,7 +2222,7 @@ fn board_action(
             assign(*assignee_id)?;
         }
         LinkAction::AddLabel { label_id } | LinkAction::RemoveLabel { label_id } => {
-            let add = matches!(body.link.action, LinkAction::AddLabel { .. });
+            let add = matches!(link.action, LinkAction::AddLabel { .. });
             let card = (due.issue_id, number);
             crate::automations::set_label(tx, now, actor, project, card, *label_id, add)?;
         }
@@ -2164,7 +2257,7 @@ fn board_action(
                     let note = format!(
                         "Workflow \"{}\" tried to complete this card at link \"{}\". Look at the \
                          work on the card.",
-                        workflow.definition.name, body.link.key
+                        workflow.definition.name, link.key
                     );
                     completion::settle_move(
                         tx,
@@ -2193,19 +2286,19 @@ fn cap_reached(
     now: i64,
     workflow: &Workflow,
     origin: &Origin,
+    firing: i64,
 ) -> Result<Option<(String, Lasting)>, StoreError> {
     let caps = &workflow.definition.caps;
-    let in_pass: i64 = match origin.root {
-        Some(root) => conn.query_row(
-            "SELECT COUNT(*) FROM workflow_firing
-             WHERE workflow_id = ?1
-               AND (id = ?2 OR json_extract(body_json, '$.origin.root') = ?2)
-               AND json_extract(body_json, '$.created_issue') IS NOT NULL",
-            params![workflow.id, root],
-            |r| r.get(0),
-        )?,
-        None => 0,
-    };
+    // The firing asking counts too: the blocks before this one made cards.
+    let in_pass: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(COALESCE(json_extract(body_json, '$.cards'), 1)), 0)
+         FROM workflow_firing
+         WHERE workflow_id = ?1
+           AND (id = ?2 OR id = ?3 OR json_extract(body_json, '$.origin.root') = ?2)
+           AND json_extract(body_json, '$.created_issue') IS NOT NULL",
+        params![workflow.id, origin.root, firing],
+        |r| r.get(0),
+    )?;
     let in_day: i64 = conn.query_row(
         "SELECT COUNT(*) FROM issue WHERE workflow_id = ?1 AND created > ?2",
         params![workflow.id, now.saturating_sub(DAY_MILLIS)],
@@ -2373,36 +2466,44 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
             .optional()?
             .unwrap_or_else(|| "a deleted column".to_string()))
     };
-    Ok(match &body.link.action {
-        LinkAction::StartNode => format!("start a run of agent {agent} (node {node})"),
-        LinkAction::Delegate => format!("delegate this card to agent {agent} (node {node})"),
-        LinkAction::CreateCard {
-            title, column_id, ..
-        } => format!(
-            "create the card \"{title}\" in {} as {who}",
-            column(*column_id)?
-        ),
-        LinkAction::Comment { text } => format!("comment as {who}: {text}"),
-        LinkAction::Move { column_id } => {
-            format!("move this card to {} as {who}", column(*column_id)?)
-        }
-        LinkAction::Assign { assignee_id: None } => "unassign this card".to_string(),
-        LinkAction::Assign {
-            assignee_id: Some(id),
-        } => {
-            let name: Option<String> = conn
-                .query_row("SELECT name FROM user WHERE id = ?1", [id], |r| r.get(0))
-                .optional()?;
-            format!(
-                "assign this card to {}",
-                name.as_deref().unwrap_or("(deleted)")
-            )
-        }
-        LinkAction::AddLabel { label_id } => format!("add the label {}", label(*label_id)?),
-        LinkAction::RemoveLabel { label_id } => {
-            format!("remove the label {}", label(*label_id)?)
-        }
-    })
+    let words = |action: &LinkAction| -> Result<String, StoreError> {
+        Ok(match action {
+            LinkAction::StartNode => format!("start a run of agent {agent} (node {node})"),
+            LinkAction::Delegate => format!("delegate this card to agent {agent} (node {node})"),
+            LinkAction::CreateCard {
+                title, column_id, ..
+            } => format!(
+                "create the card \"{title}\" in {} as {who}",
+                column(*column_id)?
+            ),
+            LinkAction::Comment { text } => format!("comment as {who}: {text}"),
+            LinkAction::Move { column_id } => {
+                format!("move this card to {} as {who}", column(*column_id)?)
+            }
+            LinkAction::Assign { assignee_id: None } => "unassign this card".to_string(),
+            LinkAction::Assign {
+                assignee_id: Some(id),
+            } => {
+                let name: Option<String> = conn
+                    .query_row("SELECT name FROM user WHERE id = ?1", [id], |r| r.get(0))
+                    .optional()?;
+                format!(
+                    "assign this card to {}",
+                    name.as_deref().unwrap_or("(deleted)")
+                )
+            }
+            LinkAction::AddLabel { label_id } => format!("add the label {}", label(*label_id)?),
+            LinkAction::RemoveLabel { label_id } => {
+                format!("remove the label {}", label(*label_id)?)
+            }
+        })
+    };
+    // Whoever confirms sees everything they let happen.
+    let all = body
+        .segment()
+        .map(|link| words(&link.action))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(all.join("; then "))
 }
 
 /// The firings on a card that wait for a person.

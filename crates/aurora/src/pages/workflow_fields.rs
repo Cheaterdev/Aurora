@@ -170,7 +170,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         .iter()
         .map(|(id, name)| (id.to_string(), name.clone()))
         .collect();
-    Group {
+    let mut group = Group {
         id: format!("wf-link-{i}"),
         title: format!("Link {}", text(link, "key")),
         ops: vec![(format!("delete-link:{i}"), "Delete link")],
@@ -193,7 +193,13 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             ),
             f("key", "Key", Required),
         ],
+    };
+    // A block after another has none of these, and a list would pick one.
+    if !text(link, "after").is_empty() {
+        let none = ["from", "on", "condition", "to"].map(|key| format!("{prefix}{key}"));
+        group.fields.retain(|field| !none.contains(&field.name));
     }
+    group
 }
 
 /// Every group of the draft, the workflow's own first.
