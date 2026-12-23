@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use aurora_store::workflow_layout::{Layout, START};
+use aurora_store::workflow_layout::{BLOCK, Layout, START};
 use aurora_store::workflows::Problem;
 use maud::{Markup, html};
 use serde_json::Value;
@@ -75,6 +75,38 @@ pub fn action_words(kind: &str) -> &str {
         "remove_label" => "remove a label",
         "start_agent" => "start an agent",
         other => other,
+    }
+}
+
+/// An action block, drawn as a card of its own: a block after another, or a
+/// link with no node at either end whose action needs none.
+pub fn is_block(link: &Value) -> bool {
+    let kind = link.get("action").map_or("", |a| text(a, "kind"));
+    !text(link, "after").is_empty()
+        || (text(link, "from").is_empty()
+            && text(link, "to").is_empty()
+            && !matches!(kind, "" | "start_node" | "delegate"))
+}
+
+pub fn action_icon(kind: &str) -> &'static str {
+    match kind {
+        "start_agent" => listing::ICON_BOT,
+        "create_card" => listing::ICON_PLUS,
+        "comment" => listing::ICON_SEND,
+        "move" => listing::ICON_FLOW,
+        "assign" => listing::ICON_INBOX,
+        _ => listing::ICON_WRENCH,
+    }
+}
+
+/// What a block does, under its key on the card.
+fn block_words(link: &Value) -> String {
+    let action = link.get("action").unwrap_or(&Value::Null);
+    match text(action, "kind") {
+        "start_agent" if !text(action, "agent").is_empty() => {
+            format!("start {}", text(action, "agent"))
+        }
+        kind => action_words(kind).to_string(),
     }
 }
 
@@ -248,19 +280,16 @@ pub fn glyph(class: &str, x: i32, y: i32, size: i32, path: &str) -> Markup {
     }
 }
 
-/// Each node's row: the fewest links from a start, unreached nodes last.
-fn rows(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<usize> {
-    let end = |link: &Value, key| index.get(text(link, key)).copied();
-    let mut depth: Vec<Option<usize>> = vec![None; nodes.len()];
-    for link in links.iter().filter(|l| text(l, "from").is_empty()) {
-        if let Some(to) = end(link, "to") {
-            depth[to] = Some(0);
-        }
+/// Each card's row: the fewest arrows from a start, unreached cards last.
+fn rows(count: usize, starts: &BTreeMap<usize, Vec<usize>>, edges: &[Edge]) -> Vec<usize> {
+    let mut depth: Vec<Option<usize>> = vec![None; count];
+    for &to in starts.keys() {
+        depth[to] = Some(0);
     }
-    for step in 0..nodes.len() {
-        for link in links {
-            if let (Some(from), Some(to)) = (end(link, "from"), end(link, "to"))
-                && depth[from] == Some(step)
+    for step in 0..count {
+        for edge in edges {
+            if let Some(to) = edge.to
+                && depth[edge.from] == Some(step)
                 && depth[to].is_none()
             {
                 depth[to] = Some(step + 1);
@@ -269,10 +298,10 @@ fn rows(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<
     }
     let last = depth.iter().flatten().max().map_or(0, |d| d + 1);
     let depth: Vec<usize> = depth.into_iter().map(|d| d.unwrap_or(last)).collect();
-    let mut order: Vec<usize> = (0..nodes.len()).collect();
+    let mut order: Vec<usize> = (0..count).collect();
     order.sort_by_key(|&i| depth[i]);
     // A crowded depth takes more than one row.
-    let mut row = vec![0; nodes.len()];
+    let mut row = vec![0; count];
     let (mut at, mut used, mut previous) = (0, 0, None);
     for i in order {
         if previous.is_some_and(|p| p != depth[i]) || used == PER_ROW {
@@ -286,11 +315,10 @@ fn rows(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<
     row
 }
 
-/// The automatic position of each node.
-fn automatic(nodes: &[Value], links: &[Value], index: &BTreeMap<&str, usize>) -> Vec<[i32; 2]> {
+/// The automatic position of each card.
+fn automatic(rows: Vec<usize>) -> Vec<[i32; 2]> {
     let mut taken: BTreeMap<usize, i32> = BTreeMap::new();
-    rows(nodes, links, index)
-        .into_iter()
+    rows.into_iter()
         .map(|row| {
             let column = taken.entry(row).or_insert(0);
             let y = MARGIN + ROW * i32::try_from(row + 1).unwrap_or(0);
@@ -312,14 +340,30 @@ fn wrong(problems: &[Problem], list: &str, i: usize) -> String {
         .join("; ")
 }
 
+/// What a card stands for: a step of `nodes`, or an action block of `links`.
+struct Card {
+    /// The node's key, or [`BLOCK`] and the link's: the key of its position.
+    id: String,
+    block: Option<usize>,
+}
+
+/// An arrow of the link `link`, from a card to another or nowhere.
+struct Edge {
+    link: usize,
+    from: usize,
+    to: Option<usize>,
+}
+
 /// Where everything is drawn.
 struct Plan<'a> {
     nodes: &'a [Value],
     links: &'a [Value],
-    index: BTreeMap<&'a str, usize>,
+    /// The steps first, in the order of the nodes, then the blocks.
+    cards: Vec<Card>,
+    edges: Vec<Edge>,
     auto: Vec<[i32; 2]>,
     place: Vec<[i32; 2]>,
-    /// The links that start a step, by the step; those that start none.
+    /// The links that start a card, by the card; those that start none.
     starts: BTreeMap<usize, Vec<usize>>,
     loose: Vec<usize>,
 }
@@ -327,32 +371,71 @@ struct Plan<'a> {
 fn plan<'a>(def: &'a Value, layout: &Layout) -> Plan<'a> {
     let nodes = items(def, "nodes");
     let links = items(def, "links");
-    let index: BTreeMap<&str, usize> = nodes
+    let mut cards: Vec<Card> = nodes
+        .iter()
+        .map(|n| Card {
+            id: text(n, "key").to_string(),
+            block: None,
+        })
+        .collect();
+    cards.extend(
+        links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| is_block(l))
+            .map(|(i, l)| Card {
+                id: format!("{BLOCK}{}", text(l, "key")),
+                block: Some(i),
+            }),
+    );
+    let index: BTreeMap<&str, usize> = cards
         .iter()
         .enumerate()
-        .map(|(i, n)| (text(n, "key"), i))
+        .map(|(i, c)| (c.id.as_str(), i))
         .collect();
-    let auto = automatic(nodes, links, &index);
-    let place = nodes
-        .iter()
-        .zip(&auto)
-        .map(|(node, auto)| *layout.get(text(node, "key")).unwrap_or(auto))
-        .collect();
+    let at = |id: &str| index.get(id).copied();
     let mut starts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut edges = Vec::new();
     let mut loose = Vec::new();
     for (i, link) in links.iter().enumerate() {
-        if !text(link, "from").is_empty() {
-            continue;
-        }
-        match index.get(text(link, "to")) {
-            Some(&to) => starts.entry(to).or_default().push(i),
-            None => loose.push(i),
+        let (from, to, after) = (text(link, "from"), text(link, "to"), text(link, "after"));
+        if is_block(link) {
+            let own = at(&format!("{BLOCK}{}", text(link, "key")));
+            let before = at(&format!("{BLOCK}{after}"));
+            match (own, before) {
+                (Some(to), Some(from)) => edges.push(Edge {
+                    link: i,
+                    from,
+                    to: Some(to),
+                }),
+                // An event starts it, or `after` still names nothing.
+                (Some(own), None) => starts.entry(own).or_default().push(i),
+                (None, _) => {}
+            }
+        } else if from.is_empty() {
+            match at(to) {
+                Some(to) => starts.entry(to).or_default().push(i),
+                None => loose.push(i),
+            }
+        } else if let Some(from) = at(from) {
+            edges.push(Edge {
+                link: i,
+                from,
+                to: at(to),
+            });
         }
     }
+    let auto = automatic(rows(cards.len(), &starts, &edges));
+    let place = cards
+        .iter()
+        .zip(&auto)
+        .map(|(card, auto)| *layout.get(&card.id).unwrap_or(auto))
+        .collect();
     Plan {
         nodes,
         links,
-        index,
+        cards,
+        edges,
         auto,
         place,
         starts,
@@ -451,6 +534,53 @@ fn capital(words: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
+/// An action block's card, with the pill of its event above it. `data-node`
+/// lets the script link and select it as it does a step.
+fn block_card(p: &Plan<'_>, i: usize, at: usize, card: &Card, problems: &[Problem]) -> Markup {
+    let link = &p.links[at];
+    let kind = link.get("action").map_or("", |a| text(a, "kind"));
+    let key = text(link, "key");
+    let bad = wrong(problems, "links", at);
+    let own = p.starts.get(&i);
+    html! {
+        g.wf-item data-item=(card.id) data-x=(p.place[i][0]) data-y=(p.place[i][1])
+            data-auto={ (p.auto[i][0]) " " (p.auto[i][1]) }
+            data-top=(if own.is_some() { PILL_UP } else { 0 })
+            transform={ "translate(" (p.place[i][0]) " " (p.place[i][1]) ")" } {
+            @if let Some(own) = own {
+                g.wf-trig transform={ "translate(0 " (-PILL_UP) ")" } {
+                    (pill(p.links, own, problems, Some(key)))
+                    path.wf-edge.wf-trig-edge d={ "M" (NODE_W / 2) " " (PILL_H) " L" (NODE_W / 2) " " (PILL_UP - 2) }
+                        marker-end="url(#wf-arrow)" {}
+                }
+            }
+            a href={ "#wf-link-" (at) } data-node=(card.id)
+                class=[(!bad.is_empty()).then_some("wf-bad")] {
+                title {
+                    "Block " (key) ", " (block_words(link))
+                    @if !bad.is_empty() { ". Problem: " (bad) }
+                }
+                rect.wf-node width=(NODE_W) height=(NODE_H) rx="12" {}
+                g.wf-hue data-hue=(role_hue(kind)) {
+                    rect.wf-tile x="12" y="12" width="40" height="40" rx="10" {}
+                    (glyph("wf-tile-i", 22, 22, 20, action_icon(kind)))
+                }
+                text.wf-node-key x="64" y="28" { (short(key, 18)) }
+                text.wf-node-agent x="64" y="47" { (short(&block_words(link), 22)) }
+                @if !bad.is_empty() {
+                    g.wf-badge transform={ "translate(" (NODE_W - 8) " -6)" } {
+                        circle r="10" {}
+                        text y="4" text-anchor="middle" { "!" }
+                    }
+                }
+            }
+            circle.wf-handle data-handle=(card.id) cx=(NODE_W / 2) cy=(NODE_H) r="6" {
+                title { "Drag to another block to run it next" }
+            }
+        }
+    }
+}
+
 pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
     let p = plan(def, layout);
     let start_auto = [MARGIN, MARGIN];
@@ -465,7 +595,7 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
                 0
             }
     };
-    let tops = (0..p.nodes.len())
+    let tops = (0..p.cards.len())
         .map(top_of)
         .chain(loose.then_some(start[1]));
     let lefts = p
@@ -488,10 +618,9 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
     let right = rights.max().unwrap_or(0) + NODE_W + 3 * MARGIN;
     let bottom = bottoms.max().unwrap_or(0) + NODE_H + 2 * MARGIN;
     let (width, height) = (right - left, bottom - top);
-    let end = |link: &Value, key| p.index.get(text(link, key)).copied();
     html! {
         div.wf-canvas.surface-canvas data-wf-canvas {
-            @if p.nodes.is_empty() {
+            @if p.cards.is_empty() {
                 div.wf-none {
                     p { strong { "No steps yet." } }
                     p { "Add a step with the button above, then a trigger that starts it." }
@@ -507,35 +636,33 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
                         }
                     }
                     (dots())
-                    @for (i, link) in p.links.iter().enumerate() {
-                        @let from = end(link, "from");
-                        @let to = end(link, "to");
-                        @if let Some(from) = from {
-                            @let a = [p.place[from][0] + NODE_W / 2, p.place[from][1] + NODE_H];
-                            @let b = to.map_or([a[0], a[1] + MARGIN], |n| {
-                                [p.place[n][0] + NODE_W / 2, p.place[n][1]]
-                            });
-                            @let words = short(&edge_words(link), 34);
-                            @let bad = wrong(problems, "links", i);
-                            @let (x, y) = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
-                            @let chip = chip_width(&words);
-                            a href={ "#wf-link-" (i) } data-link
-                                class=[(!bad.is_empty()).then_some("wf-bad")]
-                                data-from=(text(link, "from"))
-                                data-to=[to.map(|_| text(link, "to"))] {
-                                title {
-                                    "Link " (text(link, "key")) ", " (link_words(link))
-                                    @if !bad.is_empty() { ". Problem: " (bad) }
-                                }
-                                path.wf-edge-hit d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) } {}
-                                path.wf-edge d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) }
-                                    marker-end="url(#wf-arrow)" {}
-                                rect.wf-edge-chip x=(x - chip / 2) y=(y - 11) width=(chip) height="22"
-                                    rx="11" {}
-                                text.wf-edge-text text-anchor="middle" x=(x) y=(y + 4) {
-                                    @if !bad.is_empty() { "\u{26a0} " }
-                                    (words)
-                                }
+                    @for edge in &p.edges {
+                        @let (i, from, to) = (edge.link, edge.from, edge.to);
+                        @let link = &p.links[i];
+                        @let a = [p.place[from][0] + NODE_W / 2, p.place[from][1] + NODE_H];
+                        @let b = to.map_or([a[0], a[1] + MARGIN], |n| {
+                            [p.place[n][0] + NODE_W / 2, p.place[n][1]]
+                        });
+                        @let words = short(&edge_words(link), 34);
+                        @let bad = wrong(problems, "links", i);
+                        @let (x, y) = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+                        @let chip = chip_width(&words);
+                        a href={ "#wf-link-" (i) } data-link
+                            class=[(!bad.is_empty()).then_some("wf-bad")]
+                            data-from=(p.cards[from].id)
+                            data-to=[to.map(|n| p.cards[n].id.as_str())] {
+                            title {
+                                "Link " (text(link, "key")) ", " (link_words(link))
+                                @if !bad.is_empty() { ". Problem: " (bad) }
+                            }
+                            path.wf-edge-hit d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) } {}
+                            path.wf-edge d={ "M" (a[0]) " " (a[1]) " L" (b[0]) " " (b[1]) }
+                                marker-end="url(#wf-arrow)" {}
+                            rect.wf-edge-chip x=(x - chip / 2) y=(y - 11) width=(chip) height="22"
+                                rx="11" {}
+                            text.wf-edge-text text-anchor="middle" x=(x) y=(y + 4) {
+                                @if !bad.is_empty() { "\u{26a0} " }
+                                (words)
                             }
                         }
                     }
@@ -596,6 +723,11 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
                             }
                         }
                     }
+                    @for (i, card) in p.cards.iter().enumerate() {
+                        @if let Some(at) = card.block {
+                            (block_card(&p, i, at, card, problems))
+                        }
+                    }
                 }
             }
         }
@@ -608,7 +740,7 @@ pub fn thumbnail(def: &Value, layout: &Layout) -> Markup {
     let p = plan(def, layout);
     let (box_w, box_h) = (220.0_f64, 100.0_f64);
     let xs = || p.place.iter().map(|q| f64::from(q[0]));
-    let tops = (0..p.nodes.len()).map(|i| {
+    let tops = (0..p.cards.len()).map(|i| {
         f64::from(
             p.place[i][1]
                 - if p.starts.contains_key(&i) {
@@ -634,20 +766,19 @@ pub fn thumbnail(def: &Value, layout: &Layout) -> Markup {
     let dy = (box_h - (bottom - top) * scale) / 2.0 - top * scale;
     let at = |q: [i32; 2]| (f64::from(q[0]) * scale + dx, f64::from(q[1]) * scale + dy);
     let (w, h) = (f64::from(NODE_W) * scale, f64::from(NODE_H) * scale);
-    let end = |link: &Value, key| p.index.get(text(link, key)).copied();
     html! {
         svg.wf-thumb-art viewBox="0 0 220 100" aria-hidden="true" focusable="false" {
-            @if !p.nodes.is_empty() {
-                @for link in p.links {
-                    @if let (Some(a), Some(b)) = (end(link, "from"), end(link, "to")) {
-                        @let (ax, ay) = at(p.place[a]);
+            @if !p.cards.is_empty() {
+                @for edge in &p.edges {
+                    @if let Some(b) = edge.to {
+                        @let (ax, ay) = at(p.place[edge.from]);
                         @let (bx, by) = at(p.place[b]);
                         path d={
                             "M" (fmt(ax + w / 2.0)) " " (fmt(ay + h)) " L" (fmt(bx + w / 2.0)) " " (fmt(by))
                         } {}
                     }
                 }
-                @for (i, node) in p.nodes.iter().enumerate() {
+                @for (i, card) in p.cards.iter().enumerate() {
                     @let (x, y) = at(p.place[i]);
                     @if p.starts.contains_key(&i) {
                         @let up = f64::from(PILL_UP) * scale;
@@ -656,7 +787,7 @@ pub fn thumbnail(def: &Value, layout: &Layout) -> Markup {
                         rect.wf-thumb-pill x=(fmt(x + w * 0.2)) y=(fmt(y - up)) width=(fmt(w * 0.6))
                             height=(fmt(pill)) rx=(fmt(pill / 2.0)) {}
                     }
-                    rect.wf-thumb-node.wf-hue data-hue=(role_hue(text(node, "role"))) x=(fmt(x)) y=(fmt(y))
+                    rect.wf-thumb-node.wf-hue data-hue=(card_hue(&p, card)) x=(fmt(x)) y=(fmt(y))
                         width=(fmt(w)) height=(fmt(h)) rx=(fmt(h / 4.0)) {}
                 }
             }
@@ -668,11 +799,10 @@ pub fn thumbnail(def: &Value, layout: &Layout) -> Markup {
 /// the one that leads to it.
 pub fn strip(def: &Value) -> Markup {
     let p = plan(def, &Layout::default());
-    let column = rows(p.nodes, p.links, &p.index);
-    let end = |link: &Value, key| p.index.get(text(link, key)).copied();
-    let mut order: Vec<usize> = (0..p.nodes.len()).collect();
+    let column = rows(p.cards.len(), &p.starts, &p.edges);
+    let mut order: Vec<usize> = (0..p.cards.len()).collect();
     order.sort_by_key(|&i| column[i]);
-    let mut lane = vec![0_usize; p.nodes.len()];
+    let mut lane = vec![0_usize; p.cards.len()];
     for (at, &i) in order.iter().enumerate() {
         let free = |wanted: usize| {
             !order[..at]
@@ -680,10 +810,10 @@ pub fn strip(def: &Value) -> Markup {
                 .any(|&j| column[j] == column[i] && lane[j] == wanted)
         };
         let beside = p
-            .links
+            .edges
             .iter()
-            .filter(|l| end(l, "to") == Some(i))
-            .filter_map(|l| end(l, "from"))
+            .filter(|e| e.to == Some(i))
+            .map(|e| e.from)
             .find(|&from| column[from] < column[i])
             .map(|from| lane[from]);
         lane[i] = beside
@@ -707,27 +837,38 @@ pub fn strip(def: &Value) -> Markup {
     };
     html! {
         svg.wf-thumb-art viewBox="0 0 220 100" aria-hidden="true" focusable="false" {
-            @for link in p.links {
-                @if let (Some(a), Some(b)) = (end(link, "from"), end(link, "to")) {
-                    @if column[a] < column[b] {
-                        @let ((ax, ay), (bx, by)) = (at(a), at(b));
+            @for edge in &p.edges {
+                @if let Some(b) = edge.to {
+                    @if column[edge.from] < column[b] {
+                        @let ((ax, ay), (bx, by)) = (at(edge.from), at(b));
                         path d={
                             "M" (fmt(ax + w)) " " (fmt(ay + h / 2.0)) " L" (fmt(bx)) " " (fmt(by + h / 2.0))
                         } {}
                     }
                 }
             }
-            @for (i, node) in p.nodes.iter().enumerate() {
+            @for (i, card) in p.cards.iter().enumerate() {
                 @let (x, y) = at(i);
                 @if p.starts.contains_key(&i) {
                     path d={ "M" (fmt(x + w / 2.0)) " " (fmt(y - h * 0.5)) " V" (fmt(y)) } {}
                     rect.wf-thumb-pill x=(fmt(x + w * 0.2)) y=(fmt(y - h * 0.9)) width=(fmt(w * 0.6))
                         height=(fmt(h * 0.45)) rx=(fmt(h * 0.22)) {}
                 }
-                rect.wf-thumb-node.wf-hue data-hue=(role_hue(text(node, "role"))) x=(fmt(x)) y=(fmt(y))
+                rect.wf-thumb-node.wf-hue data-hue=(card_hue(&p, card)) x=(fmt(x)) y=(fmt(y))
                     width=(fmt(w)) height=(fmt(h)) rx=(fmt(h / 3.5)) {}
             }
         }
+    }
+}
+
+fn card_hue(p: &Plan<'_>, card: &Card) -> usize {
+    match card.block {
+        Some(at) => role_hue(p.links[at].get("action").map_or("", |a| text(a, "kind"))),
+        None => p
+            .nodes
+            .iter()
+            .find(|n| text(n, "key") == card.id)
+            .map_or(0, |n| role_hue(text(n, "role"))),
     }
 }
 

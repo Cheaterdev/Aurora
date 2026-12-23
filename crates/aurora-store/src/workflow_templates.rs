@@ -253,12 +253,24 @@ fn each_reference(def: &mut Map<String, Value>, swap: &mut Swap<'_>) -> Result<(
     }
     for (i, link) in list_mut(def, "links").iter_mut().enumerate() {
         let from = link.get("from").and_then(Value::as_str).map(String::from);
-        if let Some(value) = link.pointer_mut("/action/column_id") {
-            let place = Place {
-                path: format!("links[{i}].action.column_id"),
-                from: from.as_deref(),
-            };
-            swap(value, Target::Column, &place)?;
+        for (field, target) in [
+            ("column_id", Target::Column),
+            ("type_id", Target::IssueType),
+            ("label_id", Target::Label),
+            ("assignee_id", Target::AgentUser),
+            ("agent", Target::AgentName),
+        ] {
+            let value = link
+                .get_mut("action")
+                .and_then(|action| action.get_mut(field))
+                .filter(|v| !v.is_null());
+            if let Some(value) = value {
+                let place = Place {
+                    path: format!("links[{i}].action.{field}"),
+                    from: from.as_deref(),
+                };
+                swap(value, target, &place)?;
+            }
         }
         if let Some(condition) = link.get_mut("condition") {
             let place = Place {
@@ -333,14 +345,23 @@ fn role_key(role: &str) -> String {
     role.trim().to_lowercase()
 }
 
-/// The distinct roles of the nodes, in node order, as first written.
+/// The role a block of a file names, as the agent it starts or assigns.
+fn block_role(link: &Value) -> Option<&str> {
+    let action = link.get("action")?;
+    action
+        .pointer("/agent/$agent")
+        .or_else(|| action.pointer("/assignee_id/$agent_user"))
+        .and_then(Value::as_str)
+}
+
+/// The distinct roles of a file, as first written: those of the nodes, in node
+/// order, then those only blocks name.
 fn roles_of(def: &Map<String, Value>) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    def.get("nodes")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let list = |key: &str| def.get(key).and_then(Value::as_array).into_iter().flatten();
+    list("nodes")
         .filter_map(|node| node.get("role").and_then(Value::as_str))
+        .chain(list("links").filter_map(block_role))
         .filter(|role| seen.insert(role_key(role)))
         .map(|role| role.trim().to_string())
         .collect()
@@ -482,36 +503,45 @@ pub fn export(
     let workflow = workflows::get_workflow(conn, actor, project_key, name)?;
     let project = crate::projects::get_project(conn, project_key)?;
     let definition = &workflow.definition;
-    for (i, link) in definition.links.iter().enumerate() {
-        // Ids a template has no reference for yet; a file must not carry them.
-        if matches!(
-            link.action,
-            LinkAction::Assign { .. }
-                | LinkAction::AddLabel { .. }
-                | LinkAction::RemoveLabel { .. }
-                | LinkAction::CreateCard {
-                    type_id: Some(_),
-                    ..
-                }
-        ) {
-            return Err(refused(
-                &format!("links[{i}].action"),
-                "assigning, labels and a chosen card type cannot be carried in a template yet",
-            ));
-        }
-        // A template casts agents by role, and a block has none.
-        if matches!(link.action, LinkAction::StartAgent { .. }) {
-            return Err(refused(
-                &format!("links[{i}].action"),
-                "a block that starts an agent cannot be carried in a template yet",
-            ));
-        }
-    }
-    let cast: Vec<(String, String, String)> = definition
+    let mut cast: Vec<(String, String, String)> = definition
         .nodes
         .iter()
         .map(|n| (n.key.clone(), n.role.trim().to_string(), n.agent.clone()))
         .collect();
+    // An agent only a block names gets a role of its own, so that the import
+    // asks who it is. A person gets none, so the export refuses them.
+    for (i, link) in definition.links.iter().enumerate() {
+        let agent: Option<String> = match &link.action {
+            LinkAction::StartAgent {
+                context: Some(_), ..
+            } => {
+                return Err(refused(
+                    &format!("links[{i}].action.context"),
+                    "a context of an agent cannot be carried to another project; remove it first",
+                ));
+            }
+            LinkAction::StartAgent { agent, .. } => Some(agent.clone()),
+            LinkAction::Assign {
+                assignee_id: Some(id),
+            } => conn
+                .query_row(
+                    "SELECT u.name FROM agent a JOIN user u ON u.id = a.user_id
+                     WHERE a.user_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            _ => None,
+        };
+        if let Some(agent) = agent
+            && !cast
+                .iter()
+                .any(|(_, _, known)| known.eq_ignore_ascii_case(&agent))
+        {
+            let role = format!("Agent of {}", link.key);
+            cast.push((String::new(), role, agent));
+        }
+    }
 
     let Value::Object(mut body) = serde_json::to_value(definition)? else {
         return Err(invalid("the workflow cannot be written as a template"));
@@ -919,6 +949,48 @@ fn remember(
     Ok(())
 }
 
+/// The agent the workflow has where a block of the file names the role `role`
+/// (a [`role_key`]): that of the link with the same key.
+fn block_agent(
+    conn: &Connection,
+    current: &Workflow,
+    file: &Map<String, Value>,
+    role: &str,
+) -> Result<Option<String>, StoreError> {
+    let links = file.get("links").and_then(Value::as_array);
+    for link in links.into_iter().flatten() {
+        if block_role(link).map(role_key).as_deref() != Some(role) {
+            continue;
+        }
+        let key = link.get("key").and_then(Value::as_str);
+        let here = current
+            .definition
+            .links
+            .iter()
+            .find(|l| Some(l.key.as_str()) == key);
+        match here.map(|l| &l.action) {
+            Some(LinkAction::StartAgent { agent, .. }) => return Ok(Some(agent.clone())),
+            Some(LinkAction::Assign {
+                assignee_id: Some(id),
+            }) => {
+                let name = conn
+                    .query_row(
+                        "SELECT u.name FROM agent a JOIN user u ON u.id = a.user_id
+                         WHERE a.user_id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if name.is_some() {
+                    return Ok(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 /// Saves the template as a new workflow of the project, turned off.
 ///
 /// When a workflow of the project took an earlier version of the template, the
@@ -953,8 +1025,12 @@ pub fn import(
                 .nodes
                 .iter()
                 .find(|n| role_key(&n.role) == key);
-            if let Some(node) = node.filter(|_| !given.contains(&key)) {
-                bindings.insert(role.clone(), Binding::Agent(node.agent.clone()));
+            let agent = match node {
+                Some(node) => Some(node.agent.clone()),
+                None => block_agent(tx, &current, &body, &key)?,
+            };
+            if let Some(agent) = agent.filter(|_| !given.contains(&key)) {
+                bindings.insert(role.clone(), Binding::Agent(agent));
             }
         }
         let earlier: Template = serde_json::from_str(&origin.file)?;

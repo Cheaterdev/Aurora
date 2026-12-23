@@ -6,9 +6,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use aurora_store::initiatives::COMPLETED_KIND as COMPLETED;
+use aurora_store::workflow_layout::BLOCK;
 use serde_json::{Value, json};
 
-use super::workflow_canvas::{items, text};
+use super::workflow_canvas::{is_block, items, text};
+use super::workflow_fields::Choices;
 
 fn count(list: &[Value], key: &str) -> usize {
     list.iter().filter(|item| text(item, "key") == key).count()
@@ -55,6 +57,12 @@ fn add_link(def: &mut Value, sent: &HashMap<String, String>) -> bool {
     if from.is_empty() && to.is_empty() {
         return false;
     }
+    match (from.strip_prefix(BLOCK), to.strip_prefix(BLOCK)) {
+        (Some(first), Some(then)) => return chain(def, first, then),
+        (None, None) => {}
+        // A step and a block do not link.
+        _ => return false,
+    }
     let Some(links) = list(def, "links") else {
         return false;
     };
@@ -74,6 +82,70 @@ fn add_link(def: &mut Value, sent: &HashMap<String, String>) -> bool {
         }
     }
     links.push(link);
+    true
+}
+
+/// Makes the block `then` follow the block `first` instead of its event.
+fn chain(def: &mut Value, first: &str, then: &str) -> bool {
+    if first == then {
+        return false;
+    }
+    let link = def
+        .get_mut("links")
+        .and_then(Value::as_array_mut)
+        .and_then(|links| links.iter_mut().find(|l| text(l, "key") == then))
+        .filter(|l| is_block(l));
+    let Some(link) = link.and_then(Value::as_object_mut) else {
+        return false;
+    };
+    for key in ["on", "condition", "from", "to"] {
+        link.remove(key);
+    }
+    link.insert("after".into(), Value::from(first));
+    true
+}
+
+/// What a new action of `kind` holds; the lists' first entry stands where one
+/// has to be picked.
+pub fn default_action(kind: &str, choices: &Choices) -> Value {
+    let first = |list: &[(i64, String)]| list.first().map_or(0, |(id, _)| *id);
+    match kind {
+        "create_card" => {
+            json!({ "kind": kind, "title": "", "column_id": first(&choices.columns) })
+        }
+        "comment" => json!({ "kind": kind, "text": "" }),
+        "move" => json!({ "kind": kind, "column_id": first(&choices.columns) }),
+        "assign" => json!({ "kind": kind, "assignee_id": null }),
+        "add_label" | "remove_label" => {
+            json!({ "kind": kind, "label_id": first(&choices.labels) })
+        }
+        "start_agent" => {
+            json!({ "kind": kind, "agent": choices.agents.first().map_or("", String::as_str) })
+        }
+        _ => json!({ "kind": kind }),
+    }
+}
+
+/// The kinds a block can do, in the order of the menu.
+pub const BLOCK_KINDS: [&str; 7] = [
+    "move",
+    "comment",
+    "create_card",
+    "assign",
+    "add_label",
+    "remove_label",
+    "start_agent",
+];
+
+fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
+    if !BLOCK_KINDS.contains(&kind) {
+        return false;
+    }
+    let Some(links) = list(def, "links") else {
+        return false;
+    };
+    let key = unused(links, &kind.replace('_', "-"));
+    links.push(json!({ "key": key, "on": "issue.moved", "action": default_action(kind, choices) }));
     true
 }
 
@@ -169,6 +241,21 @@ fn delete_link(def: &mut Value, at: usize) -> bool {
         return false;
     }
     let removed = links.remove(at);
+    // A block that followed the deleted one takes its place in the chain.
+    let gone = text(&removed, "key");
+    if is_block(&removed) && count(links, gone) == 0 {
+        for link in links.iter_mut().filter(|l| text(l, "after") == gone) {
+            let Some(link) = link.as_object_mut() else {
+                continue;
+            };
+            link.remove("after");
+            for key in ["after", "on", "condition"] {
+                if let Some(value) = removed.get(key) {
+                    link.insert(key.into(), value.clone());
+                }
+            }
+        }
+    }
     forget_failed(def, &[removed]);
     true
 }
@@ -185,9 +272,13 @@ fn swap_nodes(def: &mut Value, a: usize, b: usize) -> bool {
 }
 
 /// Does what the button `op` asks; `false` when that changes nothing.
-pub fn run(def: &mut Value, op: &str, sent: &HashMap<String, String>, agents: &[String]) -> bool {
+pub fn run(def: &mut Value, op: &str, sent: &HashMap<String, String>, choices: &Choices) -> bool {
+    let agents = &choices.agents;
     if let Some(on) = op.strip_prefix("add-trigger:") {
         return add_trigger(def, on, sent);
+    }
+    if let Some(kind) = op.strip_prefix("add-block:") {
+        return add_block(def, kind, choices);
     }
     let (name, at) = op.split_once(':').unwrap_or((op, ""));
     match (name, at.parse::<usize>().ok()) {
@@ -275,7 +366,13 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
-        run(def, op, &sent, &["bot".to_string()])
+        let choices = Choices {
+            agents: vec!["bot".to_string()],
+            columns: vec![(4, "Done".to_string())],
+            labels: vec![(7, "bug".to_string())],
+            ..Choices::default()
+        };
+        run(def, op, &sent, &choices)
     }
 
     fn keys(def: &Value, list: &str) -> Vec<String> {
@@ -338,6 +435,42 @@ mod tests {
             assert!(!op(&mut def, wrong, &[]), "{wrong}");
         }
         assert_eq!(def, sample());
+    }
+
+    #[test]
+    fn blocks_are_added_chained_and_deleted() {
+        let mut def = json!({ "name": "w" });
+        for kind in BLOCK_KINDS {
+            assert!(op(&mut def, &format!("add-block:{kind}"), &[]), "{kind}");
+        }
+        assert!(!op(&mut def, "add-block:delegate", &[]));
+        assert_eq!(def["links"][0]["action"]["column_id"], 4);
+        assert_eq!(def["links"][3]["action"]["assignee_id"], Value::Null);
+        assert_eq!(def["links"][4]["action"]["label_id"], 7);
+        assert_eq!(def["links"][6]["action"]["agent"], "bot");
+
+        let join = |from, to| [("new.from", from), ("new.to", to)];
+        assert!(op(
+            &mut def,
+            "add-link",
+            &join("block:move", "block:comment")
+        ));
+        assert!(op(
+            &mut def,
+            "add-link",
+            &join("block:comment", "block:assign")
+        ));
+        assert!(!op(&mut def, "add-link", &join("a", "block:assign")));
+        assert!(!op(&mut def, "add-link", &join("block:move", "block:move")));
+        assert_eq!(def["links"][1]["after"], "move");
+        assert_eq!(def["links"][1].get("on"), None);
+
+        // The chain closes around a deleted block, and its head passes on its event.
+        assert!(op(&mut def, "delete-link:1", &[]));
+        assert_eq!(def["links"][2]["after"], "move");
+        assert!(op(&mut def, "delete-link:0", &[]));
+        assert_eq!(def["links"][1]["on"], "issue.moved");
+        assert_eq!(def["links"][1].get("after"), None);
     }
 
     #[test]

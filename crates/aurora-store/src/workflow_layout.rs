@@ -21,10 +21,14 @@ pub const START: &str = "";
 /// The farthest from the origin a position may be.
 pub const MAX_COORDINATE: i32 = 100_000;
 
-/// Node key (or [`START`]) to the top left corner of its box.
+/// Before the key of an action block's link; no node key has a colon.
+pub const BLOCK: &str = "block:";
+
+/// Node key, [`BLOCK`] and a link key, or [`START`], to the top left corner of
+/// its box.
 pub type Layout = BTreeMap<String, [i32; 2]>;
 
-/// Replaces the stored positions. Entries naming no node are dropped. No
+/// Replaces the stored positions. Entries naming no node or block are dropped. No
 /// change writes nothing. As with the definition, an agent may not do it while
 /// the workflow is on.
 pub fn set_layout(
@@ -38,7 +42,14 @@ pub fn set_layout(
     let project = workflows::managed(tx, actor, project_key)?;
     let current = workflows::get_workflow(tx, actor, project_key, name)?;
     layout.retain(|key, _| {
-        key == START || current.definition.nodes.iter().any(|node| node.key == *key)
+        let links = &current.definition.links;
+        key == START
+            || current.definition.nodes.iter().any(|node| node.key == *key)
+            || key.strip_prefix(BLOCK).is_some_and(|key| {
+                links
+                    .iter()
+                    .any(|l| l.key == key && (l.is_block() || l.after.is_some()))
+            })
     });
     if layout
         .values()

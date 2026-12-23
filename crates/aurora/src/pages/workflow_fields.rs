@@ -8,8 +8,8 @@ use aurora_store::automations::TRIGGERS;
 use aurora_store::workflows::RIGHTS;
 use serde_json::{Map, Value, json};
 
-use super::workflow_canvas::{action_words, items, text, trigger_words};
-use super::workflow_ops::carry_renames;
+use super::workflow_canvas::{action_words, is_block, items, text, trigger_words};
+use super::workflow_ops::{BLOCK_KINDS, carry_renames, default_action};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -25,6 +25,8 @@ pub enum Kind {
     Json,
     /// Millionths of a dollar, shown and typed in dollars.
     Dollars,
+    /// A user's id, or `null` for nobody, which must be written.
+    Assignee,
 }
 
 pub struct Field {
@@ -41,6 +43,15 @@ pub struct Field {
 pub struct Choices {
     pub agents: Vec<String>,
     pub columns: Vec<(i64, String)>,
+    pub labels: Vec<(i64, String)>,
+    pub types: Vec<(i64, String)>,
+    pub users: Vec<(i64, String)>,
+}
+
+fn by_id(list: &[(i64, String)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(id, name)| (id.to_string(), name.clone()))
+        .collect()
 }
 
 pub struct Group {
@@ -160,16 +171,21 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             .map(|v| ((*v).to_string(), say(v).to_string()))
             .collect()
     };
-    let actions = words(
-        &["start_node", "delegate", "create_card", "comment", "move"],
-        action_words,
+    let block = is_block(link);
+    let actions = if block {
+        words(&BLOCK_KINDS, action_words)
+    } else {
+        words(
+            &["start_node", "delegate", "create_card", "comment", "move"],
+            action_words,
+        )
+    };
+    let column = labelled(
+        f("action.column_id", "Column (create card, move)", Int),
+        by_id(&choices.columns),
     );
-    let mut column = f("action.column_id", "Column (create card, move)", Int);
-    column.choices = choices
-        .columns
-        .iter()
-        .map(|(id, name)| (id.to_string(), name.clone()))
-        .collect();
+    let mut people = vec![("null".to_string(), "Nobody (unassign)".to_string())];
+    people.extend(by_id(&choices.users));
     let mut group = Group {
         id: format!("wf-link-{i}"),
         title: format!("Link {}", text(link, "key")),
@@ -194,6 +210,27 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             f("key", "Key", Required),
         ],
     };
+    if block {
+        let others: Vec<String> = items(def, "links")
+            .iter()
+            .filter(|l| is_block(l) && text(l, "key") != text(link, "key"))
+            .map(|l| text(l, "key").to_string())
+            .collect();
+        group.title = format!("Block {}", text(link, "key"));
+        group.ops = vec![(format!("delete-link:{i}"), "Delete block")];
+        group.fields.extend([
+            chosen(f("after", "After block", Text), others),
+            labelled(
+                f("action.type_id", "Type of the new card", Int),
+                by_id(&choices.types),
+            ),
+            labelled(f("action.assignee_id", "Assign to", Kind::Assignee), people),
+            labelled(f("action.label_id", "Label", Int), by_id(&choices.labels)),
+            chosen(f("action.agent", "Agent", Required), choices.agents.clone()),
+            f("action.context", "Context", Text),
+            f("action.message", "What to tell the agent", Long),
+        ]);
+    }
     // A block after another has none of these, and a list would pick one.
     if !text(link, "after").is_empty() {
         let none = ["from", "on", "condition", "to"].map(|key| format!("{prefix}{key}"));
@@ -246,6 +283,7 @@ pub fn shown(def: &Value, field: &Field) -> String {
             "no"
         }
         .into(),
+        (Kind::Assignee, Some(Value::Null)) => "null".into(),
         (_, None | Some(Value::Null)) => String::new(),
         (Kind::Dollars, Some(v)) => v.as_i64().map_or_else(|| plain(v), dollars),
         (Kind::Words | Kind::Ints, Some(Value::Array(list))) => {
@@ -333,6 +371,8 @@ fn parsed(kind: Kind, sent: &str) -> Option<Value> {
     let list = || sent.split(',').map(str::trim).filter(|w| !w.is_empty());
     Some(match kind {
         Kind::Int => number(sent),
+        Kind::Assignee if sent == "null" => Value::Null,
+        Kind::Assignee => number(sent),
         Kind::Dollars => micros(sent),
         Kind::Words => list().map(Value::from).collect(),
         Kind::Ints => list().map(number).collect(),
@@ -376,8 +416,9 @@ fn put(target: &mut Value, path: &str, new: Option<Value>) {
     }
 }
 
-/// An action takes only the keys of its kind, and no batching takes none.
-fn tidy(def: &mut Value, changed: &[String]) {
+/// An action takes only the keys of its kind, and no batching takes none. A
+/// block after another takes no event and no condition.
+fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
     for name in changed {
         if let Some(link) = name.strip_suffix(".action.kind") {
             let path = format!("{link}.action");
@@ -385,16 +426,43 @@ fn tidy(def: &mut Value, changed: &[String]) {
                 continue;
             };
             let keep: &[&str] = match text(action, "kind") {
-                "create_card" => &["kind", "title", "column_id", "description"],
+                "create_card" => &[
+                    "kind",
+                    "title",
+                    "column_id",
+                    "description",
+                    "type_id",
+                    "in_initiative",
+                ],
                 "comment" => &["kind", "text"],
                 "move" => &["kind", "column_id"],
+                "assign" => &["kind", "assignee_id"],
+                "add_label" | "remove_label" => &["kind", "label_id"],
+                "start_agent" => &["kind", "agent", "context", "message"],
                 _ => &["kind"],
             };
             let mut action = action.clone();
             if let Value::Object(map) = &mut action {
                 map.retain(|key, _| keep.contains(&key.as_str()));
+                // Without what its kind needs, the whole definition cannot be read.
+                let kind = map.get("kind").and_then(Value::as_str).unwrap_or("");
+                if let Value::Object(wanted) = default_action(kind, choices) {
+                    for (key, value) in wanted {
+                        map.entry(key).or_insert(value);
+                    }
+                }
             }
             put(def, &path, Some(action));
+        }
+        if let Some(link) = name.strip_suffix(".after") {
+            let after = lookup(def, name).is_some();
+            if after {
+                for key in ["on", "condition", "from", "to"] {
+                    put(def, &format!("{link}.{key}"), None);
+                }
+            } else if lookup(def, &format!("{link}.on")).is_none() {
+                put(def, &format!("{link}.on"), Some("issue.moved".into()));
+            }
         }
         if let Some(node) = name.strip_suffix(".batch.mode") {
             let path = format!("{node}.batch");
@@ -420,7 +488,7 @@ pub fn apply(base: &Value, sent: &HashMap<String, String>, choices: &Choices) ->
         }
     }
     carry_renames(base, &mut out);
-    tidy(&mut out, &changed);
+    tidy(&mut out, &changed, choices);
     out
 }
 
@@ -477,6 +545,50 @@ mod tests {
         assert_eq!(out["nodes"][0]["scope"]["cards"], json!([1, "x"]));
         assert_eq!(out["links"][0]["action"], json!({ "kind": "start_node" }));
         assert_eq!(out["links"][0]["requires_confirmation"], true);
+    }
+
+    #[test]
+    fn blocks_keep_what_their_kind_holds() {
+        let def = json!({ "name": "w", "links": [
+            { "key": "a", "on": "issue.moved",
+              "action": { "kind": "assign", "assignee_id": null } },
+            { "key": "b", "after": "a",
+              "action": { "kind": "start_agent", "agent": "bot", "message": "Go." } }
+        ] });
+        let choices = Choices {
+            agents: vec!["bot".into()],
+            labels: vec![(7, "bug".into())],
+            users: vec![(1, "owner".into())],
+            ..Choices::default()
+        };
+        let all: HashMap<String, String> = groups(&def, &choices)
+            .iter()
+            .flat_map(|g| &g.fields)
+            .map(|f| (f.name.clone(), shown(&def, f)))
+            .collect();
+        assert_eq!(all["links.0.action.assignee_id"], "null");
+        assert_eq!(apply(&def, &all, &choices), def);
+
+        let out = apply(
+            &def,
+            &sent(&[("links.0.action.kind", "add_label")]),
+            &choices,
+        );
+        assert_eq!(
+            out["links"][0]["action"],
+            json!({ "kind": "add_label", "label_id": 7 })
+        );
+        let out = apply(
+            &def,
+            &sent(&[("links.0.action.assignee_id", "1"), ("links.1.after", "")]),
+            &choices,
+        );
+        assert_eq!(out["links"][0]["action"]["assignee_id"], 1);
+        assert_eq!(out["links"][1]["on"], "issue.moved");
+        assert_eq!(out["links"][1].get("after"), None);
+        let out = apply(&out, &sent(&[("links.1.after", "a")]), &choices);
+        assert_eq!(out["links"][1]["after"], "a");
+        assert_eq!(out["links"][1].get("on"), None);
     }
 
     #[test]

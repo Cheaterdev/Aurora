@@ -4572,7 +4572,11 @@
     function chosen() {
       return selected && parts().filter(function (g) { return title(g) === selected.title; })[0];
     }
-    function itemOf(group) { return $('.wf-canvas a[href="#' + group.id + '"]', form); }
+    // An action block's card, before its pill and the arrow to it.
+    function itemOf(group) {
+      var href = '[href="#' + group.id + '"]';
+      return $('.wf-canvas a[data-node]' + href, form) || $('.wf-canvas a' + href, form);
+    }
     function paint() {
       var group = chosen();
       if (!group) { selected = null; }
@@ -4587,7 +4591,9 @@
       $('[data-wf-do="undo"]', form).disabled = pos <= 0;
       $('[data-wf-do="redo"]', form).disabled = pos >= past.length - 1;
       $('.wf-linking', form).textContent = linking === null ? '' :
-        'Linking from ' + (linking || 'any project event') + ': choose the node it leads to. Escape cancels.';
+        (linking.indexOf('block:') === 0
+          ? 'Linking from action ' + linking.slice(6) + ': choose the action that runs next. Escape cancels.'
+          : 'Linking from ' + (linking || 'any project event') + ': choose the node it leads to. Escape cancels.');
     }
     function select(group) {
       selected = group ? { title: title(group), id: group.id } : null;
@@ -4782,7 +4788,11 @@
       linking = null;
       send('add-link', { 'new.from': from, 'new.to': to, 'new.on': '' }, function () {
         var links = parts().filter(function (g) { return g.id.indexOf('wf-link-') === 0; });
-        select(links[links.length - 1]);
+        // A chain of actions adds no link: the one that now follows is shown.
+        var block = $$('.wf-canvas a[data-node]', form).filter(function (a) {
+          return to.indexOf('block:') === 0 && a.getAttribute('data-node') === to;
+        })[0];
+        if (block) { selectItem(block); } else { select(links[links.length - 1]); }
         focusItem(chosen());
       });
     }
@@ -4795,8 +4805,12 @@
       });
     }
     function addNode(agent, centre) {
+      addCard('add-node', { 'new.agent': agent, 'new.node': '' }, centre);
+    }
+    // Sends `op`, then places and picks the card it added.
+    function addCard(op, extra, centre) {
       var had = $$('.wf-canvas a[data-node]', form).map(function (a) { return a.getAttribute('data-node'); });
-      send('add-node', { 'new.agent': agent, 'new.node': '' }, function () {
+      send(op, extra, function () {
         var added = $$('.wf-canvas a[data-node]', form).filter(function (a) {
           return had.indexOf(a.getAttribute('data-node')) < 0;
         })[0];
@@ -4833,6 +4847,12 @@
       // The menu items post the form without the script.
       var add = event.target.closest('[data-wf-add]');
       if (add) { event.preventDefault(); addNode(add.getAttribute('data-wf-add'), canvas.centre()); return; }
+      var block = event.target.closest('[data-wf-block]');
+      if (block) {
+        event.preventDefault();
+        addCard('add-block:' + block.getAttribute('data-wf-block'), {}, canvas.centre());
+        return;
+      }
       var trigger = event.target.closest('[data-wf-trigger]');
       if (trigger) { event.preventDefault(); addTrigger(trigger.getAttribute('data-wf-trigger')); return; }
       var showing = event.target.closest('[data-wf-show]');

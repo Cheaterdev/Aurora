@@ -41,9 +41,14 @@ away under **Advanced**, the definition as text.
 
 Each node is a card with its role, key, agent and rights. Each link is an arrow
 labelled with its trigger, action and condition in words; links between the same
-two nodes bend apart, and a link from a node to itself loops. Links without a
-source start at an element named **Any project event**. A label with no room at
-its arrow is joined to it by a dotted line.
+two nodes bend apart, and a link from a node to itself loops. The events that
+start a node are shown above its card. A label with no room at its arrow is
+joined to it by a dotted line.
+
+Each [action block](#action-blocks) is a card too, with its link key and what it
+does. A first block has its event above it; a block after another has an arrow
+from that one. A link that leads nowhere starts at an element named **Any
+project event**.
 
 - Drag a card to place it, or focus it and use the arrow keys (with Shift,
   further). This needs the script, as do panning and zooming.
@@ -57,8 +62,9 @@ its arrow is joined to it by a dotted line.
 ### Positions
 
 Positions are kept with the workflow when it is saved, apart from the
-definition. The API returns them as `layout` (node key to `[x, y]`; the empty key
-is the start element) once there are any; it does not take them, and templates
+definition. The API returns them as `layout` (node key, or `block:` and the key
+of an action block, to `[x, y]`; the empty key is the start element) once there
+are any; it does not take them, and templates
 do not carry them. A workflow saved without them works as before.
 
 Moving cards does not change what the workflow does: the version stays, and so
@@ -73,6 +79,14 @@ position; renaming it in the text does not.
 
 - Add a node with the button of its agent above the canvas, or double-click the
   background. Under the canvas, **Add node** adds one with a key you choose.
+- Add an action block from the **Action** menu: move the card, comment, create a
+  card, assign, add or remove a label, or start an agent. It starts on "card
+  moved"; change the event and the rest in its fields.
+- Connect two blocks, so that one [follows](#blocks-after-blocks) the other, by
+  dragging from the dot under the first to the second, or with `L` on the first
+  and Enter on the second. **After block** in a block's fields does the same;
+  emptying it gives the block an event again. Nodes and blocks do not connect.
+  Deleting a block joins its follower to what it followed.
 - Link by dragging from the dot under a node to another node. By keyboard, press
   `L` on a node (or on **Any project event**), go to the target and press Enter;
   `L` and then Enter on the same node makes a loop. By touch, select a node,
@@ -223,9 +237,8 @@ thing, and no node is needed for it.
   is one on a `run.*` event that starts a run without a round limit. Other
   loops, those through automation rules included, end at the
   [round limit](#limits).
-- Templates cannot carry `assign`, the label actions, `start_agent` or
-  `type_id` yet, and the canvas has no fields for them: edit the definition as
-  text.
+- The [canvas](#changing-nodes-and-links) adds, edits and connects blocks, and
+  [templates](#templates) carry them.
 
 ### Starting an agent
 
@@ -295,8 +308,6 @@ a straight line.
 - Refused: an `after` that names no block or goes round in a circle. After a
   block on `initiative.completed` only `create_card` can follow, without a wait
   or a confirmation.
-- The canvas draws these as blocks without a step and cannot add them yet: edit
-  the definition as text.
 
 ## Completed initiatives
 
@@ -996,9 +1007,13 @@ written as a reference:
 |---|---|
 | a column id | `{"$column": {"state_type": "started", "nth": 0}}`: the first column of that state type, counting from 0 in board order |
 | a label id | `{"$label": "name"}` |
-| an issue type id, in a condition | `{"$type": "name"}` |
-| `run_agent`, `run_agent_id`, `assignee_id` or `actor_id` naming an agent of a node | `{"$agent": "role"}`, `{"$agent_id": "role"}`, `{"$agent_user": "role"}` |
+| an issue type id | `{"$type": "name"}` |
+| `run_agent`, `run_agent_id`, `assignee_id` or `actor_id` naming an agent, in a condition or an action block, and a `start_agent` block's `agent` | `{"$agent": "role"}`, `{"$agent_id": "role"}`, `{"$agent_user": "role"}` |
 | the project in a node's `scope.projects` | `"$own"` |
+
+An agent that only an action block starts or assigns gets a role of its own,
+`Agent of <link key>`, which the import maps like any other. A `start_agent`
+block with a `context` cannot be exported, nor a block that assigns a person.
 
 The export reads no keys, agent settings, runs or activity. Text shaped like an
 Aurora API key is replaced by `aur_[redacted]`; **other secrets typed into a
@@ -1018,7 +1033,7 @@ compared with a `payload.` field.
              "Validator": { "create": { "name": "check-bot", "command": "agent" } } } }
 ```
 
-- `roles` gives every role of the nodes (ignoring case) an agent of the project,
+- `roles` gives every role of the nodes and blocks (ignoring case) an agent of the project,
   or registers one: `create` takes the fields of
   [registering an agent](api.md), adds the project to its list, and is the
   owner's alone. Nodes with the same role get the same agent.

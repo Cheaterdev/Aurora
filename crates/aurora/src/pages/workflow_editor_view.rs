@@ -19,13 +19,15 @@ use super::shell;
 use super::time::{utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::workflow_canvas::{
-    canvas, condition_of, items, role_hue, role_icon, text, thumbnail, trigger_words,
+    action_icon, action_words, canvas, condition_of, is_block, items, role_hue, role_icon, text,
+    thumbnail, trigger_words,
 };
 use super::workflow_editor::{EditorData, ListData, Shell};
 use super::workflow_fields::{
     Field, Group, Kind, hint, link_group, node_group, shown, workflow_group,
 };
 use super::workflow_import_view::{how_button, how_dialog, new_dialog, tiles};
+use super::workflow_ops::BLOCK_KINDS;
 
 pub(super) const ICON_BACK: &str = "M15 18l-6-6 6-6";
 const ICON_UNDO: &str = "M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
@@ -106,8 +108,12 @@ fn dropdown(
 fn starts(def: &Value) -> usize {
     items(def, "links")
         .iter()
-        .filter(|l| text(l, "from").is_empty())
+        .filter(|l| text(l, "from").is_empty() && text(l, "after").is_empty())
         .count()
+}
+
+fn blocks(def: &Value) -> usize {
+    items(def, "links").iter().filter(|l| is_block(l)).count()
 }
 
 fn card(data: &ListData, workflow: &Workflow, problems: usize) -> Markup {
@@ -130,6 +136,9 @@ fn card(data: &ListData, workflow: &Workflow, problems: usize) -> Markup {
             footer.wf-card-foot {
                 span { (shell::icon(listing::ICON_ZAP)) (listing::count(starts(&def), "trigger", "triggers")) }
                 span { (shell::icon(listing::ICON_BOT)) (listing::count(workflow.definition.nodes.len(), "step", "steps")) }
+                @if blocks(&def) > 0 {
+                    span { (shell::icon(listing::ICON_WRENCH)) (listing::count(blocks(&def), "action", "actions")) }
+                }
                 @if workflow.paused.is_some() {
                     span.badge.wf-paused-badge { "Paused" }
                 }
@@ -238,7 +247,10 @@ fn input(data: &EditorData, field: &Field) -> Markup {
             input.input #(id) type="checkbox" role="switch" name=(name) value="yes" checked[value == "yes"];
         } @else if !field.choices.is_empty() {
             select.select #(id) name=(name) {
-                option value="" selected[value.is_empty()] { "(none)" }
+                // Nobody is a choice of its own there, and the field cannot be left out.
+                @if field.kind != Kind::Assignee {
+                    option value="" selected[value.is_empty()] { "(none)" }
+                }
                 @for (choice, label) in &field.choices {
                     option value=(choice) selected[*choice == value] { (label) }
                 }
@@ -497,6 +509,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
     };
     let (from, to) = (text(link, "from"), text(link, "to"));
     let trigger = from.is_empty();
+    let block = is_block(link);
     let completed = text(link, "on") == COMPLETED_KIND;
     let kind = link.get("action").map_or("", |a| text(a, "kind"));
     let after = text(link, "after");
@@ -513,20 +526,37 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
     let art = html! {
         @if trigger { (tile(None)) } @else { (tile(node(from))) }
         span.wf-arrow { (shell::icon(ICON_ARROW)) }
-        (tile(node(to)))
+        @if block {
+            (listing::tile(role_hue(kind), action_icon(kind)))
+        } @else {
+            (tile(node(to)))
+        }
     };
     let of = |name: &str| find(&group, name);
     let (condition_row, custom) =
         of("condition").map_or((html! {}, false), |f| condition(data, f, link));
     let wanted: &[&str] = match kind {
-        "create_card" => &["action.title", "action.column_id", "action.description"],
+        "create_card" => &[
+            "action.title",
+            "action.column_id",
+            "action.description",
+            "action.type_id",
+        ],
         "comment" => &["action.text"],
         "move" => &["action.column_id"],
+        "assign" => &["action.assignee_id"],
+        "add_label" | "remove_label" => &["action.label_id"],
+        "start_agent" => &["action.agent", "action.message", "action.context"],
         _ => &[],
+    };
+    let what = match (block, trigger) {
+        (true, _) => "Block ",
+        (false, true) => "Trigger ",
+        (false, false) => "Link ",
     };
     html! {
         section.card.wf-panel id=(group.id) data-title=(group.title)
-            aria-label={ (if trigger { "Trigger " } else { "Link " }) (text(link, "key")) } {
+            aria-label={ (what) (text(link, "key")) } {
             (panel_head(&group, art, &title, text(link, "key")))
             div.wf-panel-body {
                 (panel_problems(data, &group.id))
@@ -548,6 +578,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
                         }
                     }
                     @if let Some(field) = of("on") { (row(data, field, None)) }
+                    @if let Some(field) = of("after") { (row(data, field, None)) }
                     (condition_row)
                     @if let Some(field) = of("action.kind") { (row(data, field, None)) }
                     @if completed || matches!(kind, "start_node" | "delegate" | "") {
@@ -761,6 +792,17 @@ fn toolbar(data: &EditorData) -> Markup {
                     }
                 }
             }))
+            (dropdown("wf-add-block", html! { (shell::icon(listing::ICON_WRENCH)) "Action" }, "outline", Some("sm"), "start", html! {
+                div role="group" aria-labelledby="wf-add-block-what" {
+                    div role="heading" id="wf-add-block-what" { "Do without a step" }
+                    @for kind in BLOCK_KINDS {
+                        button role="menuitem" type="submit" name="op" value={ "add-block:" (kind) }
+                            data-wf-block=(kind) {
+                            (shell::icon(action_icon(kind))) (action_words(kind))
+                        }
+                    }
+                }
+            }))
             span.wf-grow {}
             (check_badge(data))
             div.button-group.wf-view data-wf-view role="group" aria-label="Undo and redo" {
@@ -809,6 +851,7 @@ fn head(data: &EditorData, title: &str) -> Markup {
                 p.meta #wf-head-meta {
                     (listing::count(starts(def), "trigger", "triggers")) " \u{b7} "
                     (listing::count(steps, "step", "steps"))
+                    @if blocks(def) > 0 { " \u{b7} " (listing::count(blocks(def), "action", "actions")) }
                     @if let Some(workflow) = &data.saved { " \u{b7} version " (workflow.version) }
                     " \u{b7} "
                     span.wf-state data-unsaved=(data.unsaved) {
@@ -894,7 +937,7 @@ pub fn editor(data: &EditorData) -> Markup {
                                 (canvas(&data.base, &data.layout, marked))
                                 footer.wf-hint {
                                     "Click a step, trigger or link to edit it \u{b7} drag a step to move it \u{b7} "
-                                    "drag from the dot under a step to another step to link them (or press L) \u{b7} "
+                                    "drag from the dot under a step or action to another to link them (or press L) \u{b7} "
                                     "Delete removes what is picked \u{b7} Ctrl+Z undoes"
                                 }
                             }

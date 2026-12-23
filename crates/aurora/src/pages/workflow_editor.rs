@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::projects::{self, Project};
-use aurora_store::workflow_layout::{self, Layout};
+use aurora_store::workflow_layout::{self, BLOCK, Layout};
 use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME, Template};
 use aurora_store::workflows::{self, Draft, Edit, Problem, Workflow};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
@@ -135,6 +135,19 @@ fn choices(c: &Conn, principal: &Principal, key: &str) -> Result<Choices, StoreE
         columns: projects::list_columns(c, key)?
             .into_iter()
             .map(|column| (column.id, column.name))
+            .collect(),
+        labels: projects::list_labels(c, key)?
+            .into_iter()
+            .map(|label| (label.id, label.name))
+            .collect(),
+        types: projects::list_issue_types(c, key)?
+            .into_iter()
+            .map(|kind| (kind.id, kind.name))
+            .collect(),
+        users: store_auth::list_users(c)?
+            .into_iter()
+            .filter(|user| !user.disabled)
+            .map(|user| (user.id, user.name))
             .collect(),
     })
 }
@@ -273,21 +286,23 @@ pub(super) async fn save(
 /// renamed when it kept its place in the list and the old key is gone. Says
 /// whether a position moved.
 fn follow_renames(before: &Value, after: &Value, layout: &mut Layout) -> bool {
-    let (old, new) = (items(before, "nodes"), items(after, "nodes"));
     let mut followed = false;
-    if old.len() != new.len() {
-        return followed;
-    }
-    let has = |list: &[Value], key: &str| list.iter().any(|node| text(node, "key") == key);
-    for (was, is) in old.iter().zip(new) {
-        let (was, is) = (text(was, "key"), text(is, "key"));
-        if was != is
-            && !has(new, was)
-            && !has(old, is)
-            && let Some(at) = layout.remove(was)
-        {
-            layout.insert(is.to_string(), at);
-            followed = true;
+    for (list, prefix) in [("nodes", ""), ("links", BLOCK)] {
+        let (old, new) = (items(before, list), items(after, list));
+        if old.len() != new.len() {
+            continue;
+        }
+        let has = |list: &[Value], key: &str| list.iter().any(|item| text(item, "key") == key);
+        for (was, is) in old.iter().zip(new) {
+            let (was, is) = (text(was, "key"), text(is, "key"));
+            if was != is
+                && !has(new, was)
+                && !has(old, is)
+                && let Some(at) = layout.remove(&format!("{prefix}{was}"))
+            {
+                layout.insert(format!("{prefix}{is}"), at);
+                followed = true;
+            }
         }
     }
     followed
@@ -348,7 +363,7 @@ async fn submit(
             return Ok(html_response(status, workflow_editor_view::editor(&data)));
         }
     };
-    let changed = ops::run(&mut draft, sent("op"), &form, &data.choices.agents);
+    let changed = ops::run(&mut draft, sent("op"), &form, &data.choices);
     // Typed text stays as typed; changed fields and buttons rewrite it.
     data.text = if changed || (filled && !typed) {
         pretty(&draft)

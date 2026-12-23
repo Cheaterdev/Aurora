@@ -497,6 +497,107 @@ async fn nodes_and_links_are_changed_by_buttons_and_the_text_follows() {
 }
 
 #[tokio::test]
+async fn action_blocks_are_added_connected_edited_and_saved() {
+    let server = Server::start().await;
+    let page = "/p/WEB/workflow-new";
+    let mut text = json!({ "name": "rules", "budget": { "max_runs_per_day": 5 } }).to_string();
+    let steps: [&[(&str, &str)]; 4] = [
+        &[("op", "add-block:comment")],
+        &[("op", "add-block:start_agent")],
+        &[
+            ("op", "add-link"),
+            ("new.from", "block:comment"),
+            ("new.to", "block:start-agent"),
+        ],
+        &[
+            ("op", "check"),
+            ("links.0.action.text", "Moved."),
+            ("links.1.action.message", "Review it."),
+        ],
+    ];
+    let mut body = String::new();
+    for (step, extra) in steps.iter().enumerate() {
+        let mut fields = vec![("base", text.as_str()), ("text", text.as_str())];
+        fields.extend_from_slice(extra);
+        let answer = server.post(page, &fields).await;
+        assert_eq!(answer.status, 200, "step {step}: {}", answer.body);
+        (text, _) = draft_of(&answer.body);
+        body = answer.body;
+    }
+    assert!(body.contains("All good"), "{body}");
+    for part in [
+        "data-wf-block=\"start_agent\"",
+        "value=\"add-block:assign\"",
+        "data-node=\"block:comment\"",
+        "data-handle=\"block:start-agent\"",
+        // The arrow of the chain, and the fields of each block.
+        "data-from=\"block:comment\" data-to=\"block:start-agent\"",
+        "data-title=\"Block start-agent\"",
+        "name=\"links.1.after\"",
+        "name=\"links.1.action.agent\"",
+        "name=\"links.1.action.message\"",
+        "Delete block",
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+
+    // Saving through the form, with every block's position, keeps the blocks.
+    let layout = r#"{"block:comment":[10,20],"block:start-agent":[10,220],"block:gone":[0,0]}"#;
+    let saved = server
+        .post(
+            page,
+            &[
+                ("base", &text),
+                ("text", &text),
+                ("layout", layout),
+                ("links.0.from", ""),
+                ("links.0.action.kind", "comment"),
+                ("links.0.action.text", "Moved."),
+                ("links.1.after", "comment"),
+                ("links.1.action.kind", "start_agent"),
+                ("links.1.action.agent", "bot"),
+                ("links.1.action.message", "Review it."),
+                ("links.1.action.context", ""),
+                ("op", "save"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let stored = || server.api("GET", "/projects/WEB/workflows/rules", Value::Null);
+    let now = stored().await.1;
+    assert_eq!(
+        now["definition"]["links"][1],
+        json!({ "key": "start-agent", "after": "comment", "condition": {},
+                "requires_confirmation": false,
+                "action": { "kind": "start_agent", "agent": "bot", "message": "Review it." } })
+    );
+    assert_eq!(
+        now["layout"],
+        json!({ "block:comment": [10, 20], "block:start-agent": [10, 220] })
+    );
+
+    // A renamed block keeps its place and its follower.
+    let (text, _) = draft_of(&server.page("/p/WEB/workflows/rules").await.body);
+    let renamed = server
+        .post(
+            "/p/WEB/workflows/rules",
+            &[
+                ("base", &text),
+                ("text", &text),
+                ("version", "1"),
+                ("links.0.key", "note"),
+                ("op", "save"),
+            ],
+        )
+        .await;
+    assert_eq!(renamed.status, 303, "{}", renamed.body);
+    let now = stored().await.1;
+    assert_eq!(now["definition"]["links"][1]["after"], "note");
+    assert_eq!(now["layout"]["block:note"], json!([10, 20]));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
     let server = Server::start().await;
     let (status, body) = server

@@ -287,6 +287,130 @@ async fn what_cannot_be_carried_refuses_the_export() {
 }
 
 #[tokio::test]
+async fn action_blocks_are_carried_and_their_agents_become_roles() {
+    let w = world().await;
+    let (_, completed, label) = w.source;
+    let (_, _, target_label) = w.target;
+    // A card type of the same name in both projects.
+    let (checker_user, kind): (i64, i64) = w
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO issue_type (project_id, name)
+                 SELECT id, 'Chore' FROM project ORDER BY key = 'TRK'",
+                [],
+            )?;
+            Ok((
+                tx.query_row("SELECT id FROM user WHERE name = 'src-check'", [], |r| {
+                    r.get(0)
+                })?,
+                tx.last_insert_rowid(),
+            ))
+        })
+        .await
+        .unwrap();
+    let def = json!({
+        "name": "build",
+        "budget": {"max_runs_per_day": 5},
+        "links": [
+            {"key": "review", "on": "issue.moved",
+             "action": {"kind": "start_agent", "agent": "src-build", "message": "Review."}},
+            {"key": "give", "after": "review",
+             "action": {"kind": "assign", "assignee_id": checker_user}},
+            {"key": "tag", "after": "give", "action": {"kind": "add_label", "label_id": label}},
+            {"key": "untag", "after": "tag",
+             "action": {"kind": "remove_label", "label_id": label}},
+            {"key": "free", "after": "untag",
+             "action": {"kind": "assign", "assignee_id": null}},
+            {"key": "card", "after": "free",
+             "action": {"kind": "create_card", "title": "Next", "column_id": completed,
+                        "type_id": kind}}
+        ]
+    });
+    create(&w.store, def.clone()).await;
+    let template = export(&w.store, ExportOptions::default()).await.unwrap();
+    assert_eq!(template.roles, ["Agent of review", "Agent of give"]);
+    let file = file(&template);
+    let links = &file["workflow"]["links"];
+    assert_eq!(
+        links[0]["action"]["agent"],
+        json!({"$agent": "Agent of review"})
+    );
+    assert_eq!(
+        links[1]["action"]["assignee_id"],
+        json!({"$agent_user": "Agent of give"})
+    );
+    assert_eq!(links[2]["action"]["label_id"], json!({"$label": "hold"}));
+    assert_eq!(links[4]["action"]["assignee_id"], Value::Null);
+    assert!(!file.to_string().contains("src-"), "{file}");
+
+    let body = json!({"template": file, "roles": {
+        "Agent of review": "dst-build", "Agent of give": "dst-check"}});
+    let made = import(&w.store, member(), body).await.unwrap();
+    let here = serde_json::to_value(&made.workflow.definition).unwrap();
+    assert_eq!(here["links"][0]["action"]["agent"], "dst-build");
+    assert!(here["links"][1]["action"]["assignee_id"].is_i64());
+    assert_ne!(here["links"][1]["action"]["assignee_id"], checker_user);
+    assert_eq!(here["links"][2]["action"]["label_id"], target_label);
+    assert_ne!(here["links"][5]["action"]["type_id"], kind);
+
+    // A newer file leaves the agents the blocks have here.
+    let mut second = file.clone();
+    second["version"] = json!(2);
+    let offered = import(&w.store, member(), json!({"template": second}))
+        .await
+        .unwrap();
+    assert!(offered.update.expect("an offer").unmapped_roles.is_empty());
+
+    // A person and a context stay behind.
+    w.store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_context (agent_id, name, created_by, created, updated,
+                                            instructions_by)
+                 SELECT a.id, 'main', 1, 1, 1, 1 FROM agent a
+                 JOIN user u ON u.id = a.user_id WHERE u.name = 'src-build'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (at, action, path) in [
+        (
+            1,
+            json!({"kind": "assign", "assignee_id": 2}),
+            "links[1].action.assignee_id",
+        ),
+        (
+            0,
+            json!({"kind": "start_agent", "agent": "src-build", "context": "main"}),
+            "links[0].action.context",
+        ),
+    ] {
+        let mut wrong = def.clone();
+        wrong["links"][at]["action"] = action;
+        w.store
+            .write(move |tx| {
+                let current = workflows::get_workflow(tx, &owner(), "TRK", "build")?;
+                let edit = Edit {
+                    version: current.version,
+                    definition: wrong,
+                };
+                workflows::update_workflow(tx, 11, &owner(), "TRK", "build", edit)
+            })
+            .await
+            .unwrap();
+        let why = message(
+            export(&w.store, ExportOptions::default())
+                .await
+                .unwrap_err(),
+        );
+        assert!(why.contains(path), "{why}");
+    }
+}
+
+#[tokio::test]
 async fn an_import_is_refused_until_every_role_has_an_agent() {
     let w = world().await;
     create(&w.store, definition(w.source)).await;
