@@ -214,6 +214,12 @@ pub enum LinkAction {
         column_id: i64,
         #[serde(default)]
         description: String,
+        /// Absent: the type of the card whose event matched, else the default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        type_id: Option<i64>,
+        /// Whether a card made for a completed initiative joins it.
+        #[serde(default = "yes", skip_serializing_if = "is_yes")]
+        in_initiative: bool,
     },
     /// Hand the card to the agent of the node in `to`.
     Delegate,
@@ -223,6 +229,41 @@ pub enum LinkAction {
     Move {
         column_id: i64,
     },
+    /// Blocks only, as are the label actions.
+    Assign {
+        /// `null` unassigns; it must be written.
+        #[serde(deserialize_with = "Option::deserialize")]
+        assignee_id: Option<i64>,
+    },
+    AddLabel {
+        label_id: i64,
+    },
+    RemoveLabel {
+        label_id: i64,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
+impl LinkAction {
+    /// The event kind this action writes, for actions on the board.
+    fn writes(&self) -> Option<&'static str> {
+        match self {
+            LinkAction::StartNode | LinkAction::Delegate => None,
+            LinkAction::CreateCard { .. } => Some("issue.created"),
+            LinkAction::Comment { .. } => Some("comment.created"),
+            LinkAction::Move { .. } => Some("issue.moved"),
+            LinkAction::Assign { .. }
+            | LinkAction::AddLabel { .. }
+            | LinkAction::RemoveLabel { .. } => Some("issue.updated"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,6 +290,12 @@ pub struct Link {
 }
 
 impl Link {
+    /// An action block: no node's work leads to it and no node acts for it, so
+    /// the automation user does it.
+    pub fn is_block(&self) -> bool {
+        self.from.is_none() && self.to.is_none() && self.action.writes().is_some()
+    }
+
     pub fn settle_millis(&self) -> i64 {
         self.settle_seconds
             .unwrap_or(DEFAULT_SETTLE_SECONDS)
@@ -424,6 +471,7 @@ pub struct Report {
 /// What the project knows about an agent a node names.
 #[derive(Debug, Clone, Default)]
 pub struct KnownAgent {
+    pub user_id: i64,
     pub projects: Vec<String>,
     pub single_context: bool,
     pub manage_contexts: bool,
@@ -442,6 +490,8 @@ pub struct World {
     pub columns: BTreeSet<i64>,
     pub labels: BTreeSet<i64>,
     pub documents: BTreeSet<i64>,
+    pub types: BTreeSet<i64>,
+    pub users: BTreeSet<i64>,
 }
 
 #[derive(Default)]
@@ -553,7 +603,9 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
             b.max_cost_micros_per_workflow_run,
         ),
     ];
-    if limits.iter().all(|(_, v)| v.is_none()) {
+    let needs_budget =
+        !def.nodes.is_empty() || def.links.iter().any(|l| starts_run(&l.action, world));
+    if needs_budget && *b == Budget::default() {
         p.add(
             "budget",
             "a workflow needs a budget: set a limit on runs or cost, per day or per workflow run",
@@ -573,8 +625,10 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         }
     }
 
-    if def.nodes.is_empty() || def.nodes.len() > MAX_NODES {
-        p.add("nodes", format!("a workflow has 1-{MAX_NODES} nodes"));
+    if def.nodes.len() > MAX_NODES {
+        p.add("nodes", format!("a workflow has at most {MAX_NODES} nodes"));
+    } else if def.nodes.is_empty() && def.links.is_empty() {
+        p.add("nodes", "a workflow needs a node or an action block");
     }
     if def.links.len() > MAX_LINKS {
         p.add("links", format!("at most {MAX_LINKS} links"));
@@ -663,6 +717,9 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 );
             }
         };
+        if link.is_block() {
+            check_block(&mut p, &at, link, def, world);
+        }
         match &link.action {
             LinkAction::StartNode | LinkAction::Delegate => {
                 if link.to.is_none() {
@@ -687,7 +744,23 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 title,
                 column_id,
                 description,
+                type_id,
+                in_initiative,
             } => {
+                if let Some(id) = type_id
+                    && !world.types.contains(id)
+                {
+                    p.add(
+                        format!("{at}.action.type_id"),
+                        format!("{id} is not an issue type of project {}", world.project),
+                    );
+                }
+                if !in_initiative && link.on != crate::initiatives::COMPLETED_KIND {
+                    p.add(
+                        format!("{at}.action.in_initiative"),
+                        "only a card made for a completed initiative can stay out of it",
+                    );
+                }
                 p.text(format!("{at}.action.title"), title, 1, 200);
                 p.text(
                     format!("{at}.action.description"),
@@ -701,11 +774,83 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 p.text(format!("{at}.action.text"), text, 1, MAX_TEXT_CHARS);
             }
             LinkAction::Move { column_id } => column(&mut p, *column_id),
+            LinkAction::Assign { assignee_id } => {
+                if let Some(id) = assignee_id
+                    && !world.users.contains(id)
+                {
+                    p.add(
+                        format!("{at}.action.assignee_id"),
+                        format!("{id} is not a user"),
+                    );
+                }
+                check_block_only(&mut p, &at, link);
+            }
+            LinkAction::AddLabel { label_id } | LinkAction::RemoveLabel { label_id } => {
+                if !world.labels.contains(label_id) {
+                    p.add(
+                        format!("{at}.action.label_id"),
+                        format!("{label_id} is not a label of this project"),
+                    );
+                }
+                check_block_only(&mut p, &at, link);
+            }
         }
     }
 
     check_graph(&mut p, def);
     p.0
+}
+
+/// Whether following a link with this action starts an agent's run: by itself,
+/// or by assigning or mentioning an agent.
+fn starts_run(action: &LinkAction, world: &World) -> bool {
+    let names: Vec<&str> = world.agents.keys().map(String::as_str).collect();
+    let mentions = |text: &str| !crate::comments::mention_ranges(text, &names).is_empty();
+    match action {
+        LinkAction::StartNode | LinkAction::Delegate => true,
+        LinkAction::Assign {
+            assignee_id: Some(id),
+        } => world.agents.values().any(|a| a.user_id == *id),
+        LinkAction::Comment { text } => mentions(text),
+        LinkAction::CreateCard { description, .. } => mentions(description),
+        _ => false,
+    }
+}
+
+fn check_block_only(p: &mut Problems, at: &str, link: &Link) {
+    if !link.is_block() {
+        p.add(
+            format!("{at}.action"),
+            "only an action block (a link with no `from` and no `to`) can do this",
+        );
+    }
+}
+
+/// The loops a block could make that are certain from the definition alone, as
+/// for an automation rule. The others end at the round limit.
+fn check_block(p: &mut Problems, at: &str, link: &Link, def: &Definition, world: &World) {
+    if link.condition.as_object().is_none_or(|c| !c.is_empty()) {
+        return;
+    }
+    if link.action.writes() == Some(link.on.as_str()) {
+        p.add(
+            format!("{at}.condition"),
+            format!(
+                "this block would trigger itself: it reacts to every {} and writes one; add a \
+                 condition that stops it",
+                link.on
+            ),
+        );
+    }
+    if link.on.starts_with("run.")
+        && link.round_limit.or(def.round_limit).is_none()
+        && starts_run(&link.action, world)
+    {
+        p.add(
+            format!("{at}.round_limit"),
+            "a cycle without a round limit: this block starts a run whenever any run ends",
+        );
+    }
 }
 
 /// A link on [`idea_planner::TRIGGER`] starts a planner and does nothing else.
@@ -738,7 +883,7 @@ fn check_planner_link(p: &mut Problems, at: &str, link: &Link, def: &Definition)
 
 /// A completed initiative has no card, so a link on it makes one: no `from`
 /// (no node's work ended there), `create_card` as its only action, a `to`
-/// node for the card, and no condition on a card's fields.
+/// node for the card unless it is a block, and no condition on a card's fields.
 fn check_completion_link(p: &mut Problems, at: &str, link: &Link) {
     if link.from.is_some() {
         p.add(
@@ -750,12 +895,6 @@ fn check_completion_link(p: &mut Problems, at: &str, link: &Link) {
         p.add(
             format!("{at}.action"),
             "a link on a completed initiative has no card yet: its action is create_card",
-        );
-    }
-    if link.to.is_none() {
-        p.add(
-            format!("{at}.to"),
-            "a link on a completed initiative needs a `to` node for the card it creates",
         );
     }
     if let Some(field) = crate::automations::card_field_in(&link.condition) {
@@ -1041,15 +1180,24 @@ fn world_of(conn: &Connection, project: &Project) -> Result<World, StoreError> {
     world.documents = stmt
         .query_map([project.id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    let mut stmt = conn.prepare("SELECT id FROM agent ORDER BY id")?;
-    let ids: Vec<i64> = stmt
+    let mut stmt = conn.prepare("SELECT id FROM issue_type WHERE project_id = ?1")?;
+    world.types = stmt
+        .query_map([project.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT id FROM user")?;
+    world.users = stmt
         .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT id, user_id FROM agent ORDER BY id")?;
+    let ids: Vec<(i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let mut contexts =
         conn.prepare("SELECT name, status FROM agent_context WHERE agent_id = ?1")?;
-    for id in ids {
+    for (id, user_id) in ids {
         let agent = crate::agents::agent_config(conn, id)?;
         let mut known = KnownAgent {
+            user_id,
             projects: agent.projects,
             single_context: agent.context_mode == "single",
             manage_contexts: agent.manage_contexts,
@@ -1877,6 +2025,8 @@ mod tests {
             columns: BTreeSet::from([1]),
             labels: BTreeSet::from([7]),
             documents: BTreeSet::from([3]),
+            types: BTreeSet::from([4]),
+            users: BTreeSet::from([5]),
         }
     }
 
@@ -2038,6 +2188,66 @@ mod tests {
         });
     }
 
+    fn block(on: &str, condition: Value, action: Value) -> Value {
+        json!({"name": "rules", "nodes": [], "links": [
+            {"key": "b", "on": on, "condition": condition, "action": action}
+        ]})
+    }
+
+    fn block_problems(raw: Value) -> Vec<String> {
+        let def: Definition = serde_json::from_value(raw).expect("readable definition");
+        validate(&def, &world())
+            .into_iter()
+            .map(|p| format!("{}: {}", p.path, p.message))
+            .collect()
+    }
+
+    #[test]
+    fn a_workflow_of_blocks_needs_no_node_and_no_budget() {
+        let when = json!({"field": "title", "op": "eq", "value": "x"});
+        for action in [
+            json!({"kind": "move", "column_id": 1}),
+            json!({"kind": "comment", "text": "{issue} by {actor}"}),
+            json!({"kind": "create_card", "title": "t", "column_id": 1, "type_id": 4}),
+            json!({"kind": "assign", "assignee_id": 5}),
+            json!({"kind": "assign", "assignee_id": null}),
+            json!({"kind": "add_label", "label_id": 7}),
+            json!({"kind": "remove_label", "label_id": 7}),
+        ] {
+            let found = block_problems(block("issue.updated", when.clone(), action.clone()));
+            assert!(found.is_empty(), "{action} {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_that_mentions_an_agent_needs_a_budget() {
+        let mut raw = block(
+            "issue.created",
+            json!({}),
+            json!({"kind": "comment", "text": "@Bot look"}),
+        );
+        let found = block_problems(raw.clone());
+        assert!(found.iter().any(|p| p.starts_with("budget: ")), "{found:?}");
+        raw["budget"] = json!({"max_runs_per_day": 1});
+        assert!(block_problems(raw).is_empty());
+    }
+
+    #[test]
+    fn what_only_a_block_does_is_refused_on_a_node() {
+        refused("links[0].action", "only an action block", |d| {
+            d["links"][0]["action"] = json!({"kind": "add_label", "label_id": 7});
+        });
+        let found = block_problems(block(
+            "issue.updated",
+            json!({}),
+            json!({"kind": "add_label", "label_id": 7}),
+        ));
+        assert!(
+            found.iter().any(|p| p.contains("trigger itself")),
+            "{found:?}"
+        );
+    }
+
     #[test]
     fn a_budget_is_required() {
         refused("budget", "needs a budget", |d| d["budget"] = json!({}));
@@ -2060,7 +2270,10 @@ mod tests {
         refused("nodes[0].batch.count", "needs a count", |d| {
             d["nodes"][0]["batch"] = json!({"mode": "count"});
         });
-        refused("nodes", "nodes", |d| d["nodes"] = json!([]));
+        refused("nodes", "node", |d| {
+            d["nodes"] = json!([]);
+            d["links"] = json!([]);
+        });
         refused("nodes[0].rights", "twice", |d| {
             d["nodes"][0]["rights"] = json!(["read", "read"]);
         });

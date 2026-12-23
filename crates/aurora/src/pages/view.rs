@@ -5468,7 +5468,8 @@ pub fn run_page(data: &RunPageData) -> Markup {
                         } @else {
                             "Started by a deleted workflow"
                         }
-                        ": node " (step.node)
+                        // A run an action block set off has no node.
+                        @if !step.node.is_empty() { ": node " (step.node) }
                         @if step.link.is_empty() {
                             " to check the plan"
                         } @else {
@@ -5612,10 +5613,11 @@ fn side_facts(data: &IssueData, key: &str) -> Markup {
         @if let Some((workflow, node)) = &data.created_by_workflow {
             p.meta #created-by {
                 @if let Some(name) = workflow {
-                    "Created by workflow " (name) ", node " (node)
+                    "Created by workflow " (name)
                 } @else {
-                    "Created by a deleted workflow, node " (node)
+                    "Created by a deleted workflow"
                 }
+                @if !node.is_empty() { ", node " (node) }
             }
         }
         @for at in &data.detail.workflow_steps {

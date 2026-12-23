@@ -11,7 +11,8 @@
 //!
 //! `start_node` starts a run. The other actions change the board as the agent
 //! of the link's node (`to`, else `from`), so the rules for agents apply to
-//! them. A start for a batching node waits for its batch: see `batch`.
+//! them; an action block, which has neither, acts as the automation user. A
+//! start for a batching node waits for its batch: see `batch`.
 //!
 //! # Confirmation
 //!
@@ -50,7 +51,7 @@ use crate::events::{self, Event, EventFilter, Start};
 use crate::gates::{self, Decision, Lasting, Operation, Subject};
 use crate::idea_planner;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
-use crate::projects::{Rejection, emit_as};
+use crate::projects::{Rejection, UnderLimits, emit_as};
 use crate::runs;
 use crate::workflow_auto_pause;
 use crate::workflow_check;
@@ -430,9 +431,9 @@ pub(crate) fn inherit_mark(
         return Ok(());
     };
     let body: Body = serde_json::from_str(&body)?;
-    let Some(node) = &body.node else {
-        return Ok(());
-    };
+    // What an action block set off has no node: the budgets count it and the
+    // round limits follow it, but no node's rights narrow it.
+    let node = body.node.as_ref().map(|n| &n.key);
     tx.execute(
         "UPDATE run SET workflow_id = ?1, workflow_version = ?2, workflow_node = ?3,
                         workflow_link = ?4, workflow_round = ?5,
@@ -441,7 +442,7 @@ pub(crate) fn inherit_mark(
         params![
             workflow_id,
             version,
-            node.key,
+            node,
             link,
             round_of(workflow_id, &body.origin),
             run_id
@@ -532,7 +533,10 @@ fn limit_reached(
            AND ((e.kind = 'mention.created'
                  AND json_extract(e.payload_json, '$.user_kind') = 'agent')
                 OR (e.kind = 'issue.updated' AND w.link_key = ''
-                    AND json_extract(f.body_json, '$.link.action.kind') = 'delegate'))
+                    AND (json_extract(f.body_json, '$.link.action.kind') = 'delegate'
+                         OR (json_extract(f.body_json, '$.link.action.kind') = 'assign'
+                             AND EXISTS (SELECT 1 FROM agent a WHERE a.user_id =
+                                 json_extract(f.body_json, '$.link.action.assignee_id'))))))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE r.trigger_event_id = e.id)",
         params![workflow.id, origin.root, runs::CONSUMER],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1537,6 +1541,9 @@ fn act(
     if planning && !idea_planner::waiting(tx, due.issue_id)? {
         return stale("the idea no longer waits for its planner");
     }
+    if body.link.is_block() {
+        return act_block(tx, now, due, &workflow, &body, event, Some(card.number));
+    }
     let Some(node) = &body.node else {
         return refused("the link names no node to act as".into());
     };
@@ -1600,11 +1607,8 @@ fn act(
     let Some((agent_id, agent_user, agent_on)) = agent else {
         return refused(format!("unknown agent {:?}", node.agent));
     };
-    // A comment that mentions an agent starts a run too.
-    let wakes_agent = match &body.link.action {
-        LinkAction::Comment { text } => mentions_agent(tx, text)?,
-        _ => false,
-    };
+    // A comment or a new card that mentions an agent starts a run too.
+    let wakes_agent = wakes_agent(tx, &workflow.definition.name, &body.link, event)?;
     let limits = gate::ask(tx, &WorkflowLimit::at(now), due.project_id, due.id)?;
     if !limits.allowed() {
         return Ok(Err(No::Limit(Box::new(limits))));
@@ -1641,11 +1645,11 @@ fn act(
             &BoardAction {
                 actor,
                 workflow: &workflow,
-                node,
+                node: Some(node),
                 body: &body,
                 due,
-                number: card.number,
-                run_id: ended_run(event),
+                number: Some(card.number),
+                event,
             },
         )?;
         if let Some(own) = own {
@@ -1741,10 +1745,15 @@ fn act_completed(
     if !crate::automations::condition_holds(tx, &body.link.condition, event)? {
         return stale("the link's condition no longer holds");
     }
+    if body.link.is_block() {
+        return act_block(tx, now, due, &workflow, &body, event, None);
+    }
     let LinkAction::CreateCard {
         title,
         column_id,
         description,
+        type_id,
+        in_initiative,
     } = &body.link.action
     else {
         return refused("a link on a completed initiative can only create a card".into());
@@ -1821,7 +1830,8 @@ fn act_completed(
             title: with_name(title),
             description: Some(with_name(description)),
             column_id: Some(*column_id),
-            initiative: Some(initiative),
+            type_id: *type_id,
+            initiative: in_initiative.then_some(initiative),
             ..NewIssue::default()
         },
     )?;
@@ -1870,6 +1880,107 @@ fn act_completed(
     }))
 }
 
+/// A due action block: no node, so the automation user does it, under the same
+/// limits, confirmation and plan check as a node's action. `number` is absent
+/// for a completed initiative.
+fn act_block(
+    tx: &Transaction<'_>,
+    now: i64,
+    due: &Due,
+    workflow: &Workflow,
+    body: &Body,
+    event: &Event,
+    number: Option<i64>,
+) -> Result<Result<Done, No>, StoreError> {
+    let refused = |why: &str| Ok(Err(No::Refused(why.to_string())));
+    if let Some(problem) = workflows::problems_now(tx, workflow)?.first() {
+        return refused(&format!("{}: {}", problem.path, problem.message));
+    }
+    // Placeholders can bring a mention in that the definition does not show.
+    let wakes = wakes_agent(tx, &workflow.definition.name, &body.link, event)?;
+    if wakes && workflow.definition.budget == workflows::Budget::default() {
+        return refused("this would start a run, and the workflow has no budget");
+    }
+    let limits = gate::ask(tx, &WorkflowLimit::at(now), due.project_id, due.id)?;
+    if !limits.allowed() {
+        return Ok(Err(No::Limit(Box::new(limits))));
+    }
+    if body.link.requires_confirmation && body.confirmed_by.is_none() {
+        return Ok(Err(No::Ask));
+    }
+    if wakes && let Some(needed) = workflow_check::needed(tx, due.project_id, workflow)? {
+        // The plan check runs on a card, and there is none yet.
+        if number.is_none() {
+            return refused("the plan of the workflow has not been checked");
+        }
+        return Ok(Err(No::Check(Box::new(needed))));
+    }
+    let actor = crate::automations::actor_principal(tx, now)?;
+    // What answers a limited run stays under its limits.
+    let _under = crate::workflow_limits::answering(tx, event)?
+        .map(|limits| UnderLimits::enter(Some(limits)));
+    let own = workflow_plan::before_own_write(tx, workflow.id)?;
+    let done = board_action(
+        tx,
+        now,
+        &BoardAction {
+            actor,
+            workflow,
+            node: None,
+            body,
+            due,
+            number,
+            event,
+        },
+    )?;
+    if let Some(own) = own {
+        workflow_plan::keep(tx, &own)?;
+    }
+    Ok(done)
+}
+
+/// The description of a new card: as written, but for the initiative's name.
+fn card_description(text: &str, event: &Event) -> String {
+    match event.payload["title"].as_str() {
+        Some(name) if event.entity_kind == "initiative" => {
+            text.replace("{{initiative.name}}", name)
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// Whether doing a link's board action would mention or assign an agent, which
+/// starts a run of it. An action block's text is taken with its placeholders
+/// filled in.
+fn wakes_agent(
+    conn: &Connection,
+    workflow_name: &str,
+    link: &Link,
+    event: &Event,
+) -> Result<bool, StoreError> {
+    let filled = |text: &str| -> Result<String, StoreError> {
+        if link.is_block() {
+            crate::automations::fill(conn, text, workflow_name, event)
+        } else {
+            Ok(text.to_string())
+        }
+    };
+    match &link.action {
+        LinkAction::Comment { text } => mentions_agent(conn, &filled(text)?),
+        LinkAction::CreateCard { description, .. } => {
+            mentions_agent(conn, &card_description(description, event))
+        }
+        LinkAction::Assign {
+            assignee_id: Some(id),
+        } => Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?),
+        _ => Ok(false),
+    }
+}
+
 /// The node right a link's action needs. Starting a node's run is what the
 /// workflow itself does, not something a node does to the board.
 fn right_needed(action: &LinkAction) -> Option<&'static str> {
@@ -1879,6 +1990,10 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
         LinkAction::CreateCard { .. } => Some("create_cards"),
         LinkAction::Comment { .. } => Some("comment"),
         LinkAction::Move { .. } => Some("move"),
+        // Only action blocks have these, and they have no node.
+        LinkAction::Assign { .. }
+        | LinkAction::AddLabel { .. }
+        | LinkAction::RemoveLabel { .. } => None,
     }
 }
 
@@ -1895,16 +2010,18 @@ pub fn mentions_agent(conn: &Connection, text: &str) -> Result<bool, StoreError>
 struct BoardAction<'a> {
     actor: Principal,
     workflow: &'a Workflow,
-    node: &'a Node,
+    /// Absent for an action block.
+    node: Option<&'a Node>,
     body: &'a Body,
     due: &'a Due,
-    number: i64,
-    /// The run whose event set the link off.
-    run_id: Option<i64>,
+    /// The card's number; absent for a completed initiative.
+    number: Option<i64>,
+    /// The event which set the link off.
+    event: &'a Event,
 }
 
-/// `create_card`, `delegate`, `comment` or `move`, with the same functions and
-/// therefore the same rules as an agent's own request.
+/// Any action but `start_node`, with the same functions and therefore the same
+/// rules as an agent's own request.
 fn board_action(
     tx: &Transaction<'_>,
     now: i64,
@@ -1917,65 +2034,104 @@ fn board_action(
         body,
         due,
         number,
-        run_id,
+        event,
     } = action;
-    let (project, number) = (due.project.as_str(), *number);
-    let mut created_issue = None;
-    match &body.link.action {
-        LinkAction::StartNode => {
-            return Ok(Err(No::Refused("not a board action".into())));
+    let project = due.project.as_str();
+    let block = node.is_none();
+    let filled = |text: &str| -> Result<String, StoreError> {
+        if block {
+            crate::automations::fill(tx, text, &workflow.definition.name, event)
+        } else {
+            Ok(text.to_string())
         }
-        LinkAction::CreateCard {
-            title,
-            column_id,
-            description,
-        } => {
-            let capped = gate::ask(tx, &CreationCap::at(now), due.project_id, due.id)?;
-            if !capped.allowed() {
-                return Ok(Err(No::Capped(Box::new(capped))));
-            }
-            let type_id: i64 = tx.query_row(
+    };
+    let mut created_issue = None;
+    if let LinkAction::CreateCard {
+        title,
+        column_id,
+        description,
+        type_id,
+        in_initiative,
+    } = &body.link.action
+    {
+        let capped = gate::ask(tx, &CreationCap::at(now), due.project_id, due.id)?;
+        if !capped.allowed() {
+            return Ok(Err(No::Capped(Box::new(capped))));
+        }
+        let type_id = match (type_id, *number) {
+            (Some(id), _) => Some(*id),
+            (None, Some(_)) => Some(tx.query_row(
                 "SELECT type_id FROM issue WHERE id = ?1",
                 [due.issue_id],
                 |r| r.get(0),
-            )?;
-            let made = issues::create_issue(
-                tx,
-                now,
-                actor,
-                project,
-                NewIssue {
-                    title: title.clone(),
-                    description: Some(description.clone()),
-                    type_id: Some(type_id),
-                    column_id: Some(*column_id),
-                    ..NewIssue::default()
-                },
-            )?;
-            let id: i64 = tx.query_row(
-                "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
-                params![due.project_id, made.issue.number],
-                |r| r.get(0),
-            )?;
-            tx.execute(
-                "UPDATE issue SET workflow_id = ?1, workflow_node = ?2, workflow_run_id = ?3
-                 WHERE id = ?4",
-                params![workflow.id, node.key, run_id, id],
-            )?;
-            created_issue = Some(id);
+            )?),
+            (None, None) => None,
+        };
+        let title = if block {
+            filled(&title.replace("{{initiative.name}}", "{initiative}"))?
+        } else {
+            title.clone()
+        };
+        let initiative =
+            (*in_initiative && event.entity_kind == "initiative").then_some(event.entity_id);
+        let made = issues::create_issue(
+            tx,
+            now,
+            actor,
+            project,
+            NewIssue {
+                title,
+                description: Some(card_description(description, event)),
+                type_id,
+                column_id: Some(*column_id),
+                initiative,
+                ..NewIssue::default()
+            },
+        )?;
+        let id: i64 = tx.query_row(
+            "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+            params![due.project_id, made.issue.number],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE issue SET workflow_id = ?1, workflow_node = ?2, workflow_run_id = ?3
+             WHERE id = ?4",
+            params![workflow.id, node.map(|n| &n.key), ended_run(event), id],
+        )?;
+        created_issue = Some(id);
+        return Ok(Ok(Done::Board { created_issue }));
+    }
+    let Some(number) = *number else {
+        return Ok(Err(No::Refused("the event has no card".into())));
+    };
+    let assign = |assignee: Option<i64>| {
+        issues::update_issue(
+            tx,
+            now,
+            actor,
+            project,
+            number,
+            IssuePatch {
+                assignee_id: Some(assignee),
+                ..IssuePatch::default()
+            },
+        )
+    };
+    match &body.link.action {
+        // The card was made above.
+        LinkAction::StartNode | LinkAction::CreateCard { .. } => {
+            return Ok(Err(No::Refused("not a board action".into())));
         }
         LinkAction::Delegate => {
-            issues::update_issue(
-                tx,
-                now,
-                actor,
-                project,
-                number,
-                IssuePatch {
-                    assignee_id: Some(Some(actor.user_id)),
-                    ..IssuePatch::default()
-                },
-            )?;
+            assign(Some(actor.user_id))?;
+        }
+        LinkAction::Assign { assignee_id } => {
+            assign(*assignee_id)?;
+        }
+        LinkAction::AddLabel { label_id } | LinkAction::RemoveLabel { label_id } => {
+            let add = matches!(body.link.action, LinkAction::AddLabel { .. });
+            let card = (due.issue_id, number);
+            crate::automations::set_label(tx, now, actor, project, card, *label_id, add)?;
         }
         LinkAction::Comment { text } => {
             comments::add_comment(
@@ -1985,7 +2141,7 @@ fn board_action(
                 project,
                 number,
                 NewComment {
-                    body: text.clone(),
+                    body: filled(text)?,
                     parent: None,
                 },
             )?;
@@ -2198,6 +2354,17 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
         .node
         .as_ref()
         .map_or(("none", "none"), |n| (n.key.as_str(), n.agent.as_str()));
+    let who = if body.node.is_some() {
+        format!("agent {agent}")
+    } else {
+        "the automation user".to_string()
+    };
+    let label = |id: i64| -> Result<String, StoreError> {
+        Ok(conn
+            .query_row("SELECT name FROM label WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or_else(|| "(deleted)".to_string()))
+    };
     let column = |id: i64| -> Result<String, StoreError> {
         Ok(conn
             .query_row("SELECT name FROM \"column\" WHERE id = ?1", [id], |r| {
@@ -2212,12 +2379,28 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
         LinkAction::CreateCard {
             title, column_id, ..
         } => format!(
-            "create the card \"{title}\" in {} as agent {agent}",
+            "create the card \"{title}\" in {} as {who}",
             column(*column_id)?
         ),
-        LinkAction::Comment { text } => format!("comment as agent {agent}: {text}"),
+        LinkAction::Comment { text } => format!("comment as {who}: {text}"),
         LinkAction::Move { column_id } => {
-            format!("move this card to {} as agent {agent}", column(*column_id)?)
+            format!("move this card to {} as {who}", column(*column_id)?)
+        }
+        LinkAction::Assign { assignee_id: None } => "unassign this card".to_string(),
+        LinkAction::Assign {
+            assignee_id: Some(id),
+        } => {
+            let name: Option<String> = conn
+                .query_row("SELECT name FROM user WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?;
+            format!(
+                "assign this card to {}",
+                name.as_deref().unwrap_or("(deleted)")
+            )
+        }
+        LinkAction::AddLabel { label_id } => format!("add the label {}", label(*label_id)?),
+        LinkAction::RemoveLabel { label_id } => {
+            format!("remove the label {}", label(*label_id)?)
         }
     })
 }
@@ -2491,7 +2674,7 @@ pub(crate) fn step_row(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<RunS
         workflow_id,
         workflow: row.get(at + 1)?,
         version: row.get(at + 2)?,
-        node: row.get(at + 3)?,
+        node: row.get::<_, Option<String>>(at + 3)?.unwrap_or_default(),
         link: row.get(at + 4)?,
         round: row.get(at + 5)?,
         plan_version: row.get(at + 6)?,
@@ -2505,9 +2688,11 @@ pub(crate) fn card_steps(conn: &Connection, issue_id: i64) -> Result<Vec<CardSte
         step_columns!(),
         " FROM run r
          WHERE r.issue_id = ?1 AND r.workflow_id IS NOT NULL AND r.workflow_link IS NOT ''
+           AND r.workflow_node IS NOT NULL
            AND NOT EXISTS (
              SELECT 1 FROM run later WHERE later.issue_id = r.issue_id
                 AND later.workflow_id = r.workflow_id AND later.workflow_link IS NOT ''
+                AND later.workflow_node IS NOT NULL
                 AND later.id > r.id)
          ORDER BY r.workflow_id"
     ))?;
@@ -2521,7 +2706,7 @@ pub(crate) fn card_steps(conn: &Connection, issue_id: i64) -> Result<Vec<CardSte
 }
 
 /// The workflow and node that created an issue. The name is absent once the
-/// workflow is deleted.
+/// workflow is deleted, the node is empty for an action block.
 pub fn created_by(
     conn: &Connection,
     project_key: &str,
@@ -2529,10 +2714,10 @@ pub fn created_by(
 ) -> Result<Option<(Option<String>, String)>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT w.name, i.workflow_node FROM issue i
+            "SELECT w.name, COALESCE(i.workflow_node, '') FROM issue i
              JOIN project p ON p.id = i.project_id
              LEFT JOIN workflow w ON w.id = i.workflow_id
-             WHERE p.key = ?1 AND i.number = ?2 AND i.workflow_node IS NOT NULL",
+             WHERE p.key = ?1 AND i.number = ?2 AND i.workflow_id IS NOT NULL",
             params![project_key, number],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

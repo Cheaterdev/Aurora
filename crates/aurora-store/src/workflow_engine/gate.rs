@@ -12,8 +12,9 @@
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{Body, cap_reached, limit_reached, mentions_agent};
+use super::{Body, cap_reached, limit_reached, wakes_agent};
 use crate::StoreError;
+use crate::events;
 use crate::gates::{self, Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::workflows::{self, LinkAction, Workflow};
 
@@ -125,13 +126,21 @@ impl Gate for WorkflowLimit {
             return Ok(Verdict::Allow);
         };
         let action = &firing.body.link.action;
-        // A link on a completed initiative makes a card and starts its node.
+        // A link on a completed initiative makes a card and starts its node,
+        // unless it is a block, which has none.
         let starts_run = matches!(action, LinkAction::StartNode | LinkAction::Delegate)
-            || firing.body.link.on == crate::initiatives::COMPLETED_KIND;
-        // A comment that mentions an agent starts a run too.
-        let wakes_agent = match action {
-            LinkAction::Comment { text } => mentions_agent(conn, text)?,
-            _ => false,
+            || (firing.body.link.on == crate::initiatives::COMPLETED_KIND
+                && !firing.body.link.is_block());
+        // A mention or an assignment of an agent starts a run too.
+        let found = events::read_events(conn, firing.event_id - 1, Some(1), &Default::default())?;
+        let wakes_agent = match found.first() {
+            Some(event) => wakes_agent(
+                conn,
+                &firing.workflow.definition.name,
+                &firing.body.link,
+                event,
+            )?,
+            None => false,
         };
         let reached = limit_reached(
             conn,
@@ -218,6 +227,8 @@ struct Looked {
     workflow: Workflow,
     link_key: String,
     body: Body,
+    /// The newest event of the firing.
+    event_id: i64,
 }
 
 /// The firing a subject names, if it is one and its workflow is on.
@@ -234,11 +245,12 @@ fn look(conn: &Connection, subject: &Subject) -> Result<Option<Looked>, StoreErr
         return Ok(None);
     }
     // Not `load_due`: a firing on a completed initiative has no card to load.
-    let (project, workflow_id, link_key, body): (String, i64, String, String) = conn.query_row(
-        "SELECT p.key, f.workflow_id, f.link_key, f.body_json
+    type Row = (String, i64, String, String, i64);
+    let (project, workflow_id, link_key, body, event_id): Row = conn.query_row(
+        "SELECT p.key, f.workflow_id, f.link_key, f.body_json, f.latest_event_id
          FROM workflow_firing f JOIN project p ON p.id = f.project_id WHERE f.id = ?1",
         [firing_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
     let body: Body = serde_json::from_str(&body)?;
     let workflow = workflows::enabled_workflows(conn, &project)?
@@ -248,6 +260,7 @@ fn look(conn: &Connection, subject: &Subject) -> Result<Option<Looked>, StoreErr
         workflow,
         link_key,
         body,
+        event_id,
     }))
 }
 

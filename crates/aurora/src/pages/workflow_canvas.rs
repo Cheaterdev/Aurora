@@ -70,6 +70,9 @@ pub fn action_words(kind: &str) -> &str {
         "create_card" => "create a card",
         "comment" => "comment",
         "move" => "move the card",
+        "assign" => "assign",
+        "add_label" => "add a label",
+        "remove_label" => "remove a label",
         other => other,
     }
 }

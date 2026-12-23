@@ -1957,6 +1957,55 @@ fn card_of(facts: &Facts) -> Option<Card> {
     })
 }
 
+/// `text` with the placeholders of a comment filled in for `event`; `name` is
+/// what `{rule}` stands for. For workflow action blocks, which take the same.
+pub(crate) fn fill(
+    conn: &Connection,
+    text: &str,
+    name: &str,
+    event: &Event,
+) -> Result<String, StoreError> {
+    let facts = facts_of(conn, event)?;
+    let actor = actor_name_of(conn, event)?;
+    Ok(render(text, name, card_of(&facts).as_ref(), &facts, &actor))
+}
+
+/// Adds a label to a card or takes it off, keeping the others.
+pub(crate) fn set_label(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+    (issue_id, number): (i64, i64),
+    label_id: i64,
+    add: bool,
+) -> Result<(), StoreError> {
+    let current: Vec<i64> = {
+        let mut stmt =
+            tx.prepare("SELECT label_id FROM issue_label WHERE issue_id = ?1 ORDER BY label_id")?;
+        stmt.query_map([issue_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut set: BTreeSet<i64> = current.into_iter().collect();
+    if add {
+        set.insert(label_id);
+    } else {
+        set.remove(&label_id);
+    }
+    crate::issues::update_issue(
+        tx,
+        now,
+        actor,
+        project,
+        number,
+        IssuePatch {
+            labels: Some(set.into_iter().collect()),
+            ..IssuePatch::default()
+        },
+    )?;
+    Ok(())
+}
+
 fn apply_all(
     tx: &Transaction<'_>,
     now: i64,
@@ -2033,30 +2082,9 @@ fn apply_all(
                 )?;
             }
             Action::AddLabel { label_id } | Action::RemoveLabel { label_id } => {
-                let current: Vec<i64> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT label_id FROM issue_label WHERE issue_id = ?1 ORDER BY label_id",
-                    )?;
-                    stmt.query_map([issue.id], |r| r.get(0))?
-                        .collect::<Result<_, _>>()?
-                };
-                let mut set: BTreeSet<i64> = current.into_iter().collect();
-                if matches!(action, Action::AddLabel { .. }) {
-                    set.insert(*label_id);
-                } else {
-                    set.remove(label_id);
-                }
-                crate::issues::update_issue(
-                    tx,
-                    now,
-                    actor,
-                    key,
-                    issue.number,
-                    IssuePatch {
-                        labels: Some(set.into_iter().collect()),
-                        ..IssuePatch::default()
-                    },
-                )?;
+                let add = matches!(action, Action::AddLabel { .. });
+                let card = (issue.id, issue.number);
+                set_label(tx, now, actor, key, card, *label_id, add)?;
             }
             Action::Comment { text } => {
                 crate::comments::add_comment(

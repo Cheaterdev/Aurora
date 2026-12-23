@@ -136,13 +136,13 @@ by posting the page, and deleting does not ask.
 | `name` | Unique in the project ignoring case, 1-80 characters, no `/` or `\`, not `validate`. | required |
 | `description` | At most 1000 characters. | empty |
 | `round_limit` | Rounds allowed for every cycle whose links set no limit (1-1000). | none |
-| `budget` | At least one of `max_runs_per_day`, `max_cost_micros_per_day`, `max_runs_per_workflow_run`, `max_cost_micros_per_workflow_run` (cost in millionths of a dollar). | required |
+| `budget` | Required when there are nodes, or an [action block](#action-blocks) can start a run. At least one of `max_runs_per_day`, `max_cost_micros_per_day`, `max_runs_per_workflow_run`, `max_cost_micros_per_workflow_run` (cost in millionths of a dollar). | none |
 | `caps` | Most cards and links that nodes may create, per run and per day (0-10000). | 10, 50, 20, 100 |
 | `hold_label` | Id of a label of the project. A card carrying it is [held](#held-cards). | none |
 | `burst` | `{changes, window_seconds}`: this many changes by people to the board within this time [pause](#automatic-pauses) the workflow (`changes` 1-1000, `window_seconds` 1-86400). | 10, 300 |
 | `plan_document` | Id of a document of the project the workflow works from. A person's edit of it [pauses](#automatic-pauses) the workflow. | none |
 | `plan_label` | Id of a label of the project. With `plan_document`, which it needs, it names the workflow's [plan](#the-plan). | none |
-| `nodes` | 1-30 roles. | required |
+| `nodes` | At most 30 roles. Without any, the workflow needs a link. | empty |
 | `links` | At most 60. | empty |
 
 ### Nodes
@@ -168,7 +168,7 @@ by posting the page, and deleting does not ask.
 | `from` | Node whose work the event belongs to. Absent: any event of the project. | none |
 | `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
-| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`. | required |
+| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
@@ -176,11 +176,59 @@ by posting the page, and deleting does not ask.
 
 The whole definition is at most 128 KiB.
 
+## Action blocks
+
+A link with neither `from` nor `to`, and an action other than `start_node` or
+`delegate`, is an action block: after its trigger and condition it does one
+thing on the board, and no agent is needed for it.
+
+```json
+{ "name": "rules",
+  "links": [ { "key": "note", "on": "issue.moved",
+               "condition": { "field": "to_state_type", "op": "eq", "value": "completed" },
+               "action": { "kind": "comment", "text": "{issue} is done (moved by {actor})" },
+               "settle_seconds": 0 } ] }
+```
+
+| Action | What it does |
+|---|---|
+| `move` | Moves the card to the end of `column_id`, under the completion policy. |
+| `comment` | Adds `text`. |
+| `create_card` | Makes a card in `column_id` of the type `type_id`, else of the event card's type. On `initiative.completed` it joins the initiative unless `in_initiative` is `false`. |
+| `assign` | Assigns the card to `assignee_id`, a user; `null` (which must be written) unassigns. |
+| `add_label`, `remove_label` | Adds or removes `label_id`, keeping the other labels. |
+
+- It acts as the user `automation`, with an agent's authority, as an
+  [automation](automations.md) does.
+- In a comment and in a new card's title, `{issue}`, `{title}`, `{initiative}`,
+  `{actor}` and `{rule}` (the workflow's name) are replaced. A new card's
+  description is as written, but for `{{initiative.name}}`.
+- `settle_seconds` (120 unless set), `requires_confirmation`, `round_limit`,
+  pause, the held label, the creation caps and the plan check (for a block
+  that would start a run) apply as for any link.
+- One block has one action, applied in the firing's transaction: all of it or
+  nothing, once, also when the event is delivered twice or the server is killed.
+  Blocks on the same trigger are separate firings, so a move or an assignment by
+  one makes the others that wait on the card stale.
+- A workflow of blocks only needs no `budget`, unless a block can start a run by
+  assigning an agent or mentioning one. If placeholders bring a mention into a
+  workflow without a budget, the firing is `refused`.
+- A run a block sets off (by an assignment, a mention, or an automation
+  answering it) counts in the workflow's budgets and is on its path. It has no
+  node, so nothing narrows its rights.
+- A block without a condition that writes the event it reacts to is refused, as
+  is one on a `run.*` event that starts a run without a round limit. Other
+  loops, those through automation rules included, end at the
+  [round limit](#limits).
+- Templates cannot carry `assign`, the label actions or `type_id` yet, and the
+  canvas has no fields for them: edit the definition as text.
+
 ## Completed initiatives
 
 A link `"on": "initiative.completed"` follows an initiative whose last open card
 has been completed. The event has no card, so the link makes one: it has no
-`from`, its action is `create_card`, it names a `to` node, and its condition may
+`from`, its action is `create_card`, it names a `to` node (without one it is an
+[action block](#action-blocks), which only makes the card), and its condition may
 compare `payload.title`, `payload.marked` and `payload.cards` but no field of a
 card.
 
@@ -379,8 +427,8 @@ gaps](#known-gaps)).
   [triage](#triage) node, which waits.
 - The run records the workflow, version, node, link and round.
 - The other actions change the board as the agent of the link's node (`to`, else
-  `from`; a link with neither is refused), with the rules for agents: see
-  [Board actions](#board-actions).
+  `from`), with the rules for agents: see [Board actions](#board-actions). A link
+  with neither is an [action block](#action-blocks).
 - A link with `requires_confirmation` waits for a person: see
   [Confirmation](#confirmation).
 - A `start_node` link to a batching node adds to its next batch instead: see
@@ -614,6 +662,8 @@ keys, agents, projects, dashboards.
 
 ### Board actions
 
+- What follows is for links with a node; see [action blocks](#action-blocks) for
+  the others.
 - The node needs the right for the action: `create_cards` for `create_card`,
   `delegate`, `comment` or `move`. It must hold it both when the event is matched
   and when the firing is due; otherwise the firing is `refused`, naming the node
@@ -814,6 +864,8 @@ Every problem is reported with its path, such as `nodes[1].agent`:
   a cycle;
 - a link on `initiative.completed` with a `from`, an action other than
   `create_card`, no `to` or a condition on a card's field;
+- `assign` or a label action on a link with a `from` or `to`, a block that
+  would trigger itself, a workflow with no node and no link;
 - a missing budget, duplicate keys, an unknown event, a bad condition, a column
   of another project and exceeded size limits.
 

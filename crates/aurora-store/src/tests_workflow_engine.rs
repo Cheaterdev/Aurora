@@ -15,6 +15,7 @@ use crate::{Store, StoreError, runs};
 mod actions;
 mod auto_pause;
 mod batch;
+mod blocks;
 mod check;
 mod completed;
 mod confirm;

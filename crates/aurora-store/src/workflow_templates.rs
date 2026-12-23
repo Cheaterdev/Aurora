@@ -23,7 +23,8 @@ use crate::agents::{self, NewAgent};
 use crate::auth::Principal;
 use crate::projects::{Project, invalid};
 use crate::workflows::{
-    self, Draft, Edit, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, Workflow,
+    self, Draft, Edit, LinkAction, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS,
+    Workflow,
 };
 
 /// Given instead of a file, means the template shipped with Aurora.
@@ -481,6 +482,24 @@ pub fn export(
     let workflow = workflows::get_workflow(conn, actor, project_key, name)?;
     let project = crate::projects::get_project(conn, project_key)?;
     let definition = &workflow.definition;
+    for (i, link) in definition.links.iter().enumerate() {
+        // Ids a template has no reference for yet; a file must not carry them.
+        if matches!(
+            link.action,
+            LinkAction::Assign { .. }
+                | LinkAction::AddLabel { .. }
+                | LinkAction::RemoveLabel { .. }
+                | LinkAction::CreateCard {
+                    type_id: Some(_),
+                    ..
+                }
+        ) {
+            return Err(refused(
+                &format!("links[{i}].action"),
+                "assigning, labels and a chosen card type cannot be carried in a template yet",
+            ));
+        }
+    }
     let cast: Vec<(String, String, String)> = definition
         .nodes
         .iter()

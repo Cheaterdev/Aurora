@@ -115,11 +115,6 @@ async fn links_that_cannot_work_are_refused_when_saved() {
     );
     let why = rejected(with(json!({"action": {"kind": "comment", "text": "hi"}}))).await;
     assert!(why.contains("create_card"), "{why}");
-    let why = rejected(with(json!({"to": null}))).await;
-    assert!(
-        why.contains("links[0].to") && why.contains("needs a `to`"),
-        "{why}"
-    );
     for field in ["column_id", "title", "labels", "state_type", "assignee_id"] {
         let condition = json!({"all": [{"field": field, "op": "eq", "value": 1}]});
         let why = rejected(with(json!({ "condition": condition }))).await;

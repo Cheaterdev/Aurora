@@ -1514,7 +1514,7 @@ fn reviewing(
     let mut stmt = conn.prepare(
         "SELECT r.workflow_id, r.workflow_node, r.id FROM run r JOIN agent a ON a.id = r.agent_id
          WHERE r.issue_id = ?1 AND a.user_id = ?2 AND r.status IN ('starting', 'running')
-           AND r.workflow_id IS NOT NULL",
+           AND r.workflow_id IS NOT NULL AND r.workflow_node IS NOT NULL",
     )?;
     let runs = stmt
         .query_map([issue_id, user_id], |row| {
