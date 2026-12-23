@@ -129,3 +129,37 @@ async fn only_the_owner_starts_runs_of_known_definitions_and_revisions() {
     assert_eq!(kept[0].definition.name, "unit");
     assert!(list(&conn, "TRK", Some(2)).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_overview_counts_results_and_keeps_the_newest_of_each_definition() {
+    let (_dir, conn, _owner) = world().await;
+    assert_eq!(overview(&conn, "TRK", 0).unwrap(), Overview::default());
+    // Twelve results of one definition and one still waiting; the first is
+    // older than the time asked for.
+    for n in 1..=12 {
+        let state = if n % 4 == 0 { "failed" } else { "passed" };
+        conn.execute(
+            "INSERT INTO validation_run (project_id, definition_id, definition, revision_id, state,
+                 requested_by, created, started, finished, duration_ms)
+             VALUES (1, 1, '{\"name\":\"unit\"}', 1, ?1, 1, ?2, ?2, ?2, ?3)",
+            rusqlite::params![state, n * 10, n * 1000],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO validation_run (project_id, definition_id, definition, revision_id, state,
+             requested_by, created)
+         VALUES (1, 2, '{\"name\":\"slow\"}', 1, 'queued', 1, 200)",
+        [],
+    )
+    .unwrap();
+    let found = overview(&conn, "TRK", 20).unwrap();
+    assert_eq!((found.passed, found.failed), (8, 3));
+    assert_eq!((found.inconclusive, found.unfinished), (0, 1));
+    assert_eq!(found.typical_ms, Some(7000));
+    assert_eq!(found.longest, Some(("unit".into(), 12000)));
+    let unit = &found.recent[&1];
+    assert_eq!(unit.len(), 10);
+    assert_eq!((unit[0].state, unit[0].created), (State::Failed, 120));
+    assert_eq!(found.recent[&2][0].state, State::Queued);
+}

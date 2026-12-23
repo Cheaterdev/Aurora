@@ -15,26 +15,20 @@ use maud::{Markup, html};
 use serde::Deserialize;
 
 use super::contexts::{apply, fresh_request_id};
-use super::forms::{FieldError, error_summary, field_error, flash, label_text};
+use super::forms::{FieldError, error_summary, field_error, flash};
+use super::settings_parts::card;
 use super::{html_response, no_store, theme};
 use crate::routes::ApiError;
 
 fn theme_words(choice: Theme) -> (&'static str, &'static str) {
     match choice {
-        Theme::Auto => (
-            "Automatic",
-            "Light or dark, following your system's setting.",
-        ),
-        Theme::Light => ("Light", "Always light."),
-        Theme::Dark => ("Dark", "Always dark."),
-        Theme::Aurora => (
-            "Aurora",
-            "Dark, with northern lights, drifting sparkles and an accent line that moves slowly. \
-             If your system asks to reduce motion, you can still enable the effect here.",
-        ),
+        Theme::Auto => ("Automatic", "follows your system"),
+        Theme::Light => ("Light", "always light"),
+        Theme::Dark => ("Dark", "always dark"),
+        Theme::Aurora => ("Aurora", "dark with northern lights"),
         // No longer different from Dark; it is not offered, and a stored
         // choice of it is drawn as Dark.
-        Theme::Graphite => ("Graphite", "Always dark."),
+        Theme::Graphite => ("Graphite", "always dark"),
     }
 }
 
@@ -138,18 +132,16 @@ const TAB_ADDRESS: &str = "/settings/appearance";
 
 fn preview() -> Markup {
     html! {
-        section.appearance-preview.surface-card aria-labelledby="appearance-preview-heading" {
-            h3 #appearance-preview-heading { "Live preview" }
-            p.hint { "An example board in your selected theme and accent colour." }
+        section.appearance-preview aria-labelledby="appearance-preview-heading" {
+            h3.sr-only #appearance-preview-heading { "Live preview" }
             div.appearance-preview-board {
                 canvas.aurora-sky.aurora-sky-preview data-northern-lights aria-hidden="true" {}
                 div.appearance-preview-bar {
                     (super::shell::sparkles(28))
-                    strong { "Projects / Aurora" }
+                    strong { "Board" }
                     span.appearance-preview-action { "+ New issue" }
                 }
                 div.appearance-preview-content {
-                    h3 { "Board" }
                     ul {
                         li {
                             span.appearance-preview-dot.active aria-hidden="true" {}
@@ -168,23 +160,40 @@ fn preview() -> Markup {
                     }
                 }
             }
-            label.appearance-motion-note {
-                input type="checkbox" data-sparkle-motion-toggle;
-                span { "Animate northern lights and sparkles even with reduced motion" }
-            }
         }
     }
 }
 
+/// Kept by the browser, not the server, so it is outside the form.
+fn motion() -> Markup {
+    card(
+        "motion-heading",
+        "Motion",
+        None,
+        "For the Aurora theme, in this browser",
+        html! {
+            input.input type="checkbox" role="switch" data-sparkle-motion-toggle
+                aria-labelledby="motion-label";
+        },
+        html! {
+            section {
+                p.hint #motion-label {
+                    "Animate northern lights and sparkles even when your system asks to reduce motion"
+                }
+            }
+        },
+    )
+}
+
 /// The Appearance tab of Settings, inside the Settings frame.
-fn settings_view(user: &User, owner: bool, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
-    super::settings_view::frame(
+fn settings_view(user: &User, chosen: Appearance, outcome: Outcome<'_>) -> Markup {
+    super::settings_view::tab(
+        "settings",
         user,
         "appearance",
-        owner,
         html! {
-            h2 #settings-tab-heading { "Appearance" }
             (form(chosen, outcome))
+            (motion())
         },
     )
 }
@@ -202,18 +211,12 @@ fn form(chosen: Appearance, outcome: Outcome<'_>) -> Markup {
             .map(|(_, message)| message)
     };
     let described = |field: Field| message_for(field).map(|_| format!("{}-error", field.0));
-    html! {
-                p { "These settings are yours alone." }
-                (flash(saved.then_some("Your appearance was saved."), error))
-                @if let Some(((_, id, label), message)) = bad {
-                    (error_summary(&[FieldError { id, label, message }]))
-                }
-                form method="post" action="/appearance" data-busy="Saving\u{2026}" data-appearance {
-                    input type="hidden" name="request_id" value=(fresh_request_id());
+    let choices = html! {
+                section {
                     div.appearance-layout {
                         div.appearance-options {
                             fieldset.theme-choices aria-describedby=[described(THEME_FIELD)] {
-                                legend { (label_text(THEME_FIELD.2, true)) }
+                                legend { (THEME_FIELD.2) }
                                 div.theme-cards {
                                     @for choice in offered() {
                                         @let value = choice.as_str();
@@ -236,7 +239,7 @@ fn form(chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                                 (field_error(THEME_FIELD.0, message_for(THEME_FIELD)))
                             }
                             fieldset.theme-choices aria-describedby=[described(ACCENT_FIELD)] {
-                                legend { (label_text(ACCENT_FIELD.2, true)) }
+                                legend { (ACCENT_FIELD.2) }
                                 div.accent-choices {
                                     @for choice in Accent::ALL {
                                         @let value = choice.as_str();
@@ -255,12 +258,22 @@ fn form(chosen: Appearance, outcome: Outcome<'_>) -> Markup {
                         }
                         (preview())
                     }
-                    div.appearance-actions {
-                        // Back to what is stored.
-                        button.btn data-variant="outline" type="reset" { "Cancel" }
-                        button.btn data-variant="primary" type="submit" { "Save changes" }
-                    }
                 }
+                footer {
+                    // Back to what is stored.
+                    button.btn data-variant="outline" type="reset" { "Cancel" }
+                    button.btn type="submit" { "Save" }
+                }
+    };
+    html! {
+        (flash(saved.then_some("Your appearance was saved."), error))
+        @if let Some(((_, id, label), message)) = bad {
+            (error_summary(&[FieldError { id, label, message }]))
+        }
+        form method="post" action="/appearance" data-busy="Saving\u{2026}" data-appearance {
+            input type="hidden" name="request_id" value=(fresh_request_id());
+            (card("look-heading", "Look", None, "Only yours; other people keep their own", html! {}, choices))
+        }
     }
 }
 
@@ -284,7 +297,7 @@ pub(super) async fn tab(
     };
     Ok(no_store(html_response(
         StatusCode::OK,
-        settings_view(&user, principal.is_owner(), theme::current(), outcome),
+        settings_view(&user, theme::current(), outcome),
     )))
 }
 
@@ -346,7 +359,7 @@ pub(super) async fn save(
         };
         return Ok(html_response(
             err.status(),
-            settings_view(&user, principal.is_owner(), theme::current(), outcome),
+            settings_view(&user, theme::current(), outcome),
         ));
     }
     // A repeated form changes nothing, so the cookies follow what is stored

@@ -674,6 +674,9 @@
       button.closest('dialog').close();
     } else if (action === 'open-dialog') {
       openDialog(button);
+    } else if (action === 'show-all-rows') {
+      document.getElementById(button.dataset.list).removeAttribute('data-collapsed');
+      button.remove();
     } else if (action === 'clear-list-filter') {
       clearListFilter();
     } else if (action === 'set-initiative-status') {
@@ -1463,6 +1466,51 @@
     var label = $('[data-copy-label]', button) || button;
     navigator.clipboard.writeText(document.getElementById(button.dataset.copy).textContent)
       .then(function () { label.textContent = 'Copied'; }, failed);
+  }
+
+  // Setting up a workflow: a role without an agent holds the button back, and
+  // a chosen or dropped file goes into the text box that is sent.
+  function startWorkflowSetup() {
+    var form = $('.wf-setup');
+    if (!form) { return; }
+    var picks = $$('.wf-cast select[required]', form);
+    if (picks.length) {
+      var count = function () {
+        var open = picks.filter(function (pick) {
+          pick.classList.toggle('need', !pick.value);
+          return !pick.value;
+        }).length;
+        $('.wf-need', form).textContent = open
+          ? open + (open === 1 ? ' role needs an agent' : ' roles need an agent') : '';
+        $('footer [type="submit"]', form).disabled = open > 0;
+      };
+      form.addEventListener('change', count);
+      // The browser may put earlier choices back after this runs.
+      window.addEventListener('pageshow', count);
+      count();
+    }
+    var drop = $('.wf-drop', form);
+    if (!drop) { return; }
+    var name = $('.wf-drop-name', drop);
+    var take = function (file) {
+      if (!file) { return; }
+      file.text().then(function (words) {
+        form.elements.template.value = words;
+        name.textContent = file.name;
+      }, function () {
+        name.textContent = 'The file could not be read.';
+      });
+    };
+    $('input[type="file"]', drop).addEventListener('change', function (event) {
+      take(event.target.files[0]);
+    });
+    ['dragover', 'dragleave', 'drop'].forEach(function (kind) {
+      drop.addEventListener(kind, function (event) {
+        event.preventDefault();
+        drop.classList.toggle('over', kind === 'dragover');
+        if (kind === 'drop') { take(event.dataTransfer.files[0]); }
+      });
+    });
   }
 
   function startMcpSetup() {
@@ -2642,6 +2690,9 @@
       any = any || shown;
     });
     var filtering = !!words || ticked.length > 0;
+    // A shortened list opens for good once it is searched.
+    var all = $('[data-action="show-all-rows"]', list);
+    if (filtering && all) { all.click(); }
     // The dashed "New" card and row step aside while a filter is on.
     $$('.new-card, .new-row', list).forEach(function (tile) { tile.hidden = filtering; });
     // A headed group (a day, a key's holder) goes when none of its rows is left.
@@ -2711,6 +2762,17 @@
     groupNotesByDay();
     var kept = new URLSearchParams(location.search).get('view');
     if (kept) { setProjectView(kept, false); }
+    // The validation results: all, those that did not pass, or those not finished.
+    list.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-result-group]');
+      if (!button) { return; }
+      $('.val-results', list).dataset.show = button.dataset.resultGroup;
+      $$('[data-result-group]', list).forEach(function (other) {
+        var on = other === button;
+        other.setAttribute('aria-pressed', String(on));
+        other.dataset.variant = on ? 'secondary' : 'outline';
+      });
+    });
     // "Older firings" comes back to the log's tab.
     var tab = location.hash && document.getElementById('tab-' + location.hash.slice(1));
     if (tab && tab.getAttribute('role') === 'tab') { tab.click(); }
@@ -3492,6 +3554,8 @@
     var form = event.target;
     if (!form.hasAttribute || !form.hasAttribute('data-busy')) { return; }
     if (form.dataset.sending) { event.preventDefault(); return; }
+    var question = event.submitter && event.submitter.dataset.confirm;
+    if (question && !window.confirm(question)) { event.preventDefault(); return; }
     form.dataset.sending = '1';
     $$('button[type="submit"]', form).forEach(function (button) {
       button.setAttribute('aria-disabled', 'true');
@@ -3803,7 +3867,7 @@
     });
   }
 
-  // ---- dependency graph ----
+  // ---- idea graph ----
 
   // The drawing is server-made SVG at its natural size; zooming only changes
   // the width and height it is shown at. Without the script it just scrolls.
@@ -3857,18 +3921,153 @@
 
     // A narrow screen starts with the whole width in view.
     if (scroll.clientWidth && natural.w > scroll.clientWidth && scroll.clientWidth < 700) { fit(); }
-    if (svg.classList.contains('dg')) { startChains(view, svg, scroll); }
   }
 
-  // The dependency graph: pointing at a box lights up its chain both ways,
-  // clicking it opens the sheet with its links, and dragging moves the view.
-  function startChains(view, svg, scroll) {
+  // ---- canvases: the workflow editor and the dependency graph ----
+
+  // The part of an SVG drawing in view: fitted, zoomed and moved through its
+  // view box. `options`: `drawing` gives the SVG, which may be replaced;
+  // `closest` is the largest scale a fit may use; `readable` opens a drawing
+  // that would come out smaller than that scale at it, from its left edge;
+  // `grows` lets the drawing take its whole height on a phone; `wheel` zooms
+  // without Ctrl; `shown` is told after every change.
+  function canvasView(root, options) {
+    var view = null;
+    // Panned or zoomed by hand: a resize then keeps the view instead of fitting.
+    var own = false;
+
+    function show() {
+      var drawing = options.drawing();
+      if (!drawing || !view) { return; }
+      drawing.setAttribute('viewBox', [view.x, view.y, view.w, view.h].join(' '));
+      if (options.shown) { options.shown(drawing); }
+    }
+    function fit(opening) {
+      var drawing = options.drawing();
+      if (!drawing || !drawing.clientWidth) { return; }
+      // The dot grid is endless; only what is drawn on it counts.
+      var dots = $('.wf-dots', drawing);
+      if (dots) { dots.style.display = 'none'; }
+      var box = drawing.getBBox();
+      if (dots) { dots.style.display = ''; }
+      var wide = box.width + 48;
+      var tall = box.height + 48;
+      var scale;
+      var cut = false;
+      drawing.style.height = '';
+      if (options.grows && drawing.clientWidth < 600) {
+        // Text stays readable and the page scrolls over the whole height; what
+        // does not fit sideways is reached by panning.
+        scale = Math.max(1, Math.min(wide / drawing.clientWidth, 1 / 0.75));
+        drawing.style.height = Math.max(240, Math.ceil(tall / scale)) + 'px';
+      } else {
+        scale = Math.max(1 / (options.closest || 1), wide / drawing.clientWidth, tall / drawing.clientHeight);
+        cut = opening === true && !!options.readable && scale > 1 / options.readable;
+        if (cut) { scale = 1 / options.readable; }
+      }
+      var w = drawing.clientWidth * scale;
+      var h = drawing.clientHeight * scale;
+      view = {
+        x: cut && wide > w ? box.x - 24 : box.x + box.width / 2 - w / 2,
+        y: box.y + box.height / 2 - h / 2,
+        w: w, h: h
+      };
+      own = false;
+      show();
+    }
+    function zoom(factor, anchor) {
+      if (!view) { return; }
+      var w = Math.max(300, Math.min(20000, view.w / factor));
+      var by = w / view.w;
+      var p = anchor || { x: view.x + view.w / 2, y: view.y + view.h / 2 };
+      view = { x: p.x - (p.x - view.x) * by, y: p.y - (p.y - view.y) * by, w: w, h: view.h * by };
+      own = true;
+      show();
+    }
+    function move(x, y) {
+      view.x = x;
+      view.y = y;
+      own = true;
+      show();
+    }
+    function point(event) {
+      var drawing = options.drawing();
+      var p = drawing.createSVGPoint();
+      p.x = event.clientX;
+      p.y = event.clientY;
+      return p.matrixTransform(drawing.getScreenCTM().inverse());
+    }
+    // The keys of a canvas; whether this was one of them.
+    function key(event) {
+      var steps = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      var step = steps[event.key];
+      if (step && view) { move(view.x + step[0] * view.w / 10, view.y + step[1] * view.h / 10); }
+      else if (event.key === '+' || event.key === '=') { zoom(1.25); }
+      else if (event.key === '-') { zoom(0.8); }
+      else if (event.key === '0') { fit(); }
+      else { return false; }
+      return true;
+    }
+
+    root.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-wf-do]');
+      if (!button) { return; }
+      var how = button.dataset.wfDo;
+      if (how === 'in') { zoom(1.25); } else if (how === 'out') { zoom(0.8); } else if (how === 'fit') { fit(); }
+    });
+    root.addEventListener('wheel', function (event) {
+      if ((!event.ctrlKey && !options.wheel) || !event.target.closest('.wf-canvas svg')) { return; }
+      event.preventDefault();
+      zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, point(event));
+    }, { passive: false });
+
+    return {
+      now: function () { return view; },
+      refit: function () { if (own) { show(); } else { fit(true); } },
+      show: show, fit: fit, move: move, point: point, key: key
+    };
+  }
+
+  // Pointing at a box lights up its chain both ways, clicking it opens the
+  // sheet with its links, and dragging moves the view.
+  function startDependencies() {
+    var board = $('#dependency-graph');
+    var svg = board && $('svg.dg', board);
+    if (!svg) { return; }
+    var names = $$('.dg-steps > div', board);
     var nodes = Array.prototype.slice.call(svg.querySelectorAll('.dg-node'));
     var edges = Array.prototype.slice.call(svg.querySelectorAll('.dg-edge'));
     var byId = {};
     nodes.forEach(function (node) { byId[node.dataset.id] = node; });
-    var focused = null;
     var moved = false;
+
+    svg.parentNode.classList.add('live');
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    // The names of the steps follow the drawing sideways only, at one text size.
+    var canvas = canvasView(board, {
+      drawing: function () { return svg; }, closest: 1.1, readable: 0.7, wheel: true,
+      shown: function () {
+        var to = svg.getScreenCTM();
+        var left = svg.getBoundingClientRect().left;
+        names.forEach(function (name) {
+          var width = Number(name.dataset.w) * to.a;
+          name.style.left = (Number(name.dataset.x) * to.a + to.e - left) + 'px';
+          name.style.width = width + 'px';
+          $('span', name).hidden = width < 130;
+        });
+      }
+    });
+
+    function countSteps() {
+      names.forEach(function (name) {
+        var n = nodes.filter(function (node) {
+          return node.dataset.x === name.dataset.x && !(svg.classList.contains('solo') && !node.classList.contains('keep'));
+        }).length;
+        $('span', name).textContent = n + (n === 1 ? ' issue' : ' issues');
+        name.classList.toggle('none', !n);
+      });
+    }
 
     function chain(id) {
       var lit = { nodes: {}, edges: [] };
@@ -3908,26 +4107,28 @@
     }
 
     function unlight() {
-      if (focused) { light(focused); return; }
       svg.classList.remove('lit');
       nodes.forEach(function (node) { node.classList.remove('hot'); });
       edges.forEach(function (edge) { edge.classList.remove('hot'); marker(edge, false); });
     }
 
+    // Only the chain of `id` stays; null brings the rest back.
     function setFocus(id) {
-      focused = id;
-      var note = $('#graph-focus');
-      var plain = $('#graph-plain');
-      if (note) { note.hidden = !id; }
-      if (plain) { plain.hidden = !!id; }
-      if (id) { $('#graph-focus-id').textContent = id; light(id); } else { unlight(); }
+      var kept = id ? chain(id) : { nodes: {}, edges: [] };
+      nodes.forEach(function (node) { node.classList.toggle('keep', !!kept.nodes[node.dataset.id]); });
+      edges.forEach(function (edge) { edge.classList.toggle('keep', kept.edges.indexOf(edge) >= 0); });
+      svg.classList.toggle('solo', !!id);
+      $('#graph-focus').hidden = !id;
+      $('#graph-focus-id').textContent = id || '';
+      countSteps();
+      canvas.fit(!id);
     }
 
     function nodeOf(target) { return target && target.closest ? target.closest('.dg-node') : null; }
 
     svg.addEventListener('mouseover', function (event) {
       var node = nodeOf(event.target);
-      if (node && !focused) { light(node.dataset.id); }
+      if (node && !drag) { light(node.dataset.id); }
     });
     svg.addEventListener('mouseout', function (event) {
       var node = nodeOf(event.target);
@@ -3935,7 +4136,7 @@
     });
     svg.addEventListener('focusin', function (event) {
       var node = nodeOf(event.target);
-      if (node && !focused) { light(node.dataset.id); }
+      if (node) { light(node.dataset.id); }
     });
     svg.addEventListener('focusout', function () { unlight(); });
 
@@ -3978,10 +4179,9 @@
       var sheet = $('#graph-issue');
       if (!sheet) { return false; }
       var id = node.dataset.id;
-      $('#graph-issue-title').textContent = id + ' ' + node.dataset.title;
-      var who = node.dataset.who;
-      $('#graph-issue-about').textContent = 'In ' + node.dataset.column + ' · ' + (who ? 'assigned to ' + who : 'not assigned');
-      $('#graph-issue-state').textContent = node.dataset.word;
+      $('#graph-issue-title').textContent = node.dataset.title;
+      $('#graph-issue-about').textContent = [id, node.dataset.word, 'in ' + node.dataset.column,
+        node.dataset.who || 'nobody on it'].join(' · ');
       $('#graph-issue-open').href = node.getAttribute('href');
       var waits = [];
       var blocks = [];
@@ -4004,33 +4204,42 @@
       if (!moved) { openSheet(node); }
     });
 
-    var clear = $('#graph-focus-clear');
-    if (clear) { clear.addEventListener('click', function () { setFocus(null); }); }
+    $('#graph-focus-clear').addEventListener('click', function () { setFocus(null); });
 
     // Dragging the background or a box moves the view; a drag is not a click.
     var drag = null;
-    scroll.addEventListener('pointerdown', function (event) {
-      if (event.button !== 0 || event.pointerType === 'touch') { return; }
+    svg.addEventListener('dragstart', function (event) { event.preventDefault(); });
+    svg.addEventListener('pointerdown', function (event) {
+      var view = canvas.now();
+      if (event.button !== 0 || !view) { return; }
       moved = false;
-      drag = { x: event.clientX, y: event.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, from: [view.x, view.y], scale: 1 / svg.getScreenCTM().a };
     });
-    window.addEventListener('pointermove', function (event) {
-      if (!drag) { return; }
+    document.addEventListener('pointermove', function (event) {
+      if (!drag || event.pointerId !== drag.id) { return; }
       var dx = event.clientX - drag.x;
       var dy = event.clientY - drag.y;
-      if (!moved && Math.abs(dx) + Math.abs(dy) < 5) { return; }
+      if (!moved && Math.hypot(dx, dy) < 5) { return; }
       moved = true;
-      scroll.classList.add('dragging');
-      scroll.scrollLeft = drag.left - dx;
-      scroll.scrollTop = drag.top - dy;
+      svg.classList.add('dragging');
+      canvas.move(drag.from[0] - dx * drag.scale, drag.from[1] - dy * drag.scale);
     });
-    window.addEventListener('pointerup', function () {
-      if (!drag) { return; }
+    function stop(event) {
+      if (!drag || event.pointerId !== drag.id) { return; }
       drag = null;
-      scroll.classList.remove('dragging');
+      svg.classList.remove('dragging');
       // The click that ends a drag comes first; only then is the next one a click.
       setTimeout(function () { moved = false; }, 0);
+    }
+    document.addEventListener('pointerup', stop);
+    document.addEventListener('pointercancel', stop);
+    svg.addEventListener('keydown', function (event) {
+      if (event.ctrlKey || event.metaKey || event.altKey) { return; }
+      if (canvas.key(event)) { event.preventDefault(); }
     });
+
+    canvas.fit(true);
+    if (window.ResizeObserver) { new ResizeObserver(canvas.refit).observe(svg.parentNode); }
   }
 
   // ---- workflow canvas ----
@@ -4122,15 +4331,11 @@
   }
 
   function workflowCanvas(form) {
-    var view = null;
-    // Panned or zoomed by hand: a resize then keeps the view instead of fitting.
-    var own = false;
     var moves = 0;
     var drag = null;
     var dropped = false;
-    var resized = window.ResizeObserver ? new ResizeObserver(function () {
-      if (own) { show(); } else { fit(); }
-    }) : null;
+    var canvas = canvasView(form, { drawing: svg, grows: true });
+    var resized = window.ResizeObserver ? new ResizeObserver(canvas.refit) : null;
     function svg() { return $('.wf-canvas svg', form); }
     function cards() { return $$('.wf-canvas .wf-item', form); }
     function at(card) { return [Number(card.dataset.x), Number(card.dataset.y)]; }
@@ -4256,54 +4461,6 @@
       });
     }
 
-    function show() {
-      var drawing = svg();
-      if (drawing && view) { drawing.setAttribute('viewBox', [view.x, view.y, view.w, view.h].join(' ')); }
-    }
-    function fit() {
-      var drawing = svg();
-      if (!drawing || !drawing.clientWidth) { return; }
-      // The dot grid is endless; only the steps and links count.
-      var dots = $('.wf-dots', drawing);
-      if (dots) { dots.style.display = 'none'; }
-      var box = drawing.getBBox();
-      if (dots) { dots.style.display = ''; }
-      var wide = box.width + 48;
-      var tall = box.height + 48;
-      var narrow = drawing.clientWidth < 600;
-      drawing.style.height = '';
-      var scale;
-      if (narrow) {
-        // Text stays readable and the page scrolls over the whole height; what
-        // does not fit sideways is reached by panning.
-        scale = Math.max(1, Math.min(wide / drawing.clientWidth, 1 / 0.75));
-        drawing.style.height = Math.max(240, Math.ceil(tall / scale)) + 'px';
-      } else {
-        // Never closer than the natural size.
-        scale = Math.max(1, wide / drawing.clientWidth, tall / drawing.clientHeight);
-      }
-      var w = drawing.clientWidth * scale;
-      var h = drawing.clientHeight * scale;
-      view = { x: box.x + box.width / 2 - w / 2, y: box.y + box.height / 2 - h / 2, w: w, h: h };
-      own = false;
-      show();
-    }
-    function point(event) {
-      var p = svg().createSVGPoint();
-      p.x = event.clientX;
-      p.y = event.clientY;
-      return p.matrixTransform(svg().getScreenCTM().inverse());
-    }
-    function zoom(factor, anchor) {
-      if (!view) { return; }
-      var w = Math.max(300, Math.min(20000, view.w / factor));
-      var by = w / view.w;
-      var p = anchor || { x: view.x + view.w / 2, y: view.y + view.h / 2 };
-      view = { x: p.x - (p.x - view.x) * by, y: p.y - (p.y - view.y) * by, w: w, h: view.h * by };
-      own = true;
-      show();
-    }
-
     // Told after cards were moved here, without the server.
     var moved = function () {};
     function remember() {
@@ -4340,7 +4497,7 @@
       $('input[name="layout"]', form).value = '{}';
       moves++;
       route();
-      fit();
+      canvas.fit();
       moved();
     }
 
@@ -4351,7 +4508,7 @@
       drawing.removeAttribute('width');
       drawing.removeAttribute('height');
       route();
-      if (view) { show(); } else { fit(); }
+      if (canvas.now()) { canvas.show(); } else { canvas.fit(); }
       if (resized) {
         resized.disconnect();
         resized.observe(drawing.parentNode);
@@ -4364,6 +4521,7 @@
       if (event.button !== 0 || !drawing || !drawing.contains(event.target)) { return; }
       if (event.target.closest('[data-handle], a[data-link]')) { return; }
       var card = event.target.closest('.wf-item');
+      var view = canvas.now();
       // No view yet: the canvas was not shown when it was drawn.
       if (!card && !view) { return; }
       drag = {
@@ -4381,10 +4539,7 @@
         put(drag.card, drag.from[0] + dx * drag.scale, drag.from[1] + dy * drag.scale);
         route();
       } else {
-        view.x = drag.from[0] - dx * drag.scale;
-        view.y = drag.from[1] - dy * drag.scale;
-        own = true;
-        show();
+        canvas.move(drag.from[0] - dx * drag.scale, drag.from[1] - dy * drag.scale);
       }
     });
     function stop(event) {
@@ -4402,16 +4557,8 @@
         event.stopImmediatePropagation();
       }
       dropped = false;
-      var button = event.target.closest('[data-wf-do]');
-      if (!button) { return; }
-      var how = button.dataset.wfDo;
-      if (how === 'in') { zoom(1.25); } else if (how === 'out') { zoom(0.8); } else if (how === 'fit') { fit(); } else if (how === 'arrange') { arrange(); }
+      if (event.target.closest('[data-wf-do="arrange"]')) { arrange(); }
     });
-    form.addEventListener('wheel', function (event) {
-      if (!event.ctrlKey || !event.target.closest('.wf-canvas svg')) { return; }
-      event.preventDefault();
-      zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, point(event));
-    }, { passive: false });
     form.addEventListener('keydown', function (event) {
       if (!event.target.closest('.wf-canvas svg') || event.ctrlKey || event.metaKey || event.altKey) { return; }
       var steps = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -4423,18 +4570,7 @@
         put(card, p[0] + step[0] * size, p[1] + step[1] * size);
         route();
         remember();
-      } else if (step && view) {
-        view.x += step[0] * view.w / 10;
-        view.y += step[1] * view.h / 10;
-        own = true;
-        show();
-      } else if (event.key === '+' || event.key === '=') {
-        zoom(1.25);
-      } else if (event.key === '-') {
-        zoom(0.8);
-      } else if (event.key === '0') {
-        fit();
-      } else {
+      } else if (!canvas.key(event)) {
         return;
       }
       event.preventDefault();
@@ -4445,8 +4581,9 @@
       moves: function () { return moves; },
       onMoved: function (call) { moved = call; },
       place: place,
-      point: point,
+      point: canvas.point,
       centre: function () {
+        var view = canvas.now();
         return view ? { x: view.x + view.w / 2, y: view.y + view.h / 2 } : { x: CARD_W, y: CARD_H };
       },
       // `kept` is the positions to hold on to when cards were moved while the
@@ -4885,13 +5022,20 @@
 
   // The stylesheet puts away what only the script can bring back.
   document.documentElement.classList.add('js');
+  // On a narrow window the tab of this page may start outside the strip.
+  $$('.settings-tabs [aria-current="page"], .settings-tabs [aria-selected="true"]').forEach(function (tab) {
+    var strip = tab.parentElement;
+    strip.scrollLeft = tab.offsetLeft - strip.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2;
+  });
   startSparkles();
   startNorthernLights();
   startAppearance();
   startMcpSetup();
   showSaved();
   startGraph();
+  startDependencies();
   startWorkflowEditor();
+  startWorkflowSetup();
   startContextPreview();
   colorize(document);
   localizeTimes(document);

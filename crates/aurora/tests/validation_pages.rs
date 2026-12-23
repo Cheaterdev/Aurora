@@ -216,7 +216,7 @@ const RULE: &str = r#"{"trigger":"task_completion","mode":"add","definitions":["
 async fn definitions_and_rules_are_managed_through_the_forms() {
     let world = World::start().await;
     let empty = world.get(PAGE).await;
-    assert!(empty.contains("No test definitions yet."));
+    assert!(empty.contains("No tests yet"));
     assert!(empty.contains("href=\"/p/TRK/validation\""));
     assert!(empty.contains("name=\"viewport\""));
 
@@ -237,6 +237,14 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         )
         .await;
     assert!((400..500).contains(&refused.status), "{}", refused.status);
+    assert!(
+        refused.body.contains(
+            "id=\"definition-new\" aria-labelledby=\"definition-new-title\" \
+             aria-describedby=\"definition-new-about\" data-open-on-load"
+        ),
+        "the refused form comes back open"
+    );
+    assert_eq!(refused.body.matches("data-open-on-load").count(), 1);
     assert!(refused.body.contains("role=\"alert\""));
     assert!(refused.body.contains("&lt;b&gt;typed&lt;/b&gt;"));
     assert!(!refused.body.contains("<b>typed"));
@@ -261,8 +269,16 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
     world.done(RULES, &add).await;
     let shown = world.get(&format!("{PAGE}?task=TRK-1")).await;
     assert!(shown.contains("Task completion: version"));
-    assert!(shown.contains("from project rule 1"));
+    assert!(shown.contains("from the project"));
     assert!(shown.contains("Rules of this task"));
+    assert!(
+        shown.contains("id=\"tab-rules\" aria-controls=\"panel-rules\" aria-selected=\"true\"")
+    );
+    // The one field of "Check a task" takes a task or an area.
+    let checked = world.get(&format!("{PAGE}?check=trk-1")).await;
+    assert!(checked.contains("Rules of this task"));
+    let checked = world.get(&format!("{PAGE}?check=src-1")).await;
+    assert!(checked.contains("Work in") && !checked.contains("Rules of this task"));
     assert!(
         world
             .get(&format!("{PAGE}?task=99"))
@@ -277,15 +293,23 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         .post(
             RULES,
             &[
+                ("form", "project-0"),
                 ("index", "0"),
                 ("expected", "{}"),
-                ("action", "remove"),
+                ("trigger", "task_completion"),
+                ("action", "save"),
                 ("request_id", "form-rule-2"),
             ],
         )
         .await;
     assert!((400..500).contains(&stale.status), "{}", stale.status);
     assert!(stale.body.contains("changed since this page was loaded"));
+    // The dialog shows the rule as it is now, not what was typed for the old one.
+    assert!(
+        stale
+            .body
+            .contains("name=\"definition\" value=\"version\" checked")
+    );
 
     // An area that switches the check off, and a rule of the task itself.
     world
@@ -301,7 +325,7 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         )
         .await;
     let docs = world.get(&format!("{PAGE}?area=docs")).await;
-    assert!(docs.contains("Area docs"));
+    assert!(docs.contains("Work in"));
     assert!(docs.contains("Task completion: nothing only"));
     let of_task = world
         .done(
@@ -324,7 +348,7 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         world
             .get(&format!("{PAGE}?task=1"))
             .await
-            .contains("from task rule 1")
+            .contains("from this task")
     );
 
     for (id, fields) in [
@@ -362,13 +386,13 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         0
     );
     world.done(&format!("{DEFINITIONS}/1/remove"), &[]).await;
-    assert!(world.get(PAGE).await.contains("No test definitions yet."));
+    assert!(world.get(PAGE).await.contains("No tests yet"));
 }
 
 #[tokio::test]
 async fn a_run_is_started_and_read_on_the_results_page() {
     let world = World::start().await;
-    assert!(world.get(RESULTS).await.contains("Nothing has run yet."));
+    assert!(world.get(RESULTS).await.contains("Nothing has run yet"));
     world
         .done(
             DEFINITIONS,
@@ -396,9 +420,12 @@ async fn a_run_is_started_and_read_on_the_results_page() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert!(list.contains(&work[..12]));
+    assert!(list.contains("aria-controls=\"panel-results\" aria-selected=\"true\""));
+    assert!(list.contains("<strong>1 of 1</strong>"), "{list}");
+    assert!(list.contains("Last results: 1 passed, 0 failed, 0 inconclusive"));
     let one = world.get(&format!("{RESULTS}/1")).await;
     assert!(one.contains("git version"), "{one}");
-    assert!(one.contains("Run version again"));
+    assert!(one.contains("Run again"));
 
     world
         .done(RUN, &[("definition", "1"), ("revision_id", "1")])

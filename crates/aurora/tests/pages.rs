@@ -3013,8 +3013,7 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
     assert!(!guide.body.contains(r#"href="/mcp-setup""#));
     for part in [
         r#"data-mcp-setup="http://127.0.0.1:8787/mcp" data-mcp-browser-origin"#,
-        r#"class="settings-group projects-page list-page mcp-setup""#,
-        r#"class="item-group""#,
+        r#"id="mcp-setup-heading""#,
         r#"data-dialog="mcp-codex" aria-controls="mcp-codex""#,
         r#"data-dialog="mcp-create-key" aria-controls="mcp-create-key""#,
         r#"data-form="mcp-key""#,
@@ -3096,7 +3095,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200, "{}", resp.body);
     let body = resp.body;
-    assert!(body.contains(r#"<svg class="depgraph dg""#), "{body}");
+    assert!(body.contains(r#"<svg class="dg""#), "{body}");
     assert!(
         body.contains("3 issues · 2 links · <b class=\"dg-ready-count\">1 ready to start</b>"),
         "{body}"
@@ -3163,7 +3162,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     )
     .await
     .body;
-    assert!(body.contains("No issues match these filters"));
+    assert!(body.contains("No issues match"));
     assert!(body.contains("Clear filters"));
     let resp = get(server.addr, "/p/WEB/graph?initiative=abc", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
@@ -3203,9 +3202,9 @@ async fn graph_page_escapes_titles_and_handles_empty_projects() {
     assert_eq!(status, 201);
     let resp = get(server.addr, "/p/EMP/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
-    assert!(resp.body.contains("This project has no issues yet"));
+    assert!(resp.body.contains("No issues yet"));
     // The sidebar has icons of its own; no graph is drawn.
-    assert!(!resp.body.contains("depgraph"));
+    assert!(!resp.body.contains(r#"<svg class="dg""#));
     let (status, graph) = server
         .api(
             &cookie,
@@ -3251,7 +3250,10 @@ async fn graph_page_shows_a_cycle_instead_of_breaking() {
         .unwrap();
     let resp = get(server.addr, "/p/WEB/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200, "{}", resp.body);
-    assert!(resp.body.contains("block one another in a loop"));
+    assert!(
+        resp.body
+            .contains("3 issues wait for each other, so none can start")
+    );
     assert!(resp.body.contains("data-kind=\"loop\""));
     assert!(gnode(&resp.body, "WEB", 2).contains("data-s=\"loop\""));
 

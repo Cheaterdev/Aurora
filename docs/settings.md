@@ -55,10 +55,10 @@ with `aurora reset-password` while the server is stopped.
 
 ## Users
 
-A table of every user: name, role (Owner, Member, Agent), kind (Person, Agent
-user, Extension) and state (Active or Disabled).
+Every user, one row each: name, kind and role (Person with Owner or Member,
+Agent user, Extension) and state (Active or Disabled).
 
-**Add an agent user** creates a user with no password that acts only through
+**New agent user** creates a user with no password that acts only through
 its keys; give it a key in API keys. A name that is blank or already taken is
 refused with the reason under the field. People cannot be added here, roles
 cannot be changed and users cannot be switched off: the server has no way to
@@ -67,15 +67,15 @@ do these yet. The same list and the same add are in the REST API
 
 ## API keys
 
-The keys page. The owner creates agent users, creates keys for any person or
-agent user, and rotates or revokes them. A member sees and manages only their
-own keys. A secret is shown once, when a key is created or rotated. See
+The keys, grouped under the user they act as. The owner creates keys for any
+person or agent user, and rotates or revokes them; agent users themselves are
+made in Users. A member sees and manages only their own keys. A secret is shown once, when a key is created or rotated. See
 [install.md](install.md#api-keys).
 
 ## Agents
 
-The agents page: every agent as a card or a row, with a filter, and for the
-owner **New agent** and **Housekeeping**. A member sees the agents but cannot
+Every agent as a row, with a filter, and for the owner **New agent** and
+**Housekeeping**. A member sees the agents but cannot
 create or change them. An agent's own page (`/agents/{id}`) and its contexts
 (`/agents/{id}/contexts`, `/agents/{id}/contexts/{context}`) keep their
 addresses and open inside Settings with the Agents tab marked. See
@@ -102,13 +102,12 @@ the list of files retention would remove and **Free space now**. See
 * **Connect a client**: the server URL (the browser's own address when no
   public address is set), the client environment, a setup guide for Claude
   Code, Codex, VS Code (with **Open in VS Code**), Gemini CLI and other
-  clients, and **Generate API key**. The new key's secret is shown once, ready
+  clients, and **New key**. The new key's secret is shown once, ready
   to paste into Codex or Claude Code. For the owner in a browser on the
   server's own machine, **Set up & open** writes the configuration for them.
   The guides carry `AURORA_API_KEY` or `YOUR_AURORA_API_KEY` in place of a
   key; no existing key is shown.
-* **Tools**: what the endpoint offers, each marked "Read only" or "Changes
-  data".
+* **Tools**: what the endpoint offers, each marked "Read" or "Write".
 * **Check connection** (owner only) sends one request from the server to its
   own MCP endpoint (the public address, or the listen address when none is
   set) and shows "Connected" or "Not connected" with the reason.
@@ -127,8 +126,8 @@ before you save.
 `/keys` redirects to `/settings/keys`, `/mcp-setup` to `/settings/mcp`,
 `/appearance` to `/settings/appearance`, `/agents` to `/settings/agents` and
 `/workers` to `/settings/workers`. The key forms still post to `/keys`,
-`/keys/agents`, `/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to
-the tab; the appearance form still posts to `/appearance` and the one-click
+`/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to the tab; the form
+for an agent user posts to `/settings/users/agents`; the appearance form still posts to `/appearance` and the one-click
 MCP setup to `/mcp-setup/install`. The agent and context forms still post to
 `/agents/...`, and the worker forms to `/workers/pairing-codes`,
 `/workers/{id}/settings` and `/workers/{id}/revoke`, coming back to the

@@ -217,8 +217,21 @@ pub fn role_icon(node: &Value) -> &'static str {
         .map_or(listing::ICON_BOT, |(_, icon)| icon)
 }
 
+/// The dot grid under a drawing, for this canvas and the dependency graph's. It
+/// reaches far past any drawing, so that panning never comes to its edge.
+pub fn dots() -> Markup {
+    html! {
+        defs {
+            pattern #wf-dots width="24" height="24" patternUnits="userSpaceOnUse" {
+                circle.wf-dot cx="12" cy="12" r="1.2" {}
+            }
+        }
+        rect.wf-dots x="-50000" y="-50000" width="100000" height="100000" fill="url(#wf-dots)" {}
+    }
+}
+
 /// An icon inside the drawing.
-fn glyph(class: &str, x: i32, y: i32, size: i32, path: &str) -> Markup {
+pub fn glyph(class: &str, x: i32, y: i32, size: i32, path: &str) -> Markup {
     html! {
         svg class={ "icon " (class) } x=(x) y=(y) width=(size) height=(size) viewBox="0 0 24 24"
             aria-hidden="true" focusable="false" {
@@ -481,13 +494,8 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
                             markerHeight="7" orient="auto-start-reverse" {
                             path.wf-head d="M0 1 L9 5 L0 9 z" {}
                         }
-                        pattern #wf-dots width="24" height="24" patternUnits="userSpaceOnUse" {
-                            circle.wf-dot cx="12" cy="12" r="1.2" {}
-                        }
                     }
-                    // Far past any drawing so panning never reaches its edge.
-                    rect.wf-dots x="-50000" y="-50000" width="100000" height="100000"
-                        fill="url(#wf-dots)" {}
+                    (dots())
                     @for (i, link) in p.links.iter().enumerate() {
                         @let from = end(link, "from");
                         @let to = end(link, "to");
@@ -640,6 +648,73 @@ pub fn thumbnail(def: &Value, layout: &Layout) -> Markup {
                     rect.wf-thumb-node.wf-hue data-hue=(role_hue(text(node, "role"))) x=(fmt(x)) y=(fmt(y))
                         width=(fmt(w)) height=(fmt(h)) rx=(fmt(h / 4.0)) {}
                 }
+            }
+        }
+    }
+}
+
+/// A small picture of a template, first step on the left. A step stands beside
+/// the one that leads to it.
+pub fn strip(def: &Value) -> Markup {
+    let p = plan(def, &Layout::default());
+    let column = rows(p.nodes, p.links, &p.index);
+    let end = |link: &Value, key| p.index.get(text(link, key)).copied();
+    let mut order: Vec<usize> = (0..p.nodes.len()).collect();
+    order.sort_by_key(|&i| column[i]);
+    let mut lane = vec![0_usize; p.nodes.len()];
+    for (at, &i) in order.iter().enumerate() {
+        let free = |wanted: usize| {
+            !order[..at]
+                .iter()
+                .any(|&j| column[j] == column[i] && lane[j] == wanted)
+        };
+        let beside = p
+            .links
+            .iter()
+            .filter(|l| end(l, "to") == Some(i))
+            .filter_map(|l| end(l, "from"))
+            .find(|&from| column[from] < column[i])
+            .map(|from| lane[from]);
+        lane[i] = beside
+            .filter(|&wanted| free(wanted))
+            .or_else(|| (0..).find(|&wanted| free(wanted)))
+            .unwrap_or_default();
+    }
+    let columns = column.iter().max().map_or(1, |c| c + 1) as f64;
+    let lanes = lane.iter().max().map_or(1, |l| l + 1) as f64;
+    let (box_w, box_h, gap) = (220.0_f64, 100.0_f64, 10.0_f64);
+    let w = ((box_w - 16.0 - (columns - 1.0) * gap) / columns).clamp(4.0, 44.0);
+    let pitch = ((box_h - 8.0) / lanes).min(30.0);
+    let h = 12.0_f64.min(pitch * 0.45);
+    let left = (box_w - columns * w - (columns - 1.0) * gap) / 2.0;
+    let top = (box_h - lanes * pitch) / 2.0;
+    let at = |i: usize| {
+        (
+            left + column[i] as f64 * (w + gap),
+            top + lane[i] as f64 * pitch + pitch - h - 2.0,
+        )
+    };
+    html! {
+        svg.wf-thumb-art viewBox="0 0 220 100" aria-hidden="true" focusable="false" {
+            @for link in p.links {
+                @if let (Some(a), Some(b)) = (end(link, "from"), end(link, "to")) {
+                    @if column[a] < column[b] {
+                        @let ((ax, ay), (bx, by)) = (at(a), at(b));
+                        path d={
+                            "M" (fmt(ax + w)) " " (fmt(ay + h / 2.0)) " L" (fmt(bx)) " " (fmt(by + h / 2.0))
+                        } {}
+                    }
+                }
+            }
+            @for (i, node) in p.nodes.iter().enumerate() {
+                @let (x, y) = at(i);
+                @if p.starts.contains_key(&i) {
+                    path d={ "M" (fmt(x + w / 2.0)) " " (fmt(y - h * 0.5)) " V" (fmt(y)) } {}
+                    rect.wf-thumb-pill x=(fmt(x + w * 0.2)) y=(fmt(y - h * 0.9)) width=(fmt(w * 0.6))
+                        height=(fmt(h * 0.45)) rx=(fmt(h * 0.22)) {}
+                }
+                rect.wf-thumb-node.wf-hue data-hue=(role_hue(text(node, "role"))) x=(fmt(x)) y=(fmt(y))
+                    width=(fmt(w)) height=(fmt(h)) rx=(fmt(h / 3.5)) {}
             }
         }
     }

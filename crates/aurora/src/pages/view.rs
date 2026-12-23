@@ -3120,21 +3120,6 @@ fn agent_step(id: &str, index: usize, title: &str, body: Markup) -> Markup {
     }
 }
 
-fn agent_role_line(agent: &Agent) -> Markup {
-    let coordinator = agent.role == "coordinator";
-    html! {
-        span.state {
-            span.dot data-hue=(if agent.enabled { "1" } else { "6" }) aria-hidden="true" {}
-            (if agent.enabled { "On" } else { "Off" })
-        }
-        " · "
-        span.state {
-            (shell::icon(if coordinator { listing::ICON_GRAPH } else { listing::ICON_WRENCH }))
-            (if coordinator { "Coordinator" } else { "Worker" })
-        }
-    }
-}
-
 fn starts_when(agent: &Agent) -> &'static str {
     match (agent.on_assign, agent.on_mention) {
         (true, true) => "Starts when assigned or mentioned",
@@ -3144,38 +3129,35 @@ fn starts_when(agent: &Agent) -> &'static str {
     }
 }
 
+/// "2 at once · 60 min · $5".
 fn limits_line(agent: &Agent) -> String {
-    let mut text = listing::count(
-        usize::try_from(agent.max_concurrent).unwrap_or(1),
-        "run at once",
-        "runs at once",
-    );
     let t = agent.timeout_seconds;
-    text.push_str(&if t % 3600 == 0 {
-        format!(" · {} h timeout", t / 3600)
+    let time = if t % 3600 == 0 {
+        format!("{} h", t / 3600)
     } else if t % 60 == 0 {
-        format!(" · {} min timeout", t / 60)
+        format!("{} min", t / 60)
     } else {
-        format!(" · {t} s timeout")
-    });
+        format!("{t} s")
+    };
+    let mut text = format!("{} at once \u{b7} {time}", agent.max_concurrent);
     if let Some(micros) = agent.max_cost_micros {
-        text.push_str(&format!(" · ${} budget", micros as f64 / 1e6));
+        text.push_str(&format!(" \u{b7} ${}", micros as f64 / 1e6));
     }
     text
 }
 
-/// Runs going and waiting, at the end of a card or row.
-fn activity(running: i64, queued: usize, enabled: bool) -> Markup {
-    html! {
-        @if running > 0 {
-            span.running { span.work-dot aria-hidden="true" {} (running) " running" }
-        } @else if queued > 0 {
-            span.meta { (queued) " waiting" }
-        } @else {
-            span.meta { (if enabled { "Idle" } else { "Off" }) }
-        }
-        @if running > 0 && queued > 0 { span.meta { " · " (queued) " waiting" } }
-    }
+/// Runs going, else waiting, else whether the agent is on.
+fn activity_state(agent: &Agent, (running, queued): (i64, usize)) -> Markup {
+    let (kind, word) = if running > 0 {
+        ("run", format!("{running} running"))
+    } else if queued > 0 {
+        ("wait", format!("{queued} waiting"))
+    } else if agent.enabled {
+        ("on", "Idle".to_string())
+    } else {
+        ("off", "Off".to_string())
+    };
+    super::settings_parts::state(kind, &word)
 }
 
 fn agent_menu(owner: bool, agent: &Agent, id: &str) -> Markup {
@@ -3211,85 +3193,49 @@ fn agent_filter_words(agent: &Agent) -> String {
     .to_lowercase()
 }
 
-fn agent_card(owner: bool, agent: &Agent, (running, queued): (i64, usize)) -> Markup {
-    let private = agent.private.as_ref();
-    let hue = if agent.enabled {
-        listing::hue(agent.id)
-    } else {
-        6
-    };
-    html! {
-        article.card.project.agent-card data-on=(agent.enabled) data-role=(agent.role)
-            data-filter=(agent_filter_words(agent)) {
-            header {
-                (listing::tile(hue, listing::ICON_BOT))
-                div.project-name {
-                    h2 { a href={ "/agents/" (agent.id) } { (agent.name) } }
-                    p.meta { (agent_role_line(agent)) }
-                }
-                (agent_menu(owner, agent, &format!("agent-menu-{}", agent.id)))
-            }
-            section {
-                @if agent.description.is_empty() {
-                    p.blurb.meta { "No description." }
-                } @else {
-                    p.blurb { (agent.description) }
-                }
-            }
-            section.facts {
-                @if let Some(p) = private {
-                    p {
-                        (shell::icon(listing::ICON_TERMINAL)) code { (p.command) }
-                        @if let Some(model) = &p.model { " · " (model) }
-                        @if agent.context_mode == "single" { " · one lasting session" }
-                    }
-                }
-                p { (shell::icon(listing::ICON_ZAP)) (starts_when(agent)) }
-                p { (shell::icon(listing::ICON_CLOCK)) (limits_line(agent)) }
-            }
-            footer {
-                span.kinds {
-                    @if agent.projects.is_empty() {
-                        span.badge data-variant="destructive" { (shell::icon(listing::ICON_WARN)) "No projects" }
-                    }
-                    @for key in &agent.projects { span.badge data-variant="outline" { (key) } }
-                }
-                (activity(running, queued, agent.enabled))
-            }
-        }
-    }
-}
+/// Most projects named on an agent's row; the rest are a number.
+const ROW_PROJECTS: usize = 3;
 
-fn agent_row(owner: bool, agent: &Agent, (running, queued): (i64, usize)) -> Markup {
+fn agent_row(owner: bool, agent: &Agent, activity: (i64, usize)) -> Markup {
     let hue = if agent.enabled {
         listing::hue(agent.id)
     } else {
         6
     };
+    let role = if agent.role == "coordinator" {
+        "Coordinator"
+    } else {
+        "Worker"
+    };
     html! {
-        article.item.project-row data-variant="outline" data-on=(agent.enabled) data-role=(agent.role)
+        li data-on=(agent.enabled) data-off[!agent.enabled] data-role=(agent.role)
             data-filter=(agent_filter_words(agent)) {
-            figure { (listing::tile(hue, listing::ICON_BOT)) }
-            section {
-                h2 {
-                    a href={ "/agents/" (agent.id) } { (agent.name) }
-                    span.badge data-variant="outline" {
-                        (if agent.role == "coordinator" { "Coordinator" } else { "Worker" })
-                    }
-                    @if agent.projects.is_empty() {
-                        span.badge data-variant="destructive" { "No projects" }
-                    }
-                }
-                p.meta {
-                    @if let Some(p) = &agent.private { code { (p.command) } " · " }
-                    @if !agent.projects.is_empty() { (agent.projects.join(", ")) " · " }
-                    (limits_line(agent))
+            (listing::tile(hue, listing::ICON_BOT))
+            div.val-what {
+                a.val-open href={ "/agents/" (agent.id) } { (agent.name) }
+                span.val-meta {
+                    (role) " \u{b7} "
+                    (if agent.description.is_empty() { "no description" } else { agent.description.as_str() })
                 }
             }
-            aside {
-                (activity(running, queued, agent.enabled))
-                (agent_menu(owner, agent, &format!("agent-row-menu-{}", agent.id)))
+            span.val-fact.mono.val-wide.set-program {
+                @if let Some(p) = &agent.private {
+                    (p.command)
+                    @if let Some(model) = &p.model { " \u{b7} " (model) }
+                }
             }
+            div.val-chips.val-wide {
+                @if agent.projects.is_empty() {
+                    span.val-chip data-bad { (shell::icon(listing::ICON_WARN)) "no projects" }
+                }
+                @for key in agent.projects.iter().take(ROW_PROJECTS) { span.val-chip.mono { (key) } }
+                @if agent.projects.len() > ROW_PROJECTS {
+                    span.val-chip title=(agent.projects.join(", ")) { "+" (agent.projects.len() - ROW_PROJECTS) }
+                }
+            }
+            span.val-fact.val-wide title=(starts_when(agent)) { (limits_line(agent)) }
+            (activity_state(agent, activity))
+            (agent_menu(owner, agent, &format!("agent-menu-{}", agent.id)))
         }
     }
 }
@@ -3387,159 +3333,119 @@ fn agent_window(
 }
 
 pub fn agents_page(data: &AgentsData) -> Markup {
-    let off = data.agents.iter().filter(|a| !a.enabled).count();
-    let running: i64 = data.activity.iter().map(|a| a.0).sum();
-    let summary = Some(if data.agents.is_empty() {
-        html! { "No agents yet." }
-    } else {
-        html! {
-            (listing::count(data.agents.len(), "agent", "agents"))
-            @if off > 0 { " · " (off) " turned off" }
-            @if running > 0 { " · " (listing::count(usize::try_from(running).unwrap_or(0), "run going", "runs going")) }
-        }
-    });
-    let found = data.housekeeping.as_ref().map(|r| {
-        r.unknown_working_copies.len() + r.kept_working_copies.len() + r.leftover_processes.len()
-    });
+    let empty = data.agents.is_empty();
+    let new = || super::settings_parts::open_button("new-agent", "New agent");
     let tools = html! {
-        @if !data.agents.is_empty() {
+        @if !empty {
             (listing::filter("Filter agents", "Filter agents by name, description or project"))
             (agents_filter())
-            div.button-group role="group" aria-label="View" {
-                (view_button("cards", "Cards", ICON_GRID, true))
-                (view_button("list", "List", ICON_LIST, false))
-            }
-        }
-        @if let Some(found) = found {
-            button.btn data-variant="outline" type="button" data-action="open-dialog" data-dialog="housekeeping"
-                aria-controls="housekeeping" {
-                (shell::icon(listing::ICON_BROOM)) "Housekeeping"
-                @if found > 0 { span.badge data-variant="secondary" { (found) } }
-            }
+            @if data.owner { (new()) }
         }
     };
-    let activity_of = |n: usize| data.activity.get(n).copied().unwrap_or((0, 0));
-    super::settings_view::tab_page(
-        "Agents",
+    super::settings_view::tab(
         "agents",
         &data.user,
         "agents",
         html! {
-            section.projects-page.list-page #list-page data-view="cards" {
-                (super::settings_view::tab_head("Agents", summary, tools))
-                @if data.agents.is_empty() && !data.owner {
-                    (empty_box(html! { "Only the owner can create agents." }))
-                }
-                @if !data.agents.is_empty() || data.owner {
+            div #list-page {
+                (super::settings_parts::card("agents-heading", "Agents",
+                    (!empty).then_some(data.agents.len()), "Programs Aurora starts for a card", tools, html! {
                     section #agent-list {
-                        div.project-grid {
-                            @for (n, agent) in data.agents.iter().enumerate() {
-                                (agent_card(data.owner, agent, activity_of(n)))
+                        @if empty {
+                            (super::settings_parts::quiet(listing::ICON_BOT, html! {
+                                strong { "No agents yet" }
+                                @if data.owner {
+                                    "An agent is a program, such as Claude Code, that Aurora starts for a card "
+                                    "with its own key and projects."
+                                } @else { "Only the owner can create agents." }
+                            }, html! { @if data.owner { (new()) } }))
+                        } @else {
+                            ul.val-rows.set-agents {
+                                @for (n, agent) in data.agents.iter().enumerate() {
+                                    (agent_row(data.owner, agent, data.activity.get(n).copied().unwrap_or((0, 0))))
+                                }
                             }
-                            @if data.owner {
-                                (listing::new_card("new-agent", "New agent",
-                                    "A program Aurora starts for a card, with its own key and projects."))
-                            }
-                        }
-                        div.item-group.project-rows {
-                            @for (n, agent) in data.agents.iter().enumerate() {
-                                (agent_row(data.owner, agent, activity_of(n)))
-                            }
-                            @if data.owner {
-                                (listing::new_row("new-agent", "New agent",
-                                    "A program Aurora starts for a card, with its own key and projects."))
-                            }
+                            (listing::none_found("agent", "Try other words, or clear the filter."))
                         }
                     }
-                    (listing::none_found("agent", "Try other words, or clear the filter."))
-                }
-                @if !data.owner && !data.agents.is_empty() {
-                    p.hint { "Only the owner can create or edit agents." }
-                }
-                @if data.owner {
-                    (agent_window(None, &data.projects, None))
-                    (super::keys_view::key_dialog(&super::keys::Fresh {
-                        name: String::new(),
-                        secret: super::keys_view::KEY_PLACEHOLDER.to_string(),
-                        address: super::keys_view::ADDRESS_PLACEHOLDER.to_string(),
-                    }, false))
-                }
-                @if let Some(report) = &data.housekeeping {
-                    (housekeeping_panel(report))
-                }
+                }))
+            }
+            @if let Some(report) = &data.housekeeping { (housekeeping_card(report)) }
+            @if data.owner {
+                (agent_window(None, &data.projects, None))
+                (super::keys_view::key_dialog(&super::keys::Fresh {
+                    name: String::new(),
+                    secret: super::keys_view::KEY_PLACEHOLDER.to_string(),
+                    address: super::keys_view::ADDRESS_PLACEHOLDER.to_string(),
+                }, false))
             }
         },
     )
 }
 
-/// What start-up reconciliation leaves for the owner to decide. Text
-/// only: Aurora never removes a working copy, and the commands are for a
-/// person to run.
-fn housekeeping_panel(report: &crate::housekeeping::Report) -> Markup {
-    listing::sheet(
-        "housekeeping",
-        "Housekeeping",
-        "Aurora never deletes a working copy and never restarts a run by itself. \
-         This is what it found when it last looked (at page load); a person decides.",
-        false,
-        html! { section.housekeeping { (housekeeping_body(report)) } },
-    )
-}
-
-fn housekeeping_body(report: &crate::housekeeping::Report) -> Markup {
+fn housekeeping_row(hue: usize, icon: &str, name: Markup, command: &str, note: Markup) -> Markup {
     html! {
-        div {
-            h3 { "Working copies the database does not know" }
-            @if report.unknown_working_copies.is_empty() {
-                (empty_box(html! { "None." }))
-            } @else {
-                ul.unknown-copies {
-                    @for copy in &report.unknown_working_copies {
-                        li { code { (copy.name) } " " span.hint { "(" (copy.kind) " in the data folder)" } }
-                    }
-                }
+        li {
+            (listing::tile(hue, icon))
+            div.val-what {
+                span.val-name { (name) }
+                @if !command.is_empty() { span.val-command title=(command) { (command) } }
             }
-            h3 { "Kept working copies" }
-            @if report.kept_working_copies.is_empty() {
-                (empty_box(html! { "None." }))
-            } @else {
-                ul.kept-copies {
-                    @for copy in &report.kept_working_copies {
-                        li {
-                            "Run " (copy.run) ", "
-                            @if let Some(branch) = &copy.branch { code { (branch) } } @else { "no branch" }
-                            " " span.badge data-variant="secondary" { (copy.state.as_str()) }
-                            @if !copy.folder_exists {
-                                " " span.badge data-variant="destructive" { "folder missing" }
-                            }
-                        }
-                    }
-                }
-            }
-            h3 { "Processes found at start-up" }
-            @if report.leftover_processes.is_empty() {
-                (empty_box(html! { "None." }))
-            } @else {
-                ul.reaped {
-                    @for left in &report.leftover_processes {
-                        li {
-                            "Run " (left.run) ": " (left.note)
-                        }
-                    }
-                }
-            }
-            h3 { "Removing a working copy by hand" }
-            p.hint { "Once its work is no longer needed (run these yourself):" }
-            pre {
-                "git -C <repository> worktree remove <worktree folder>      # add --force for a dirty one\n"
-                "git -C <repository> branch -D aurora/<KEY>-<n>-run<id>\n"
-                "git -C <repository> worktree prune                          # if the folder was deleted by hand"
-            }
-            p.hint {
-                "A folder listed as unknown has no run behind it: look inside before removing it."
-            }
+            span.val-fact { (note) }
         }
     }
+}
+
+/// What start-up reconciliation leaves for the owner to decide; nothing when
+/// it found nothing. Text only: Aurora never removes a working copy, and the
+/// commands are for a person to run.
+fn housekeeping_card(report: &crate::housekeeping::Report) -> Markup {
+    let copies = report.unknown_working_copies.len() + report.kept_working_copies.len();
+    let found = copies + report.leftover_processes.len();
+    if found == 0 {
+        return html! {};
+    }
+    super::settings_parts::card(
+        "housekeeping",
+        "Housekeeping",
+        Some(found),
+        "Left behind by a crash; Aurora never deletes these by itself",
+        html! {},
+        html! {
+            section {
+                ul.val-rows.set-notes {
+                    @for copy in &report.kept_working_copies {
+                        (housekeeping_row(2, listing::ICON_BROOM,
+                            html! { "Working copy of run " (copy.run) },
+                            copy.branch.as_deref().unwrap_or("no branch"),
+                            html! {
+                                (copy.state.as_str())
+                                @if !copy.folder_exists { ", folder missing" }
+                            }))
+                    }
+                    @for copy in &report.unknown_working_copies {
+                        (housekeeping_row(6, listing::ICON_FOLDERS,
+                            html! { "A " (copy.kind) " Aurora does not know" }, &copy.name,
+                            html! { "look inside before removing it" }))
+                    }
+                    @for left in &report.leftover_processes {
+                        (housekeeping_row(6, listing::ICON_TERMINAL,
+                            html! { "Process of run " (left.run) }, "", html! { (left.note) }))
+                    }
+                }
+                @if copies > 0 {
+                    details.val-more.set-more {
+                        summary { "Remove a working copy by hand" }
+                        pre.val-output {
+                            "git -C <repository> worktree remove <worktree folder>      # add --force for a dirty one\n"
+                            "git -C <repository> branch -D aurora/<KEY>-<n>-run<id>\n"
+                            "git -C <repository> worktree prune                          # if the folder was deleted by hand"
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 fn source_label(source: TemplateSource) -> &'static str {
@@ -5787,7 +5693,7 @@ fn served_section(serves: &[Served], key: &str) -> Markup {
 // Line icons of the issue page, on a 24 by 24 grid (see `shell::icon`).
 const ICON_PENCIL: &str = "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_MORE: &str = "M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M17.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z";
-const ICON_ARCHIVE: &str = "M3 4h18v4H3z M5 8v12h14V8 M10 12h4";
+pub(super) const ICON_ARCHIVE: &str = "M3 4h18v4H3z M5 8v12h14V8 M10 12h4";
 const ICON_PLUS: &str = "M12 5v14 M5 12h14";
 const ICON_SEARCH: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 20l-3.5-3.5";
 const ICON_GRID: &str = "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z";

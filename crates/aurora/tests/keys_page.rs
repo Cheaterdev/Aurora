@@ -292,7 +292,7 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
     let page = server.get("/settings/keys", &member).await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(!page.body.contains("ownerkey") && !page.body.contains("botkey"));
-    assert!(!page.body.contains("action=\"/keys/agents\""));
+    assert!(!page.body.contains("href=\"/settings/users\""));
 
     for (path, body) in [
         (
@@ -305,7 +305,10 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
         ),
         ("/keys/2/rotate", "request_id=form-no-0003"),
         ("/keys/1/revoke", "request_id=form-no-0004"),
-        ("/keys/agents", "name=sneaky&request_id=form-no-0005"),
+        (
+            "/settings/users/agents",
+            "name=sneaky&request_id=form-no-0005",
+        ),
     ] {
         let resp = server.post(path, &member, body).await;
         assert_eq!(resp.status, 403, "{path}");
@@ -330,7 +333,7 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
     }
     let agent = server
         .post(
-            "/keys/agents",
+            "/settings/users/agents",
             &owner,
             "name=helper&request_id=form-agent-01",
         )

@@ -1,11 +1,14 @@
-//! The validation pages of a project: the test definitions and policy rules
-//! (`/p/{key}/validation`), the recent runs (`.../runs`) and one run with its
-//! output (`.../runs/{id}`).
+//! The validation pages of a project: one page with the tests, the rules that
+//! say when they run and the recent runs in tabs (`/p/{key}/validation`, and
+//! `.../runs` with the runs in front), and one run with its output
+//! (`.../runs/{id}`).
 //!
 //! The forms are plain posts through the same store functions as the REST API,
 //! so permissions and events are the same. A refused form comes back as the
 //! page with the reason and what was typed. Everyone signed in may read; the
 //! forms are the owner's.
+
+use std::collections::BTreeMap;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::projects::{self, Project};
@@ -16,7 +19,7 @@ use aurora_store::test_definitions::{
 use aurora_store::validation_policy::{
     self, EffectivePolicy, Mode, ProjectPolicy, Rule, TRIGGERS, Trigger,
 };
-use aurora_store::validation_runs::{self, NewValidationRun, ValidationRun};
+use aurora_store::validation_runs::{self, NewValidationRun, Overview, ValidationRun};
 use aurora_store::{Rejection, Store, StoreError, now_millis, validation_triggers};
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -58,12 +61,22 @@ impl Fields {
     }
 }
 
-/// The task or area the effective policy is shown for.
+/// The task or area the effective policy is shown for, and the tab to open.
 #[derive(Default, Deserialize)]
-pub(super) struct PolicyQuery {
+pub(super) struct PageQuery {
     done: Option<String>,
     task: Option<String>,
     area: Option<String>,
+    /// Either of the two, as typed.
+    check: Option<String>,
+    tab: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Tests,
+    Rules,
+    Results,
 }
 
 pub struct TaskRules {
@@ -71,34 +84,27 @@ pub struct TaskRules {
     pub rules: Vec<Rule>,
 }
 
-pub struct PolicyData {
+pub struct PageData {
     pub user: User,
     pub project: Project,
     pub manage: bool,
+    pub tab: Tab,
     pub definitions: Vec<TestDefinition>,
     pub policy: ProjectPolicy,
-    pub effective: EffectivePolicy,
+    /// What applies to the task or area asked for.
+    pub effective: Option<EffectivePolicy>,
     pub task: Option<TaskRules>,
-    /// What was asked for, to fill the form again.
-    pub asked_task: String,
-    pub asked_area: String,
+    /// The task or area asked for, to fill the form again.
+    pub asked: String,
     /// Why the effective policy asked for cannot be shown.
     pub lookup_error: Option<String>,
-    pub notice: Option<&'static str>,
-    pub error: Option<String>,
-    /// The refused form's fields; its `form` field says which one.
-    pub draft: Fields,
-}
-
-pub struct RunsData {
-    pub user: User,
-    pub project: Project,
-    pub manage: bool,
-    pub definitions: Vec<TestDefinition>,
     pub runs: Vec<ValidationRun>,
+    pub titles: BTreeMap<i64, String>,
+    pub overview: Overview,
     pub now: i64,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
+    /// The refused form's fields; its `form` field says which one.
     pub draft: Fields,
 }
 
@@ -107,29 +113,49 @@ pub struct RunData {
     pub project: Project,
     pub manage: bool,
     pub run: ValidationRun,
-    pub now: i64,
+    pub title: String,
 }
+
+/// How far back the figures over the results look.
+const FIGURES_MS: i64 = 14 * 24 * 3600 * 1000;
 
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
-        "added" => "The test definition was added.",
+        "added" => "The test was added.",
         "saved" => "Saved.",
         "removed" => "Removed.",
         "queued" => "The run was queued. Reload to follow it.",
-        "nothing" => "The policy lists nothing to run by hand for that task.",
+        "nothing" => "No rule lists anything to run by hand for that task.",
         _ => return None,
     })
 }
 
-fn load_policy(
+/// `12` and `KEY-12` name a task; anything else is an area.
+fn names_a_task(key: &str, text: &str) -> bool {
+    let digits = match text.rsplit_once('-') {
+        Some((prefix, digits)) if prefix.eq_ignore_ascii_case(key) => digits,
+        Some(_) => return false,
+        None => text,
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn load(
     conn: &Connection,
     principal: &Principal,
     key: &str,
-    query: &PolicyQuery,
-) -> Result<PolicyData, StoreError> {
+    query: &PageQuery,
+) -> Result<PageData, StoreError> {
     let project = projects::get_project(conn, key)?;
-    let asked_task = query.task.as_deref().unwrap_or_default().trim().to_string();
-    let asked_area = query.area.as_deref().unwrap_or_default().trim().to_string();
+    let trimmed = |text: &Option<String>| text.as_deref().unwrap_or_default().trim().to_string();
+    let mut asked_task = trimmed(&query.task);
+    let mut asked_area = trimmed(&query.area);
+    let check = trimmed(&query.check);
+    if names_a_task(key, &check) {
+        asked_task = check;
+    } else if !check.is_empty() {
+        asked_area = check;
+    }
     let mut task = None;
     let mut lookup_error = None;
     let mut effective = None;
@@ -161,41 +187,35 @@ fn load_policy(
             Err(err) => return Err(err),
         }
     }
-    let effective = match effective {
-        Some(found) => found,
-        None => validation_policy::effective_for_areas(conn, key, &[])?,
+    let asked = match &task {
+        Some(task) => format!("{}-{}", project.key, task.number),
+        None if asked_task.is_empty() => asked_area,
+        None => asked_task,
     };
-    Ok(PolicyData {
+    let now = now_millis();
+    let runs = validation_runs::list(conn, key, None)?;
+    Ok(PageData {
         user: store_auth::get_user(conn, principal.user_id)?,
         manage: principal.is_owner(),
+        // The dialog that answers a question about a task or area belongs to the rules.
+        tab: match query.tab.as_deref() {
+            Some("results") => Tab::Results,
+            Some("rules") => Tab::Rules,
+            _ if !asked.is_empty() => Tab::Rules,
+            _ => Tab::Tests,
+        },
         definitions: test_definitions::list(conn, key)?,
         policy: validation_policy::project_policy(conn, key)?,
         project,
         effective,
         task,
-        asked_task,
-        asked_area,
+        asked,
         lookup_error,
+        titles: validation_runs::task_titles(conn, key, &runs)?,
+        runs,
+        overview: validation_runs::overview(conn, key, now - FIGURES_MS)?,
+        now,
         notice: notice_text(query.done.as_deref()),
-        error: None,
-        draft: Fields::default(),
-    })
-}
-
-fn load_runs(
-    conn: &Connection,
-    principal: &Principal,
-    key: &str,
-    done: Option<&str>,
-) -> Result<RunsData, StoreError> {
-    Ok(RunsData {
-        project: projects::get_project(conn, key)?,
-        user: store_auth::get_user(conn, principal.user_id)?,
-        manage: principal.is_owner(),
-        definitions: test_definitions::list(conn, key)?,
-        runs: validation_runs::list(conn, key, None)?,
-        now: now_millis(),
-        notice: notice_text(done),
         error: None,
         draft: Fields::default(),
     })
@@ -205,29 +225,23 @@ pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path(key): Path<String>,
-    Query(query): Query<PolicyQuery>,
+    Query(query): Query<PageQuery>,
 ) -> PageResult {
     let data = store
-        .read(move |c| load_policy(c, &principal, &key, &query))
+        .read(move |c| load(c, &principal, &key, &query))
         .await?;
-    Ok(no_store(ok(view::policy_page(&data))))
+    Ok(no_store(ok(view::page(&data))))
 }
 
-#[derive(Deserialize)]
-pub(super) struct DoneQuery {
-    done: Option<String>,
-}
-
+/// The same page with the results in front.
 pub(super) async fn runs_page(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-    Query(query): Query<DoneQuery>,
+    state: State<Store>,
+    principal: Extension<Principal>,
+    key: Path<String>,
+    Query(mut query): Query<PageQuery>,
 ) -> PageResult {
-    let data = store
-        .read(move |c| load_runs(c, &principal, &key, query.done.as_deref()))
-        .await?;
-    Ok(no_store(ok(view::runs_page(&data))))
+    query.tab = Some("results".into());
+    page(state, principal, key, Query(query)).await
 }
 
 pub(super) async fn run_page(
@@ -237,29 +251,50 @@ pub(super) async fn run_page(
 ) -> PageResult {
     let data = store
         .read(move |c| {
+            let run = validation_runs::get(c, &key, id)?;
+            let mut titles = validation_runs::task_titles(c, &key, std::slice::from_ref(&run))?;
             Ok(RunData {
                 project: projects::get_project(c, &key)?,
                 user: store_auth::get_user(c, principal.user_id)?,
                 manage: principal.is_owner(),
-                run: validation_runs::get(c, &key, id)?,
-                now: now_millis(),
+                title: titles.remove(&run.number).unwrap_or_default(),
+                run,
             })
         })
         .await?;
     Ok(no_store(ok(view::run_page(&data))))
 }
 
+/// The page again, with the form that was refused.
+async fn refused(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    query: PageQuery,
+    fields: Fields,
+    err: ApiError,
+) -> Result<Response, ApiError> {
+    let mut data = store
+        .read(move |c| load(c, &principal, &key, &query))
+        .await?;
+    data.error = Some(err.message().to_string());
+    data.draft = fields;
+    Ok(html_response(err.status(), view::page(&data)))
+}
+
 /// Applies one change of the definitions or the policy and answers with a
-/// redirect, or with the page and the reason.
+/// redirect, or with the page and the reason. `back` is what the redirect
+/// says was done, and the tab it opens.
 async fn change(
     store: &Store,
     principal: Principal,
     key: String,
     fields: Fields,
     what: String,
-    done: &str,
+    back: (&str, &str),
     edit: impl FnOnce(&Transaction<'_>) -> Result<(), StoreError> + Send + 'static,
 ) -> Result<Response, ApiError> {
+    let (done, tab) = back;
     // A task's rules are shown with the task, so the answer goes back there.
     let task = fields
         .get("task")
@@ -276,21 +311,16 @@ async fn change(
     .await;
     match result {
         Ok(()) => {
-            let task = task.map(|n| format!("&task={n}")).unwrap_or_default();
-            Ok(Redirect::to(&format!("/p/{key}/validation?done={done}{task}")).into_response())
+            let at = task.map_or_else(|| format!("tab={tab}"), |n| format!("task={n}"));
+            Ok(Redirect::to(&format!("/p/{key}/validation?done={done}&{at}")).into_response())
         }
         Err(err) => {
-            let query = PolicyQuery {
+            let query = PageQuery {
                 task,
-                ..PolicyQuery::default()
+                tab: Some(tab.to_string()),
+                ..PageQuery::default()
             };
-            let mut data = store
-                .read(move |c| load_policy(c, &principal, &key, &query))
-                .await?;
-            let status = err.status();
-            data.error = Some(err.message().to_string());
-            data.draft = fields;
-            Ok(html_response(status, view::policy_page(&data)))
+            refused(store, principal, key, query, fields, err).await
         }
     }
 }
@@ -369,7 +399,8 @@ pub(super) async fn add_definition(
     let typed = typed(&fields);
     let at = key.clone();
     let what = format!("add-definition {key}");
-    change(&store, principal, key, fields, what, "added", move |tx| {
+    let back = ("added", "tests");
+    change(&store, principal, key, fields, what, back, move |tx| {
         let typed = typed?;
         let new = NewTestDefinition {
             name: typed.name,
@@ -396,7 +427,8 @@ pub(super) async fn save_definition(
     let typed = typed(&fields);
     let at = key.clone();
     let what = format!("save-definition {key} {id}");
-    change(&store, principal, key, fields, what, "saved", move |tx| {
+    let back = ("saved", "tests");
+    change(&store, principal, key, fields, what, back, move |tx| {
         let typed = typed?;
         let patch = TestDefinitionPatch {
             name: Some(typed.name),
@@ -422,7 +454,8 @@ pub(super) async fn remove_definition(
     let fields = Fields(form);
     let at = key.clone();
     let what = format!("remove-definition {key} {id}");
-    change(&store, principal, key, fields, what, "removed", move |tx| {
+    let back = ("removed", "tests");
+    change(&store, principal, key, fields, what, back, move |tx| {
         test_definitions::delete(tx, now_millis(), &principal, &at, id).map(drop)
     })
     .await
@@ -529,7 +562,8 @@ pub(super) async fn save_rule(
         "saved"
     };
     let posted = fields.clone();
-    change(&store, principal, key, fields, what, done, move |tx| {
+    let back = (done, "rules");
+    change(&store, principal, key, fields, what, back, move |tx| {
         edit_rules(tx, &principal, &at, &posted)
     })
     .await
@@ -606,14 +640,11 @@ pub(super) async fn run_now(
             Ok(Redirect::to(&format!("/p/{key}/validation/runs?done={done}")).into_response())
         }
         Err(err) => {
-            let status = err.status();
-            let message = err.message().to_string();
-            let mut data = store
-                .read(move |c| load_runs(c, &principal, &key, None))
-                .await?;
-            data.error = Some(message);
-            data.draft = fields;
-            Ok(html_response(status, view::runs_page(&data)))
+            let query = PageQuery {
+                tab: Some("results".into()),
+                ..PageQuery::default()
+            };
+            refused(&store, principal, key, query, fields, err).await
         }
     }
 }

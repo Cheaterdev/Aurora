@@ -6,6 +6,7 @@ use maud::{Markup, html};
 use super::forms::flash;
 use super::keys::{Fresh, Holder, PageData};
 use super::settings::PEOPLE_TAB;
+use super::settings_parts::{avatar, card, quiet};
 use super::time::{ago, utc_iso, utc_text};
 use super::view::picker_field;
 use super::{listing, settings_view, shell};
@@ -21,28 +22,6 @@ fn scope_word(scope: Scope) -> &'static str {
         "write"
     } else {
         "read"
-    }
-}
-
-fn scope_badge(scope: Scope) -> Markup {
-    let icon = if scope.allows_writes() {
-        listing::ICON_EDIT
-    } else {
-        listing::ICON_EYE
-    };
-    html! { span.badge data-variant="secondary" { (shell::icon(icon)) (scope_word(scope)) } }
-}
-
-/// The small round mark of a holder: an initial, or a robot for an agent.
-pub(super) fn avatar(user: &User) -> Markup {
-    html! {
-        @if user.kind == "human" {
-            span.avatar aria-hidden="true" {
-                (user.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
-            }
-        } @else {
-            span.avatar.avatar-agent aria-hidden="true" { (shell::icon(listing::ICON_BOT)) }
-        }
     }
 }
 
@@ -78,45 +57,38 @@ fn confirm(data: &PageData, key: &ApiKey, action: &str, label: &str, warning: &s
 fn key_row(data: &PageData, holder: &User, key: &ApiKey) -> Markup {
     let menu_id = format!("key-menu-{}", key.id);
     html! {
-        article.item.key-row data-variant="outline" data-key-id=(key.id)
-            data-revoked=(key.revoked.is_some())
+        li data-key-id=(key.id) data-revoked=(key.revoked.is_some()) data-off[key.revoked.is_some()]
             data-state=(if key.revoked.is_some() { "revoked" } else { "active" })
-            data-scope=(scope_word(key.scope)) data-on=(key.revoked.is_none())
+            data-scope=(scope_word(key.scope))
             data-filter=(format!("{} {} {}", key.name, key.prefix, holder.name).to_lowercase()) {
-            figure { (listing::tile(if key.revoked.is_some() { 6 } else { 0 }, listing::ICON_KEY)) }
-            section {
-                h2 {
-                    (key.name)
-                    (scope_badge(key.scope))
-                    @if let Some(revoked) = key.revoked {
-                        span.badge data-variant="destructive" { "Revoked " (when(data.now, revoked)) }
-                    }
-                }
-                p.meta {
-                    "Starts with " code { (key.prefix) }
-                    " · made " (when(data.now, key.created))
-                    " · last used "
-                    @if let Some(used) = key.last_used { (when(data.now, used)) } @else { "never" }
-                }
+            (listing::tile(if key.revoked.is_some() { 6 } else { 0 }, listing::ICON_KEY))
+            div.val-what {
+                span.val-name { (key.name) }
+                span.val-command { (key.prefix) "\u{2026}" }
             }
-            aside {
-                @if key.revoked.is_none() {
-                    (listing::menu(&menu_id, &key.name, html! {
-                        button role="menuitem" type="button" data-action="open-dialog"
-                            data-dialog={ "rotate-key-" (key.id) } {
-                            (shell::icon(listing::ICON_ROTATE)) "Rotate"
-                        }
-                        hr role="separator";
-                        button.danger role="menuitem" type="button" data-action="open-dialog"
-                            data-dialog={ "revoke-key-" (key.id) } {
-                            (shell::icon(listing::ICON_BAN)) "Revoke"
-                        }
-                    }))
-                    (confirm(data, key, "rotate", "Rotate",
-                        "The old secret stops working at once and a new one is shown."))
-                    (confirm(data, key, "revoke", "Revoke",
-                        "The key stops working at once. This cannot be undone."))
-                }
+            (settings_view::access_chip(key.scope.allows_writes()))
+            span.val-fact.val-wide { "made " (when(data.now, key.created)) }
+            span.val-fact.set-used data-bad[key.revoked.is_some()] {
+                @if let Some(revoked) = key.revoked { "revoked " (when(data.now, revoked)) }
+                @else if let Some(used) = key.last_used { "used " (when(data.now, used)) }
+                @else { "never used" }
+            }
+            @if key.revoked.is_none() {
+                (listing::menu(&menu_id, &key.name, html! {
+                    button role="menuitem" type="button" data-action="open-dialog"
+                        data-dialog={ "rotate-key-" (key.id) } {
+                        (shell::icon(listing::ICON_ROTATE)) "Rotate"
+                    }
+                    hr role="separator";
+                    button.danger role="menuitem" type="button" data-action="open-dialog"
+                        data-dialog={ "revoke-key-" (key.id) } {
+                        (shell::icon(listing::ICON_BAN)) "Revoke"
+                    }
+                }))
+                (confirm(data, key, "rotate", "Rotate",
+                    "The old secret stops working at once and a new one is shown."))
+                (confirm(data, key, "revoke", "Revoke",
+                    "The key stops working at once. This cannot be undone."))
             }
         }
     }
@@ -125,35 +97,54 @@ fn key_row(data: &PageData, holder: &User, key: &ApiKey) -> Markup {
 fn holder_section(data: &PageData, holder: &Holder) -> Markup {
     let user = &holder.user;
     html! {
-        section.key-holder.list-section data-user-id=(user.id) aria-labelledby={ "user-" (user.id) } {
-            header.holder-head {
+        section.list-section data-user-id=(user.id) aria-labelledby={ "user-" (user.id) } {
+            header.set-holder {
                 (avatar(user))
-                h2 id={ "user-" (user.id) } {
+                h3 id={ "user-" (user.id) } {
                     (user.name)
-                    @if user.id == data.user.id { span.meta { " (you)" } }
+                    @if user.id == data.user.id { span.set-you { " (you)" } }
+                    span.badge data-variant="outline" { (holder_badge(user)) }
+                    @if user.disabled { span.badge data-variant="secondary" { "Disabled" } }
                 }
-                span.badge data-variant="outline" { (holder_badge(user)) }
-                @if user.disabled { span.badge data-variant="secondary" { "Disabled" } }
-            }
-            div.item-group {
-                @for key in &holder.keys { (key_row(data, user, key)) }
                 @if !user.disabled {
-                    button.item.new-row type="button" data-action="open-dialog" data-dialog="new-key"
-                        aria-controls="new-key" data-fill-user_id=(user.id) {
-                        figure { span.project-tile aria-hidden="true" { (shell::icon(listing::ICON_PLUS)) } }
-                        section {
-                            h2 { "New key for " (user.name) }
-                            p {
-                                @if user.kind == "human" {
-                                    "For a client you start yourself, such as Claude Code on another machine."
-                                } @else {
-                                    "An agent user acts only through its keys."
-                                }
-                            }
-                        }
+                    button.btn data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
+                        data-dialog="new-key" aria-controls="new-key" data-fill-user_id=(user.id)
+                        aria-label={ "New key for " (user.name) } {
+                        (shell::icon(listing::ICON_PLUS)) "Key"
                     }
-                } @else if holder.keys.is_empty() {
-                    p.meta { "No keys." }
+                }
+            }
+            @if !holder.keys.is_empty() {
+                ul { @for key in &holder.keys { (key_row(data, user, key)) } }
+            }
+        }
+    }
+}
+
+/// What a new key may do, with `chosen` ticked.
+pub(super) fn scope_choice(chosen: Scope) -> Markup {
+    let choices = [
+        (
+            Scope::Write,
+            listing::ICON_EDIT,
+            "Read and change",
+            "Everything its user may do",
+        ),
+        (
+            Scope::Read,
+            listing::ICON_EYE,
+            "Only read",
+            "Look at projects and issues",
+        ),
+    ];
+    html! {
+        fieldset.fieldset.choice {
+            legend { "It may" }
+            @for (scope, icon, words, about) in choices {
+                label {
+                    input type="radio" name="scope" value=(scope_word(scope))
+                        checked[scope_word(scope) == scope_word(chosen)];
+                    span { strong { (shell::icon(icon)) (words) } span.meta { (about) } }
                 }
             }
         }
@@ -187,47 +178,11 @@ fn new_key_dialog(data: &PageData) -> Markup {
                             input.input #key-name type="text" name="name" required maxlength="80"
                                 placeholder="laptop" autocomplete="off";
                         }
-                        fieldset.fieldset.choice {
-                            legend { "Scope" }
-                            label {
-                                input type="radio" name="scope" value="write" checked;
-                                span { strong { (shell::icon(listing::ICON_EDIT)) "Write" } span.meta { "Read and change" } }
-                            }
-                            label {
-                                input type="radio" name="scope" value="read";
-                                span { strong { (shell::icon(listing::ICON_EYE)) "Read" } span.meta { "Look only" } }
-                            }
-                        }
+                        (scope_choice(Scope::Write))
                     }
                     footer {
                         (listing::cancel())
                         button.btn type="submit" { "Create key" }
-                    }
-                }))
-            }
-        },
-    )
-}
-
-fn new_agent_user_dialog(data: &PageData) -> Markup {
-    listing::dialog(
-        "new-agent-user",
-        false,
-        html! {
-            form method="post" action="/keys/agents" data-busy="Creating\u{2026}" {
-                input type="hidden" name="request_id" value=(data.request_id);
-                (listing::dialog_parts("new-agent-user", "New agent user",
-                    "An agent user has no password and acts only through its keys.", html! {
-                    section {
-                        div.field {
-                            label.label for="agent-name" { "Name" }
-                            input.input #agent-name type="text" name="name" required maxlength="80"
-                                placeholder="ci-bot" autocomplete="off";
-                        }
-                    }
-                    footer {
-                        (listing::cancel())
-                        button.btn type="submit" { "Create agent user" }
                     }
                 }))
             }
@@ -354,63 +309,54 @@ fn filter_menu() -> Markup {
     )
 }
 
-/// The tab's own head: its heading, the counts and the tools.
-fn head(summary: Markup, tools: Markup) -> Markup {
+fn new_key_button(user_id: i64, variant: &str, words: &str) -> Markup {
     html! {
-        div.page-head {
-            div.page-title {
-                h2 #settings-tab-heading { "API keys" }
-                p.meta { (summary) }
-            }
-            div.page-tools { (tools) }
+        button.btn data-variant=(variant) data-size="sm" type="button" data-action="open-dialog"
+            data-dialog="new-key" aria-controls="new-key" data-fill-user_id=(user_id) {
+            (shell::icon(listing::ICON_PLUS)) (words)
         }
     }
 }
 
 pub fn page(data: &PageData) -> Markup {
-    let keys = data.holders.iter().flat_map(|h| &h.keys);
-    let revoked = keys.clone().filter(|k| k.revoked.is_some()).count();
-    let active = keys.count() - revoked;
-    let summary = html! {
-        (listing::count(active, "active key", "active keys"))
-        @if revoked > 0 { " · " (revoked) " revoked" }
-        " · " (listing::count(data.holders.len(), "holder", "holders"))
-    };
+    let keys: usize = data.holders.iter().map(|h| h.keys.len()).sum();
+    // With other users there is a holder to give a key to, so the list shows.
+    let empty = keys == 0 && data.holders.len() == 1;
     let can_create = data.holders.iter().any(|h| !h.user.disabled);
     let tools = html! {
-        (listing::filter("Filter keys", "Filter keys by name, prefix or holder"))
-        (filter_menu())
-        @if can_create {
-            button.btn type="button" data-action="open-dialog" data-dialog="new-key" aria-controls="new-key"
-                data-fill-user_id=(data.user.id) {
-                (shell::icon(listing::ICON_PLUS)) "New key"
-            }
+        @if !empty {
+            (listing::filter("Filter keys", "Filter keys by name, prefix or holder"))
+            (filter_menu())
+            @if can_create { (new_key_button(data.user.id, "primary", "New key")) }
         }
     };
-    settings_view::frame(
+    settings_view::tab(
+        "settings",
         &data.user,
         PEOPLE_TAB,
-        data.owner,
         html! {
-            section.projects-page.list-page #list-page {
-                (head(summary, tools))
-                (listing::about("A key lets a program act as one user", html! {
-                    "A read key can only look. A secret is shown once, when the key is made or rotated. "
-                    "Agents that Aurora starts get their own key for each run and need none of these."
-                }))
-                (flash(data.notice, data.error.as_deref()))
-                @for holder in &data.holders { (holder_section(data, holder)) }
-                (listing::none_found("key", "Try other words, or clear the filter."))
-                @if data.owner {
-                    div.item-group.agent-user-row {
-                        (listing::new_row("new-agent-user", "New agent user",
-                            "A user with no password that acts only through its keys."))
+            (flash(data.notice, data.error.as_deref()))
+            div #list-page {
+                (card("keys-heading", "API keys", (keys > 0).then_some(keys),
+                    "A key lets a program act as one user", tools, html! {
+                    section {
+                        @if empty {
+                            (quiet(listing::ICON_KEY, html! {
+                                strong { "No keys yet" }
+                                "You need one for a client you start yourself, such as Claude Code on another "
+                                "machine. Agents that Aurora starts get their own."
+                            }, new_key_button(data.user.id, "primary", "New key")))
+                        } @else {
+                            div.val-rows.set-keys {
+                                @for holder in &data.holders { (holder_section(data, holder)) }
+                            }
+                            (listing::none_found("key", "Try other words, or clear the filter."))
+                        }
                     }
-                    (new_agent_user_dialog(data))
-                }
-                @if can_create { (new_key_dialog(data)) }
-                @if let Some(fresh) = &data.fresh { (key_dialog(fresh, true)) }
+                }))
             }
+            @if can_create { (new_key_dialog(data)) }
+            @if let Some(fresh) = &data.fresh { (key_dialog(fresh, true)) }
         },
     )
 }

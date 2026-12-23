@@ -206,7 +206,13 @@ fn row(body: &str, id: i64) -> &str {
         .find(&format!("id=\"worker-{id}\""))
         .unwrap_or_else(|| panic!("no row for worker {id}"));
     let rest = &body[start..];
-    &rest[..rest.find("</article>").unwrap()]
+    &rest[..rest.find("</li>").unwrap()]
+}
+
+/// The markup of the dialog or sheet with this id.
+fn dialog<'a>(body: &'a str, id: &str) -> &'a str {
+    let rest = body.split_once(&format!("id=\"{id}\"")).expect(id).1;
+    &rest[..rest.find("</dialog>").unwrap()]
 }
 
 #[tokio::test]
@@ -215,9 +221,7 @@ async fn no_workers_yet() {
     let page = server.get("/settings/workers", &server.owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("No workers yet"));
-    assert!(page.body.contains("0 online · 0 offline · 0 paused"));
-    assert!(page.body.contains("No run is waiting for a worker."));
-    assert!(page.body.contains("No public address is set"));
+    assert!(page.body.contains("Set the public address first"));
     assert!(page.body.contains("data-dialog=\"add-worker\""));
     assert!(!page.body.contains("pairing-ready"));
     // The owner's Settings tab bar holds the page, with the tab marked current.
@@ -241,15 +245,17 @@ async fn online_offline_and_paused_workers() {
 
     let page = server.get("/settings/workers", &server.owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(page.body.contains("1 online · 1 offline · 1 paused"));
+    let details = |id: i64| dialog(&page.body, &format!("worker-details-{id}"));
 
     let on = row(&page.body, online);
     assert!(on.contains("data-state=\"online\""));
     assert!(on.contains("ONLINE-PC") && on.contains("Online"));
-    assert!(on.contains("10.0.0.9"), "the last address: {on}");
     assert!(on.contains("just now"));
-    assert!(on.contains("C:\\tools\\claude.exe") && on.contains("1.2.3"));
-    assert!(on.contains("Missing"), "a missing tool is marked");
+    assert!(on.contains("1.2.3"));
+    assert!(on.contains("missing"), "a missing tool is marked: {on}");
+    let on = details(online);
+    assert!(on.contains("10.0.0.9"), "the last address: {on}");
+    assert!(on.contains("C:\\tools\\claude.exe"));
     assert!(on.contains("Runs now") && on.contains("None."));
     assert!(on.contains("Paired, version 0.1.0"));
 
@@ -257,14 +263,15 @@ async fn online_offline_and_paused_workers() {
     assert!(off.contains("data-state=\"offline\""));
     assert!(off.contains("5 minutes ago"));
 
-    let stopped = row(&page.body, paused);
-    assert!(stopped.contains("data-state=\"paused\""));
+    assert!(row(&page.body, paused).contains("data-state=\"paused\""));
+    let stopped = details(paused);
     assert!(stopped.contains("Still connected"));
     assert!(stopped.contains("Settings changed (version 2): enabled"));
     // The history is newest first.
     assert!(stopped.find("Settings changed").unwrap() < stopped.find("Paired, version").unwrap());
     // The paused worker's form shows the paused choice ticked.
-    assert!(stopped.contains("name=\"state\" value=\"paused\" checked"));
+    let settings = dialog(&page.body, &format!("settings-{paused}"));
+    assert!(settings.contains("name=\"state\" value=\"paused\" checked"));
 }
 
 #[tokio::test]
@@ -310,7 +317,7 @@ async fn the_pairing_command_follows_the_stored_public_address_without_a_restart
         .await
         .unwrap();
     let page = server.get("/settings/workers", &owner).await;
-    assert!(!page.body.contains("No public address is set"));
+    assert!(!page.body.contains("Set the public address first"));
     let made = server
         .post(
             "/workers/pairing-codes",
@@ -331,7 +338,7 @@ async fn the_pairing_command_follows_the_stored_public_address_without_a_restart
         .await
         .unwrap();
     let page = server.get("/settings/workers", &owner).await;
-    assert!(page.body.contains("No public address is set"));
+    assert!(page.body.contains("Set the public address first"));
     let made = server
         .post(
             "/workers/pairing-codes",
@@ -369,7 +376,7 @@ async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
         1
     );
     let page = server.get("/settings/workers?done=saved", &owner).await;
-    let mine = row(&page.body, id);
+    let mine = dialog(&page.body, &format!("settings-{id}"));
     assert!(mine.contains("value=\"3\""));
     assert!(mine.contains("claude = 1"));
     assert!(mine.contains("D:\\w"));
@@ -415,7 +422,7 @@ async fn revoking_asks_first_and_ends_the_worker() {
     let page = server.get("/settings/workers?done=revoked", &owner).await;
     assert!(page.body.contains("The worker was revoked."));
     assert!(page.body.contains("No workers yet"));
-    assert!(page.body.contains("Revoked workers (1)"));
+    assert!(page.body.contains("1 revoked worker"));
     assert!(!page.body.contains(&format!("id=\"worker-{id}\"")));
 }
 

@@ -49,6 +49,7 @@ mod review_threads;
 mod review_view;
 mod runs_view;
 mod settings;
+mod settings_parts;
 mod settings_view;
 mod shell;
 mod stream;
@@ -65,6 +66,7 @@ mod workflow_canvas;
 mod workflow_editor;
 mod workflow_editor_view;
 mod workflow_fields;
+mod workflow_import_view;
 mod workflow_ops;
 mod workflows;
 
@@ -199,7 +201,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/inbox/assign", post(inbox_actions::assign))
         .route("/inbox/defer", post(inbox_actions::defer))
         .route("/keys", post(keys::create))
-        .route("/keys/agents", post(keys::create_agent))
         .route("/keys/{id}/rotate", post(keys::rotate))
         .route("/keys/{id}/revoke", post(keys::revoke))
         .route("/workers/pairing-codes", post(workers::create_pairing_code))

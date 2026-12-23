@@ -2,7 +2,7 @@
 //! `/mcp-setup` only redirects there. `install` is the one-click setup.
 
 use aurora_store::Store;
-use aurora_store::auth::Principal;
+use aurora_store::auth::{Principal, Scope};
 use axum::Extension;
 use axum::extract::ConnectInfo;
 use axum::http::HeaderMap;
@@ -10,8 +10,9 @@ use axum::response::Redirect;
 use maud::{Markup, html};
 use serde_json::json;
 
-use super::listing;
-use super::shell;
+use super::settings::McpData;
+use super::settings_parts::card;
+use super::{listing, shell};
 use crate::shield::Peer;
 
 pub(super) mod install;
@@ -58,24 +59,18 @@ fn snippet(id: &str, text: &str) -> Markup {
     }
 }
 
-fn row(hue: usize, icon: &str, title: &str, summary: Markup, actions: Markup) -> Markup {
+fn client(hue: usize, title: &str, summary: &str, id: &str) -> Markup {
     html! {
-        article.item data-variant="outline" {
-            figure { (listing::tile(hue, icon)) }
-            section {
-                h4 { (title) }
-                p.meta { (summary) }
+        li {
+            (listing::tile(hue, listing::ICON_TERMINAL))
+            div.val-what {
+                span.val-name { (title) }
+                span.val-meta { (summary) }
             }
-            aside { (actions) }
+            button.btn type="button" data-variant="outline" data-size="sm"
+                data-action="open-dialog" data-dialog=(id) aria-controls=(id)
+                aria-label={ "Set up " (title) } { "Set up" }
         }
-    }
-}
-
-fn setup_button(id: &str, title: &str) -> Markup {
-    html! {
-        button.btn type="button" data-variant="outline" data-size="sm"
-            data-action="open-dialog" data-dialog=(id) aria-controls=(id)
-            aria-label={ "Set up " (title) } { "Setup" }
     }
 }
 
@@ -118,31 +113,21 @@ fn key_setup(local_install: bool) -> Markup {
         false,
         html! {
             div {
-                (listing::dialog_parts("mcp-create-key", "Generate MCP API key",
-                    "Create a key for your account. Its secret is shown once.", html! {
+                (listing::dialog_parts("mcp-create-key", "New key",
+                    "It acts as you. The secret is shown once, right after creating.", html! {
                     form data-form="mcp-key" {
                         section {
                             div.field {
-                                label for="mcp-key-name" { "Key name" }
+                                label for="mcp-key-name" { "Name" }
                                 input.input #mcp-key-name name="name" required maxlength="80"
                                     autocomplete="off" value="MCP client";
                             }
-                            fieldset.fieldset.choice {
-                                legend { "Permissions" }
-                                label {
-                                    input type="radio" name="scope" value="read" checked;
-                                    span { strong { (shell::icon(listing::ICON_EYE)) "Read" } span.meta { "Browse projects and issues" } }
-                                }
-                                label {
-                                    input type="radio" name="scope" value="write";
-                                    span { strong { (shell::icon(listing::ICON_EDIT)) "Write" } span.meta { "Read and make changes" } }
-                                }
-                            }
+                            (super::keys_view::scope_choice(Scope::Read))
                             p.field-msg role="alert" {}
                         }
                         footer {
                             (listing::cancel())
-                            button.btn type="submit" { "Generate key" }
+                            button.btn type="submit" { "Create key" }
                         }
                     }
                     div #mcp-key-result hidden {
@@ -199,10 +184,81 @@ fn key_setup(local_install: bool) -> Markup {
     )
 }
 
-/// The client setup of Settings › MCP: the server URL, a guide per client and
-/// the key generator. Without a public address the script puts the browser's
-/// own origin into the snippets.
-pub(super) fn panel(public: Option<&str>, local_install: bool) -> Markup {
+fn endpoint_card(data: &McpData, endpoint: &str) -> Markup {
+    let badge = html! { span.badge data-variant="outline" { "Streamable HTTP" } };
+    let about = data
+        .check_target
+        .as_ref()
+        .map(|target| format!("Sends one request without a key to {target}"));
+    let inner = html! {
+        section {
+            div.val-cmdline {
+                code #mcp-endpoint data-mcp-snippet { (endpoint) }
+                (copy("mcp-endpoint", "Copy"))
+            }
+            @if data.public.is_none() {
+                p.hint #mcp-tab-no-address {
+                    "No public address is set, so this works only where you opened Aurora now. "
+                    @if data.owner {
+                        "For others, " a href="/settings/network" { "set the public address" } "."
+                    }
+                }
+            }
+            @if let Some(checked) = &data.checked {
+                @if checked.ok {
+                    p.set-ok #mcp-check-result data-result="ok" role="status" {
+                        (shell::icon(super::runs_view::ICON_CHECK)) "Connected. " (checked.text)
+                    }
+                } @else {
+                    div.alert #mcp-check-result data-result="failed" data-variant="destructive" role="alert" {
+                        (shell::icon(listing::ICON_WARN))
+                        h3 { "Not connected" }
+                        section {
+                            p { (checked.text) }
+                            @if !checked.url.is_empty() { p { "Address tried: " code { (checked.url) } } }
+                        }
+                    }
+                }
+            }
+        }
+        @if data.owner {
+            footer {
+                form method="post" action="/settings/mcp/check" data-busy="Checking\u{2026}" {
+                    button.btn type="submit" data-variant="outline" title=[about.as_deref()] {
+                        (shell::icon(listing::ICON_ROTATE)) "Check connection"
+                    }
+                }
+            }
+        }
+    };
+    card(
+        "mcp-endpoint-heading",
+        "Endpoint",
+        None,
+        "Where an assistant connects to Aurora",
+        badge,
+        inner,
+    )
+}
+
+/// Where a client reads its key, at the end of a guide.
+fn key_note() -> Markup {
+    html! {
+        p.hint {
+            "The key is read from " code { "AURORA_API_KEY" } ". "
+            button.set-link type="button" data-action="open-dialog" data-dialog="mcp-env" { "How to set it" }
+            " \u{b7} "
+            button.set-link type="button" data-action="open-dialog" data-dialog="mcp-create-key" { "Make a key" }
+        }
+    }
+}
+
+/// The endpoint, a guide per client and the key generator of Settings › MCP.
+/// Without a public address the script puts the browser's own origin into the
+/// snippets.
+pub(super) fn panel(data: &McpData) -> Markup {
+    let public = data.public.as_deref();
+    let local_install = data.local_install;
     let endpoint = format!("{}/mcp", public.unwrap_or(LOCAL));
     let claude = format!(
         "claude mcp add --transport http aurora '{endpoint}' --header 'Authorization: Bearer ${{AURORA_API_KEY}}'"
@@ -228,55 +284,28 @@ pub(super) fn panel(public: Option<&str>, local_install: bool) -> Markup {
     });
 
     html! {
-            section.settings-group.projects-page.list-page.mcp-setup aria-labelledby="mcp-setup-heading"
-                data-mcp-setup=(endpoint) data-mcp-browser-origin[public.is_none()] {
-                div.page-head {
-                    div.page-title {
-                        h3 #mcp-setup-heading { "Connect a client" }
-                        p.meta { "Connect an external assistant to Aurora’s projects and issues." }
-                    }
-                    div.page-tools {
-                        a.btn href="/settings/keys" data-variant="outline" {
-                            "Manage keys"
-                        }
-                        button.btn data-variant="primary" type="button" data-action="open-dialog"
+            div.val-stack data-mcp-setup=(endpoint) data-mcp-browser-origin[public.is_none()] {
+                (endpoint_card(data, &endpoint))
+                (card("mcp-setup-heading", "Connect a client", None,
+                    "Pick yours; each opens the few lines it needs", html! {
+                        button.btn data-size="sm" type="button" data-action="open-dialog"
                             data-dialog="mcp-create-key" aria-controls="mcp-create-key" aria-haspopup="dialog" {
-                            (shell::icon(listing::ICON_KEY)) "Generate API key"
+                            (shell::icon(listing::ICON_KEY)) "New key"
+                        }
+                    }, html! {
+                    section {
+                        ul.val-rows.set-notes {
+                            (client(4, "Claude Code", "one command in the project folder", "mcp-claude"))
+                            (client(2, "Codex", "a command or an entry in config.toml", "mcp-codex"))
+                            (client(0, "Visual Studio Code", "a file in the project", "mcp-vscode"))
+                            (client(3, "Gemini CLI", "an entry in its settings", "mcp-gemini"))
+                            (client(6, "Another client", "the address and an Authorization header", "mcp-other"))
                         }
                     }
-                }
-                section.list-section aria-labelledby="mcp-connection-heading" {
-                    header.holder-head { h4 #mcp-connection-heading { "Connection" } }
-                    div.item-group {
-                        (row(0, shell::ICON_MCP, "Server URL", html! {
-                            code #mcp-endpoint data-mcp-snippet { (endpoint) }
-                            span.badge data-variant="secondary" { "Streamable HTTP" }
-                        }, copy("mcp-endpoint", "Copy URL")))
-                        (row(1, listing::ICON_KEY, "Client environment", html! {
-                            "Set " code { "AURORA_API_KEY" } " for the client process."
-                        }, setup_button("mcp-env", "client environment")))
-                    }
-                }
-                section.list-section aria-labelledby="mcp-clients-heading" {
-                    header.holder-head { h4 #mcp-clients-heading { "Clients" } }
-                    div.item-group {
-                        (row(4, listing::ICON_TERMINAL, "Claude Code", html! { "Add Aurora from your project folder." },
-                            setup_button("mcp-claude", "Claude Code")))
-                        (row(2, listing::ICON_TERMINAL, "Codex", html! { "Use the CLI or add an entry to config.toml." },
-                            setup_button("mcp-codex", "Codex")))
-                        (row(0, listing::ICON_TERMINAL, "Visual Studio Code", html! { "Review the server in VS Code or copy its configuration." }, html! {
-                            a.btn data-variant="outline" data-size="sm" data-mcp-vscode hidden { "Open in VS Code" }
-                            (setup_button("mcp-vscode", "Visual Studio Code"))
-                        }))
-                        (row(3, listing::ICON_TERMINAL, "Gemini CLI", html! { "Add Aurora to your Gemini settings." },
-                            setup_button("mcp-gemini", "Gemini CLI")))
-                        (row(6, shell::ICON_MCP, "Other clients", html! { "Use the server URL and an Authorization header." },
-                            setup_button("mcp-other", "other clients")))
-                    }
-                }
+                }))
 
                 (key_setup(local_install))
-                (guide("mcp-env", "Client environment",
+                (guide("mcp-env", "Give the client its key",
                     "Set the variable in the shell that starts the client, or configure it in the desktop app’s environment and restart the app.",
                     html! {
                         h3 { "PowerShell 7+" }
@@ -287,7 +316,7 @@ pub(super) fn panel(public: Option<&str>, local_install: bool) -> Markup {
                         div.row { (copy("mcp-env-bash", "Copy Bash")) }
                     }, html! {}))
                 (guide("mcp-claude", "Claude Code", "Set AURORA_API_KEY and run this in your project folder. Use /mcp in Claude Code to check the connection.",
-                    snippet("mcp-claude-command", &claude), html! {
+                    html! { (snippet("mcp-claude-command", &claude)) (key_note()) }, html! {
                         a.btn data-variant="ghost" href="https://code.claude.com/docs/en/mcp" { "Claude Code docs" }
                         (copy("mcp-claude-command", "Copy command"))
                     }))
@@ -302,12 +331,14 @@ pub(super) fn panel(public: Option<&str>, local_install: bool) -> Markup {
                             )))
                             (copy("mcp-codex-toml", "Copy TOML"))
                         }
+                        (key_note())
                     }, html! {
                         a.btn data-variant="ghost" href="https://learn.chatgpt.com/docs/extend/mcp?surface=cli" { "Codex docs" }
                         (copy("mcp-codex-command", "Copy command"))
                     }))
                 (guide("mcp-vscode", "Visual Studio Code", "Give VS Code access to AURORA_API_KEY. You can also add this entry to .vscode/mcp.json.",
-                    snippet("mcp-vscode-json", &format!("{vscode:#}")), html! {
+                    html! { (snippet("mcp-vscode-json", &format!("{vscode:#}"))) (key_note()) }, html! {
+                        a.btn data-variant="outline" data-mcp-vscode hidden { "Open in VS Code" }
                         a.btn data-variant="ghost" href="https://code.visualstudio.com/docs/agents/reference/mcp-configuration" { "VS Code docs" }
                         (copy("mcp-vscode-json", "Copy JSON"))
                     }))

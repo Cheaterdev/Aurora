@@ -176,6 +176,12 @@ fn tag_of<'a>(body: &'a str, id: &str) -> &'a str {
     &body[start..=end]
 }
 
+/// One value of a tab, with its name and its note.
+fn fact<'a>(body: &'a str, id: &str) -> &'a str {
+    let start = body.find(&format!("id=\"{id}\"")).expect(id);
+    &body[start..start + body[start..].find("</div>").unwrap()]
+}
+
 #[tokio::test]
 async fn settings_opens_on_the_network_tab_and_every_tab_has_an_address() {
     let server = Server::start().await;
@@ -236,14 +242,22 @@ async fn the_network_tab_shows_no_address_and_the_start_up_values() {
     assert!(page.body.contains("value=\"save\""));
     // Nothing is stored, so there is nothing to clear.
     assert!(!page.body.contains("value=\"clear\""));
-    assert!(page.body.contains("Set at start-up"));
+    assert!(page.body.contains("set at start-up"));
     assert!(page.body.contains("<code>127.0.0.1</code>"));
     assert!(
         page.body
             .contains(&format!("<code>{}</code>", server.addr.port()))
     );
-    assert!(page.body.contains("<dt>TLS</dt><dd>Off"));
-    assert!(page.body.contains("<dt>Trust proxy</dt><dd>Off"));
+    for (id, flag) in [
+        ("start-tls", "--tls-cert, --tls-key"),
+        ("start-proxy", "--trust-proxy"),
+    ] {
+        assert!(fact(&page.body, id).contains(">Off<"), "{id}");
+        assert!(
+            tag_of(&page.body, id).contains(&format!("title=\"{flag}\"")),
+            "{id}"
+        );
+    }
     assert!(page.body.contains("signs everyone out"));
 }
 
@@ -277,7 +291,7 @@ async fn the_owner_saves_the_address_and_the_pairing_command_uses_it_at_once() {
 
     // The Workers page and its pairing command follow without a restart.
     let workers = server.get("/settings/workers", &owner).await;
-    assert!(!workers.body.contains("No public address is set"));
+    assert!(!workers.body.contains("Set the public address first"));
     let made = server
         .post(
             "/workers/pairing-codes",
@@ -322,7 +336,7 @@ async fn the_owner_saves_the_address_and_the_pairing_command_uses_it_at_once() {
     assert_eq!(server.store.public_url(), None);
     assert_eq!(server.number(events).await, 2);
     let workers = server.get("/settings/workers", &owner).await;
-    assert!(workers.body.contains("No public address is set"));
+    assert!(workers.body.contains("Set the public address first"));
     assert!(workers.body.contains("href=\"/settings/network\""));
 }
 
@@ -534,7 +548,6 @@ async fn the_old_keys_address_leads_to_the_tab_and_its_forms_still_work() {
     }
     let page = server.get("/settings/keys", &owner).await;
     assert!(!page.body.contains("href=\"/keys\""));
-    assert!(page.body.contains("action=\"/keys/agents\""));
 
     // The forms on the tab keep their addresses and come back to the tab.
     let made = server
@@ -564,15 +577,6 @@ async fn the_old_keys_address_leads_to_the_tab_and_its_forms_still_work() {
             .head
             .contains("location: /settings/keys?done=revoked")
     );
-    let agent = server
-        .post(
-            "/keys/agents",
-            &owner,
-            "name=helper&request_id=form-agt-0401",
-        )
-        .await;
-    assert_eq!(agent.status, 303);
-    assert!(agent.head.contains("location: /settings/keys?done=agent"));
     assert_eq!(server.number("SELECT COUNT(*) FROM api_key").await, 1);
 }
 
@@ -593,18 +597,18 @@ async fn the_users_tab_lists_every_user_without_secrets() {
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.head.contains("cache-control: no-store"));
     assert!(!page.body.contains("This section is not here yet."));
-    assert!(page.body.contains("3 users"));
     let table = &page.body[page.body.find("id=\"users-table\"").unwrap()..];
-    let table = &table[..table.find("</table>").unwrap()];
-    for (name, role, kind, state) in [
-        ("owner", "Owner", "Person", "Active"),
-        ("member", "Member", "Person", "Active"),
-        ("helper", "Agent", "Agent user", "Disabled"),
+    let table = &table[..table.find("</ul>").unwrap()];
+    assert_eq!(table.matches("<li ").count(), 3);
+    for (name, line, keys, state) in [
+        ("owner", "Person · Owner", ">1 key<", "Active"),
+        ("member", "Person · Member", "no keys", "Active"),
+        ("helper", "Agent user", "no keys", "Disabled"),
     ] {
         let row = &table[table.find(&format!("<span>{name}</span>")).expect(name)..];
-        let row = &row[..row.find("</tr>").unwrap()];
-        assert!(row.contains(&format!("<td>{role}</td>")), "{name}: {row}");
-        assert!(row.contains(&format!("<td>{kind}</td>")), "{name}: {row}");
+        let row = &row[..row.find("</li>").unwrap()];
+        assert!(row.contains(&format!(">{line}</span>")), "{name}: {row}");
+        assert!(row.contains(keys), "{name}: {row}");
         assert!(row.contains(&format!(">{state}</span>")), "{name}: {row}");
     }
     assert!(table.contains("(you)"));
@@ -727,7 +731,10 @@ async fn the_mcp_tab_without_a_public_address_shows_the_path_and_placeholders() 
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(!page.body.contains(&secret));
     assert!(!page.body.contains("This section is not here yet."));
-    assert_eq!(text_of(&page.body, "mcp-tab-endpoint"), "/mcp");
+    // Without a public address the script puts the browser's own one here.
+    assert!(page.body.contains("data-mcp-browser-origin"));
+    let endpoint = text_of(&page.body, "mcp-endpoint");
+    assert_eq!(endpoint, "http://127.0.0.1:8787/mcp");
     assert!(page.body.contains("id=\"mcp-tab-no-address\""));
     assert!(page.body.contains("href=\"/settings/network\""));
     assert!(page.body.contains("href=\"/settings/keys\""));
@@ -756,13 +763,13 @@ async fn the_mcp_tab_without_a_public_address_shows_the_path_and_placeholders() 
     assert!(page.body.contains("data-dialog=\"mcp-create-key\""));
     // The tools the endpoint offers, marked by what they do.
     let tools = page.body.split("id=\"mcp-tab-tools\"").nth(1).unwrap();
-    assert!(tools.contains("<code>list_projects</code>"));
-    assert!(tools.contains("Read only"));
-    assert!(tools.contains("Changes data"));
+    assert!(tools.contains(">list_projects</code>"));
+    assert!(tools.contains("data-access=\"read\""));
+    assert!(tools.contains("data-access=\"write\""));
     // The check goes to this server's listen address.
     assert!(
         page.body
-            .contains(&format!("<code>http://{}/mcp</code>", server.addr))
+            .contains(&format!("without a key to http://{}/mcp\"", server.addr))
     );
     assert!(!page.body.contains("id=\"mcp-check-result\""));
     assert!(page.body.contains("action=\"/settings/mcp/check\""));
@@ -785,11 +792,11 @@ async fn the_mcp_tab_with_a_public_address_shows_the_full_address() {
     assert_eq!(saved.status, 303, "{}", saved.body);
     let page = server.get("/settings/mcp", &server.owner).await;
     let endpoint = format!("{public}/mcp");
-    assert_eq!(text_of(&page.body, "mcp-tab-endpoint"), endpoint);
+    assert_eq!(text_of(&page.body, "mcp-endpoint"), endpoint);
     assert!(!page.body.contains("id=\"mcp-tab-no-address\""));
     assert!(text_of(&page.body, "mcp-claude-command").contains(&format!("'{endpoint}'")));
     assert_eq!(text_of(&page.body, "mcp-other-endpoint"), endpoint);
-    assert!(page.body.contains("data-copy=\"mcp-tab-endpoint\""));
+    assert!(page.body.contains("data-copy=\"mcp-endpoint\""));
 
     // The check reaches this running server's endpoint at that address.
     let checked = check(&server).await;
@@ -908,39 +915,40 @@ async fn the_access_tab_shows_the_sign_in_rules_and_limits_with_their_flags() {
     let page = server.get("/settings/access", &server.owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
     let body = &page.body;
-    assert!(body.contains("Set when the server started"));
-    for (id, value, flag) in [
+    assert!(body.contains("set at start-up"));
+    for (id, value, note, flag) in [
         (
             "limit-signin-user",
-            "3 failed sign-ins in 15 minutes",
+            ">3<",
+            "in 15 minutes",
             "--signin-failures-per-user",
         ),
         (
             "limit-signin-address",
-            "Off",
+            ">Off<",
+            "",
             "--signin-failures-per-address",
         ),
-        ("limit-api-key", "900 a minute", "--api-rate-per-key"),
-        ("limit-api-address", "50 a minute", "--api-rate-per-address"),
-        ("access-trust-proxy", "Off", "--trust-proxy"),
-        ("access-hsts", "Off", "--tls-cert, --tls-key"),
+        ("limit-api-key", ">900<", "a minute", "--api-rate-per-key"),
+        (
+            "limit-api-address",
+            ">50<",
+            "a minute",
+            "--api-rate-per-address",
+        ),
+        ("access-hsts", ">Off<", "", "--tls-cert, --tls-key"),
     ] {
-        let start = body.find(&format!("id=\"{id}\"")).expect(id);
-        let fact = &body[start..start + body[start..].find("</div>").unwrap()];
+        let fact = fact(body, id);
         assert!(fact.contains(value), "{id}: {fact}");
-        assert!(
-            fact.contains(&format!("<code>{flag}</code>")),
-            "{id}: {fact}"
-        );
+        assert!(fact.contains(note), "{id}: {fact}");
+        assert!(fact.contains(&format!("title=\"{flag}\"")), "{id}: {fact}");
+        // The How it works dialog lists every flag.
+        assert!(body.contains(&format!("<code>{flag}</code>")), "{flag}");
     }
-    assert!(body.contains("After 30 days without use"));
+    assert!(fact(body, "access-session").contains("After 30 days"));
     assert!(body.contains("at least 10 characters"));
     // Plain http without TLS: the cookie is not Secure.
-    let cookie = body.find("id=\"access-secure-cookies\"").unwrap();
-    assert!(
-        body[cookie..]
-            .starts_with("id=\"access-secure-cookies\"><dt>Secure session cookie</dt><dd>Off")
-    );
+    assert!(fact(body, "access-secure-cookies").contains(">Off<"));
     // Nothing here can be changed, and nothing secret is shown.
     assert!(!body.contains("<form method=\"post\" action=\"/settings/access"));
     assert!(!body.contains("aur_"));
@@ -961,13 +969,8 @@ async fn the_access_tab_shows_the_sign_in_rules_and_limits_with_their_flags() {
     let secure = format!("{}={token}", aurora::shield::session_cookie_name(true));
     let page = server.get("/settings/access", &secure).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    let at = page.body.find("id=\"access-secure-cookies\"").unwrap();
-    assert!(
-        page.body[at..]
-            .starts_with("id=\"access-secure-cookies\"><dt>Secure session cookie</dt><dd>On"),
-        "{}",
-        &page.body[at..]
-    );
+    let cookie = fact(&page.body, "access-secure-cookies");
+    assert!(cookie.contains(">On<"), "{cookie}");
 }
 
 /// The value of the checked radio of a group.

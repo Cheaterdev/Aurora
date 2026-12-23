@@ -9,6 +9,9 @@ use super::shell;
 
 pub(super) const ICON_SEARCH: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 20l-3.5-3.5";
 pub(super) const ICON_PLUS: &str = "M12 5v14 M5 12h14";
+pub(super) const ICON_MINUS: &str = "M6 12h12";
+pub(super) const ICON_QUESTION: &str = "M7.5 8.5a4.5 4.5 0 1 1 6.5 4c-1.4.7-2 1.4-2 3 M12 20h.01";
+pub(super) const ICON_BRANCH: &str = "M6 3a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 17a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M18 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 7v10 M18 10a6 6 0 0 1-6 6H6";
 pub(super) const ICON_MORE: &str = "M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M17.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z";
 pub(super) const ICON_FILTER: &str = "M4 5h16l-6 7.5V19l-4-2v-4.5z";
 pub(super) const ICON_CLOSE: &str = "M18 6L6 18 M6 6l12 12";

@@ -588,6 +588,17 @@ fn read_template(raw: &Value) -> Result<Template, StoreError> {
     Ok(template)
 }
 
+/// The template a shipped name or a file stands for, with the roles an import
+/// of it has to give an agent.
+pub fn open(raw: &Value) -> Result<Template, StoreError> {
+    let mut template = match raw.as_str().and_then(shipped) {
+        Some(text) => read_template(&serde_json::from_str(text)?)?,
+        None => read_template(raw)?,
+    };
+    template.roles = roles_of(&template.workflow);
+    Ok(template)
+}
+
 /// The enabled or disabled agents registered for the project, by name.
 fn agents_of(conn: &Connection, project: i64) -> Result<Vec<String>, StoreError> {
     let mut stmt = conn.prepare(

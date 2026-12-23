@@ -1,6 +1,6 @@
-//! The API keys tab of Settings: keys with their create, rotate and revoke forms and, for
-//! the owner, the form that makes an agent user. The owner sees every person's
-//! and agent's keys, a member only their own; agent users have no page at all.
+//! The API keys tab of Settings: keys with their create, rotate and revoke
+//! forms. The owner sees every person's and agent's keys, a member only their
+//! own; agent users have no page at all.
 //!
 //! The secret of a new or rotated key is in the answer to the form that made it
 //! and nowhere else: it is not in any address, and the request log keeps an
@@ -37,7 +37,6 @@ pub struct PageData {
     pub user: User,
     /// The viewer first.
     pub holders: Vec<Holder>,
-    pub owner: bool,
     pub now: i64,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
@@ -54,7 +53,6 @@ fn people_only(principal: &Principal) -> Result<(), StoreError> {
 
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
-        "agent" => "The agent user was created. Create a key for it below.",
         "revoked" => "The key was revoked.",
         "repeated" => {
             "That form was already sent. A key is shown only once, with the first answer. \
@@ -89,7 +87,6 @@ fn load(
     Ok(PageData {
         user,
         holders,
-        owner: principal.is_owner(),
         now: now_millis(),
         notice: notice_text(done),
         error: None,
@@ -221,33 +218,6 @@ async fn reveal(
         }
         Ok(Run::Replayed(_)) => Ok(back("repeated")),
         Err(err) => refused(store, principal, ApiError::from(err)).await,
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct AgentForm {
-    name: String,
-    request_id: String,
-}
-
-pub(super) async fn create_agent(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Form(form): Form<AgentForm>,
-) -> Result<Response, ApiError> {
-    let by = principal;
-    let name = form.name.clone();
-    let result = apply(
-        &store,
-        &principal,
-        Some(&form.request_id),
-        &[b"create-agent-user", form.name.as_bytes()],
-        move |tx| store_auth::create_agent_user(tx, now_millis(), &by, &name).map(drop),
-    )
-    .await;
-    match result {
-        Ok(()) => Ok(back("agent")),
-        Err(err) => refused(&store, principal, err).await,
     }
 }
 

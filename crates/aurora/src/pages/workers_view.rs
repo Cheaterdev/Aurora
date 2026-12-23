@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use aurora_store::workers::{self, HeldRun, SignedIn, Tool, ToolStatus, Worker};
 use maud::{Markup, html};
 
-use super::forms::{empty_box, flash, label_text};
+use super::forms::{flash, label_text};
+use super::settings_parts::{self, card, open_button, quiet};
 use super::time::{ago, utc_iso, utc_text};
 use super::workers::{FreshCode, HistoryEntry, PageData, WorkerState, WorkerView};
 use super::{listing, settings_view, shell};
@@ -25,68 +26,48 @@ fn state_word(state: WorkerState) -> &'static str {
     }
 }
 
-fn state_badge(state: WorkerState) -> Markup {
-    let (variant, text) = match state {
-        WorkerState::Online => ("primary", "Online"),
-        WorkerState::Offline => ("secondary", "Offline"),
-        WorkerState::Paused => ("outline", "Paused"),
-    };
-    html! {
-        span.badge.worker-state data-variant=(variant) data-state=(state_word(state)) {
-            @if state == WorkerState::Paused { (shell::icon(listing::ICON_PAUSE)) }
-            (text)
-        }
+fn state_name(state: WorkerState) -> &'static str {
+    match state {
+        WorkerState::Online => "Online",
+        WorkerState::Offline => "Offline",
+        WorkerState::Paused => "Paused",
     }
 }
 
-fn tool_status(tool: &Tool) -> Markup {
+fn tool_word(tool: &Tool) -> &'static str {
     match tool.status {
-        ToolStatus::Ok => html! { span.badge data-variant="secondary" { "Found" } },
-        ToolStatus::Missing => html! {
-            span.badge data-variant="destructive" { (shell::icon(listing::ICON_WARN)) "Missing" }
-        },
-        ToolStatus::Broken => html! {
-            span.badge data-variant="destructive" { (shell::icon(listing::ICON_WARN)) "Broken" }
-        },
+        ToolStatus::Ok => "Found",
+        ToolStatus::Missing => "Missing",
+        ToolStatus::Broken => "Broken",
     }
 }
 
 fn signed_in(tool: &Tool) -> &'static str {
     match tool.signed_in {
-        SignedIn::Yes => "yes",
-        SignedIn::No => "no",
-        SignedIn::Unknown => "unknown",
+        SignedIn::Yes => "signed in",
+        SignedIn::No => "not signed in",
+        SignedIn::Unknown => "sign-in not known",
     }
 }
 
-fn tools_table(view: &WorkerView, now: i64) -> Markup {
+fn tool_rows(view: &WorkerView, now: i64) -> Markup {
     html! {
         @if view.tools.is_empty() {
-            p.meta { "No tools reported yet. The worker reports them when it connects." }
+            p.hint { "None reported yet. The worker reports them when it connects." }
         } @else {
-            div.table-container {
-                table.table.worker-tools {
-                    caption.sr-only { "Tools found on " (view.worker.name) }
-                    thead {
-                        tr {
-                            th scope="col" { "Tool" }
-                            th scope="col" { "Version" }
-                            th scope="col" { "Path" }
-                            th scope="col" { "State" }
-                            th scope="col" { "Signed in" }
-                            th scope="col" { "Checked" }
+            ul.val-rows.set-notes {
+                @for (tool, checked) in &view.tools {
+                    @let ok = tool.status == ToolStatus::Ok;
+                    li data-tool=(tool.name) {
+                        (listing::tile(if ok { 1 } else { 3 },
+                            if ok { super::runs_view::ICON_CHECK } else { listing::ICON_WARN }))
+                        div.val-what {
+                            span.val-name { (tool.name) " " (tool.version) }
+                            span.val-command title=(tool.path) { (tool.path) }
+                            span.val-meta { "checked " (when(now, *checked)) }
                         }
-                    }
-                    tbody {
-                        @for (tool, checked) in &view.tools {
-                            tr data-tool=(tool.name) {
-                                th scope="row" { code { (tool.name) } }
-                                td { (tool.version) }
-                                td { code.worker-path { (tool.path) } }
-                                td { (tool_status(tool)) }
-                                td { (signed_in(tool)) }
-                                td { (when(now, *checked)) }
-                            }
+                        span.val-fact data-bad[!ok] {
+                            @if ok { (signed_in(tool)) } @else { (tool_word(tool)) }
                         }
                     }
                 }
@@ -101,7 +82,7 @@ fn run_link(run: &HeldRun) -> Markup {
             a href={ "/p/" (run.project) "/runs/" (run.run_id) } {
                 "Run " (run.run_id) ": " (run.project) "-" (run.issue_number)
             }
-            span.meta { " · " (run.agent) " · " (run.status) }
+            span.hint { " \u{b7} " (run.agent) " \u{b7} " (run.status) }
         }
     }
 }
@@ -151,18 +132,14 @@ fn history_text(entry: &HistoryEntry) -> String {
 
 fn history(view: &WorkerView, now: i64) -> Markup {
     html! {
-        details.worker-history {
-            summary { "History (" (view.history.len()) ")" }
-            @if view.history.is_empty() {
-                p.meta { "Nothing yet." }
-            } @else {
-                ol.worker-events {
-                    @for entry in &view.history {
-                        li data-kind=(entry.event.kind) {
-                            (when(now, entry.event.created))
-                            " · " (history_text(entry))
-                            @if let Some(actor) = &entry.actor { span.meta { " · by " (actor) } }
-                        }
+        @if view.history.is_empty() {
+            p.hint { "Nothing yet." }
+        } @else {
+            ol {
+                @for entry in &view.history {
+                    li.hint data-kind=(entry.event.kind) {
+                        (history_text(entry)) ", " (when(now, entry.event.created))
+                        @if let Some(actor) = &entry.actor { " by " (actor) }
                     }
                 }
             }
@@ -330,92 +307,158 @@ fn revoke_dialog(data: &PageData, worker: &Worker) -> Markup {
     }
 }
 
-fn worker_row(data: &PageData, view: &WorkerView) -> Markup {
+/// Everything known about a worker: its runs, its tools and what happened to it.
+fn details_sheet(data: &PageData, view: &WorkerView) -> Markup {
     let worker = &view.worker;
-    let state = view.state();
-    let hue = match state {
-        WorkerState::Online => 0,
-        WorkerState::Offline => 6,
-        WorkerState::Paused => 3,
-    };
-    let menu_id = format!("worker-menu-{}", worker.id);
+    let id = format!("worker-details-{}", worker.id);
     html! {
-        article.item.worker-row data-variant="outline" id={ "worker-" (worker.id) }
-            data-worker-id=(worker.id) data-state=(state_word(state))
-            aria-labelledby={ "worker-" (worker.id) "-name" } {
-            figure { (listing::tile(hue, shell::ICON_WORKERS)) }
-            section {
-                h2 id={ "worker-" (worker.id) "-name" } { (worker.name) (state_badge(state)) }
-                p.meta {
-                    "Last seen "
-                    @if let Some(seen) = worker.last_seen { (when(data.now, seen)) } @else { "never" }
-                    @if let Some(address) = &worker.last_address { " from " code { (address) } }
-                    " · version " (worker.version)
-                    " · key starts with " code { (worker.key_prefix) }
+        dialog.sheet id=(id) data-side="right" aria-labelledby={ (id) "-title" }
+            aria-describedby={ (id) "-about" } {
+            div {
+                header {
+                    h2 id={ (id) "-title" } { (worker.name) }
+                    p id={ (id) "-about" } {
+                        (state_name(view.state())) " \u{b7} last seen "
+                        @if let Some(seen) = worker.last_seen { (when(data.now, seen)) } @else { "never" }
+                        @if let Some(address) = &worker.last_address { " from " code { (address) } }
+                        " \u{b7} version " (worker.version)
+                        " \u{b7} key starts with " code { (worker.key_prefix) }
+                    }
                 }
-                @if state == WorkerState::Paused && view.online {
-                    p.meta { "Still connected; it finishes its runs and claims nothing new." }
+                section.set-details {
+                    @if view.state() == WorkerState::Paused && view.online {
+                        p.hint { "Still connected; it finishes its runs and claims nothing new." }
+                    }
+                    div {
+                        h3 { "Runs now" }
+                        @if view.runs.is_empty() {
+                            p.hint { "None." }
+                        } @else {
+                            ul { @for run in &view.runs { (run_link(run)) } }
+                        }
+                    }
+                    div {
+                        h3 { "Tools" }
+                        (tool_rows(view, data.now))
+                    }
+                    div {
+                        h3 { "History" }
+                        (history(view, data.now))
+                    }
                 }
-                h3 { "Runs now" }
-                @if view.runs.is_empty() {
-                    p.meta { "None." }
-                } @else {
-                    ul.worker-runs { @for run in &view.runs { (run_link(run)) } }
-                }
-                h3 { "Tools" }
-                (tools_table(view, data.now))
-                (history(view, data.now))
-            }
-            aside {
-                (listing::menu(&menu_id, &worker.name, html! {
-                    button role="menuitem" type="button" data-action="open-dialog"
+                footer {
+                    button.btn data-variant="outline" type="button" data-action="open-dialog"
                         data-dialog={ "settings-" (worker.id) } {
                         (shell::icon(listing::ICON_WRENCH)) "Settings"
                     }
-                    hr role="separator";
-                    button.danger role="menuitem" type="button" data-action="open-dialog"
-                        data-dialog={ "revoke-worker-" (worker.id) } {
-                        (shell::icon(listing::ICON_BAN)) "Revoke"
-                    }
-                }))
-                (settings_sheet(data, view))
-                (revoke_dialog(data, worker))
+                    button.btn type="button" data-action="close-dialog" { "Done" }
+                }
+                button type="button" data-action="close-dialog" aria-label="Close" {
+                    (shell::icon(listing::ICON_CLOSE))
+                }
             }
+        }
+    }
+}
+
+fn worker_row(data: &PageData, view: &WorkerView) -> Markup {
+    let worker = &view.worker;
+    let state = view.state();
+    let (hue, kind) = match state {
+        WorkerState::Online => (1, "on"),
+        WorkerState::Offline => (6, "off"),
+        WorkerState::Paused => (2, "wait"),
+    };
+    let menu_id = format!("worker-menu-{}", worker.id);
+    let details = format!("worker-details-{}", worker.id);
+    html! {
+        li id={ "worker-" (worker.id) } data-worker-id=(worker.id) data-state=(state_word(state)) {
+            (listing::tile(hue, shell::ICON_WORKERS))
+            div.val-what {
+                button.val-open type="button" data-action="open-dialog" data-dialog=(details)
+                    aria-controls=(details) { (worker.name) }
+                span.val-meta {
+                    "seen "
+                    @if let Some(seen) = worker.last_seen { (when(data.now, seen)) } @else { "never" }
+                    " \u{b7} version " (worker.version)
+                }
+            }
+            div.val-chips.val-wide {
+                @for (tool, _) in &view.tools {
+                    @if tool.status == ToolStatus::Ok {
+                        span.val-chip { (tool.name) " " (tool.version) }
+                    } @else {
+                        span.val-chip data-bad {
+                            (shell::icon(listing::ICON_WARN)) (tool.name) " "
+                            (tool_word(tool).to_lowercase())
+                        }
+                    }
+                }
+            }
+            span.val-fact.val-wide {
+                @if state != WorkerState::Offline || !view.runs.is_empty() {
+                    (view.runs.len()) " of "
+                    (listing::count(usize::try_from(view.settings.settings.max_runs).unwrap_or(0), "run", "runs"))
+                }
+            }
+            (settings_parts::state(kind, state_name(state)))
+            (listing::menu(&menu_id, &worker.name, html! {
+                button role="menuitem" type="button" data-action="open-dialog"
+                    data-dialog={ "settings-" (worker.id) } {
+                    (shell::icon(listing::ICON_WRENCH)) "Settings"
+                }
+                hr role="separator";
+                button.danger role="menuitem" type="button" data-action="open-dialog"
+                    data-dialog={ "revoke-worker-" (worker.id) } {
+                    (shell::icon(listing::ICON_BAN)) "Revoke"
+                }
+            }))
+            (details_sheet(data, view))
+            (settings_sheet(data, view))
+            (revoke_dialog(data, worker))
         }
     }
 }
 
 fn waiting(data: &PageData) -> Markup {
-    html! {
-        section.list-section.worker-waiting aria-labelledby="waiting-title" {
-            h2 #waiting-title { "Why runs wait" }
-            @if data.waiting.is_empty() {
-                p.meta { "No run is waiting for a worker." }
-            } @else {
-                ul.worker-waits {
+    card(
+        "waiting-title",
+        "Waiting for a worker",
+        Some(data.waiting.len()),
+        "Runs no machine has taken yet",
+        html! {},
+        html! {
+            section {
+                ul.val-rows.set-notes {
                     @for entry in &data.waiting {
                         li data-run-id=(entry.run_id) {
-                            a href={ "/p/" (entry.project) "/runs/" (entry.run_id) } { (entry.issue) }
-                            " · " (entry.agent) ": " strong { (entry.reason) }
-                            span.meta { " · queued " (when(data.now, entry.queued_at)) }
+                            (listing::tile(2, listing::ICON_PAUSE))
+                            div.val-what {
+                                span.val-name {
+                                    a href={ "/p/" (entry.project) "/runs/" (entry.run_id) } { (entry.issue) }
+                                    " for " (entry.agent)
+                                }
+                                span.val-meta { (entry.reason) }
+                            }
+                            span.val-fact { "queued " (when(data.now, entry.queued_at)) }
                         }
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 fn revoked(data: &PageData) -> Markup {
     html! {
         @if !data.revoked.is_empty() {
-            details.list-section.worker-revoked {
-                summary { "Revoked workers (" (data.revoked.len()) ")" }
+            details.val-more.set-more {
+                summary { (listing::count(data.revoked.len(), "revoked worker", "revoked workers")) }
                 ul {
                     @for worker in &data.revoked {
-                        li data-worker-id=(worker.id) {
+                        li.hint data-worker-id=(worker.id) {
                             (worker.name)
-                            @if let Some(at) = worker.revoked { span.meta { " · revoked " (when(data.now, at)) } }
+                            @if let Some(at) = worker.revoked { ", revoked " (when(data.now, at)) }
                         }
                     }
                 }
@@ -486,54 +529,47 @@ fn code_dialog(fresh: &FreshCode, now: i64) -> Markup {
 }
 
 pub fn page(data: &PageData) -> Markup {
-    let count = |state: WorkerState| data.workers.iter().filter(|w| w.state() == state).count();
-    let summary = html! {
-        (count(WorkerState::Online)) " online · "
-        (count(WorkerState::Offline)) " offline · "
-        (count(WorkerState::Paused)) " paused"
-    };
-    let tools = html! {
-        button.btn type="button" data-action="open-dialog" data-dialog="add-worker" aria-controls="add-worker" {
-            (shell::icon(listing::ICON_PLUS)) "Add worker"
-        }
-    };
-    settings_view::tab_page(
-        "Workers",
+    let add = || open_button("add-worker", "Add worker");
+    let empty = data.workers.is_empty();
+    settings_view::tab(
         "workers",
         &data.user,
         "workers",
         html! {
-            section.list-page.workers-page #list-page {
-                (settings_view::tab_head("Workers", Some(summary), tools))
-                (listing::about("A worker runs agents on another machine", html! {
-                    "It asks this server for runs, runs them with its own tools and sends the "
-                    "results back. A worker is online when it asked within the last 30 seconds."
-                }))
-                @if !data.public_url {
-                    div.alert role="note" {
-                        (shell::icon(listing::ICON_WARN))
-                        h2 { "No public address is set" }
-                        section {
-                            p {
-                                "Runs are not handed to workers until the server has one. Set it in "
-                                a href="/settings/network" { "Settings \u{203a} Network" } "."
-                            }
+            (flash(data.notice, data.error.as_deref()))
+            @if !data.public_url {
+                div.alert role="note" {
+                    (shell::icon(listing::ICON_WARN))
+                    h3 { "Set the public address first" }
+                    section {
+                        p {
+                            "Runs are not handed to workers until this server has one. "
+                            a href="/settings/network" { "Open Network" }
                         }
                     }
                 }
-                (flash(data.notice, data.error.as_deref()))
-                @if data.workers.is_empty() {
-                    (empty_box(html! { "No workers yet. Add one to run agents on another machine." }))
-                } @else {
-                    div.item-group.worker-list {
-                        @for view in &data.workers { (worker_row(data, view)) }
-                    }
-                }
-                (waiting(data))
-                (revoked(data))
-                (add_dialog(data))
-                @if let Some(fresh) = &data.fresh { (code_dialog(fresh, data.now)) }
             }
+            (card("workers-heading", "Workers", (!empty).then_some(data.workers.len()),
+                "Other machines that run agents for this server",
+                html! { @if !empty { (add()) } }, html! {
+                section {
+                    @if empty {
+                        (quiet(shell::ICON_WORKERS, html! {
+                            strong { "No workers yet" }
+                            "A worker is a second machine that takes runs from this server and sends the "
+                            "results back."
+                        }, add()))
+                    } @else {
+                        ul.val-rows.set-workers {
+                            @for view in &data.workers { (worker_row(data, view)) }
+                        }
+                    }
+                    (revoked(data))
+                }
+            }))
+            @if !data.waiting.is_empty() { (waiting(data)) }
+            (add_dialog(data))
+            @if let Some(fresh) = &data.fresh { (code_dialog(fresh, data.now)) }
         },
     )
 }

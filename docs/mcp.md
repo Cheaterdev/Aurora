@@ -10,7 +10,7 @@ event.
 
 **Settings › MCP** (`/settings/mcp`, for the owner and members; `/mcp-setup`
 redirects there) has setup instructions for Claude Code, Codex, VS Code,
-Gemini CLI and other Streamable HTTP clients, and a **Generate API key**
+Gemini CLI and other Streamable HTTP clients, and a **New key**
 dialog that shows the new key ready to paste into Codex or Claude Code.
 The VS Code button opens the editor’s installation review with an environment
 variable reference for the key.

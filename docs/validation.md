@@ -45,9 +45,9 @@ Each project has a **Validation** entry in its sidebar:
 
 | Page | What it does |
 |---|---|
-| `/p/{KEY}/validation` | Definitions, the project's and areas' rules, and the effective policy of a task or an area, with a task's own rules |
-| `/p/{KEY}/validation/runs` | Recent runs, **Run now** and **Run again** |
-| `/p/{KEY}/validation/runs/{id}` | One run and its output |
+| `/p/{KEY}/validation` | Three tabs. **Tests**: the definitions with their last ten results. **When they run**: the rules of the project and its areas by trigger; **Check a task** shows the effective policy of a task or an area, with a task's own rules. **Results**: recent runs. **Run now** is above the tabs |
+| `/p/{KEY}/validation/runs` | The same page with **Results** open |
+| `/p/{KEY}/validation/runs/{id}` | One run and its output, with **Run again** |
 
 Members read these pages; the forms are the owner's. They do not refresh by
 themselves. A definition with a line break in an argument or value, or with an

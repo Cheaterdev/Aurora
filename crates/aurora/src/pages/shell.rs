@@ -140,7 +140,6 @@ const PROJECT: [Entry; 11] = [
 ];
 
 const LOGO: &str = "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z";
-pub(super) const ICON_MCP: &str = "M8 3v4 M16 3v4 M6 7h12v4a6 6 0 0 1-12 0z M12 17v4";
 /// A screen on a stand: a machine that runs agents.
 pub(super) const ICON_WORKERS: &str = "M3 4h18v12H3z M8 20h8 M12 16v4";
 /// Three sliders: settings.

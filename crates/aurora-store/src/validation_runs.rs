@@ -15,6 +15,8 @@
 //! `{definition, revision_id}`, `validation_run.started` `{}` and
 //! `validation_run.finished` `{state}`. They never carry the command or output.
 
+use std::collections::BTreeMap;
+
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -218,6 +220,117 @@ pub fn list(
         run_row(row, false)
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// How many results of one definition [`overview`] keeps.
+pub const RECENT_RUNS: i64 = 10;
+
+/// One run of a definition, as its history shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recent {
+    pub state: State,
+    pub created: i64,
+    pub started: Option<i64>,
+    pub finished: Option<i64>,
+}
+
+/// What a page says about a project's runs as a whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overview {
+    /// The newest runs by definition id, newest first.
+    pub recent: BTreeMap<i64, Vec<Recent>>,
+    /// Runs queued since the time asked for, by how they stand.
+    pub passed: i64,
+    pub failed: i64,
+    pub inconclusive: i64,
+    pub unfinished: i64,
+    /// The middle duration of those that passed or failed.
+    pub typical_ms: Option<i64>,
+    /// The longest of those, with its definition's name.
+    pub longest: Option<(String, i64)>,
+}
+
+fn state_column(row: &Row<'_>, at: usize) -> rusqlite::Result<State> {
+    serde_json::from_value(json!(row.get::<_, String>(at)?))
+        .map_err(|err| rusqlite::Error::FromSqlConversionFailure(at, Type::Text, Box::new(err)))
+}
+
+pub fn overview(conn: &Connection, project_key: &str, since: i64) -> Result<Overview, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut found = Overview::default();
+    let mut stmt = conn.prepare(
+        "SELECT definition_id, state, created, started, finished FROM
+            (SELECT id, definition_id, state, created, started, finished,
+                    ROW_NUMBER() OVER (PARTITION BY definition_id ORDER BY id DESC) AS place
+             FROM validation_run WHERE project_id = ?1)
+         WHERE place <= ?2 ORDER BY id DESC",
+    )?;
+    let rows = stmt.query_map(params![project.id, RECENT_RUNS], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            Recent {
+                state: state_column(row, 1)?,
+                created: row.get(2)?,
+                started: row.get(3)?,
+                finished: row.get(4)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (definition, recent) = row?;
+        found.recent.entry(definition).or_default().push(recent);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT state, duration_ms, definition ->> '$.name' FROM validation_run
+         WHERE project_id = ?1 AND created >= ?2",
+    )?;
+    let rows = stmt.query_map(params![project.id, since], |row| {
+        Ok((
+            state_column(row, 0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut durations = Vec::new();
+    for row in rows {
+        let (state, duration, name) = row?;
+        match state {
+            State::Passed => found.passed += 1,
+            State::Failed => found.failed += 1,
+            State::Inconclusive => found.inconclusive += 1,
+            State::Queued | State::Running => found.unfinished += 1,
+        }
+        if let (State::Passed | State::Failed, Some(ms)) = (state, duration) {
+            durations.push(ms);
+            if found.longest.as_ref().is_none_or(|(_, most)| ms > *most) {
+                found.longest = Some((name, ms));
+            }
+        }
+    }
+    durations.sort_unstable();
+    found.typical_ms = durations.get(durations.len() / 2).copied();
+    Ok(found)
+}
+
+/// The titles of the tasks the given runs are about, by number.
+pub fn task_titles(
+    conn: &Connection,
+    project_key: &str,
+    runs: &[ValidationRun],
+) -> Result<BTreeMap<i64, String>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let mut stmt = conn.prepare("SELECT title FROM issue WHERE project_id = ?1 AND number = ?2")?;
+    let mut titles = BTreeMap::new();
+    for run in runs {
+        if titles.contains_key(&run.number) {
+            continue;
+        }
+        let title: Option<String> = stmt
+            .query_row(params![project.id, run.number], |row| row.get(0))
+            .optional()?;
+        titles.insert(run.number, title.unwrap_or_default());
+    }
+    Ok(titles)
 }
 
 /// Queues a run of a definition against a revision of one of the project's

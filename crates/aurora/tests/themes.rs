@@ -238,14 +238,14 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         r#"id="theme-auto-hint""#,
         "moves slowly",
         "reduce motion",
-        r#"<button class="btn" data-variant="primary" type="submit">Save changes</button>"#,
+        r#"<button class="btn" type="submit">Save</button>"#,
         r#"<button class="btn" data-variant="outline" type="reset">Cancel</button>"#,
         r#"href="/settings/appearance""#,
         r#"class="appearance-layout""#,
         r#"id="appearance-preview-heading">Live preview"#,
         r#"class="aurora-sparkles" aria-hidden="true" data-sparkle-field"#,
         r#"data-northern-lights aria-hidden="true""#,
-        "Animate northern lights and sparkles even with reduced motion",
+        "Animate northern lights and sparkles even when your system asks to reduce motion",
     ] {
         assert!(form.body.contains(part), "{part}: {}", form.body);
     }
@@ -627,7 +627,7 @@ fn preview_script() -> &'static str {
     let (_, rest) = SCRIPT
         .split_once("// ---- appearance: the preview ----")
         .unwrap();
-    rest.split_once("// ---- dependency graph ----").unwrap().0
+    rest.split_once("// ---- idea graph ----").unwrap().0
 }
 
 #[test]

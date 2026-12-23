@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::projects::{self, Project};
 use aurora_store::workflow_layout::{self, Layout};
-use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME};
+use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME, Template};
 use aurora_store::workflows::{self, Draft, Edit, Problem, Workflow};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
 use axum::extract::{Path, Query, State};
@@ -24,7 +24,10 @@ use super::contexts::{apply, fresh_request_id};
 use super::workflow_canvas::{items, text};
 use super::workflow_fields::{self as fields, Choices};
 use super::workflow_ops as ops;
-use super::{PageResult, encode_component, html_response, no_store, ok, workflow_editor_view};
+use super::{
+    PageResult, encode_component, html_response, no_store, ok, workflow_editor_view,
+    workflow_import_view,
+};
 use crate::routes::ApiError;
 
 /// The text a new workflow starts from.
@@ -78,8 +81,19 @@ pub struct EditorData {
 pub struct ImportData {
     pub shell: Shell,
     pub form: ImportForm,
+    /// What the form's text stands for. `None`: a file is still to be given.
+    pub template: Option<Template>,
+    /// The agents of the project.
+    pub agents: Vec<String>,
     /// An update the project was offered and has not applied.
     pub offer: Option<Imported>,
+}
+
+impl ImportData {
+    /// The form changes a workflow of the project instead of making one.
+    pub fn updating(&self) -> bool {
+        self.offer.is_some() || !self.form.update.is_empty()
+    }
 }
 
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
@@ -478,12 +492,57 @@ pub struct ImportForm {
     pub plan_document: String,
     pub update: String,
     pub request_id: String,
+    /// `roles`: only show the page that gives the roles an agent.
+    pub step: String,
+    /// The agent picked for each role, as `role.NAME`.
+    #[serde(flatten)]
+    pub picks: BTreeMap<String, String>,
+}
+
+impl ImportForm {
+    /// Writes the picked agents into the lines of `roles`.
+    fn take_picks(&mut self) {
+        for (name, agent) in std::mem::take(&mut self.picks) {
+            if let Some(role) = name.strip_prefix("role.")
+                && !agent.trim().is_empty()
+            {
+                self.roles.push_str(&format!("\n{role} = {agent}"));
+            }
+        }
+    }
+
+    pub fn agent_of(&self, role: &str) -> Option<&str> {
+        self.roles
+            .lines()
+            .rev()
+            .filter_map(|line| line.split_once('='))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case(role))
+            .map(|(_, agent)| agent.trim())
+    }
 }
 
 #[derive(Deserialize)]
 pub(super) struct ImportQuery {
-    /// Set: a file is to be pasted, so the box starts empty.
+    /// Set: a file is to be given.
     file: Option<String>,
+    /// The name of a shipped template; the starter if absent.
+    template: Option<String>,
+}
+
+fn import_data(
+    c: &Conn,
+    principal: &Principal,
+    key: &str,
+    form: ImportForm,
+    template: Option<Template>,
+) -> Result<ImportData, StoreError> {
+    Ok(ImportData {
+        shell: shell(c, principal, key, None)?,
+        agents: workflows::agent_names(c, principal, key)?,
+        form,
+        template,
+        offer: None,
+    })
 }
 
 pub(super) async fn import_page(
@@ -492,38 +551,42 @@ pub(super) async fn import_page(
     Path(key): Path<String>,
     Query(query): Query<ImportQuery>,
 ) -> PageResult {
-    let template = if query.file.is_some() {
-        String::new()
-    } else {
-        STARTER_NAME.into()
-    };
+    let mut form = ImportForm::default();
+    let mut template = None;
+    if query.file.is_none() {
+        let name = query.template.as_deref().unwrap_or(STARTER_NAME);
+        // Only a shipped name: a file never travels in an address.
+        if workflow_templates::shipped(name).is_none() {
+            return Err(StoreError::from(Rejection::NotFound("template".into())).into());
+        }
+        template = Some(workflow_templates::open(&Value::from(name))?);
+        form.template = name.into();
+    }
     let data = store
         .read(move |c| {
             workflows::list_workflows(c, &principal, &key)?;
-            Ok(ImportData {
-                shell: shell(c, &principal, &key, None)?,
-                form: ImportForm {
-                    template,
-                    ..ImportForm::default()
-                },
-                offer: None,
-            })
+            import_data(c, &principal, &key, form, template)
         })
         .await?;
-    Ok(no_store(ok(workflow_editor_view::import(&data))))
+    Ok(no_store(ok(workflow_import_view::import(&data))))
+}
+
+fn template_of(form: &ImportForm) -> Result<Value, String> {
+    let text = form.template.trim();
+    if text.is_empty() {
+        return Err("Choose a file or paste its text.".into());
+    }
+    if workflow_templates::shipped(text).is_some() {
+        return Ok(Value::from(text));
+    }
+    serde_json::from_str(text).map_err(|err| format!("The file is not a template: {err}"))
 }
 
 fn invalid(message: String) -> ApiError {
     ApiError::from(StoreError::from(Rejection::Invalid(message)))
 }
 
-fn request(form: &ImportForm) -> Result<Import, String> {
-    let text = form.template.trim();
-    let template = if workflow_templates::shipped(text).is_some() {
-        Value::from(text)
-    } else {
-        serde_json::from_str(text).map_err(|err| format!("The file is not a template: {err}"))?
-    };
+fn request(form: &ImportForm, template: Value, own_name: &str) -> Result<Import, String> {
     let mut roles = BTreeMap::new();
     for line in form.roles.lines().filter(|l| !l.trim().is_empty()) {
         let (role, agent) = line
@@ -545,7 +608,9 @@ fn request(form: &ImportForm) -> Result<Import, String> {
     Ok(Import {
         template,
         roles,
-        name: Some(form.name.trim().to_string()).filter(|n| !n.is_empty()),
+        // The template's own name says nothing: a workflow that took an earlier
+        // version may have another name here and is still offered the update.
+        name: Some(form.name.trim().to_string()).filter(|n| !n.is_empty() && n != own_name),
         plan_document: number(&form.plan_document, "The plan document")?,
         update: number(&form.update, "The version to update")?,
     })
@@ -555,10 +620,37 @@ pub(super) async fn import(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path(key): Path<String>,
-    Form(form): Form<ImportForm>,
+    Form(mut form): Form<ImportForm>,
 ) -> Result<Response, ApiError> {
+    form.take_picks();
+    let opened = template_of(&form).map_err(invalid).and_then(|raw| {
+        let template = workflow_templates::open(&raw)?;
+        Ok((raw, template))
+    });
+    let (raw, template) = match opened {
+        Ok(opened) => opened,
+        Err(err) => {
+            let mut data = store
+                .read(move |c| import_data(c, &principal, &key, form, None))
+                .await?;
+            data.shell.error = Some(err.message().to_string());
+            return Ok(html_response(
+                err.status(),
+                workflow_import_view::import(&data),
+            ));
+        }
+    };
+    if form.step == "roles" {
+        let data = store
+            .read(move |c| {
+                workflows::list_workflows(c, &principal, &key)?;
+                import_data(c, &principal, &key, form, Some(template))
+            })
+            .await?;
+        return Ok(no_store(ok(workflow_import_view::import(&data))));
+    }
     let done = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let result = match request(&form) {
+    let result = match request(&form, raw, &template.name) {
         Ok(wanted) => {
             let (by, at, slot) = (principal, key.clone(), done.clone());
             apply(
@@ -587,27 +679,20 @@ pub(super) async fn import(
     let imported = done.lock().unwrap_or_else(|p| p.into_inner()).take();
     let at = key.clone();
     let mut data = store
-        .read(move |c| {
-            Ok(ImportData {
-                shell: shell(c, &principal, &at, None)?,
-                form: ImportForm::default(),
-                offer: None,
-            })
-        })
+        .read(move |c| import_data(c, &principal, &at, form, Some(template)))
         .await?;
-    data.form = form;
     match (result, imported) {
         (Err(err), _) => {
             data.shell.error = Some(err.message().to_string());
             Ok(html_response(
                 err.status(),
-                workflow_editor_view::import(&data),
+                workflow_import_view::import(&data),
             ))
         }
         (Ok(()), Some(imported)) => match &imported.update {
             Some(update) if !update.applied => {
                 data.offer = Some(imported);
-                Ok(no_store(ok(workflow_editor_view::import(&data))))
+                Ok(no_store(ok(workflow_import_view::import(&data))))
             }
             update => {
                 let done = if update.is_some() {

@@ -18,7 +18,8 @@ use serde::Deserialize;
 use super::contexts::{apply, fresh_request_id};
 use super::forms::flash;
 use super::settings::PageData;
-use super::{PageResult, html_response};
+use super::settings_parts::{card, quiet};
+use super::{PageResult, html_response, listing, shell};
 use crate::routes::ApiError;
 
 const MIB: f64 = 1024.0 * 1024.0;
@@ -248,16 +249,32 @@ fn mib(bytes: i64) -> String {
     format!("{}", bytes as f64 / MIB)
 }
 
-fn shown_mib(bytes: i64) -> String {
-    format!("{:.1} MiB", bytes as f64 / MIB)
+/// "18.2 MiB", "1 GiB": one decimal at most, for reading.
+fn shown(bytes: i64) -> String {
+    let mib = bytes as f64 / MIB;
+    let (value, unit) = if mib >= 1024.0 {
+        (mib / 1024.0, "GiB")
+    } else {
+        (mib, "MiB")
+    };
+    let text = format!("{value:.1}");
+    if bytes > 0 && text == "0.0" {
+        return format!("under 0.1 {unit}");
+    }
+    format!("{} {unit}", text.trim_end_matches(".0"))
 }
 
-fn size_field(id: &str, name: &str, label: &str, value: &str, placeholder: &str) -> Markup {
+/// A size in MiB; empty uses `default`.
+fn size_field(id: &str, name: &str, label: &str, value: &str, default: i64) -> Markup {
     html! {
         div.field {
             label.label for=(id) { (label) }
-            input.input id=(id) type="text" name=(name) value=(value) inputmode="decimal"
-                autocomplete="off" placeholder=(placeholder);
+            div.input-group {
+                input id=(id) type="text" name=(name) value=(value) inputmode="decimal"
+                    autocomplete="off" placeholder=(mib(default)) aria-describedby={ (id) "-hint" };
+                span data-align="inline-end" { "MiB" }
+            }
+            p.hint id={ (id) "-hint" } { "Empty uses the default, " (shown(default)) }
         }
     }
 }
@@ -271,28 +288,81 @@ fn limits_form(storage: &StorageSettings) -> Markup {
         }
     };
     html! {
-        section.settings-group aria-labelledby="artifact-limits-heading" {
-            h3 #artifact-limits-heading { "Size limits" }
-            p.hint {
-                "Defaults: " (mib(DEFAULT_MAX_FILE_BYTES)) " MiB per file and "
-                (mib(DEFAULT_MAX_PROJECT_BYTES)) " MiB (1 GiB) per project. An empty field uses "
-                "the default. Files are kept in " code { (storage.dir) } "."
-            }
-            form.settings-form method="post" action="/settings/artifacts/limits" data-busy="Saving\u{2026}" {
-                input type="hidden" name="request_id" value=(fresh_request_id());
-                (size_field("artifact-max-file", "max_file_mib", "Largest file (MiB)",
-                    &own(storage.max_file_bytes, DEFAULT_MAX_FILE_BYTES), &mib(DEFAULT_MAX_FILE_BYTES)))
-                (size_field("artifact-max-project", "max_project_mib", "Largest total per project (MiB)",
-                    &own(storage.max_project_bytes, DEFAULT_MAX_PROJECT_BYTES), &mib(DEFAULT_MAX_PROJECT_BYTES)))
-                div.row.settings-actions {
-                    button.btn type="submit" { "Save limits" }
+        form method="post" action="/settings/artifacts/limits" data-busy="Saving\u{2026}" {
+            input type="hidden" name="request_id" value=(fresh_request_id());
+            (card("artifact-limits-heading", "Size limits", None,
+                "What an agent may upload; files are kept next to the database", html! {}, html! {
+                section {
+                    div.set-pair {
+                        (size_field("artifact-max-file", "max_file_mib", "Largest file",
+                            &own(storage.max_file_bytes, DEFAULT_MAX_FILE_BYTES), DEFAULT_MAX_FILE_BYTES))
+                        (size_field("artifact-max-project", "max_project_mib", "Largest total per project",
+                            &own(storage.max_project_bytes, DEFAULT_MAX_PROJECT_BYTES),
+                            DEFAULT_MAX_PROJECT_BYTES))
+                    }
+                    p.hint { "Files are kept in " code { (storage.dir) } }
                 }
-            }
+                footer { button.btn type="submit" { "Save" } }
+            }))
         }
     }
 }
 
-fn project_part(row: &ProjectRow, server_max: i64) -> Markup {
+fn revisions_kept(row: &ProjectRow) -> String {
+    match row.status.settings.max_revisions {
+        None => "keeps every revision".into(),
+        Some(1) => "keeps 1 revision".into(),
+        Some(n) => format!("keeps {n} revisions"),
+    }
+}
+
+fn files(n: usize) -> String {
+    listing::count(n, "file", "files")
+}
+
+/// How full a project is, of 100 units.
+fn meter(used: i64, max: i64) -> Markup {
+    let part = if max > 0 {
+        (used as f64 / max as f64 * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    html! {
+        svg.dash-meter viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true" {
+            rect.dash-track width="100" height="6" {}
+            rect class=(if part >= 75.0 { "set-full" } else { "dash-ok" }) width=(format!("{part:.1}")) height="6" {}
+        }
+    }
+}
+
+fn project_row(row: &ProjectRow, server_max: i64) -> Markup {
+    let status = &row.status;
+    let dialog = format!("retention-{}", row.key);
+    let removable = status.would_remove.len();
+    html! {
+        li data-project=(row.key) {
+            span.val-chip.mono { (row.key) }
+            div.val-what {
+                button.val-open type="button" data-action="open-dialog" data-dialog=(dialog)
+                    aria-controls=(dialog) { (row.name) }
+            }
+            div.set-space {
+                (meter(status.used_bytes, status.max_total_bytes))
+                span.val-fact { (shown(status.used_bytes)) " of " (shown(status.max_total_bytes)) }
+            }
+            span.val-fact.val-wide { (revisions_kept(row)) }
+            @if removable > 0 {
+                span.val-fact data-warn { (files(removable)) " can go" }
+            } @else {
+                span.val-fact.val-wide { "nothing to remove" }
+            }
+            (retention_dialog(row, server_max, &dialog))
+            @if removable > 0 { (free_dialog(row)) }
+        }
+    }
+}
+
+fn retention_dialog(row: &ProjectRow, server_max: i64, id: &str) -> Markup {
     let status = &row.status;
     let key = row.key.as_str();
     let total = status.settings.max_total_bytes.map(mib).unwrap_or_default();
@@ -301,57 +371,94 @@ fn project_part(row: &ProjectRow, server_max: i64) -> Markup {
         .max_revisions
         .map(|n| n.to_string())
         .unwrap_or_default();
-    let heading = format!("retention-{key}");
-    html! {
-        section.settings-group aria-labelledby=(heading) {
-            h3 id=(heading) { "Retention for " (row.name) " (" (key) ")" }
-            p {
-                (shown_mib(status.used_bytes)) " used of " (shown_mib(status.max_total_bytes)) "."
-            }
-            form.settings-form method="post" action="/settings/artifacts/project" data-busy="Saving\u{2026}" {
+    let removable = status.would_remove.len();
+    let about = format!(
+        "{} of {} used",
+        shown(status.used_bytes),
+        shown(status.max_total_bytes)
+    );
+    listing::dialog(
+        id,
+        false,
+        html! {
+            form method="post" action="/settings/artifacts/project" data-busy="Saving\u{2026}" {
                 input type="hidden" name="request_id" value=(fresh_request_id());
                 input type="hidden" name="project" value=(key);
-                (size_field(&format!("total-{key}"), "max_total_mib", "Largest total (MiB)",
-                    &total, &mib(server_max)))
-                div.field {
-                    label.label for={ "revisions-" (key) } { "Revisions kept per artifact" }
-                    input.input id={ "revisions-" (key) } type="text" name="max_revisions"
-                        value=(revisions) inputmode="numeric" autocomplete="off"
-                        placeholder="No limit";
-                }
-                div.row.settings-actions {
-                    button.btn type="submit" { "Save retention" }
-                }
-            }
-            @if status.would_remove.is_empty() {
-                p.hint { "Retention would remove nothing now." }
-            } @else {
-                p {
-                    "Would remove " (status.would_remove.len()) " file(s), "
-                    (shown_mib(status.would_free_bytes)) ":"
-                }
-                ul {
-                    @for d in status.would_remove.iter().take(LISTED) {
-                        li {
-                            a href={ "/p/" (key) "/" (d.issue.rsplit('-').next().unwrap_or_default())
-                                "/artifacts?artifact=" (d.artifact_id) "&revision=" (d.revision) } {
-                                (d.issue) " " (d.artifact) ", revision " (d.revision)
+                (listing::dialog_parts(id, &format!("Space for {}", row.name), &about, html! {
+                    section {
+                        div.set-pair {
+                            (size_field(&format!("total-{key}"), "max_total_mib", "Largest total",
+                                &total, server_max))
+                            div.field {
+                                label.label for={ "revisions-" (key) } { "Revisions kept" }
+                                input.input id={ "revisions-" (key) } type="text" name="max_revisions"
+                                    value=(revisions) inputmode="numeric" autocomplete="off"
+                                    placeholder="No limit" aria-describedby={ "revisions-" (key) "-hint" };
+                                p.hint id={ "revisions-" (key) "-hint" } { "Empty keeps every one" }
                             }
-                            " (" (shown_mib(d.size)) ")"
+                        }
+                        @if removable == 0 {
+                            p.hint { "Nothing would be removed now." }
+                        } @else {
+                            div.field {
+                                h3 { (files(removable)) " can go, " (shown(status.would_free_bytes)) }
+                                ul.set-files {
+                                    @for d in status.would_remove.iter().take(LISTED) {
+                                        li.hint {
+                                            a href={ "/p/" (key) "/" (d.issue.rsplit('-').next().unwrap_or_default())
+                                                "/artifacts?artifact=" (d.artifact_id) "&revision=" (d.revision) } {
+                                                (d.issue) " " (d.artifact) ", revision " (d.revision)
+                                            }
+                                            " (" (shown(d.size)) ")"
+                                        }
+                                    }
+                                    @if removable > LISTED {
+                                        li.hint { "and " (removable - LISTED) " more" }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-                @if status.would_remove.len() > LISTED {
-                    p.hint { "And " (status.would_remove.len() - LISTED) " more." }
-                }
-                form method="post" action="/settings/artifacts/free" data-busy="Removing\u{2026}" {
-                    input type="hidden" name="request_id" value=(fresh_request_id());
-                    input type="hidden" name="project" value=(key);
-                    button.btn type="submit" data-variant="destructive" { "Free space now" }
-                }
+                    footer {
+                        @if removable > 0 {
+                            button.btn.val-remove data-variant="ghost" type="button" data-action="open-dialog"
+                                data-dialog={ "free-" (key) } {
+                                (shell::icon(listing::ICON_TRASH)) "Free space now"
+                            }
+                        }
+                        (listing::cancel())
+                        button.btn type="submit" { "Save" }
+                    }
+                }))
             }
-        }
-    }
+        },
+    )
+}
+
+fn free_dialog(row: &ProjectRow) -> Markup {
+    let id = format!("free-{}", row.key);
+    let n = files(row.status.would_remove.len());
+    let warning = format!(
+        "This frees {} in {}. It cannot be undone.",
+        shown(row.status.would_free_bytes),
+        row.name
+    );
+    listing::dialog(
+        &id,
+        false,
+        html! {
+            form method="post" action="/settings/artifacts/free" data-busy="Removing\u{2026}" {
+                input type="hidden" name="request_id" value=(fresh_request_id());
+                input type="hidden" name="project" value=(row.key);
+                (listing::dialog_parts(&id, &format!("Remove {n}?"), &warning, html! {
+                    footer {
+                        (listing::cancel())
+                        button.btn type="submit" data-variant="destructive" { "Remove " (n) }
+                    }
+                }))
+            }
+        },
+    )
 }
 
 pub(super) fn view(data: &PageData) -> Markup {
@@ -359,20 +466,22 @@ pub(super) fn view(data: &PageData) -> Markup {
         return html! {};
     };
     html! {
-        (flash(tab.notice, None))
-        @if let Some(error) = &tab.error {
-            p.field-msg role="alert" { (error) }
-        }
+        (flash(tab.notice, tab.error.as_deref()))
         (limits_form(&tab.storage))
-        section.settings-group {
-            p.hint {
-                "Over a limit, the oldest files go first, those of completed tasks before others. "
-                "Approved revisions and the newest revision of every artifact are always kept, "
-                "and a removed revision keeps its hash, size and origin."
+        (card("artifact-space-heading", "Space by project", None,
+            "How much is used and what may be removed", html! {}, html! {
+            section {
+                @if tab.projects.is_empty() {
+                    (quiet(super::view::ICON_ARCHIVE, html! {
+                        strong { "Nothing stored yet" }
+                        "Projects show up here with the space their artifacts use."
+                    }, html! {}))
+                } @else {
+                    ul.val-rows.set-space-rows {
+                        @for row in &tab.projects { (project_row(row, tab.storage.max_project_bytes)) }
+                    }
+                }
             }
-        }
-        @for row in &tab.projects {
-            (project_part(row, tab.storage.max_project_bytes))
-        }
+        }))
     }
 }

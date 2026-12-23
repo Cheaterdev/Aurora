@@ -8,7 +8,6 @@
 
 use aurora_store::automations::TRIGGERS;
 use aurora_store::initiatives::COMPLETED_KIND;
-use aurora_store::workflow_templates;
 use aurora_store::workflows::{Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
 use serde_json::{Value, json};
@@ -22,12 +21,13 @@ use super::view::{Frame, layout};
 use super::workflow_canvas::{
     canvas, condition_of, items, role_hue, role_icon, text, thumbnail, trigger_words,
 };
-use super::workflow_editor::{EditorData, ImportData, ListData, Shell};
+use super::workflow_editor::{EditorData, ListData, Shell};
 use super::workflow_fields::{
     Field, Group, Kind, hint, link_group, node_group, shown, workflow_group,
 };
+use super::workflow_import_view::{how_button, how_dialog, new_dialog, tiles};
 
-const ICON_BACK: &str = "M15 18l-6-6 6-6";
+pub(super) const ICON_BACK: &str = "M15 18l-6-6 6-6";
 const ICON_UNDO: &str = "M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
 const ICON_REDO: &str = "m15 14 5-5-5-5 M20 9H9.5a5.5 5.5 0 0 0 0 11H13";
 const ICON_ZOOM_IN: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 20l-3.5-3.5 M8 11h6 M11 8v6";
@@ -37,31 +37,7 @@ const ICON_TIDY: &str = "M3 3h7v5H3z M14 3h7v5h-7z M8.5 16h7v5h-7z M6.5 8v3h11V8
 const ICON_GEAR: &str = "M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M12 2v3 M12 19v3 M4.9 4.9l2.1 2.1 M17 17l2.1 2.1 M2 12h3 M19 12h3 M4.9 19.1 7 17 M17 7l2.1-2.1";
 const ICON_CODE: &str = "M8 7l-5 5 5 5 M16 7l5 5-5 5";
 const ICON_CHECK: &str = "M4 12l5 5L20 6";
-const ICON_ARROW: &str = "M5 12h14 M13 6l6 6-6 6";
-
-fn frame_page(shell: &Shell, title: &str, body: Markup) -> Markup {
-    let key = &shell.project.key;
-    let mut frame = Frame::new(title, "workflows");
-    frame.user = Some(&shell.user);
-    frame.project = Some(&shell.project);
-    layout(
-        &frame,
-        html! {
-            article.page {
-                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
-                    ol {
-                        li { a href={ "/p/" (key) } { (shell.project.name) } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { a href={ "/p/" (key) "/workflows" } { "Workflows" } }
-                    }
-                }
-                div.issue-head { h1 { (title) } }
-                (flash(shell.notice, shell.error.as_deref()))
-                (body)
-            }
-        },
-    )
-}
+pub(super) const ICON_ARROW: &str = "M5 12h14 M13 6l6 6-6 6";
 
 fn address(workflow: &Workflow) -> String {
     format!(
@@ -99,36 +75,6 @@ fn pause_state(workflow: &Workflow) -> Markup {
                 time datetime=(utc_iso(pause.at)) { (utc_text(pause.at)) }
                 ": " (pause.reason)
             }
-        }
-    }
-}
-
-/// The templates that come with Aurora, and the roles each one needs.
-fn shipped_templates() -> Markup {
-    html! {
-        ul.hint {
-            @for template in workflow_templates::shipped_list() {
-                li {
-                    strong { (template.name) } ": " (template.summary)
-                    " Roles: " (template.roles.join(", ")) "."
-                }
-            }
-        }
-    }
-}
-
-/// The ways to start a workflow: the starter template, an empty one, a file.
-fn new_items(key: &str) -> Markup {
-    html! {
-        a role="menuitem" href={ "/p/" (key) "/workflow-import" } {
-            (shell::icon(listing::ICON_FLOW)) "From the starter template"
-        }
-        a role="menuitem" href={ "/p/" (key) "/workflow-new" } {
-            (shell::icon(listing::ICON_PLUS)) "Blank workflow"
-        }
-        hr role="separator";
-        a role="menuitem" href={ "/p/" (key) "/workflow-import?file=1" } {
-            (shell::icon(listing::ICON_DOCS)) "Import a file\u{2026}"
         }
     }
 }
@@ -214,10 +160,12 @@ pub fn list(data: &ListData) -> Markup {
         html! {
             section.page.projects-page.list-page.wf-list-page {
                 (listing::head("Workflows", summary, html! {
+                    (how_button())
                     @if !data.workflows.is_empty() {
-                        (dropdown("wf-new", html! {
+                        button.btn type="button" data-action="open-dialog" data-dialog="wf-new"
+                            aria-controls="wf-new" {
                             (shell::icon(listing::ICON_PLUS)) "New workflow"
-                        }, "primary", None, "end", new_items(key)))
+                        }
                     }
                 }))
                 (flash(data.shell.notice, data.shell.error.as_deref()))
@@ -225,26 +173,14 @@ pub fn list(data: &ListData) -> Markup {
                     div.empty.wf-empty {
                         header {
                             figure { (shell::icon(listing::ICON_FLOW)) }
-                            h2 { "No workflows yet." }
-                            p {
-                                "A workflow passes a card from one agent to the next: triage it, "
-                                "plan it, build it, test it. It acts only while it is on."
-                            }
-                            p {
-                                "These templates come with Aurora. To use one, write its name "
-                                "on the import page."
-                            }
-                            (shipped_templates())
+                            h2 { "No workflows yet" }
+                            p { "A workflow passes a card from one agent to the next. Pick one to start from." }
                         }
-                        section {
-                            a.btn href={ "/p/" (key) "/workflow-import" } {
-                                (shell::icon(listing::ICON_FLOW)) "Start from the starter template"
-                            }
-                            a.btn data-variant="outline" href={ "/p/" (key) "/workflow-new" } { "Blank workflow" }
-                            a.btn data-variant="ghost" href={ "/p/" (key) "/workflow-import?file=1" } {
-                                "Import a file\u{2026}"
-                            }
-                        }
+                    }
+                    (tiles(key))
+                    p.hint {
+                        "Have a workflow file? "
+                        a href={ "/p/" (key) "/workflow-import?file=1" } { "Import it" }
                     }
                 } @else {
                     ul.wf-cards {
@@ -252,7 +188,9 @@ pub fn list(data: &ListData) -> Markup {
                             (card(data, workflow, *problems))
                         }
                     }
+                    (new_dialog(key))
                 }
+                (how_dialog())
             }
         },
     )
@@ -823,14 +761,21 @@ fn toolbar(data: &EditorData) -> Markup {
                 (icon_button("undo", ICON_UNDO, "Undo (Ctrl+Z)", true))
                 (icon_button("redo", ICON_REDO, "Redo (Ctrl+Y)", true))
             }
-            div.button-group.wf-view data-wf-view role="group" aria-label="Zoom" {
-                (icon_button("out", ICON_ZOOM_OUT, "Zoom out (-)", false))
-                (icon_button("in", ICON_ZOOM_IN, "Zoom in (+)", false))
-            }
-            div.wf-view data-wf-view {
-                (icon_button("fit", ICON_FIT, "Fit to view (0)", false))
-                (icon_button("arrange", ICON_TIDY, "Tidy up", false))
-            }
+            (view_tools(icon_button("arrange", ICON_TIDY, "Tidy up", false)))
+        }
+    }
+}
+
+/// Zoom and fit, on the toolbar of every canvas, with `more` beside them.
+pub(super) fn view_tools(more: Markup) -> Markup {
+    html! {
+        div.button-group.wf-view data-wf-view role="group" aria-label="Zoom" {
+            (icon_button("out", ICON_ZOOM_OUT, "Zoom out (-)", false))
+            (icon_button("in", ICON_ZOOM_IN, "Zoom in (+)", false))
+        }
+        div.wf-view data-wf-view {
+            (icon_button("fit", ICON_FIT, "Fit to view (0)", false))
+            (more)
         }
     }
 }
@@ -958,83 +903,6 @@ pub fn editor(data: &EditorData) -> Markup {
                         }
                         (settings(data))
                         (json_dialog(data))
-                    }
-                }
-            }
-        },
-    )
-}
-
-pub fn import(data: &ImportData) -> Markup {
-    let key = &data.shell.project.key;
-    let form = &data.form;
-    frame_page(
-        &data.shell,
-        "Import a template",
-        html! {
-            @if let Some(offer) = &data.offer {
-                @if let Some(update) = &offer.update {
-                    div.wf-problems role="status" {
-                        h2 {
-                            "Update offered for " (offer.workflow.definition.name) ": version "
-                            (update.from_version) " to " (offer.template_version)
-                        }
-                        @if update.edited_here {
-                            p { "It was edited here. Applying replaces those edits." }
-                        }
-                        ul {
-                            @for difference in &update.differences {
-                                li {
-                                    code { (difference.path) } ": " (difference.before.to_string())
-                                    " becomes " (difference.after.to_string())
-                                }
-                            }
-                        }
-                        @if !update.unmapped_roles.is_empty() {
-                            p { "Roles that need an agent: " (update.unmapped_roles.join(", ")) }
-                        }
-                        p { "Send the form again to apply it." }
-                    }
-                }
-            }
-            form.agent-form.surface-card method="post" action={ "/p/" (key) "/workflow-import" } data-busy {
-                input type="hidden" name="request_id" value=(data.shell.request_id);
-                @if let Some(update) = data.offer.as_ref().and_then(|o| o.update.as_ref()) {
-                    input type="hidden" name="update" value=(update.workflow_version);
-                }
-                div.field {
-                    label.label for="wf-template" { (label_text("Template file", true)) }
-                    textarea.textarea.json-box #wf-template name="template" rows="12" spellcheck="false" required {
-                        "\n" (form.template)
-                    }
-                    p.hint {
-                        "Paste an exported file, or write the name of a template that comes "
-                        "with Aurora:"
-                    }
-                    (shipped_templates())
-                }
-                div.field {
-                    label.label for="wf-roles" { (label_text("Agent for each role", false)) }
-                    textarea.textarea #wf-roles name="roles" rows="7" spellcheck="false" {
-                        "\n" (form.roles)
-                    }
-                    p.hint {
-                        "One per line: Role = agent name. Importing with a role missing names the "
-                        "roles and the agents."
-                    }
-                }
-                div.field {
-                    label.label for="wf-name" { (label_text("Name", false)) }
-                    input.input #wf-name type="text" name="name" value=(form.name) maxlength="80";
-                }
-                div.field {
-                    label.label for="wf-plan" { (label_text("Plan document id, if asked for", false)) }
-                    input.input #wf-plan type="text" name="plan_document" value=(form.plan_document)
-                        inputmode="numeric";
-                }
-                div.row {
-                    button.btn data-variant="primary" type="submit" {
-                        @if data.offer.is_some() { "Apply the update" } @else { "Import" }
                     }
                 }
             }

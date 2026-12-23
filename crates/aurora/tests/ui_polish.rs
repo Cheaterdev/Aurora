@@ -401,14 +401,13 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
 
     for (path, text) in [
         ("/?list=1", "No projects yet"),
-        ("/settings/agents", "No agents yet."),
+        ("/settings/agents", "No agents yet"),
         ("/dashboards", "No dashboards yet."),
         ("/dashboard", "No agent is running right now."),
         ("/dashboard", "No run has ended yet."),
         ("/dashboard", "Nothing is waiting for a slot."),
         ("/dashboard", "No run ended in the last 24 hours."),
-        ("/settings/workers", "No workers yet."),
-        ("/settings/workers", "No run is waiting for a worker."),
+        ("/settings/workers", "No workers yet"),
     ] {
         let resp = server.page(path).await;
         assert_eq!(resp.status, 200, "{path}");

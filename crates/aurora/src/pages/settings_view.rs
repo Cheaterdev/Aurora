@@ -1,15 +1,20 @@
 //! Markup of the Settings page (see `settings.rs`). The tab bar is a row of
-//! links, one address per tab; the current one is marked `aria-current`.
+//! links, one address per tab; the current one is marked `aria-current`. The
+//! head is the same on every tab; a tab is a stack of cards built from
+//! `settings_parts.rs`.
 
 use aurora_store::settings::AddressSource;
 use maud::{Markup, html};
 
-use super::forms::{field_error, flash, label_text};
+use super::forms::{field_error, flash};
 use aurora_store::auth::{Role, User};
 
 use super::settings::{AccessData, McpData, NetworkData, PageData, TABS, UsersData, visible_tabs};
+use super::settings_parts::{
+    at_start, avatar, card, fact, how_button, how_dialog, on_off, open_button, state,
+};
 use super::view::{Frame, layout};
-use super::{keys_view, listing, shell};
+use super::{listing, shell};
 
 fn tab_bar(current: &str, owner: bool) -> Markup {
     html! {
@@ -23,26 +28,30 @@ fn tab_bar(current: &str, owner: bool) -> Markup {
     }
 }
 
-fn source_text(data: &NetworkData) -> Markup {
+fn source_text(data: &NetworkData) -> &'static str {
     match data.address.source {
-        AddressSource::Flag => html! { "Set by the start flag. It cannot be changed here." },
-        AddressSource::Stored => html! { "Saved here. It is used now." },
-        AddressSource::None => html! {
-            "Not set. Links stay relative and no run is handed to a worker."
-        },
+        AddressSource::Flag => "Set by the start flag. It cannot be changed here.",
+        AddressSource::Stored => {
+            "Links in agent runs, worker pairing and MCP setup use it. Changing between http and \
+             https signs everyone out."
+        }
+        AddressSource::None => {
+            "Not set: links stay relative, and no run is handed to a worker. Changing between \
+             http and https signs everyone out."
+        }
     }
 }
 
 fn locked_note(data: &NetworkData) -> Markup {
     html! {
-        div.alert.settings-locked role="note" {
-            (shell::icon(listing::ICON_INFO))
+        div.alert role="note" {
+            (shell::icon(super::settings_parts::ICON_LOCK))
             h3 { "Set when the server started" }
             section {
                 p {
-                    "The address comes from " code { "--public-url" } " or "
-                    code { "AURORA_PUBLIC_URL" } ", which win over a saved one. To change it "
-                    "here, remove it from the start command and restart the server."
+                    code { "--public-url" } " or " code { "AURORA_PUBLIC_URL" }
+                    " wins over a saved address. Remove it from the start command and restart to "
+                    "change the address here."
                 }
                 @if let Some(stored) = &data.address.stored {
                     p { "The saved address " code { (stored) } " is used once the flag is gone." }
@@ -52,7 +61,7 @@ fn locked_note(data: &NetworkData) -> Markup {
     }
 }
 
-fn address_form(data: &NetworkData) -> Markup {
+fn address_card(data: &NetworkData) -> Markup {
     let locked = data.address.source == AddressSource::Flag;
     let value = data
         .typed
@@ -60,170 +69,80 @@ fn address_form(data: &NetworkData) -> Markup {
         .or(data.address.current.as_deref())
         .unwrap_or("");
     let described = if data.error.is_some() {
-        "public-url-source public-url-hint public-url-error"
+        "public-url-source public-url-error"
     } else {
-        "public-url-source public-url-hint"
+        "public-url-source"
     };
-    html! {
-        form.settings-form method="post" action="/settings/network/public-address" data-busy="Saving\u{2026}" {
-            input type="hidden" name="request_id" value=(data.request_id);
+    let inner = html! {
+        section {
+            @if locked { (locked_note(data)) }
             div.field {
-                label.label for="public-url" { (label_text("Public address", false)) }
+                label.label for="public-url" { "Address" }
                 input.input #public-url type="text" name="public_url" value=(value)
                     inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000"
                     placeholder="https://tracker.example.com"
                     aria-describedby=(described)
                     aria-invalid=[data.error.is_some().then_some("true")]
                     disabled[locked];
+                (field_error("public-url", data.error.as_deref()))
                 p.hint #public-url-source data-source=(data.address.source.as_str()) {
                     (source_text(data))
                 }
-                p.hint #public-url-hint {
-                    "The address people and workers use to reach this server. Links in agent "
-                    "runs, the worker pairing command and the MCP setup use it. Changing between "
-                    "http and https signs everyone out, you too."
-                }
-                (field_error("public-url", data.error.as_deref()))
             }
-            @if !locked {
-                div.row.settings-actions {
-                    button.btn type="submit" name="action" value="save" { "Save" }
-                    @if data.address.stored.is_some() {
-                        button.btn type="submit" name="action" value="clear" data-variant="outline" {
-                            "Clear"
-                        }
+        }
+        @if !locked {
+            footer {
+                // Save first: Enter in the field presses the first button.
+                button.btn type="submit" name="action" value="save" { "Save" }
+                @if data.address.stored.is_some() {
+                    button.btn.set-before type="submit" name="action" value="clear" data-variant="outline" {
+                        "Clear"
                     }
                 }
             }
         }
-    }
-}
-
-fn on_off(on: bool) -> &'static str {
-    if on { "On" } else { "Off" }
-}
-
-fn start_up(data: &NetworkData) -> Markup {
-    let facts = &data.facts;
+    };
     html! {
-        section.settings-group aria-labelledby="start-up-heading" {
-            h3 #start-up-heading { "Set at start-up" }
-            p.hint { "These change only with a restart, using the start flags." }
-            dl.facts.settings-facts {
-                div {
-                    dt { "Listen address" }
-                    dd {
-                        @match facts.listen {
-                            Some(addr) => code { (addr.ip()) },
-                            None => "Not known",
-                        }
-                    }
-                }
-                div {
-                    dt { "Port" }
-                    dd {
-                        @match facts.listen {
-                            Some(addr) => code { (addr.port()) },
-                            None => "Not known",
-                        }
-                    }
-                }
-                div {
-                    dt { "TLS" }
-                    dd {
-                        (on_off(facts.tls))
-                        @if facts.tls { span.hint { " \u{b7} this server answers https itself" } }
-                    }
-                }
-                div {
-                    dt { "Trust proxy" }
-                    dd {
-                        (on_off(facts.trust_proxy))
-                        @if facts.trust_proxy {
-                            span.hint { " \u{b7} client addresses come from X-Forwarded-For" }
-                        }
-                    }
-                }
-            }
+        form method="post" action="/settings/network/public-address" data-busy="Saving\u{2026}" {
+            input type="hidden" name="request_id" value=(data.request_id);
+            (card("public-address-heading", "Public address", None,
+                "What people and workers type to reach this server", html! {}, inner))
         }
     }
 }
 
 fn network(data: &NetworkData) -> Markup {
+    let facts = &data.facts;
+    let part = |text: Option<String>| {
+        html! {
+            @match text { Some(text) => code { (text) }, None => "Not known" }
+        }
+    };
     html! {
         (flash(data.notice, None))
-        section.settings-group aria-labelledby="public-address-heading" {
-            h3 #public-address-heading { "Public address" }
-            @if data.address.source == AddressSource::Flag { (locked_note(data)) }
-            (address_form(data))
-        }
-        (start_up(data))
-    }
-}
-
-fn copy_button(target: &str, label: &str) -> Markup {
-    html! {
-        button.btn type="button" data-variant="outline" data-size="sm"
-            data-action="copy-text" data-copy=(target) {
-            (shell::icon(listing::ICON_COPY)) span data-copy-label=(label) { (label) }
-        }
-    }
-}
-
-fn mcp_endpoint(data: &McpData) -> Markup {
-    html! {
-        section.settings-group aria-labelledby="mcp-endpoint-heading" {
-            h3 #mcp-endpoint-heading { "Endpoint" }
-            @match &data.endpoint {
-                Some(endpoint) => {
-                    pre.connect-text { code #mcp-tab-endpoint { (endpoint) } }
-                    div.row { (copy_button("mcp-tab-endpoint", "Copy address")) }
-                    p.hint { "Streamable HTTP. Clients send the key as " code { "Authorization: Bearer" } "." }
-                }
-                None => {
-                    pre.connect-text { code #mcp-tab-endpoint { "/mcp" } }
-                    p.hint #mcp-tab-no-address {
-                        "This is the path on this server. No public address is set, so there is no "
-                        "full address to give a client. Set it in "
-                        a href="/settings/network" { "Settings \u{203a} Network" } "."
-                    }
+        (address_card(data))
+        (card("start-up-heading", "Connection", None, "How this server listens", at_start(), html! {
+            section {
+                dl.set-facts {
+                    (fact("start-listen", "Listen address",
+                        part(facts.listen.map(|addr| addr.ip().to_string())),
+                        html! {
+                            @if let Some(addr) = facts.listen {
+                                (if addr.ip().is_loopback() { "this machine only" } else { "open to the network" })
+                            }
+                        }, Some("--host")))
+                    (fact("start-port", "Port",
+                        part(facts.listen.map(|addr| addr.port().to_string())), html! {}, Some("--port")))
+                    (fact("start-tls", "TLS", on_off(facts.tls),
+                        html! { (if facts.tls { "answers https itself" } else { "a proxy may add it" }) },
+                        Some("--tls-cert, --tls-key")))
+                    (fact("start-proxy", "Trust proxy", on_off(facts.trust_proxy),
+                        html! {
+                            (if facts.trust_proxy { "client address from X-Forwarded-For" } else { "client address as seen" })
+                        }, Some("--trust-proxy")))
                 }
             }
-            @if data.owner {
-            form.settings-form.settings-check method="post" action="/settings/mcp/check" data-busy="Checking\u{2026}" {
-                div.row.settings-actions {
-                    button.btn type="submit" data-variant="outline" aria-describedby="mcp-check-hint" {
-                        "Check connection"
-                    }
-                }
-                p.hint #mcp-check-hint {
-                    @match &data.check_target {
-                        Some(target) => {
-                            "Sends one request from this server to " code { (target) }
-                            " without a key and reports what came back."
-                        }
-                        None => "This server's own address is not known, so the check cannot run.",
-                    }
-                }
-            }
-            }
-            @if let Some(checked) = &data.checked {
-                @if checked.ok {
-                    div.alert.flash.saved #mcp-check-result data-result="ok" role="status" {
-                        h3 { "Connected" }
-                        section { p { (checked.text) } }
-                    }
-                } @else {
-                    div.alert.flash.error #mcp-check-result data-result="failed" data-variant="destructive" role="alert" {
-                        h3 { "Not connected" }
-                        section {
-                            p { (checked.text) }
-                            @if !checked.url.is_empty() { p { "Address tried: " code { (checked.url) } } }
-                        }
-                    }
-                }
-            }
-        }
+        }))
     }
 }
 
@@ -235,237 +154,208 @@ fn first_sentence(text: &str) -> &str {
     }
 }
 
+/// How many tools show before "Show all".
+const TOOLS_SHOWN: usize = 6;
+
 fn mcp_tools(data: &McpData) -> Markup {
+    let total = data.tools.len();
+    let more = total > TOOLS_SHOWN;
+    let tools = html! {
+        (listing::filter("Filter tools", "Filter tools by name or words"))
+        (listing::rules_menu("tool-filter", "Show", &[("A tool can", vec![
+            ("access", "read".into(), html! { (shell::icon(listing::ICON_EYE)) "Read" }),
+            ("access", "write".into(), html! { (shell::icon(listing::ICON_EDIT)) "Write" }),
+        ])]))
+    };
     html! {
-        section.settings-group aria-labelledby="mcp-tools-heading" {
-            h3 #mcp-tools-heading { "Tools (" (data.tools.len()) ")" }
-            p.hint {
-                "What the endpoint offers. A read key may use the read-only ones; an agent's key "
-                "is limited to its projects."
-            }
-            ul.settings-tools #mcp-tab-tools {
-                @for tool in &data.tools {
-                    li {
-                        code { (tool.name) }
-                        @if tool.read_only {
-                            span.badge data-variant="secondary" { "Read only" }
-                        } @else {
-                            span.badge data-variant="outline" { "Changes data" }
+        div #list-page {
+            (card("mcp-tools-heading", "Tools", Some(total),
+                "What a client can do; a read key gets only the read ones", tools, html! {
+                section {
+                    ul.val-rows.set-tools-list #mcp-tab-tools data-collapsed[more] {
+                        @for tool in &data.tools {
+                            @let about = first_sentence(&tool.description);
+                            li data-access=(if tool.read_only { "read" } else { "write" })
+                                data-filter=(format!("{} {about}", tool.name).to_lowercase()) {
+                                code.val-command { (tool.name) }
+                                span.val-meta { (about) }
+                                (access_chip(!tool.read_only))
+                            }
                         }
-                        p.hint { (first_sentence(&tool.description)) }
                     }
+                    @if more {
+                        button.btn data-variant="ghost" data-size="sm" type="button"
+                            data-action="show-all-rows" data-list="mcp-tab-tools" {
+                            "Show all " (total)
+                        }
+                    }
+                    (listing::none_found("tool", "Try other words, or clear the filter."))
                 }
-            }
+            }))
+        }
+    }
+}
+
+/// What a key or a tool may do.
+pub(super) fn access_chip(writes: bool) -> Markup {
+    html! {
+        span.val-chip {
+            (shell::icon(if writes { listing::ICON_EDIT } else { listing::ICON_EYE }))
+            (if writes { "Write" } else { "Read" })
         }
     }
 }
 
 fn mcp(data: &McpData) -> Markup {
     html! {
-        (mcp_endpoint(data))
-        (super::mcp_setup::panel(data.public.as_deref(), data.local_install))
+        (super::mcp_setup::panel(data))
         (mcp_tools(data))
     }
 }
 
-fn role_word(role: Role) -> &'static str {
-    match role {
-        Role::Owner => "Owner",
-        Role::Member => "Member",
-        Role::Agent => "Agent",
-    }
-}
-
-fn kind_word(kind: &str) -> &'static str {
-    match kind {
-        "human" => "Person",
-        "extension" => "Extension",
+/// "Person · Owner", "Agent user".
+fn user_line(user: &User) -> &'static str {
+    match (user.kind.as_str(), user.role) {
+        ("human", Role::Owner) => "Person \u{b7} Owner",
+        ("human", _) => "Person \u{b7} Member",
+        ("extension", _) => "Extension",
         _ => "Agent user",
-    }
-}
-
-fn users_table(viewer: &User, data: &UsersData) -> Markup {
-    html! {
-        section.settings-group aria-labelledby="users-list-heading" {
-            h3 #users-list-heading { (listing::count(data.users.len(), "user", "users")) }
-            div.settings-users {
-                div.table-wrap {
-                table.table #users-table {
-                    caption.sr-only { "Every user of this server" }
-                    thead {
-                        tr {
-                            th scope="col" { "Name" }
-                            th scope="col" { "Role" }
-                            th scope="col" { "Kind" }
-                            th scope="col" { "State" }
-                        }
-                    }
-                    tbody {
-                        @for user in &data.users {
-                            tr data-user-id=(user.id) {
-                                th scope="row" {
-                                    span.settings-user {
-                                        (keys_view::avatar(user))
-                                        span { (user.name) }
-                                        @if user.id == viewer.id { span.meta { "(you)" } }
-                                    }
-                                }
-                                td { (role_word(user.role)) }
-                                td { (kind_word(&user.kind)) }
-                                td {
-                                    @if user.disabled {
-                                        span.badge data-variant="secondary" { "Disabled" }
-                                    } @else {
-                                        span.badge data-variant="outline" { "Active" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                }
-            }
-            p.hint {
-                "Roles cannot be changed and users cannot be switched off here: the server has no "
-                "way to do either yet. Keys for a user are made in "
-                a href="/settings/keys" { "API keys" } "."
-            }
-        }
-    }
-}
-
-fn agent_user_form(data: &UsersData) -> Markup {
-    let described = if data.error.is_some() {
-        "agent-user-name-hint agent-user-name-error"
-    } else {
-        "agent-user-name-hint"
-    };
-    html! {
-        section.settings-group aria-labelledby="add-agent-user-heading" {
-            h3 #add-agent-user-heading { "Add an agent user" }
-            form.settings-form method="post" action="/settings/users/agents" data-busy="Adding\u{2026}" {
-                input type="hidden" name="request_id" value=(data.request_id);
-                div.field {
-                    label.label for="agent-user-name" { (label_text("Name", true)) }
-                    input.input #agent-user-name type="text" name="name" required maxlength="100"
-                        value=(data.typed.as_deref().unwrap_or("")) placeholder="ci-bot"
-                        autocomplete="off" spellcheck="false" aria-describedby=(described)
-                        aria-invalid=[data.error.is_some().then_some("true")];
-                    p.hint #agent-user-name-hint {
-                        "An agent user has no password and acts only through its keys. People "
-                        "cannot be added here."
-                    }
-                    (field_error("agent-user-name", data.error.as_deref()))
-                }
-                div.row.settings-actions {
-                    button.btn type="submit" { "Add agent user" }
-                }
-            }
-        }
     }
 }
 
 fn users(viewer: &User, data: &UsersData) -> Markup {
     html! {
         (flash(data.notice, None))
-        (users_table(viewer, data))
-        (agent_user_form(data))
+        (card("users-list-heading", "Users", Some(data.users.len()),
+            "People sign in; agent users act only through their keys",
+            open_button("new-agent-user", "New agent user"), html! {
+            section {
+                ul.val-rows.set-users #users-table {
+                    @for user in &data.users {
+                        @let keys = data.keys.get(&user.id).map_or(0, |n| usize::try_from(*n).unwrap_or(0));
+                        li data-user-id=(user.id) data-off[user.disabled] {
+                            (avatar(user))
+                            div.val-what {
+                                span.val-name {
+                                    span { (user.name) }
+                                    @if user.id == viewer.id { span.set-you { " (you)" } }
+                                }
+                                span.val-meta { (user_line(user)) }
+                            }
+                            span.val-fact.val-wide {
+                                @if keys > 0 {
+                                    a href={ "/settings/keys#user-" (user.id) } {
+                                        (listing::count(keys, "key", "keys"))
+                                    }
+                                } @else { "no keys" }
+                            }
+                            (if user.disabled { state("off", "Disabled") } else { state("on", "Active") })
+                        }
+                    }
+                }
+            }
+        }))
+        (agent_user_dialog(data))
     }
 }
 
-/// One fact of the Access tab: its name, its value and the start flag that
-/// sets it, if one does.
-fn access_fact(id: &str, name: &str, value: Markup, flag: Option<&str>) -> Markup {
-    html! {
-        div #(id) {
-            dt { (name) }
-            dd {
-                (value)
-                @if let Some(flag) = flag {
-                    span.hint { " \u{b7} " code { (flag) } }
-                }
+fn agent_user_dialog(data: &UsersData) -> Markup {
+    listing::dialog(
+        "new-agent-user",
+        data.error.is_some(),
+        html! {
+            form method="post" action="/settings/users/agents" data-busy="Adding\u{2026}" {
+                input type="hidden" name="request_id" value=(data.request_id);
+                (listing::dialog_parts("new-agent-user", "New agent user",
+                    "It has no password and acts only through its keys.", html! {
+                    section {
+                        div.field {
+                            label.label for="agent-user-name" { "Name" }
+                            input.input #agent-user-name type="text" name="name" required maxlength="100"
+                                value=(data.typed.as_deref().unwrap_or("")) placeholder="ci-bot"
+                                autocomplete="off" spellcheck="false"
+                                aria-describedby=[data.error.is_some().then_some("agent-user-name-error")]
+                                aria-invalid=[data.error.is_some().then_some("true")];
+                            (field_error("agent-user-name", data.error.as_deref()))
+                        }
+                    }
+                    footer {
+                        (listing::cancel())
+                        button.btn type="submit" { "Add agent user" }
+                    }
+                }))
             }
-        }
-    }
+        },
+    )
 }
 
 /// A limit of 0 is off.
-fn limit(count: u32, unit: &str) -> Markup {
-    html! {
-        @if count == 0 { "Off" } @else { (count) " " (unit) }
-    }
+fn limit(count: u32) -> Markup {
+    html! { @if count == 0 { (state("off", "Off")) } @else { strong { (count) } } }
 }
 
 fn access(data: &AccessData) -> Markup {
     let limits = &data.limits;
-    let window = format!("failed sign-ins in {} minutes", data.signin_window_minutes);
+    let window = format!("in {} minutes", data.signin_window_minutes);
+    let note = |count: u32, words: &str| html! { @if count > 0 { (words) } };
     html! {
-        div.alert.settings-locked role="note" {
-            (shell::icon(listing::ICON_INFO))
-            h3 { "Set when the server started" }
+        (card("sign-in-heading", "Sign-in", None, "How people and programs get in", at_start(), html! {
             section {
-                p {
-                    "None of these can be changed while the server runs. To change one, start the "
-                    "server with the flag shown next to it (or its environment variable) and restart."
+                dl.set-facts #access-sign-in {
+                    (fact("access-method", "People", html! { "Name and password" },
+                        html! { "at least " (data.min_password_chars) " characters" }, None))
+                    (fact("access-agents", "Programs", html! { "API keys" },
+                        html! { a href="/settings/keys" { "see API keys" } }, None))
+                    (fact("access-session", "A session ends",
+                        html! { "After " (data.session_days) " days" }, html! { "without use" }, None))
+                    (fact("access-secure-cookies", "Secure cookie", on_off(data.secure_cookies),
+                        html! { "follows the https address" }, None))
+                    (fact("access-hsts", "Strict transport security", on_off(data.hsts),
+                        html! { "on with TLS" }, Some("--tls-cert, --tls-key")))
                 }
             }
-        }
-        section.settings-group aria-labelledby="sign-in-heading" {
-            h3 #sign-in-heading { "Sign-in" }
-            dl.facts.settings-facts #access-sign-in {
-                (access_fact("access-method", "People sign in with", html! {
-                    "Name and password, at least " (data.min_password_chars) " characters"
-                }, None))
-                (access_fact("access-agents", "Agents and scripts use", html! {
-                    "API keys, made in " a href="/settings/keys" { "API keys" }
-                }, None))
-                (access_fact("access-session", "A session ends", html! {
-                    "After " (data.session_days) " days without use"
-                }, None))
-                (access_fact("access-secure-cookies", "Secure session cookie", html! {
-                    (on_off(data.secure_cookies))
-                    span.hint {
-                        " \u{b7} on with " code { "--tls-cert" } " or an https "
-                        a href="/settings/network" { "public address" }
-                    }
-                }, None))
-                (access_fact("access-hsts", "Strict transport security", html! {
-                    (on_off(data.hsts))
-                }, Some("--tls-cert, --tls-key")))
+        }))
+        (card("rate-limits-heading", "Limits", None,
+            "What stops guessing and flooding; a restart resets the counts", at_start(), html! {
+            section {
+                dl.set-facts #access-limits {
+                    (fact("limit-signin-user", "Failed sign-ins, per user", limit(limits.signin_per_user),
+                        note(limits.signin_per_user, &window), Some("--signin-failures-per-user")))
+                    (fact("limit-signin-address", "Failed sign-ins, per address",
+                        limit(limits.signin_per_address), note(limits.signin_per_address, &window),
+                        Some("--signin-failures-per-address")))
+                    (fact("limit-api-key", "API calls, per key", limit(limits.api_per_key),
+                        note(limits.api_per_key, "a minute"), Some("--api-rate-per-key")))
+                    (fact("limit-api-address", "API calls, without a key", limit(limits.api_per_address),
+                        note(limits.api_per_address, "a minute, per address"), Some("--api-rate-per-address")))
+                }
             }
-            p.hint {
-                "A forgotten password is reset with " code { "aurora reset-password" }
-                " while the server is stopped; it ends that person's sessions."
-            }
-        }
-        section.settings-group aria-labelledby="rate-limits-heading" {
-            h3 #rate-limits-heading { "Rate limits" }
-            p.hint { "Counted in memory, so a restart resets them. 0 turns a limit off." }
-            dl.facts.settings-facts #access-limits {
-                (access_fact("limit-signin-user", "Per user name",
-                    limit(limits.signin_per_user, &window), Some("--signin-failures-per-user")))
-                (access_fact("limit-signin-address", "Per address",
-                    limit(limits.signin_per_address, &window), Some("--signin-failures-per-address")))
-                (access_fact("limit-api-key", "API calls per key",
-                    limit(limits.api_per_key, "a minute"), Some("--api-rate-per-key")))
-                (access_fact("limit-api-address", "API calls per address without a key",
-                    limit(limits.api_per_address, "a minute"), Some("--api-rate-per-address")))
-                (access_fact("access-trust-proxy", "Client address from X-Forwarded-For",
-                    html! { (on_off(data.trust_proxy)) }, Some("--trust-proxy")))
-            }
-        }
+        }))
     }
 }
 
-/// The Settings frame around one tab's panel. The panel holds the
-/// `settings-tab-heading` the panel section is labelled by.
-pub(super) fn frame(user: &User, tab: &str, owner: bool, panel: Markup) -> Markup {
-    framed(Frame::new("Settings", "settings"), user, tab, owner, panel)
+/// One tab of Settings, with the shared head and its "How it works". `page`
+/// is what the script picks its behaviour from.
+pub(super) fn tab(page: &'static str, user: &User, tab: &str, panel: Markup) -> Markup {
+    let name = TABS
+        .iter()
+        .find(|(known, _)| *known == tab)
+        .map_or("", |(_, name)| *name);
+    let title = format!("{name} \u{b7} Settings");
+    framed(
+        Frame::new(&title, page),
+        user,
+        tab,
+        html! {
+            // The tab bar names the section for the eye.
+            h2.sr-only #settings-tab-heading { (name) }
+            div.val-stack { (panel) }
+        },
+    )
 }
 
-/// A page that keeps its own title and script behaviour (`data-page`) inside
-/// the Settings frame, with `tab` marked: the Agents and Workers tabs and the
-/// agent and context pages under Agents. The owner's tabs follow the role.
+/// A page under a tab that keeps its own title and heading: the agent and
+/// context pages under Agents.
 pub(super) fn tab_page(
     title: &str,
     page: &'static str,
@@ -473,11 +363,10 @@ pub(super) fn tab_page(
     tab: &str,
     panel: Markup,
 ) -> Markup {
-    let owner = user.role == Role::Owner;
-    framed(Frame::new(title, page), user, tab, owner, panel)
+    framed(Frame::new(title, page), user, tab, panel)
 }
 
-/// A tab's own head, as on API keys: the heading the panel is labelled by,
+/// The head of a page under a tab: the heading the panel is labelled by,
 /// a line under it and the tools beside it.
 pub(super) fn tab_head(title: &str, summary: Option<Markup>, tools: Markup) -> Markup {
     html! {
@@ -491,51 +380,41 @@ pub(super) fn tab_head(title: &str, summary: Option<Markup>, tools: Markup) -> M
     }
 }
 
-fn framed<'a>(
-    mut frame: Frame<'a>,
-    user: &'a User,
-    tab: &str,
-    owner: bool,
-    panel: Markup,
-) -> Markup {
+fn framed<'a>(mut frame: Frame<'a>, user: &'a User, tab: &str, panel: Markup) -> Markup {
+    let owner = user.role == Role::Owner;
+    let about = if owner {
+        "This server and who may use it"
+    } else {
+        "Your keys, your look and what you can connect"
+    };
     frame.user = Some(user);
     frame.sky = tab == "appearance";
     layout(
         &frame,
         html! {
-            section.page.narrow-page.settings-page {
-                (listing::head("Settings", None, html! {}))
+            section.page.projects-page.list-page.cards-page.settings-page {
+                (listing::head("Settings", Some(html! { (about) }), how_button()))
                 (tab_bar(tab, owner))
                 section.settings-panel data-tab=(tab) aria-labelledby="settings-tab-heading" {
                     (panel)
                 }
+                (how_dialog(tab))
             }
         },
     )
 }
 
 pub fn page(data: &PageData) -> Markup {
-    let name = TABS
-        .iter()
-        .find(|(tab, _)| *tab == data.tab)
-        .map_or("", |(_, name)| *name);
-    frame(
-        &data.user,
-        data.tab,
-        data.owner,
-        html! {
-            h2 #settings-tab-heading { (name) }
-            @if let Some(network_data) = &data.network {
-                (network(network_data))
-            } @else if let Some(access_data) = &data.access {
-                (access(access_data))
-            } @else if let Some(users_data) = &data.users {
-                (users(&data.user, users_data))
-            } @else if let Some(mcp_data) = &data.mcp {
-                (mcp(mcp_data))
-            } @else {
-                (super::artifact_settings::view(data))
-            }
-        },
-    )
+    let panel = if let Some(network_data) = &data.network {
+        network(network_data)
+    } else if let Some(access_data) = &data.access {
+        access(access_data)
+    } else if let Some(users_data) = &data.users {
+        users(&data.user, users_data)
+    } else if let Some(mcp_data) = &data.mcp {
+        mcp(mcp_data)
+    } else {
+        super::artifact_settings::view(data)
+    };
+    tab("settings", &data.user, data.tab, panel)
 }

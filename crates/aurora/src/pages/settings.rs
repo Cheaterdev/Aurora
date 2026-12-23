@@ -11,6 +11,7 @@
 //! only shows them. Users lists every user and adds agent users, which is all
 //! the users API does. The rules live in `aurora_store::settings`.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -81,9 +82,6 @@ pub struct NetworkData {
 }
 
 pub struct McpData {
-    /// The full endpoint address, when the public address is set (and safe to
-    /// put in a shell command).
-    pub endpoint: Option<String>,
     pub tools: Vec<crate::mcp::ToolInfo>,
     /// Where "Check connection" sends its request; `None` when it is not
     /// known.
@@ -107,7 +105,6 @@ pub struct AccessData {
     pub secure_cookies: bool,
     /// The server sends `Strict-Transport-Security`.
     pub hsts: bool,
-    pub trust_proxy: bool,
     /// The window failed sign-ins are counted in, in minutes.
     pub signin_window_minutes: u64,
     /// How long an unused session lasts, in days.
@@ -122,7 +119,6 @@ impl AccessData {
             limits: settings.limits,
             secure_cookies: shield.secure_cookies(),
             hsts: settings.hsts,
-            trust_proxy: settings.trust_proxy,
             signin_window_minutes: crate::shield::SIGNIN_WINDOW.as_secs() / 60,
             session_days: store_auth::SESSION_LIFETIME_MS / (24 * 60 * 60 * 1000),
             min_password_chars: store_auth::MIN_PASSWORD_CHARS,
@@ -133,6 +129,8 @@ impl AccessData {
 pub struct UsersData {
     /// Every user, as `GET /api/v1/users` lists them.
     pub users: Vec<User>,
+    /// How many keys each user has that still work, by user id.
+    pub keys: BTreeMap<i64, i64>,
     /// What the owner typed when it was refused, to show it again.
     pub typed: Option<String>,
     pub error: Option<String>,
@@ -142,8 +140,6 @@ pub struct UsersData {
 
 pub struct PageData {
     pub user: User,
-    /// Shows the owner's tabs.
-    pub owner: bool,
     /// One of the first parts of [`TABS`].
     pub tab: &'static str,
     /// Only for the Network tab.
@@ -205,8 +201,17 @@ pub(super) async fn load(
         request_id: fresh_request_id(),
     });
     let users = if tab == "users" {
+        let (users, keys) = store
+            .read(|c| {
+                Ok((
+                    store_auth::list_users(c)?,
+                    store_auth::active_key_counts(c)?,
+                ))
+            })
+            .await?;
         Some(UsersData {
-            users: store.read(store_auth::list_users).await?,
+            users,
+            keys,
             typed: None,
             error: None,
             notice: notice_text(tab, done),
@@ -215,17 +220,13 @@ pub(super) async fn load(
     } else {
         None
     };
-    let mcp = (tab == "mcp").then(|| {
-        let public = super::mcp_setup::shell_safe_public(store);
-        McpData {
-            endpoint: public.as_ref().map(|url| format!("{url}/mcp")),
-            tools: crate::mcp::offered_tools(),
-            check_target: super::mcp_check::target(store.public_url().as_deref(), &facts),
-            checked: None,
-            owner: principal.is_owner(),
-            public,
-            local_install: false,
-        }
+    let mcp = (tab == "mcp").then(|| McpData {
+        tools: crate::mcp::offered_tools(),
+        check_target: super::mcp_check::target(store.public_url().as_deref(), &facts),
+        checked: None,
+        owner: principal.is_owner(),
+        public: super::mcp_setup::shell_safe_public(store),
+        local_install: false,
     });
     let artifacts = match tab {
         "artifacts" => Some(artifact_settings::load(store, done).await?),
@@ -234,7 +235,6 @@ pub(super) async fn load(
     Ok(PageData {
         artifacts,
         user,
-        owner: principal.is_owner(),
         tab,
         network,
         access: None,

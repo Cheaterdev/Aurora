@@ -26,6 +26,7 @@
 //! * A secret is returned exactly once, in [`NewKey::key`] or
 //!   [`NewSession::token`]. Types that hold one have a `Debug` that hides it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -874,6 +875,15 @@ pub fn list_keys(
     may_manage(actor, user_id)?;
     let mut stmt = conn.prepare(&format!("{KEY_SELECT} WHERE user_id = ?1 ORDER BY id"))?;
     let rows = stmt.query_map([user_id], key_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// How many keys that still work each user has, by user id; a user without
+/// one is left out.
+pub fn active_key_counts(conn: &Connection) -> Result<BTreeMap<i64, i64>, StoreError> {
+    let mut stmt = conn
+        .prepare("SELECT user_id, COUNT(*) FROM api_key WHERE revoked IS NULL GROUP BY user_id")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 

@@ -15,8 +15,9 @@ It is not the dependency graph, which shows which issues block which.
 ## The pages
 
 Each project has a **Workflows** page (`/p/{key}/workflows`), for people. It
-lists the workflows with their on/off switch and pause, and leads to a new
-workflow and to importing a template.
+lists the workflows with their on/off switch and pause. **New workflow** offers
+the shipped templates, an empty canvas and a file to import. A template then
+opens a page that asks which agent does each role.
 
 A workflow's own page shows the on/off switch, who paused it and why, a link
 that downloads it as a [template](#templates), the canvas of its nodes and
@@ -32,9 +33,9 @@ away under **Advanced**, the definition as text.
   definition with problems is not saved.
 - If the text and a field were both changed since the last check, the post is
   refused so that neither is lost.
-- The import page takes a template file, or `starter`, and one `Role = agent`
-  line per role. For an [update](#updates) it shows the differences; sending the
-  form again applies it.
+- The import page takes a template file, chosen, dropped or pasted, and asks for
+  an agent per role. For an [update](#updates) it shows the differences and
+  applies them only when confirmed.
 
 ### The canvas
 

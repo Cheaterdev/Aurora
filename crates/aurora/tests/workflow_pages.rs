@@ -190,18 +190,38 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     let server = Server::start().await;
     let list = server.page("/p/WEB/workflows").await;
     assert_eq!(list.status, 200);
-    assert!(list.body.contains("No workflows yet."));
+    assert!(list.body.contains("No workflows yet"));
     let import = server.page("/p/WEB/workflow-import").await;
+    // The tiles: on the empty list, and behind "Change" when setting one up.
     for body in [&list.body, &import.body] {
         for part in [
-            "<strong>starter</strong>",
-            "Roles: Coordinator, Planner, Splitter, Dispatcher, Builder, Validator, Tester.",
-            "<strong>batch-check</strong>",
-            "Roles: Tester.",
+            "href=\"/p/WEB/workflow-import?template=starter\"",
+            "<strong>Starter</strong>",
+            "title=\"Builder, Validator, Tester\">+3</span>",
+            "href=\"/p/WEB/workflow-import?template=batch-check\"",
+            "<strong>Batch check</strong>",
+            "href=\"/p/WEB/workflow-new\"",
+            "href=\"/p/WEB/workflow-import?file=1\"",
         ] {
             assert!(body.contains(part), "{part}: {body}");
         }
     }
+    // One row for each role, and the project's agents to pick from.
+    for part in [
+        "name=\"role.Coordinator\"",
+        "name=\"role.Tester\"",
+        "<option value=\"bot\">bot</option>",
+        "7 roles need an agent",
+    ] {
+        assert!(import.body.contains(part), "{part}: {}", import.body);
+    }
+    let batch = server
+        .page("/p/WEB/workflow-import?template=batch-check")
+        .await;
+    assert!(batch.body.contains("1 role needs an agent"));
+    assert!(!batch.body.contains("name=\"role.Builder\""));
+    let unknown = server.page("/p/WEB/workflow-import?template=nothing").await;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
 
     // A new workflow asks for an agent instead of reporting an error.
     let fresh = server.page("/p/WEB/workflow-new").await;
@@ -570,6 +590,63 @@ async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
         .api("GET", "/projects/OTH/workflows/build", Value::Null)
         .await;
     assert_eq!(copy["enabled"], false);
+
+    // A file goes through its own page first: nothing is made until the roles
+    // are picked, and a text that is no template is said to be none.
+    let picked = server
+        .post(import, &[("template", &template), ("step", "roles")])
+        .await;
+    assert_eq!(picked.status, 200, "{}", picked.body);
+    assert!(picked.body.contains("name=\"role.Builder\""));
+    let garbled = server
+        .post(import, &[("template", "{ not"), ("step", "roles")])
+        .await;
+    assert_eq!(garbled.status, 422);
+    assert!(garbled.body.contains("The file is not a template"));
+    assert!(garbled.body.contains("{ not"));
+
+    // A newer version: offered with its changes, made only when sent again.
+    let mut newer: Value = serde_json::from_str(&template).unwrap();
+    newer["version"] = json!(9);
+    newer["workflow"]["budget"]["max_runs_per_day"] = json!(7);
+    let newer = newer.to_string();
+    let offered = server
+        .post(
+            import,
+            &[
+                ("template", newer.as_str()),
+                ("name", "build"),
+                ("role.Builder", "bot"),
+                ("request_id", "form-offer-1"),
+            ],
+        )
+        .await;
+    assert_eq!(offered.status, 200, "{}", offered.body);
+    for part in [
+        "Update build",
+        "Runs a day, at most",
+        "Update to version 9",
+        "name=\"update\" value=\"1\"",
+    ] {
+        assert!(offered.body.contains(part), "{part}: {}", offered.body);
+    }
+    let updated = server
+        .post(
+            import,
+            &[
+                ("template", newer.as_str()),
+                ("name", "build"),
+                ("roles", "Builder = bot"),
+                ("update", "1"),
+                ("request_id", "form-offer-2"),
+            ],
+        )
+        .await;
+    assert_eq!(updated.status, 303, "{}", updated.body);
+    let (_, copy) = server
+        .api("GET", "/projects/OTH/workflows/build", Value::Null)
+        .await;
+    assert_eq!(copy["definition"]["budget"]["max_runs_per_day"], 7);
 
     let roles = [
         "Coordinator",
