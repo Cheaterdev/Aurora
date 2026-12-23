@@ -1190,6 +1190,7 @@ pub fn create_run_choosing(
         })
     })?;
     let id = tx.last_insert_rowid();
+    areas::keep_for_run(tx, id, issue_id)?;
     if let Some(event) = trigger {
         crate::workflow_engine::inherit_mark(tx, id, event)?;
     }

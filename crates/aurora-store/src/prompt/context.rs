@@ -286,7 +286,7 @@ pub fn context_for(
         request.public_url.map(|url| url.trim_end_matches('/')),
     )?;
     truncated |= layers.truncated;
-    let areas = crate::areas::areas_of_issue(conn, issue.id)?;
+    let areas = crate::areas::effective_of_issue(conn, issue.id)?;
     // Only a coordinator (an agent with one lasting context) plans the others'
     // work; the plan costs a few queries per open task.
     let plan = if context_mode == "single" {

@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::StoreError;
 use crate::agents::{self, Agent};
+use crate::areas;
 use crate::auth::{Principal, Role};
 use crate::contexts;
 use crate::projects::{Rejection, emit, get_project, invalid, not_found, refusal};
@@ -18,6 +19,8 @@ pub struct ProjectContext {
     pub instructions: String,
     pub revision: i64,
     pub archived: bool,
+    /// Paths every task in the context touches (see `crate::areas`).
+    pub paths: Vec<String>,
     pub agents: Vec<ContextAgent>,
 }
 
@@ -39,6 +42,9 @@ pub struct ContextInput {
     pub instructions: String,
     #[serde(default)]
     pub archived: bool,
+    /// Absent keeps the stored paths.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -166,6 +172,7 @@ pub fn import_legacy(
             name: input.name,
             instructions: source.instructions,
             archived: false,
+            paths: None,
         },
     )?;
     for number in input.issues {
@@ -187,7 +194,7 @@ pub fn import_legacy(
 pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, StoreError> {
     let project = get_project(conn, project)?;
     let mut stmt = conn.prepare(
-        "SELECT id, name, instructions, revision, archived FROM project_context
+        "SELECT id, name, instructions, revision, archived, paths FROM project_context
          WHERE project_id = ?1 ORDER BY archived, name, id",
     )?;
     let mut links = conn.prepare(
@@ -206,6 +213,7 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
             instructions: row.get(2)?,
             revision: row.get(3)?,
             archived: row.get(4)?,
+            paths: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
             agents: Vec::new(),
         })
     })?;
@@ -271,12 +279,20 @@ pub fn save(
             format!("this project already has a context named {name:?}")
         })
     };
-    let (id, changed, kind) = if let Some(id) = id {
+    let wanted = input
+        .paths
+        .as_deref()
+        .map(areas::normalize_all)
+        .transpose()?;
+    let encode = |paths: &[String]| serde_json::to_string(paths).unwrap_or_else(|_| "[]".into());
+    let (id, changed, kind, paths) = if let Some(id) = id {
         let current = tx.query_row(
-            "SELECT name, instructions, archived FROM project_context WHERE id = ?1 AND project_id = ?2",
+            "SELECT name, instructions, archived, paths FROM project_context WHERE id = ?1 AND project_id = ?2",
             params![id, project.id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, String>(3)?)),
         ).optional()?.ok_or_else(|| not_found("project context"))?;
+        let stored: Vec<String> = serde_json::from_str(&current.3).unwrap_or_default();
+        let paths = wanted.unwrap_or_else(|| stored.clone());
         let changed = current.0 != name || current.1 != instructions || current.2 != input.archived;
         if changed {
             tx.execute(
@@ -286,13 +302,37 @@ pub fn save(
             )
             .map_err(duplicate)?;
         }
-        (id, changed, "project_context.updated")
+        // Paths alone leave the revision, so the agents keep their sessions.
+        let moved = paths != stored;
+        if moved {
+            areas::check_names_known(tx, project.id, &paths)?;
+            tx.execute(
+                "UPDATE project_context SET paths = ?1 WHERE id = ?2",
+                params![encode(&paths), id],
+            )?;
+        }
+        (id, changed || moved, "project_context.updated", paths)
     } else {
+        let paths = wanted.unwrap_or_default();
+        areas::check_names_known(tx, project.id, &paths)?;
         tx.execute(
-            "INSERT INTO project_context (project_id, name, instructions, archived) VALUES (?1, ?2, ?3, ?4)",
-            params![project.id, name, instructions, input.archived],
-        ).map_err(duplicate)?;
-        (tx.last_insert_rowid(), true, "project_context.created")
+            "INSERT INTO project_context (project_id, name, instructions, archived, paths)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                project.id,
+                name,
+                instructions,
+                input.archived,
+                encode(&paths)
+            ],
+        )
+        .map_err(duplicate)?;
+        (
+            tx.last_insert_rowid(),
+            true,
+            "project_context.created",
+            paths,
+        )
     };
     if changed {
         emit(
@@ -303,7 +343,7 @@ pub fn save(
             "project_context",
             id,
             kind,
-            &json!({"name": name, "archived": input.archived}),
+            &json!({"name": name, "archived": input.archived, "paths": paths}),
         )?;
     }
     list(tx, key)?

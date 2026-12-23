@@ -459,7 +459,7 @@ pub fn task_policy(
     let effective = resolve(
         &layers,
         &areas::get_map(conn, project.id)?,
-        &areas::areas_of_issue(conn, issue)?,
+        &areas::effective_of_issue(conn, issue)?,
         &names,
     );
     Ok(TaskPolicy {

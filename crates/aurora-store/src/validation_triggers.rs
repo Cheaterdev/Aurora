@@ -203,7 +203,7 @@ pub(crate) fn due_for(
     paths.dedup();
     // With part of the change unknown, what the task declares counts too.
     if partial {
-        paths.extend(areas::areas_of_issue(conn, issue_id)?);
+        paths.extend(areas::effective_of_issue(conn, issue_id)?);
     }
     let mut due = validation_policy::due(conn, project_id, issue_id, &paths, trigger)?;
     if partial && !paths.is_empty() {

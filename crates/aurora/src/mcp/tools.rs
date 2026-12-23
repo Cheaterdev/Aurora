@@ -969,6 +969,10 @@ fn build_specs() -> Vec<Spec> {
                     ("name", string("Context name")),
                     ("instructions", string("Project instructions")),
                     ("archived", boolean("Archive the context")),
+                    (
+                        "paths",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Paths every task in the context touches, written like issue areas. Absent keeps them."}),
+                    ),
                 ],
                 &["project", "name"],
             ),
@@ -3739,7 +3743,7 @@ fn areas_outcome(check: &aurora_store::areas::IssueAreaCheck) -> (String, Value)
     (
         format!(
             "{} area(s); the latest run's files: {:?}",
-            check.areas.len(),
+            check.effective.len(),
             check.state
         ),
         json!({ "areas": check }),
@@ -4314,6 +4318,13 @@ async fn save_project_context(
         name: args.req_str("name")?,
         instructions: args.opt_str("instructions")?.unwrap_or_default(),
         archived: args.opt_bool("archived")?.unwrap_or(false),
+        paths: match args.take("paths") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                serde_json::from_value(value)
+                    .map_err(|_| expected("paths", "an array of strings"))?,
+            ),
+        },
     };
     args.finish()?;
     write_tool(store, request, move |tx| {

@@ -168,6 +168,7 @@ fn context_setup(
                                     section {
                                         @if context.instructions.is_empty() { p.hint { "No instructions yet." } }
                                         @else { pre.context-instructions { (context.instructions) } }
+                                        @if !context.paths.is_empty() { p.hint { "Paths: " (context.paths.join(", ")) } }
                                     }
                                 }
                             }
@@ -272,6 +273,10 @@ fn context_form(context: Option<&ProjectContext>) -> Markup {
                 label.field { "Instructions" textarea.textarea name="instructions" rows="7" maxlength="20000"
                     placeholder="What should linked agents know about this work?" {
                     @if let Some(context) = context { (context.instructions) }
+                } }
+                label.field { "Paths, one per line" textarea.textarea name="paths" rows="3"
+                    placeholder="Folders or files every task in this context touches" {
+                    @if let Some(context) = context { (context.paths.join("\n")) }
                 } }
                 @if let Some(context) = context {
                     label.context-archive { input type="checkbox" name="archived" checked[context.archived]; " Archive context" }

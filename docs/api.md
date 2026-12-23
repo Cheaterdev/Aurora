@@ -1974,6 +1974,12 @@ files, or a name is among the areas that the project's map does not know).
 when the answer is built, from the areas and the map as they are now; names are
 expanded to their prefixes first.
 
+`areas` is the task's own list. `context_paths` are the paths of its project
+context (empty without one, or when it is archived) and `effective` is both
+together, context first. The comparison, `names`, `unknown`, run holds and the
+[validation policy](#validation) use `effective`. A run created while the
+context has paths keeps that list until it ends.
+
 An area is a folder or a file of the repository (`crates/aurora-store`,
 `docs/api.md`; `/` or `\` separators, no `..`, `.` for the whole repository) or
 a named area written `@name` (`@store`; letters, digits, `- _ . :`, compared
@@ -2006,12 +2012,17 @@ instructions are captured when the run is enqueued.
 
 ### `POST /api/v1/projects/{key}/contexts`
 
-Create a context as the owner. Pass `name` and optional `instructions` and `archived`.
+Create a context as the owner. Pass `name` and optional `instructions`,
+`archived` and `paths`.
+
+`paths` are written and limited like issue areas (at most 50, names must be in
+the area map when the project has one). Every task in the context touches them.
 
 ### `PUT /api/v1/projects/{key}/contexts/{id}`
 
 Replace the context's name, instructions, and archive state as the owner.
-Archiving preserves issue tags and run history.
+Archiving preserves issue tags and run history. `paths` replaces the list when
+present and keeps it when absent; changing only the paths keeps the revision.
 
 ### `POST /api/v1/projects/{key}/contexts/import`
 

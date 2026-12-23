@@ -2052,7 +2052,8 @@
       return api(id ? 'PUT' : 'POST', id ? path + '/' + id : path, {
         name: fields.name.value,
         instructions: fields.instructions.value,
-        archived: Boolean(fields.archived && fields.archived.checked)
+        archived: Boolean(fields.archived && fields.archived.checked),
+        paths: fields.paths.value.split('\n').map(function (line) { return line.trim(); }).filter(Boolean)
       }).then(function (context) {
         reopenContextSetup(context.id, id ? null : 'agents');
       });

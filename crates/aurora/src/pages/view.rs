@@ -4275,7 +4275,7 @@ fn areas_section(
 ) -> Markup {
     use aurora_store::areas::CheckState;
     // With nothing declared and no run to report on, only the form is left.
-    let empty = check.areas.is_empty() && check.run_id.is_none();
+    let empty = check.effective.is_empty() && check.run_id.is_none();
     let form = areas_form(&check.areas);
     html! {
         section #areas.empty-section[empty] aria-labelledby="areas-heading" {
@@ -4301,7 +4301,7 @@ fn areas_section(
                     }
                 }
                 CheckState::Unchecked => {
-                    @if check.areas.is_empty() && check.run_id.is_some() {
+                    @if check.effective.is_empty() && check.run_id.is_some() {
                         p.blocked-note #areas-suggest role="status" {
                             "No areas are declared, so nothing is held back for this task. Run "
                             (check.run_id.unwrap_or_default()) " changed these files; declare the folders they are in:"
@@ -4316,6 +4316,11 @@ fn areas_section(
             }
             @if let (Some(run), Some(branch)) = (check.run_id, &check.branch) {
                 (merge_hint(run, branch, check.base_ref.as_deref(), remote, changes_tab))
+            }
+            @if !check.context_paths.is_empty() {
+                p.meta #areas-context {
+                    "From the context: " (check.context_paths.join(", ")) ". Add more for this task below."
+                }
             }
             @if empty {
                 (folded("Declare areas", None, form))
@@ -4411,7 +4416,7 @@ fn nothing_related(data: &IssueData) -> bool {
         && data.detail.children.is_empty()
         && data.detail.links == IssueLinks::default()
         && data.detail.serves.is_empty()
-        && data.areas.areas.is_empty()
+        && data.areas.effective.is_empty()
         && data.areas.run_id.is_none()
         && data.detail.documents.is_empty()
 }
@@ -5635,15 +5640,18 @@ fn side_facts(data: &IssueData, key: &str) -> Markup {
         }
         p.meta #touches {
             strong { "Touches: " }
-            @if data.areas.areas.is_empty() {
+            @if data.areas.effective.is_empty() {
                 a href="#areas" { "not declared" }
             } @else {
-                @for (index, area) in data.areas.areas.iter().enumerate() {
+                @for (index, area) in data.areas.effective.iter().enumerate() {
                     @if index > 0 { ", " }
                     @if let Some(entry) = data.areas.names.iter().find(|n| n.name == *area) {
                         code title=(entry.prefixes.join(", ")) { (area) }
                     } @else {
                         code { (area) }
+                    }
+                    @if !data.areas.context_paths.is_empty() {
+                        @if data.areas.context_paths.contains(area) { " (context)" } @else { " (added)" }
                     }
                 }
             }

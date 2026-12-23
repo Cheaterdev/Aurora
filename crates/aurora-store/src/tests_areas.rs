@@ -5,6 +5,8 @@ use crate::agents::{self, NewAgent};
 use crate::areas::{self, CheckState, any_overlap, check, normalize, overlaps};
 use crate::auth::{Principal, Role, Scope};
 use crate::invariants;
+use crate::issues::IssuePatch;
+use crate::project_contexts::{self, ContextInput};
 use crate::projects::{ProjectPatch, Rejection, StateType};
 use crate::prompt::{PromptRequest, TriggerCtx, TriggerKind, render_prompt};
 use crate::runs::{
@@ -1370,4 +1372,82 @@ async fn a_kill_mid_recheck_loses_nothing_and_writes_each_decision_once() {
     {}
     assert_eq!(gate_events(&w, held.id).await.len(), 2);
     invariants_hold(&w).await;
+}
+
+/// Creates or replaces a TRK context with `paths` and returns its id.
+async fn context(w: &World, id: Option<i64>, name: &str, paths: &[&str]) -> i64 {
+    let input = ContextInput {
+        name: name.into(),
+        paths: Some(paths.iter().map(|p| p.to_string()).collect()),
+        ..ContextInput::default()
+    };
+    w.store
+        .write(move |tx| Ok(project_contexts::save(tx, 6, &owner(), "TRK", id, input)?.id))
+        .await
+        .unwrap()
+}
+
+async fn tag(w: &World, number: i64, context: i64) {
+    w.store
+        .write(move |tx| {
+            let patch = IssuePatch {
+                context_id: Some(Some(context)),
+                ..IssuePatch::default()
+            };
+            crate::issues::update_issue(tx, 7, &owner(), "TRK", number, patch)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tasks_in_contexts_with_overlapping_paths_do_not_run_at_the_same_time() {
+    let w = world().await;
+    let store = context(&w, None, "store", &["crates/a"]).await;
+    let runs_of = context(&w, None, "runs", &["crates/a/src"]).await;
+    tag(&w, 1, store).await;
+    tag(&w, 2, runs_of).await;
+    declare(&w, "TRK", 1, &["docs", "crates/a"]).await;
+
+    let both = w
+        .store
+        .read(|c| areas::check_issue(c, "TRK", 1))
+        .await
+        .unwrap();
+    assert_eq!(both.context_paths, ["crates/a"]);
+    assert_eq!(both.areas, ["docs", "crates/a"]);
+    assert_eq!(both.effective, ["crates/a", "docs"]);
+
+    let first = start(&w, 10, "TRK", 1).await;
+    let second = start(&w, 11, "TRK", 2).await;
+    assert_eq!(first.status, RunStatus::Starting);
+    assert_eq!(second.status, RunStatus::Queued);
+
+    // Both runs keep the list they started with.
+    context(&w, Some(store), "store", &["web"]).await;
+    context(&w, Some(runs_of), "runs", &["mobile"]).await;
+    assert!(pass(&w, 12).await.promoted.is_empty());
+    assert_eq!(status(&w, second.id).await, RunStatus::Queued);
+
+    finish(&w, 13, first.id, None).await;
+    assert_eq!(pass(&w, 14).await.promoted.len(), 1);
+    invariants_hold(&w).await;
+}
+
+#[tokio::test]
+async fn paths_a_context_gains_later_do_not_reach_a_queued_run() {
+    let w = world().await;
+    let plain = context(&w, None, "plain", &[]).await;
+    tag(&w, 2, plain).await;
+    declare(&w, "TRK", 1, &["crates/a"]).await;
+    declare(&w, "TRK", 2, &["crates/a"]).await;
+    declare(&w, "TRK", 3, &["web"]).await;
+    let first = start(&w, 10, "TRK", 1).await;
+    start(&w, 11, "TRK", 3).await;
+    let held = start(&w, 12, "TRK", 2).await;
+    assert_eq!(held.status, RunStatus::Queued);
+    context(&w, Some(plain), "plain", &["web"]).await;
+    finish(&w, 13, first.id, None).await;
+    assert_eq!(pass(&w, 14).await.promoted.len(), 1);
 }

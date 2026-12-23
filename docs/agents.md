@@ -394,7 +394,8 @@ page): folders or files of the repository, or a named area such as `@store`. A
 run waits in the queue, with the reason `touches the same code as DEMO-n`, while
 a run of another task in the same repository has an overlapping area; a person
 can release it with "Run anyway" (`POST /api/v1/runs/{id}/override-hold`). A
-task with no areas is never held and never holds another one. When a run ends
+task with no areas is never held and never holds another one. A task in a
+[project context](#project-contexts) with paths touches those too. When a run ends
 with changes, the files it changed are compared with the declared areas and a
 mismatch is shown on the issue (and, for a task with no areas, the folders of
 the changed files are offered to declare). The issue and the run page then show
@@ -558,6 +559,13 @@ by that tag, and run details show the context and overrides that were applied.
 Each agent link keeps its own resumable session where the runner supports it.
 Changing a context or its overrides starts a fresh session for future runs.
 Queued runs keep the instructions and overrides selected when they were created.
+
+The owner can also give a context **paths**, one per line, written like a task's
+areas. Every task in the context touches them in addition to its own areas: they
+hold overlapping runs, are compared with the changed files and choose tests in
+the validation policy. The task page marks which come from the context. A run
+keeps the list it was created with, so editing a context's paths affects later
+runs only. An archived context adds no paths.
 
 Use **Import legacy contexts** on the project tab to copy approved instructions
 from an agent context. Review the suggested issue tags and select the ones to

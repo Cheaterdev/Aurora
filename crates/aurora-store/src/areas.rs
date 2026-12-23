@@ -18,6 +18,13 @@
 //! it touches, so it is never held and never holds another (the coordinator is
 //! told such tasks are *undeclared*).
 //!
+//! # Context paths
+//!
+//! A project context may own paths. A task's *effective* areas
+//! ([`effective_of_issue`]) are those of its context (none when it is archived)
+//! followed by the task's own, and every comparison uses them. A run created
+//! while its context has paths keeps that list (`run.areas`).
+//!
 //! # The hold
 //!
 //! A run is **held** (it waits in the queue, whatever the limits say) while an
@@ -85,6 +92,65 @@ pub fn hold_text(
 ) -> Result<String, StoreError> {
     let unknown = resolved_of_issue(conn, issue_id)?.unknown;
     Ok(hold_reason(holders) + &unknown_warning(&unknown))
+}
+
+/// The paths the issue's context gives it; none without one or once archived.
+pub fn context_paths_of_issue(conn: &Connection, issue_id: i64) -> Result<Vec<String>, StoreError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT c.paths FROM issue i JOIN project_context c ON c.id = i.context_id
+             WHERE i.id = ?1 AND c.archived = 0",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
+}
+
+/// The areas an issue touches now: its context's paths, then its own.
+pub fn effective_of_issue(conn: &Connection, issue_id: i64) -> Result<Vec<String>, StoreError> {
+    let mut areas = context_paths_of_issue(conn, issue_id)?;
+    for area in areas_of_issue(conn, issue_id)? {
+        if !areas.contains(&area) {
+            areas.push(area);
+        }
+    }
+    Ok(areas)
+}
+
+/// Fixes a new run's list when its context has paths.
+pub(crate) fn keep_for_run(
+    tx: &Transaction<'_>,
+    run_id: i64,
+    issue_id: i64,
+) -> Result<(), StoreError> {
+    if context_paths_of_issue(tx, issue_id)?.is_empty() {
+        return Ok(());
+    }
+    let areas = effective_of_issue(tx, issue_id)?;
+    tx.execute(
+        "UPDATE run SET areas = ?1 WHERE id = ?2",
+        params![
+            serde_json::to_string(&areas).unwrap_or_else(|_| "[]".into()),
+            run_id
+        ],
+    )?;
+    Ok(())
+}
+
+/// What an existing run occupies. A run without a list of its own follows the
+/// task's own areas: paths a context gains later do not reach it.
+fn areas_of_run(conn: &Connection, run_id: i64, issue_id: i64) -> Result<Vec<String>, StoreError> {
+    let kept: Option<String> =
+        conn.query_row("SELECT areas FROM run WHERE id = ?1", [run_id], |row| {
+            row.get(0)
+        })?;
+    match kept.and_then(|raw| serde_json::from_str(&raw).ok()) {
+        Some(areas) => Ok(areas),
+        None => areas_of_issue(conn, issue_id),
+    }
 }
 
 /// The warning a hold shows for names the map does not know; empty for none.
@@ -178,7 +244,7 @@ fn resolved_of_issue(conn: &Connection, issue_id: i64) -> Result<Resolved, Store
         [issue_id],
         |row| row.get(0),
     )?;
-    let areas = areas_of_issue(conn, issue_id)?;
+    let areas = effective_of_issue(conn, issue_id)?;
     Ok(resolve(&get_map(conn, project_id)?, &areas))
 }
 
@@ -548,7 +614,7 @@ fn claims(
         {
             continue;
         }
-        let declared = areas_of_issue(conn, other_issue)?;
+        let declared = areas_of_run(conn, run_id, other_issue)?;
         if !declared.is_empty() {
             let areas = resolve(&get_map(conn, other_project)?, &declared).prefixes;
             out.push(Claim {
@@ -569,10 +635,14 @@ pub fn hold_for(
     issue_id: i64,
     queued: Option<(i64, i64)>,
 ) -> Result<Vec<String>, StoreError> {
-    if areas_of_issue(conn, issue_id)?.is_empty() {
+    let areas = match queued {
+        Some((_, run_id)) => areas_of_run(conn, run_id, issue_id)?,
+        None => effective_of_issue(conn, issue_id)?,
+    };
+    if areas.is_empty() {
         return Ok(Vec::new());
     }
-    let mine = resolved_of_issue(conn, issue_id)?.prefixes;
+    let mine = resolve(&get_map(conn, project_id)?, &areas).prefixes;
     let mut found: Vec<String> = Vec::new();
     for claim in claims(conn, project_id, issue_id, queued)? {
         if any_overlap(&mine, &claim.areas) && !found.contains(&claim.identifier) {
@@ -603,7 +673,9 @@ pub fn queued_hold(conn: &Connection, run_id: i64) -> Result<Option<String>, Sto
     if holders.is_empty() {
         return Ok(None);
     }
-    Ok(Some(hold_text(conn, issue_id, &holders)?))
+    let areas = areas_of_run(conn, run_id, issue_id)?;
+    let unknown = resolve(&get_map(conn, project_id)?, &areas).unknown;
+    Ok(Some(hold_reason(&holders) + &unknown_warning(&unknown)))
 }
 
 /// The hold as an execution gate, guarding the start of a run. For a card
@@ -633,6 +705,7 @@ impl Gate for AreaHold {
             "run.finished",
             "issue.areas_changed",
             "project.areas_changed",
+            "project_context.updated",
         ]
     }
 
@@ -745,7 +818,12 @@ pub fn override_hold(
 /// the issue's areas now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IssueAreaCheck {
+    /// The task's own areas, the list a person edits.
     pub areas: Vec<String>,
+    /// What the task's context adds.
+    pub context_paths: Vec<String>,
+    /// Both together: what is compared, held on and named below.
+    pub effective: Vec<String>,
     /// The run whose files were compared; `None` when no run has recorded any.
     pub run_id: Option<i64>,
     /// That run's branch and the branch it started from, for the merge hint.
@@ -775,6 +853,8 @@ pub fn check_issue(
 ) -> Result<IssueAreaCheck, StoreError> {
     let (_, issue_id) = issue_ids(conn, key, number)?;
     let areas = areas_of_issue(conn, issue_id)?;
+    let context_paths = context_paths_of_issue(conn, issue_id)?;
+    let effective = effective_of_issue(conn, issue_id)?;
     let resolved = resolved_of_issue(conn, issue_id)?;
     type Latest = (i64, String, bool, Option<String>, Option<String>);
     let latest: Option<Latest> = conn
@@ -798,6 +878,8 @@ pub fn check_issue(
     let Some((run_id, raw, cut, branch, base_ref)) = latest else {
         return Ok(IssueAreaCheck {
             areas,
+            context_paths,
+            effective,
             run_id: None,
             branch: None,
             base_ref: None,
@@ -818,6 +900,8 @@ pub fn check_issue(
     };
     Ok(IssueAreaCheck {
         areas,
+        context_paths,
+        effective,
         run_id: Some(run_id),
         branch,
         base_ref,
@@ -891,7 +975,7 @@ pub fn parallel_plan(conn: &Connection, project_key: &str) -> Result<ParallelPla
             continue;
         }
         let key = format!("{}-{number}", project.key);
-        let areas = areas_of_issue(conn, id)?;
+        let areas = effective_of_issue(conn, id)?;
         let mut task = PlanTask {
             key,
             title,

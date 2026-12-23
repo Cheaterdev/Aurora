@@ -492,6 +492,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "validation_gate",
         sql: include_str!("../migrations/0096_validation_gate.sql"),
     },
+    Migration {
+        version: 97,
+        name: "context_paths",
+        sql: include_str!("../migrations/0097_context_paths.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.
