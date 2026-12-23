@@ -712,3 +712,52 @@ async fn a_move_the_completion_policy_refuses_is_recorded_with_one_comment() {
         assert!(why.contains(word), "{why}");
     }
 }
+
+#[tokio::test]
+async fn a_node_comment_needs_budget_for_every_agent_it_mentions() {
+    for (budget, max) in [
+        ("max_runs_per_day", 1),
+        ("max_runs_per_day", 2),
+        ("max_runs_per_workflow_run", 1),
+        ("max_runs_per_workflow_run", 2),
+    ] {
+        let case = format!("{budget} {max}");
+        let (_dir, store) = world(0).await;
+        more_agents(&store).await;
+        let action = json!({"kind": "comment", "text": "@helper @scout look"});
+        define(
+            &store,
+            json!([link("act", "issue.updated", action)]),
+            json!({}),
+        )
+        .await;
+        store
+            .write(move |tx| {
+                let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
+                let mut definition = serde_json::to_value(&current.definition)?;
+                definition["budget"] = json!({ budget: max });
+                let edit = workflows::Edit {
+                    version: current.version,
+                    definition,
+                };
+                workflows::update_workflow(tx, 21, &owner(), "TRK", "build", edit)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        retitle(&store, "two").await;
+        run_engine(&store, 100).await;
+        let (state, reason) = state(&store).await;
+        let mentions = "SELECT COUNT(*) FROM event WHERE kind = 'mention.created'";
+        if max == 2 {
+            assert_eq!(state, "fired", "{case}: {reason}");
+            assert_eq!(number(&store, mentions).await, 2, "{case}");
+        } else {
+            assert_eq!(state, "stopped_limit", "{case}: {reason}");
+            assert!(reason.contains(budget), "{case}: {reason}");
+            assert_eq!(number(&store, mentions).await, 0, "{case}");
+            // Only the note that says so.
+            assert_eq!(number(&store, ALL_COMMENTS).await, 1, "{case}");
+        }
+    }
+}

@@ -772,6 +772,10 @@ then. A run records its round: the links followed to reach it, itself included.
   `round_limit` in the workflow. Board actions have round limits but no run
   budgets, except those that start a run: `delegate`, and a `comment` that
   mentions an agent. A run still to be started counts already.
+- A run budget must cover every run a board action would start, such as one for
+  each agent its comment mentions. If it does not, nothing is written and the
+  firing is `stopped_limit`. A new card's description starts no run by
+  mentioning an agent.
 - `max_runs_per_day` and `max_cost_micros_per_day` count the workflow's runs
   created in the last 24 hours; the `per_workflow_run` limits count the runs
   that grew out of the same first match. Costs are what agents have reported so

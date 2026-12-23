@@ -1746,6 +1746,7 @@ fn act(
         };
         // What the workflow does to its own plan asks for no new check.
         let own = workflow_plan::before_own_write(tx, workflow.id)?;
+        let before = events::latest_event_id(tx)?;
         let done = board_action(
             tx,
             now,
@@ -1759,6 +1760,11 @@ fn act(
                 event,
             },
         )?;
+        if matches!(done, Ok(Done::Board { .. }))
+            && let Some(over) = over_budget(tx, now, due, runs_asked(tx, before)?)?
+        {
+            return Ok(Err(over));
+        }
         if let Some(own) = own {
             workflow_plan::keep(tx, &own)?;
         }
@@ -2070,15 +2076,8 @@ fn act_block(
             other => return Ok(other),
         }
     }
-    // How many runs all of it starts is known only now; the caller rolls it
-    // back when the budget does not cover them.
-    let asked = runs_asked(tx, before)?;
-    if asked > 0 {
-        let gate = WorkflowLimit::covering(now, asked);
-        let limits = gate::ask(tx, &gate, due.project_id, due.id)?;
-        if !limits.allowed() {
-            return Ok(Err(No::Limit(Box::new(limits))));
-        }
+    if let Some(over) = over_budget(tx, now, due, runs_asked(tx, before)?)? {
+        return Ok(Err(over));
     }
     if let Some(own) = own {
         workflow_plan::keep(tx, &own)?;
@@ -2086,6 +2085,23 @@ fn act_block(
     Ok(Ok(Done::Board {
         created_issue: created,
     }))
+}
+
+/// Refuses a firing whose writes ask for `asked` runs when the budget does not
+/// cover them all. How many they start is known only once they are made, so
+/// the caller rolls them back.
+fn over_budget(
+    tx: &Transaction<'_>,
+    now: i64,
+    due: &Due,
+    asked: i64,
+) -> Result<Option<No>, StoreError> {
+    if asked == 0 {
+        return Ok(None);
+    }
+    let gate = WorkflowLimit::covering(now, asked);
+    let limits = gate::ask(tx, &gate, due.project_id, due.id)?;
+    Ok((!limits.allowed()).then(|| No::Limit(Box::new(limits))))
 }
 
 /// The description of a new card: as written, but for the initiative's name.

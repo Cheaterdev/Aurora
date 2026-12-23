@@ -123,6 +123,29 @@ async fn world(settle: i64) -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
+/// Adds the agents `helper` and `scout` to [`world`].
+async fn more_agents(store: &Store) {
+    store
+        .write(|tx| {
+            for (id, name) in [(4, "helper"), (5, "scout")] {
+                tx.execute(
+                    "INSERT INTO user (id, name, kind, role) VALUES (?1, ?2, 'agent', 'agent')",
+                    rusqlite::params![id, name],
+                )?;
+                let new = crate::agents::NewAgent {
+                    user_id: Some(id),
+                    command: "agent".into(),
+                    projects: vec!["TRK".into()],
+                    ..Default::default()
+                };
+                crate::agents::create_agent(tx, 7, &owner(), new)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 async fn retitle(store: &Store, title: &'static str) {
     store
         .write(move |tx| {
