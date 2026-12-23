@@ -408,6 +408,9 @@ pub struct Workflow {
     pub updated_by: i64,
     pub created: i64,
     pub updated: i64,
+    /// Why an upgrade switched the workflow off; empty otherwise.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub off_reason: String,
     /// Set while the workflow is paused.
     pub paused: Option<Pause>,
     /// The plan as it is now; only [`get_workflow`] reads it.
@@ -1467,7 +1470,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
     let (mut workflow, budget, caps, burst, layout) = conn.query_row(
         "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
                 created_by, updated_by, created, updated, hold_label, plan_document,
-                burst_json, plan_label, layout_json
+                burst_json, plan_label, layout_json, off_reason
          FROM workflow WHERE id = ?1",
         [id],
         |r| {
@@ -1495,6 +1498,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                     updated_by: r.get(8)?,
                     created: r.get(9)?,
                     updated: r.get(10)?,
+                    off_reason: r.get(16)?,
                     paused: None,
                     plan: None,
                 },
@@ -1859,7 +1863,8 @@ pub fn set_enabled(
         }
     }
     tx.execute(
-        "UPDATE workflow SET enabled = ?1, updated_by = ?2, updated = ?3 WHERE id = ?4",
+        "UPDATE workflow SET enabled = ?1, updated_by = ?2, updated = ?3, off_reason = ''
+         WHERE id = ?4",
         params![enabled, actor.user_id, now, current.id],
     )?;
     if enabled {

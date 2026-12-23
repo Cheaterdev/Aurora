@@ -480,3 +480,140 @@ async fn migration_gives_saved_workflows_no_positions() {
     assert!(list[0].layout.is_empty());
     store.close().await;
 }
+
+#[tokio::test]
+async fn upgrade_switches_off_workflows_whose_node_less_links_would_start_acting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let old =
+        Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..98]).unwrap();
+    old.write(|tx| {
+        tx.execute_batch(
+            r#"INSERT INTO user (id, name, kind, role) VALUES (1, 'owner', 'human', 'owner');"#,
+        )?;
+        projects::create_project(tx, 1, "TRK", "Tracker", None)?;
+        crate::tests_support::projects::create_issue_type(tx, 2, "TRK", "Task")?;
+        crate::issues::create_issue(
+            tx,
+            2,
+            &owner(),
+            "TRK",
+            crate::issues::NewIssue {
+                title: "card".into(),
+                ..Default::default()
+            },
+        )?;
+        let (column, issue): (i64, i64) =
+            tx.query_row("SELECT column_id, id FROM issue", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let note = |key: &str| {
+            json!({"key": key, "on": "issue.moved",
+                   "action": {"kind": "comment", "text": "moved"}})
+        };
+        let start = json!({"key": "start", "on": "issue.created",
+                           "action": {"kind": "start_node"}, "to": "build"});
+        let from_node = json!({"key": "back", "on": "run.succeeded", "from": "build",
+                               "action": {"kind": "move", "column_id": column}});
+        let shift = json!({"key": "shift", "on": "issue.created",
+                           "action": {"kind": "move", "column_id": column}});
+        let saved = [
+            (1, "acting", true, vec![note("note"), shift]),
+            (2, "harmless", true, vec![start, from_node]),
+            (3, "resting", false, vec![note("note")]),
+        ];
+        for (id, name, on, links) in saved {
+            tx.execute(
+                "INSERT INTO workflow (id, project_id, name, description, budget_json, caps_json,
+                                       created_by, updated_by, created, updated)
+                 VALUES (?1, 1, ?2, '', '{}', '{}', 1, 1, 10, 10)",
+                rusqlite::params![id, name],
+            )?;
+            for (position, link) in links.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO workflow_link
+                         (workflow_id, position, link_key, trigger_kind, body_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        id,
+                        position as i64,
+                        link["key"].as_str(),
+                        link["on"].as_str(),
+                        link.to_string()
+                    ],
+                )?;
+            }
+            let mut kinds = vec![("workflow.created", false)];
+            if on {
+                tx.execute("UPDATE workflow SET enabled = 1 WHERE id = ?1", [id])?;
+                kinds.push(("workflow.enabled", true));
+            }
+            for (kind, enabled) in kinds {
+                crate::projects::emit_as(
+                    tx,
+                    10,
+                    Some(1),
+                    Some(1),
+                    "workflow",
+                    id,
+                    kind,
+                    &json!({"name": name, "enabled": enabled, "version": 1}),
+                )?;
+            }
+            // Matched and still waiting out its settle time.
+            tx.execute(
+                "INSERT INTO workflow_firing (workflow_id, workflow_name, workflow_version,
+                     link_key, project_id, issue_id, first_event_id, latest_event_id, created,
+                     due, column_id, body_json, state)
+                 VALUES (?1, ?2, 1, ?3, 1, ?4, 1, 1, 10, 20, ?5, '{}', 'pending')",
+                rusqlite::params![id, name, links[0]["key"].as_str(), issue, column],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    old.close().await;
+
+    let store = Store::open(&path).unwrap();
+    let list = store
+        .read(|c| workflows::list_workflows(c, &owner(), "TRK"))
+        .await
+        .unwrap();
+    let of = |name: &str| list.iter().find(|w| w.definition.name == name).unwrap();
+    assert!(!of("acting").enabled);
+    assert!(
+        of("acting").off_reason.contains("note, shift."),
+        "{}",
+        of("acting").off_reason
+    );
+    assert!(of("harmless").enabled);
+    assert_eq!(of("harmless").off_reason, "");
+    assert!(!of("resting").enabled);
+    assert_eq!(of("resting").off_reason, "");
+
+    let states: Vec<String> = store
+        .read(|c| {
+            let mut stmt = c.prepare("SELECT state FROM workflow_firing ORDER BY workflow_id")?;
+            let states = stmt.query_map([], |r| r.get(0))?;
+            Ok(states.collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap();
+    // `harmless` waits on `start`, which names a node; `resting` on a note.
+    assert_eq!(states, ["skipped_stale", "pending", "skipped_stale"]);
+    replay_agrees(&store).await;
+
+    let on = store
+        .write(|tx| workflows::set_enabled(tx, 30, &owner(), "TRK", "acting", true))
+        .await
+        .unwrap();
+    assert!(on.enabled);
+    assert_eq!(on.off_reason, "");
+    replay_agrees(&store).await;
+    store.close().await;
+
+    let again = Store::open(&path).unwrap();
+    assert_eq!(enabled(&again).await, 2);
+    again.close().await;
+}

@@ -924,6 +924,14 @@ raises the version; an edit names the version it started from and is refused
 (`409`) if the workflow has changed since. Turning a workflow on or off keeps the
 version.
 
+Before [action blocks](#action-blocks), a link with neither `from` nor `to` that
+moved, commented or created a card was refused when due. The upgrade that brought
+them switches off each workflow that was on and has such a link, so that it does
+not start acting by itself. The workflow says why (`off_reason`, also on the
+pages) until a person turns it on again; then the link acts. What those links had
+matched and not yet done is skipped. Workflows made or turned on after the
+upgrade are not touched.
+
 ## Templates
 
 A workflow can be taken to another project as a template: one JSON file.

@@ -67,6 +67,9 @@ fn switch(shell: &Shell, workflow: &Workflow, from_list: bool) -> Markup {
 
 fn pause_state(workflow: &Workflow) -> Markup {
     html! {
+        @if !workflow.off_reason.is_empty() {
+            p.wf-paused role="status" { (workflow.off_reason) }
+        }
         @if let Some(pause) = &workflow.paused {
             p.wf-paused role="status" {
                 strong { "Paused" }
