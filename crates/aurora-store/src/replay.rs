@@ -641,6 +641,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                     "labels" => issue.labels = ids(to)?,
                     // The description is only in the log as a change, never at creation.
                     "description" => {}
+                    // Project contexts are not modelled here.
+                    "context_id" => {}
                     other => return Err(format!("unknown issue field {other}")),
                 }
             }
@@ -1036,6 +1038,11 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "run.limit_hit"
         | "issue.areas_changed"
         | "project.areas_changed"
+        // Project contexts are not modelled here.
+        | "project_context.created"
+        | "project_context.updated"
+        | "project_context.agent_linked"
+        | "project_context.agent_unlinked"
         | "run.hold_overridden"
         | "gate.decided"
         | "gate.overridden"
