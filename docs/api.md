@@ -377,6 +377,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/change/integrate` | Person, or a coordinator agent of the project | - |
 | POST | `/projects/{key}/issues/{number}/change/review-override` | Owner | - |
 | POST | `/projects/{key}/issues/{number}/change/validation-override` | Owner | - |
+| POST | `/projects/{key}/issues/{number}/change/paths-override` | Owner | - |
 | GET | `/projects/{key}/issues/{number}/change/reviews` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/change/reviews` | Writer | - |
 | GET | `/projects/{key}/issues/{number}/change/reviews/{review}` | Any | issues.read |
@@ -399,6 +400,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/contexts/import` | Owner | - |
 | PUT | `/projects/{key}/contexts/{id}` | Owner | - |
 | PUT | `/projects/{key}/contexts/{id}/agents/{agent}` | Owner | - |
+| GET | `/projects/{key}/shared-paths` | Any | - |
+| PUT | `/projects/{key}/shared-paths` | Owner | - |
 | GET | `/projects/{key}/notes` | Any | - |
 | PUT | `/projects/{key}/notes` | Owner | - |
 | DELETE | `/projects/{key}/notes` | Owner | - |
@@ -2027,6 +2030,30 @@ unknown.
 Replace the context's name, instructions, and archive state as the owner.
 Archiving preserves issue tags and run history. `paths` replaces the list when
 present and keeps it when absent; changing only the paths keeps the revision.
+
+Both writes take `limit_paths`: runs in the context may change only its paths
+and the shared ones ([agents.md](agents.md#limiting-changes-to-a-contexts-paths)).
+It is on for a new context unless `false` is sent, off for contexts that existed
+before the switch, and absent on `PUT` keeps it. It does not change the
+revision.
+
+### `GET /api/v1/projects/{key}/shared-paths`
+
+`{"paths": [...]}`: the folders or files any context may change.
+
+### `PUT /api/v1/projects/{key}/shared-paths`
+
+`{"paths": [...]}` replaces the list (owner only, written like context paths)
+and answers the stored one.
+
+### `POST /api/v1/projects/{key}/issues/{number}/change/paths-override`
+
+`{"reason": "..."}` (1 to 500 characters). The owner allows the newest revision
+of the task's change to be approved and integrated although it changes files
+outside its context's paths. Answers `{"overridden": true}`, or `false` when it
+was allowed already. Errors: not the owner (403), no such change (404), a change
+no longer worked on or a revision that keeps to its paths (409). A newer
+revision needs its own.
 
 ### `POST /api/v1/projects/{key}/contexts/import`
 
@@ -4219,8 +4246,8 @@ for a person. Reading only; the actions, assignment and deferral are on the
 
 Read scope. The items of the `/inbox` page, with its filters as query
 parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
-`review_request`, `validation_failed`, `link_confirmation`, `workflow_limit`,
-`held`, `idea_questions`,
+`review_request`, `validation_failed`, `outside_paths`, `link_confirmation`,
+`workflow_limit`, `held`, `idea_questions`,
 `idea_breakdown`; an item matches when any of its signals has that kind). An
 empty value is no filter. The answer is `{"count", "items", "deferred"}`:
 

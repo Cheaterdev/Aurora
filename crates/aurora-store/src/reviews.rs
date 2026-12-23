@@ -559,6 +559,11 @@ fn refusal(
     run_id: i64,
     verdict: Verdict,
 ) -> Result<Option<String>, StoreError> {
+    if verdict == Verdict::Approve
+        && let Some(why) = crate::write_limit::refusal_for_run(conn, run_id)?
+    {
+        return Ok(Some(why));
+    }
     let requested: bool = match review_id {
         Some(id) => conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM review_reviewer WHERE review_id = ?1 AND user_id = ?2)",
@@ -684,6 +689,10 @@ pub fn why_no_approval(
         .optional()?;
     if review.is_some_and(|(_, state)| state == ReviewState::Rejected) {
         return Ok(None);
+    }
+    // Nobody may approve it, so naming who could would mislead.
+    if let Some(why) = crate::write_limit::refusal_for_run(conn, newest.run_id)? {
+        return Ok(Some(why));
     }
     let review_id = review.map(|(id, _)| id);
     if refusal(conn, actor, review_id, newest.run_id, Verdict::Approve)?.is_none() {

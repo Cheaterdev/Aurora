@@ -884,6 +884,7 @@ pub fn update_issue(
     if let Some(context) = patch.context_id
         && context != current.context_id
     {
+        crate::write_limit::check_context_change(tx, actor, current.id)?;
         if let Some(id) = context {
             crate::project_contexts::check_tag(tx, project.id, id)?;
         }

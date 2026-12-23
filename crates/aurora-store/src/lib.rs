@@ -95,6 +95,7 @@ pub mod workflow_marks;
 pub mod workflow_plan;
 pub mod workflow_templates;
 pub mod workflows;
+pub mod write_limit;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -1294,6 +1295,8 @@ mod tests_workflow_engine;
 mod tests_workflow_templates;
 #[cfg(test)]
 mod tests_workflows;
+#[cfg(test)]
+mod tests_write_limit;
 pub mod triage;
 
 #[cfg(test)]

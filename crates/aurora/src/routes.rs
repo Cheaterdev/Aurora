@@ -701,6 +701,16 @@ fn api_tables() -> (Table, Table) {
             post(override_validation),
         )
         .route(
+            "/projects/{key}/shared-paths",
+            &["GET", "PUT"],
+            get(get_shared_paths).put(put_shared_paths),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/change/paths-override",
+            &["POST"],
+            post(override_paths),
+        )
+        .route(
             "/projects/{key}/issues/{number}/links",
             &["GET", "POST"],
             get(list_links).post(add_link),
@@ -2250,6 +2260,68 @@ async fn override_validation(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
         let done = aurora_store::validation_gate::override_validation(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            number,
+            &body.reason,
+        )?;
+        Ok(json!({ "overridden": done }))
+    })
+    .await
+}
+
+/// The paths any context may change: `{paths}`.
+async fn get_shared_paths(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let paths = store
+        .read(move |c| {
+            let project = projects::get_project(c, &key)?;
+            aurora_store::write_limit::shared_paths(c, project.id)
+        })
+        .await?;
+    Ok(Json(json!({ "paths": paths })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedPaths {
+    paths: Vec<String>,
+}
+
+/// Replaces the shared paths (the owner only); answers `{paths}`.
+async fn put_shared_paths(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<SharedPaths>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let paths = aurora_store::write_limit::set_shared_paths(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            &body.paths,
+        )?;
+        Ok(json!({ "paths": paths }))
+    })
+    .await
+}
+
+/// The owner allows the newest revision despite files outside its context's
+/// paths, with a reason: `{overridden}` (`false` when it was already).
+async fn override_paths(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ReviewOverride>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let done = aurora_store::write_limit::override_paths(
             tx,
             now_millis(),
             &actor,

@@ -175,6 +175,42 @@ fn diff_part(data: &ChangesData, change: &Change, diff: &Result<ChangeDiff, Diff
     }
 }
 
+/// The files the newest revision changes outside its context's paths, and the
+/// owner's way past that. Shown whether or not integration is on: approval
+/// waits for it too.
+fn outside_paths_part(data: &ChangesData, change: &Change) -> Markup {
+    let (Some(outside), Some(newest)) = (&data.outside_paths, change.revisions.last()) else {
+        return html! {};
+    };
+    let n = ordinal(change, &newest.revision).unwrap_or(0);
+    html! {
+        (super::view::outside_paths_note(outside, n))
+        @if outside.allowed.is_none() && change.state.is_active() && data.may_override {
+            details.change-override {
+                summary.btn data-variant="ghost" data-size="sm" { "Allow these files\u{2026}" }
+                form method="post"
+                    action={ "/p/" (data.project.key) "/" (data.issue.number) "/changes/override" } {
+                    input type="hidden" name="request_id" value=(fresh_request_id());
+                    input type="hidden" name="revision" value=(newest.revision);
+                    input type="hidden" name="gate" value="paths";
+                    p.hint {
+                        "Confirming lets revision " (n) " be approved and integrated with these "
+                        "files and records this on the task under your name."
+                    }
+                    div.field {
+                        label for="paths-override-reason" { "Reason (optional)" }
+                        textarea.textarea #paths-override-reason name="reason" rows="2"
+                            maxlength=(aurora_store::review_gate::MAX_REASON_CHARS) {}
+                    }
+                    button.btn data-variant="destructive" type="submit" {
+                        "Confirm: allow outside the paths"
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The newest attempt to integrate, the reason the last press did nothing,
 /// and the Integrate button: a plain form post, drawn only for someone who
 /// may integrate, while the project allows it and the change is worked on.
@@ -192,6 +228,7 @@ fn integration_part(data: &ChangesData, change: &Change) -> Markup {
                 (attempt_part(change, attempt))
             }
             (forms::flash(None, data.notice.as_deref()))
+            (outside_paths_part(data, change))
             @if can_press {
                 form.change-integrate method="post"
                     action={ "/p/" (key) "/" (number) "/changes/integrate" } {

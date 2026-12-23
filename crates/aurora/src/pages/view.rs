@@ -5373,6 +5373,9 @@ pub fn run_fragment(data: &RunPageData) -> Markup {
         div #run-live.run-live data-status=(run.status.as_str()) data-active[run.status.is_active()] {
             (run_head(data))
             (run_alerts(data))
+            @if let Some(outside) = &data.outside_paths {
+                (outside_paths_note(outside, 0))
+            }
             (run_side(data))
         }
     }
@@ -5492,6 +5495,31 @@ pub fn run_page(data: &RunPageData) -> Markup {
             }
         },
     )
+}
+
+/// Names the files a revision changes outside its context's paths.
+pub(super) fn outside_paths_note(
+    outside: &aurora_store::write_limit::Outside,
+    revision: usize,
+) -> Markup {
+    html! {
+        div.outside-paths {
+            p {
+                @if let Some(allowed) = &outside.allowed {
+                    (allowed.by) " allowed these files outside the context's paths: " (allowed.reason)
+                } @else {
+                    strong { "Changes outside the context's paths." }
+                    " The revision"
+                    @if revision > 0 { " " (revision) }
+                    " cannot be approved or integrated until the owner allows it."
+                }
+            }
+            ul { @for file in &outside.files { li { code { (file) } } } }
+            @if outside.cut {
+                p.hint { "Too many files changed to check them all." }
+            }
+        }
+    }
 }
 
 /// The workflow links waiting on this card. Only people get the section.

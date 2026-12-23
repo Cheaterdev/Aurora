@@ -21,6 +21,9 @@ pub struct ProjectContext {
     pub archived: bool,
     /// Paths every task in the context touches (see `crate::areas`).
     pub paths: Vec<String>,
+    /// Runs may change only `paths` (and the shared ones); see
+    /// `crate::write_limit`.
+    pub limit_paths: bool,
     pub agents: Vec<ContextAgent>,
 }
 
@@ -45,6 +48,9 @@ pub struct ContextInput {
     /// Absent keeps the stored paths.
     #[serde(default)]
     pub paths: Option<Vec<String>>,
+    /// Absent keeps the stored switch; a new context starts with it on.
+    #[serde(default)]
+    pub limit_paths: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -173,6 +179,7 @@ pub fn import_legacy(
             instructions: source.instructions,
             archived: false,
             paths: None,
+            limit_paths: None,
         },
     )?;
     for number in input.issues {
@@ -194,8 +201,8 @@ pub fn import_legacy(
 pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, StoreError> {
     let project = get_project(conn, project)?;
     let mut stmt = conn.prepare(
-        "SELECT id, name, instructions, revision, archived, paths FROM project_context
-         WHERE project_id = ?1 ORDER BY archived, name, id",
+        "SELECT id, name, instructions, revision, archived, paths, limit_paths
+         FROM project_context WHERE project_id = ?1 ORDER BY archived, name, id",
     )?;
     let mut links = conn.prepare(
         "SELECT l.agent_id, u.id, u.name, l.model, l.effort,
@@ -214,6 +221,7 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
             revision: row.get(3)?,
             archived: row.get(4)?,
             paths: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+            limit_paths: row.get(6)?,
             agents: Vec::new(),
         })
     })?;
@@ -311,19 +319,37 @@ pub fn save(
                 params![encode(&paths), id],
             )?;
         }
-        (id, changed || moved, "project_context.updated", paths)
+        // Like the paths, the switch leaves the revision alone.
+        let switched = match input.limit_paths {
+            Some(on) => {
+                tx.execute(
+                    "UPDATE project_context SET limit_paths = ?1
+                     WHERE id = ?2 AND limit_paths <> ?1",
+                    params![on, id],
+                )? > 0
+            }
+            None => false,
+        };
+        (
+            id,
+            changed || moved || switched,
+            "project_context.updated",
+            paths,
+        )
     } else {
         let paths = wanted.unwrap_or_default();
         areas::check_context_paths(&paths)?;
         tx.execute(
-            "INSERT INTO project_context (project_id, name, instructions, archived, paths)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO project_context
+                 (project_id, name, instructions, archived, paths, limit_paths)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 project.id,
                 name,
                 instructions,
                 input.archived,
-                encode(&paths)
+                encode(&paths),
+                input.limit_paths.unwrap_or(true)
             ],
         )
         .map_err(duplicate)?;

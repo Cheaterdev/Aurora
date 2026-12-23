@@ -41,7 +41,7 @@ pub(super) async fn page(
     Query(query): Query<SetupQuery>,
 ) -> PageResult {
     let owner = project_contexts::can_manage(&actor);
-    let (user, project, contexts, agents, legacy) = store
+    let (user, project, contexts, agents, legacy, shared) = store
         .read(move |conn| {
             let user = auth::get_user(conn, actor.user_id)?;
             let project = projects::get_project(conn, &key)?;
@@ -64,7 +64,8 @@ pub(super) async fn page(
             } else {
                 Vec::new()
             };
-            Ok((user, project, contexts, agents, legacy))
+            let shared = aurora_store::write_limit::shared_paths(conn, project.id)?;
+            Ok((user, project, contexts, agents, legacy, shared))
         })
         .await?;
     let mut frame = Frame::new("Project contexts", "project-contexts");
@@ -94,6 +95,7 @@ pub(super) async fn page(
                         @for context in &contexts { (context_card(context, owner)) }
                     }
                 }
+                (shared_paths_form(&shared, owner))
                 @if owner { (context_setup(None, &agents, true, false, false)) }
                 @for context in &contexts {
                     @let open = query.setup == Some(context.id);
@@ -103,6 +105,28 @@ pub(super) async fn page(
             }
         },
     ))))
+}
+
+fn shared_paths_form(shared: &[String], owner: bool) -> Markup {
+    html! {
+        section.context-shared {
+            h2 { "Shared paths" }
+            p.hint { "Any context may change these, even while limited to its own paths." }
+            @if owner {
+                form.context-form data-form="shared-paths" {
+                    label.field { "Paths, one per line"
+                        textarea.textarea name="paths" rows="3" { (shared.join("\n")) }
+                    }
+                    p.field-msg role="alert" {}
+                    button.btn type="submit" data-variant="outline" { "Save shared paths" }
+                }
+            } @else if shared.is_empty() {
+                p.hint { "None." }
+            } @else {
+                p { (shared.join(", ")) }
+            }
+        }
+    }
 }
 
 fn setup_button(id: &str, label: &str, icon: Option<&str>, primary: bool) -> Markup {
@@ -294,6 +318,10 @@ fn context_form(context: Option<&ProjectContext>) -> Markup {
                     placeholder="Folders or files every task in this context touches" {
                     @if let Some(context) = context { (context.paths.join("\n")) }
                 } }
+                label.context-archive {
+                    input type="checkbox" name="limit_paths" checked[context.is_none_or(|context| context.limit_paths)];
+                    " Limit changes to these paths"
+                }
                 @if let Some(context) = context {
                     label.context-archive { input type="checkbox" name="archived" checked[context.archived]; " Archive context" }
                 }

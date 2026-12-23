@@ -63,6 +63,12 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             listing::ICON_WARN,
             6,
         ),
+        Kind::OutsidePaths => (
+            "Outside paths",
+            "Changes outside their context's paths",
+            listing::ICON_WARN,
+            6,
+        ),
         Kind::LinkConfirmation => (
             "Link to confirm",
             "Workflow links to confirm",
@@ -320,6 +326,12 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                     }
                     Kind::ValidationFailed => {
                         p.hint { "It leaves the inbox when a later run of the definition passes." }
+                    }
+                    Kind::OutsidePaths => {
+                        a.btn data-variant="primary" data-size="sm"
+                            href={ (item.link) "/changes#change-integration" } {
+                            "Look at the files" span.sr-only { " " (item.label) }
+                        }
                     }
                     Kind::LinkConfirmation => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {

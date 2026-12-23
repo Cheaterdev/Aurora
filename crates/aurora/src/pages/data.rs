@@ -152,6 +152,8 @@ pub struct RunPageData {
     pub remote_copy: Option<aurora_store::remote_runs::RemoteCopy>,
     /// The task's change can be integrated from its Changes tab.
     pub integrates_here: bool,
+    /// What the run's revision changes outside its context's paths.
+    pub outside_paths: Option<aurora_store::write_limit::Outside>,
 }
 
 /// The project allows integration and the task has a change to integrate
@@ -189,7 +191,23 @@ pub fn load_run(
     // commands are shown.
     let integrates_here =
         integrates_here(conn, project.id, key, detail.run.issue_number).unwrap_or(false);
+    let revision: Option<i64> =
+        aurora_store::changes::for_issue(conn, key, detail.run.issue_number)
+            .ok()
+            .flatten()
+            .and_then(|change| {
+                change
+                    .revisions
+                    .iter()
+                    .find(|r| r.run_id == id)
+                    .map(|r| r.id)
+            });
+    let outside_paths = match revision {
+        Some(revision) => aurora_store::write_limit::of_revision(conn, revision)?,
+        None => None,
+    };
     Ok(RunPageData {
+        outside_paths,
         integrates_here,
         user: auth::get_user(conn, user_id)?,
         project,
@@ -647,6 +665,8 @@ pub struct ChangesData {
     /// The newest revision's validation, and whether its gate blocks it.
     pub validation: aurora_store::validation_gate::Validation,
     pub validation_blocks: bool,
+    /// What the newest revision changes outside its context's paths.
+    pub outside_paths: Option<aurora_store::write_limit::Outside>,
     /// Why the reader has no Approve button, and who has one.
     pub no_approval: Option<String>,
     /// Why the last press of Integrate did nothing, shown above the button.
@@ -774,6 +794,10 @@ pub fn load_changes(
         validation_blocks: match &change {
             Some(change) => aurora_store::validation_gate::blocks(conn, project_id, change.id)?,
             None => false,
+        },
+        outside_paths: match change.as_ref().and_then(|c| c.revisions.last()) {
+            Some(newest) => aurora_store::write_limit::of_revision(conn, newest.id)?,
+            None => None,
         },
         no_approval: aurora_store::reviews::why_no_approval(conn, principal, key, number)?,
         change,

@@ -958,9 +958,12 @@ updating, or filtering issues in that project.
 
 ### `save_project_context`
 
-`project`, `name`, optional `instructions`, `archived`, `context_id`, and
-`request_id`. The owner can create a context or replace the fields of an
-existing context by passing its ID.
+`project`, `name`, optional `instructions`, `archived`, `paths`,
+`limit_paths`, `context_id`, and `request_id`. The owner can create a context or
+replace the fields of an existing context by passing its ID. `limit_paths`
+limits runs in the context to its paths ([agents.md](agents.md#limiting-changes-to-a-contexts-paths));
+it is on for a new context and kept when absent. No tool allows a revision that
+breaks the limit.
 
 ### `set_project_context_agent`
 

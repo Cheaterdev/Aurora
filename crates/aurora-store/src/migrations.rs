@@ -507,6 +507,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "nodeless_workflows_off",
         sql: include_str!("../migrations/0099_nodeless_workflows_off.sql"),
     },
+    Migration {
+        version: 100,
+        name: "path_limits",
+        sql: include_str!("../migrations/0100_path_limits.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

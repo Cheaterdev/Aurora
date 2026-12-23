@@ -576,6 +576,26 @@ use its current paths, also after it is archived. A project's earlier named area
 became contexts of the same name; where one already existed, the area's paths
 were added to it.
 
+### Limiting changes to a context's paths
+
+With **Limit changes to these paths** on, a run in the context reads everything
+but may change only the context's paths and the project's **shared paths**
+(edited by the owner on the same page). The switch is on for a new context and
+off for contexts that existed before it. The task's own areas do not extend the
+limit. The run keeps the limit it was created with, and its first message
+states it.
+
+When the run ends, its changed files are compared as areas are (by whole path
+components, case included; a rename counts at both its old and new path). A file
+outside, or a list of more than 500 files, which cannot be checked, means the
+revision cannot be approved or integrated. Later revisions of the same change
+carry the files too, because integrating them brings the earlier work along.
+The run page, the Changes tab and the inbox name the files.
+
+The owner can allow one revision, giving a reason; both are recorded on the
+task. A newer revision needs a new decision. An agent cannot allow it, and
+cannot move a task out of a context that limits it.
+
 Use **Import legacy contexts** on the project tab to copy approved instructions
 from an agent context. Review the suggested issue tags and select the ones to
 apply. Link agents after importing. Old sessions and run history stay attached

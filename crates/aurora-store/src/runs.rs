@@ -1191,6 +1191,7 @@ pub fn create_run_choosing(
     })?;
     let id = tx.last_insert_rowid();
     areas::keep_for_run(tx, id, issue_id)?;
+    crate::write_limit::keep_for_run(tx, id, issue_id)?;
     if let Some(event) = trigger {
         crate::workflow_engine::inherit_mark(tx, id, event)?;
     }
@@ -2624,6 +2625,8 @@ fn apply_worktree_end(
     if changed == 0 {
         return Ok(false);
     }
+    // Before the revision: what reads it expects the check done.
+    crate::write_limit::record_outside(tx, run_id, &end.files)?;
     changes::record_run_end(tx, run_id, end)?;
     Ok(true)
 }

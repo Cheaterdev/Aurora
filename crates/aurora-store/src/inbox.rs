@@ -12,14 +12,15 @@
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
 //! | `validation_failed` | a validation run failed on the card's change (also on a completed card) | a later run of the same definition on the card passing; archiving or canceling the card |
+//! | `outside_paths` | the newest revision of the card's change has files outside its context's paths (also on a completed card) | the owner allowing that revision, the change no longer worked on; archiving or canceling the card |
 //! | `link_confirmation` | a workflow link waits for confirmation on the card | Confirm or Reject |
 //! | `workflow_limit` | a "Waiting for a person" marker is open on the card | Dismiss, or a person changing the workflow |
 //! | `held` | the card carries the hold label of an enabled workflow | removing the label, disabling the workflow, unsetting its hold label |
 //! | `idea_questions` | the idea is at `needs_answers` | answering the questions, or dropping the idea |
 //! | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, or dropping the idea |
 //!
-//! Every card kind but `validation_failed` also ends when the card is archived
-//! or enters a completed or canceled column. Several signals about the same card or idea collapse
+//! Every card kind but `validation_failed` and `outside_paths` also ends when
+//! the card is archived or enters a completed or canceled column. Several signals about the same card or idea collapse
 //! into one item; the item shows the most pressing one (the order of [`Kind`])
 //! and keeps the others in `signals`. Its age is that of its oldest signal.
 //!
@@ -57,6 +58,8 @@ pub enum Kind {
     ReviewRequest,
     /// A validation run failed.
     ValidationFailed,
+    /// A revision changes files outside its context's paths.
+    OutsidePaths,
     /// A workflow link waits for a person to confirm or reject it.
     LinkConfirmation,
     /// A workflow stopped at a limit and left a "Waiting for a person" marker.
@@ -71,11 +74,12 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
         Kind::ReviewRequest,
         Kind::ValidationFailed,
+        Kind::OutsidePaths,
         Kind::LinkConfirmation,
         Kind::WorkflowLimit,
         Kind::Held,
@@ -89,6 +93,7 @@ impl Kind {
             Kind::NeedsPerson => "needs_person",
             Kind::ReviewRequest => "review_request",
             Kind::ValidationFailed => "validation_failed",
+            Kind::OutsidePaths => "outside_paths",
             Kind::LinkConfirmation => "link_confirmation",
             Kind::WorkflowLimit => "workflow_limit",
             Kind::Held => "held",
@@ -103,6 +108,7 @@ impl Kind {
             "needs_person" => Kind::NeedsPerson,
             "review_request" => Kind::ReviewRequest,
             "validation_failed" => Kind::ValidationFailed,
+            "outside_paths" => Kind::OutsidePaths,
             "link_confirmation" => Kind::LinkConfirmation,
             "workflow_limit" => Kind::WorkflowLimit,
             "held" => Kind::Held,
@@ -304,6 +310,30 @@ const SIGNALS: &str = concat!(
                        JOIN change nc ON nc.id = nv.change_id
                        WHERE n.definition_id = r.definition_id AND n.id > r.id
                          AND n.state IN ('passed', 'failed') AND nc.issue_id = i.id)
+     UNION ALL
+     SELECT 'outside_paths', p.key, 'card', i.number, i.title,
+            cr.created,
+            'the change touches files outside its context''s paths: '
+                || COALESCE((SELECT group_concat(f.value, ', ')
+                             FROM (SELECT DISTINCT j.value AS value
+                                   FROM change_revision x
+                                   JOIN run xr ON xr.id = x.run_id, json_each(xr.outside_paths) j
+                                   WHERE x.change_id = ch.id ORDER BY 1) f),
+                            'too many files changed to check them all'),
+            'the revision is not approved or integrated until the owner allows it',
+            NULL, NULL, NULL, NULL
+     FROM change ch
+     JOIN change_revision cr
+       ON cr.id = (SELECT MAX(x.id) FROM change_revision x WHERE x.change_id = ch.id)
+     JOIN issue i ON i.id = ch.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE ch.state IN ('open', 'published') AND i.archived = 0 AND c.state_type <> 'canceled'
+       AND EXISTS (SELECT 1 FROM change_revision x JOIN run xr ON xr.id = x.run_id
+                   WHERE x.change_id = ch.id AND xr.write_limit IS NOT NULL
+                     AND (xr.outside_paths <> '[]' OR xr.changed_paths_cut <> 0))
+       AND NOT EXISTS (SELECT 1 FROM path_override o
+                       WHERE o.change_id = ch.id AND o.revision_id = cr.id)
      UNION ALL
      SELECT 'link_confirmation', p.key, 'card', i.number, i.title,
             COALESCE(f.decided, f.due, f.created),

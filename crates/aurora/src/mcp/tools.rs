@@ -943,7 +943,7 @@ fn build_specs() -> Vec<Spec> {
                     ("project", string("Only items of this project")),
                     (
                         "kind",
-                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "review_request", "link_confirmation", "workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
+                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
                     ),
                 ],
                 &[],
@@ -972,6 +972,12 @@ fn build_specs() -> Vec<Spec> {
                     (
                         "paths",
                         json!({"type": "array", "items": {"type": "string"}, "description": "Paths every task in the context touches, written like issue areas. Absent keeps them."}),
+                    ),
+                    (
+                        "limit_paths",
+                        boolean(
+                            "Limit changes to these paths (and the project's shared ones). Absent keeps it; a new context starts with it on.",
+                        ),
                     ),
                 ],
                 &["project", "name"],
@@ -4308,6 +4314,7 @@ async fn save_project_context(
                     .map_err(|_| expected("paths", "an array of strings"))?,
             ),
         },
+        limit_paths: args.opt_bool("limit_paths")?,
     };
     args.finish()?;
     write_tool(store, request, move |tx| {

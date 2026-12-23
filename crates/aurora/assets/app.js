@@ -2049,9 +2049,18 @@
         name: fields.name.value,
         instructions: fields.instructions.value,
         archived: Boolean(fields.archived && fields.archived.checked),
-        paths: fields.paths.value.split('\n').map(function (line) { return line.trim(); }).filter(Boolean)
+        paths: fields.paths.value.split('\n').map(function (line) { return line.trim(); }).filter(Boolean),
+        limit_paths: fields.limit_paths.checked
       }).then(function (context) {
         reopenContextSetup(context.id, id ? null : 'agents');
+      });
+    },
+    'shared-paths': function (form) {
+      return api('PUT', '/projects/' + encodeURIComponent(project) + '/shared-paths', {
+        paths: form.elements.paths.value.split('\n').map(function (line) { return line.trim(); }).filter(Boolean)
+      }).then(function (saved) {
+        form.elements.paths.value = saved.paths.join('\n');
+        message($('.field-msg', form), 'Saved', 'saved');
       });
     },
     'project-context-link': function (form, submitter) {

@@ -68,6 +68,7 @@ async fn project_context_controls_runs_and_snapshots_the_instructions() {
                     instructions: "Original instructions".into(),
                     archived: false,
                     paths: None,
+                    limit_paths: None,
                 },
             )?;
             project_contexts::set_link(
@@ -123,6 +124,7 @@ async fn project_context_controls_runs_and_snapshots_the_instructions() {
                     instructions: "New instructions".into(),
                     archived: false,
                     paths: None,
+                    limit_paths: None,
                 },
             )?;
             let next = create_run_choosing(tx, 19, Some(1), new_run(builder, 4), &Pick::Auto)?.run;

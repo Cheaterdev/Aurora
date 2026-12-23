@@ -329,6 +329,21 @@ pub fn render_prompt_with(
             output.truncated |= back.truncated;
         }
     }
+    // Not a template variable: no template can leave the limit out.
+    let limit = match request.run_id {
+        Some(id) => crate::write_limit::of_run(conn, id)?,
+        None => {
+            let issue: i64 = conn.query_row(
+                "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+                rusqlite::params![context.project_id, request.number],
+                |row| row.get(0),
+            )?;
+            crate::write_limit::of_issue(conn, issue)?
+        }
+    };
+    if let Some(limit) = limit {
+        output.text = format!("{}\n\n{}\n", output.text.trim_end(), limit.statement());
+    }
     Ok(Rendered {
         chars: output.text.chars().count(),
         text: output.text,

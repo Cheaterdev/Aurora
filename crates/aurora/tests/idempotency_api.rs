@@ -384,7 +384,7 @@ async fn review_world(s: &Server) -> (i64, [i64; 2], i64, i64) {
         Some(json!({"name": "Task"})),
     )
     .await;
-    for title in ["Review me", "Comment on me"] {
+    for title in ["Review me", "Comment on me", "Allow me"] {
         s.ok(
             "POST",
             "/api/v1/projects/REV/issues",
@@ -395,7 +395,20 @@ async fn review_world(s: &Server) -> (i64, [i64; 2], i64, i64) {
     let work = "1111111111111111111111111111111111111111".to_string();
     let repo = std::env::temp_dir().join("aurora-idempotency-review-repo");
     common::change::seed(&s.store, 1, "REV", 1, "rev-bot", &repo, work.clone()).await;
-    common::change::seed(&s.store, 1, "REV", 2, "rev-bot-two", &repo, work).await;
+    common::change::seed(&s.store, 1, "REV", 2, "rev-bot-two", &repo, work.clone()).await;
+    common::change::seed(&s.store, 1, "REV", 3, "rev-bot-three", &repo, work).await;
+    // REV-3's run changed a file outside its limit.
+    s.store
+        .write(|tx| {
+            Ok(tx.execute(
+                "UPDATE run SET write_limit = '{\"paths\":[\"docs\"],\"shared\":[]}',
+                        outside_paths = '[\"x\"]'
+                 WHERE id = (SELECT MAX(id) FROM run)",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
     let (commented_review, review_thread) = s
         .store
         .write(|tx| {
@@ -2151,6 +2164,20 @@ fn samples(w: &World) -> Vec<Sample> {
             200,
         )
         .body(json!({"reason": "urgent"}), json!({"reason": "later"})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/change/paths-override",
+            "/projects/REV/issues/3/change/paths-override",
+            200,
+        )
+        .body(json!({"reason": "urgent"}), json!({"reason": "later"})),
+        sample(
+            "PUT",
+            "/projects/{key}/shared-paths",
+            "/projects/REV/shared-paths",
+            200,
+        )
+        .body(json!({"paths": ["docs"]}), json!({"paths": ["scripts"]})),
         sample(
             "POST",
             "/projects/{key}/issues/{number}/change/reviews/{review}/reviewers",

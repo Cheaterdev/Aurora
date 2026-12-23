@@ -1535,7 +1535,8 @@ struct OverrideForm {
     /// The revision the page showed; an override never lands on a newer one.
     revision: String,
     reason: Option<String>,
-    /// `validation` for the validation gate; the review gate otherwise.
+    /// `validation` for the validation gate, `paths` for the path limit; the
+    /// review gate otherwise.
     gate: Option<String>,
 }
 
@@ -1553,11 +1554,11 @@ async fn override_submit(
         .to_string();
     let by = principal;
     let (k, rev, why) = (key.clone(), revision.clone(), reason.clone());
-    let validation = form.gate.as_deref() == Some("validation");
-    let what: &[u8] = if validation {
-        b"page-validation-override"
-    } else {
-        b"page-override"
+    let gate = form.gate.unwrap_or_default();
+    let what: &[u8] = match gate.as_str() {
+        "validation" => b"page-validation-override",
+        "paths" => b"page-paths-override",
+        _ => b"page-override",
     };
     let applied = contexts::apply(
         &store,
@@ -1581,10 +1582,18 @@ async fn override_submit(
                 .into());
             }
             let now = aurora_store::now_millis();
-            if validation {
-                aurora_store::validation_gate::override_validation(tx, now, &by, &k, number, &why)?;
-            } else {
-                aurora_store::review_gate::override_review(tx, now, &by, &k, number, &why)?;
+            match gate.as_str() {
+                "validation" => {
+                    aurora_store::validation_gate::override_validation(
+                        tx, now, &by, &k, number, &why,
+                    )?;
+                }
+                "paths" => {
+                    aurora_store::write_limit::override_paths(tx, now, &by, &k, number, &why)?;
+                }
+                _ => {
+                    aurora_store::review_gate::override_review(tx, now, &by, &k, number, &why)?;
+                }
             }
             Ok(())
         },
