@@ -25,7 +25,9 @@ This page is for the person who runs the receiver. The endpoints are in
   starts the server with `--allow-insecure-webhooks`.
   Credentials in the URL are refused; put no secret in the URL (use the
   signature). Redirects are not followed.
-* `kinds` is required: the event kinds to send, `issue.moved`, or a family,
+* `kinds` is required, and may be empty for a webhook that only
+  [workflows](#what-a-workflow-sends) send to: the event kinds to send,
+  `issue.moved`, or a family,
   `issue.*`. They are the kinds extensions can read (`docs/extensions.md`):
   project, column, issue type, label, issue, link, comment, document and run
   events. Users, keys, agents, backups, automations and webhooks are not sent.
@@ -68,6 +70,28 @@ Headers:
 | `X-Aurora-Timestamp` | unix seconds, set again on each try |
 | `X-Aurora-Signature` | `sha256=` and the hex HMAC-SHA256 of `<timestamp>.<body>` with the secret |
 | `User-Agent` | `Aurora-Webhooks/1` |
+
+## What a workflow sends
+
+A workflow's [send webhook](workflows.md#sending-a-webhook) block sends to the
+webhook it names, whatever `kinds` that webhook has, and nothing reaches it by
+subscription. It is the same request and envelope, with `kind` (and
+`X-Aurora-Event`) `workflow.webhook_sent`, the `automation` user as `actor` and
+the workflow as `subject`. The `payload`:
+
+```json
+{
+  "workflow": "notify",
+  "link": "tell",
+  "webhook": "ci",
+  "issue": {"id": 7, "key": "DEMO-4", "title": "Fix it", "state_type": "completed"},
+  "trigger": {"id": 411, "kind": "run.finished", "payload": {}}
+}
+```
+
+`issue` is the card as it was when the block acted. `trigger` is the event that
+set the workflow off, with its own payload as in the event log; for a block
+after another it is the one that set off the first.
 
 ## Check the signature
 

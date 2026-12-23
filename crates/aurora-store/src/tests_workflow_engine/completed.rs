@@ -716,6 +716,7 @@ async fn with_batch_check() -> (tempfile::TempDir, Store) {
     store
         .write(|tx| {
             let request = crate::workflow_templates::Import {
+                webhooks: Default::default(),
                 template: json!(crate::workflow_templates::BATCH_CHECK_NAME),
                 roles: [(
                     "Tester".to_string(),

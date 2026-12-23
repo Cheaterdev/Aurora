@@ -547,6 +547,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
         "assign" => &["action.assignee_id"],
         "add_label" | "remove_label" => &["action.label_id"],
         "start_agent" => &["action.agent", "action.message", "action.context"],
+        "send_webhook" => &["action.webhook"],
         _ => &[],
     };
     let what = match (block, trigger) {

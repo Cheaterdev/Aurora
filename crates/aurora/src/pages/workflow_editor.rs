@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::auth::{self as store_auth, Principal, Role, User};
 use aurora_store::projects::{self, Project};
 use aurora_store::workflow_layout::{self, BLOCK, Layout};
 use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME, Template};
@@ -85,6 +85,8 @@ pub struct ImportData {
     pub template: Option<Template>,
     /// The agents of the project.
     pub agents: Vec<String>,
+    /// The webhooks of the project.
+    pub webhooks: Vec<String>,
     /// An update the project was offered and has not applied.
     pub offer: Option<Imported>,
 }
@@ -149,7 +151,19 @@ fn choices(c: &Conn, principal: &Principal, key: &str) -> Result<Choices, StoreE
             .filter(|user| !user.disabled)
             .map(|user| (user.id, user.name))
             .collect(),
+        webhooks: webhook_names(c, principal, key)?,
     })
+}
+
+/// Agents may not read webhooks, and cannot save a workflow that sends anyway.
+fn webhook_names(c: &Conn, principal: &Principal, key: &str) -> Result<Vec<String>, StoreError> {
+    if principal.role == Role::Agent {
+        return Ok(Vec::new());
+    }
+    Ok(aurora_store::webhooks::list(c, principal, key)?
+        .into_iter()
+        .map(|hook| hook.name)
+        .collect())
 }
 
 /// The editor of the saved workflow `name`, or of a new one.
@@ -509,7 +523,10 @@ pub struct ImportForm {
     pub request_id: String,
     /// `roles`: only show the page that gives the roles an agent.
     pub step: String,
-    /// The agent picked for each role, as `role.NAME`.
+    /// `name = webhook` lines, as `roles`.
+    pub webhooks: String,
+    /// The agent picked for each role, as `role.NAME`, and the webhook for
+    /// each one of the file, as `webhook.NAME`.
     #[serde(flatten)]
     pub picks: BTreeMap<String, String>,
 }
@@ -523,7 +540,21 @@ impl ImportForm {
             {
                 self.roles.push_str(&format!("\n{role} = {agent}"));
             }
+            if let Some(hook) = name.strip_prefix("webhook.")
+                && !agent.trim().is_empty()
+            {
+                self.webhooks.push_str(&format!("\n{hook} = {agent}"));
+            }
         }
+    }
+
+    pub fn webhook_of(&self, name: &str) -> Option<&str> {
+        self.webhooks
+            .lines()
+            .rev()
+            .filter_map(|line| line.rsplit_once('='))
+            .find(|(file, _)| file.trim().eq_ignore_ascii_case(name))
+            .map(|(_, here)| here.trim())
     }
 
     pub fn agent_of(&self, role: &str) -> Option<&str> {
@@ -554,6 +585,7 @@ fn import_data(
     Ok(ImportData {
         shell: shell(c, principal, key, None)?,
         agents: workflows::agent_names(c, principal, key)?,
+        webhooks: webhook_names(c, principal, key)?,
         form,
         template,
         offer: None,
@@ -620,9 +652,17 @@ fn request(form: &ImportForm, template: Value, own_name: &str) -> Result<Import,
             .map(Some)
             .map_err(|_| format!("{what} must be a number"))
     };
+    // A webhook's name may hold `=`; the project's own is after the last one.
+    let webhooks = form
+        .webhooks
+        .lines()
+        .filter_map(|line| line.rsplit_once('='))
+        .map(|(file, here)| (file.trim().to_string(), here.trim().to_string()))
+        .collect();
     Ok(Import {
         template,
         roles,
+        webhooks,
         // The template's own name says nothing: a workflow that took an earlier
         // version may have another name here and is still offered the update.
         name: Some(form.name.trim().to_string()).filter(|n| !n.is_empty() && n != own_name),
@@ -677,6 +717,7 @@ pub(super) async fn import(
                     key.as_bytes(),
                     form.template.as_bytes(),
                     form.roles.as_bytes(),
+                    form.webhooks.as_bytes(),
                     form.name.as_bytes(),
                     form.plan_document.as_bytes(),
                     form.update.as_bytes(),

@@ -218,6 +218,7 @@ fn set_up(data: &ImportData, template: &Template) -> Markup {
     let update = data.offer.as_ref().and_then(|o| o.update.as_ref());
     let updating = data.updating();
     let roles = update.map_or(&template.roles, |u| &u.unmapped_roles);
+    let hooks = update.map_or(&template.webhooks, |u| &u.unmapped_webhooks);
     let asks_plan = !updating
         && template
             .workflow
@@ -237,6 +238,7 @@ fn set_up(data: &ImportData, template: &Template) -> Markup {
             @if updating {
                 input type="hidden" name="name" value=(form.name);
                 input type="hidden" name="roles" value=(form.roles);
+                input type="hidden" name="webhooks" value=(form.webhooks);
                 input type="hidden" name="update"
                     value=(update.map_or_else(|| form.update.clone(), |u| u.workflow_version.to_string()));
             }
@@ -290,6 +292,9 @@ fn set_up(data: &ImportData, template: &Template) -> Markup {
                     @if !roles.is_empty() {
                         (cast(data, template, roles, updating && update.is_none()))
                     }
+                    @if !hooks.is_empty() {
+                        (endpoints(data, hooks, updating && update.is_none()))
+                    }
                 }
                 footer {
                     span.wf-need role="status" { (need(data, roles, updating && update.is_none())) }
@@ -301,6 +306,33 @@ fn set_up(data: &ImportData, template: &Template) -> Markup {
             }
         }
         @if !updating { (new_dialog(key)) }
+    }
+}
+
+/// One list per webhook of the file with the project's that takes its place.
+fn endpoints(data: &ImportData, names: &[String], optional: bool) -> Markup {
+    let key = &data.shell.project.key;
+    html! {
+        div.field {
+            span.label { "Which webhook to send to" }
+            @if data.webhooks.is_empty() {
+                p.hint {
+                    "This project has no webhook yet. The owner adds one on the "
+                    a href={ "/p/" (key) "/webhooks" } { "Webhooks page" } "."
+                }
+            }
+            @for name in names {
+                @let chosen = data.form.webhook_of(name).unwrap_or(name);
+                label.label { (name) }
+                select.select name={ "webhook." (name) } aria-label={ "Webhook for " (name) }
+                    required[!optional] {
+                    option value="" { (if optional { "As it is now" } else { "Choose a webhook" }) }
+                    @for here in &data.webhooks {
+                        option value=(here) selected[!optional && here.eq_ignore_ascii_case(chosen)] { (here) }
+                    }
+                }
+            }
+        }
     }
 }
 

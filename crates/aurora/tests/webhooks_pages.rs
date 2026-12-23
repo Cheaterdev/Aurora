@@ -289,17 +289,17 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     assert!(plain.body.contains("role=\"alert\""));
     assert!(plain.body.contains("http://hooks.example.com/a"));
     assert!(!plain.body.contains("whsec_"));
-    let no_kinds = server
+    let bad_kind = server
         .post(
             "/p/WEB/webhooks/new",
             &[
                 ("name", "deploys"),
                 ("url", "https://hooks.example.com/a"),
-                ("kinds", "  "),
+                ("kinds", "nonsense"),
             ],
         )
         .await;
-    assert_eq!(no_kinds.status, 422, "{}", no_kinds.body);
+    assert_eq!(bad_kind.status, 422, "{}", bad_kind.body);
     assert_eq!(server.count("SELECT COUNT(*) FROM webhook").await, 0);
 
     // A good one: the answer shows the secret, once.

@@ -122,12 +122,15 @@ pub fn default_action(kind: &str, choices: &Choices) -> Value {
         "start_agent" => {
             json!({ "kind": kind, "agent": choices.agents.first().map_or("", String::as_str) })
         }
+        "send_webhook" => {
+            json!({ "kind": kind, "webhook": choices.webhooks.first().map_or("", String::as_str) })
+        }
         _ => json!({ "kind": kind }),
     }
 }
 
 /// The kinds a block can do, in the order of the menu.
-pub const BLOCK_KINDS: [&str; 7] = [
+pub const BLOCK_KINDS: [&str; 8] = [
     "move",
     "comment",
     "create_card",
@@ -135,6 +138,7 @@ pub const BLOCK_KINDS: [&str; 7] = [
     "add_label",
     "remove_label",
     "start_agent",
+    "send_webhook",
 ];
 
 fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {

@@ -80,7 +80,7 @@ position; renaming it in the text does not.
 - Add a node with the button of its agent above the canvas, or double-click the
   background. Under the canvas, **Add node** adds one with a key you choose.
 - Add an action block from the **Action** menu: move the card, comment, create a
-  card, assign, add or remove a label, or start an agent. It starts on "card
+  card, assign, add or remove a label, start an agent or send a webhook. It starts on "card
   moved"; change the event and the rest in its fields.
 - Connect two blocks, so that one [follows](#blocks-after-blocks) the other, by
   dragging from the dot under the first to the second, or with `L` on the first
@@ -183,7 +183,7 @@ by posting the page, and deleting does not ask.
 | `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
 | `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
-| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`. | required |
+| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
@@ -213,6 +213,7 @@ thing, and no node is needed for it.
 | `assign` | Assigns the card to `assignee_id`, a user; `null` (which must be written) unassigns. |
 | `add_label`, `remove_label` | Adds or removes `label_id`, keeping the other labels. |
 | `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
+| `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
 
 - It acts as the user `automation`, with an agent's authority, as an
   [automation](automations.md) does.
@@ -265,6 +266,31 @@ thing, and no node is needed for it.
 - The blocks applied together can start only one agent this way. A block that
   waits or asks has a firing of its own and can start another.
 - On a `run.*` event the block needs a round limit. It cannot follow a completed
+  initiative, which has no card.
+
+### Sending a webhook
+
+```json
+{ "name": "notify",
+  "links": [ { "key": "tell", "on": "run.finished", "round_limit": 3,
+               "action": { "kind": "send_webhook", "webhook": "ci" } } ] }
+```
+
+- `webhook` is the name of a [webhook](webhooks.md) of the project, ignoring
+  case. The definition holds no URL or secret. A webhook with no event kinds is
+  one that only workflows send to.
+- **Only the owner** can save a definition with this block, however it is saved
+  (create, edit, template import or update). Agents cannot, also with
+  `manage_workflows`, and neither can members or extensions.
+- The delivery is written in the firing's transaction, once, and sent like any
+  other: the same signature, retries, log and rules for private addresses
+  ([Webhooks](webhooks.md#what-a-workflow-sends) has the payload).
+- A firing is `refused` when the webhook is switched off or gone. A delivery
+  already waiting when it is switched off stays until it is turned on again or
+  is given up after 24 hours.
+- Renaming or deleting a webhook does not change the workflows that name it:
+  they are refused until edited.
+- It starts no run, so it needs no budget. It cannot follow a completed
   initiative, which has no card.
 
 ### Blocks after blocks
@@ -1014,6 +1040,12 @@ written as a reference:
 An agent that only an action block starts or assigns gets a role of its own,
 `Agent of <link key>`, which the import maps like any other. A `start_agent`
 block with a `context` cannot be exported, nor a block that assigns a person.
+
+A `send_webhook` block's webhook is written as `{"$webhook": "name"}`, and the
+file lists the names in `webhooks`. The import says which webhook of the project
+takes each one, as `"webhooks": {"name in the file": "name here"}`, and is
+refused with the unmapped names and the project's webhooks otherwise. An update
+keeps the webhook a block already has.
 
 The export reads no keys, agent settings, runs or activity. Text shaped like an
 Aurora API key is replaced by `aur_[redacted]`; **other secrets typed into a

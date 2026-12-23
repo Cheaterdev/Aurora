@@ -2226,6 +2226,7 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
         LinkAction::Assign { .. }
         | LinkAction::AddLabel { .. }
         | LinkAction::RemoveLabel { .. }
+        | LinkAction::SendWebhook { .. }
         | LinkAction::StartAgent { .. } => None,
     }
 }
@@ -2363,6 +2364,20 @@ fn board_action(
         }
         LinkAction::Assign { assignee_id } => {
             assign(*assignee_id)?;
+        }
+        LinkAction::SendWebhook { webhook } => {
+            let send = crate::webhooks::FromWorkflow {
+                project_id: due.project_id,
+                workflow_id: workflow.id,
+                workflow: &workflow.definition.name,
+                link: &link.key,
+                webhook,
+                issue_id: due.issue_id,
+                trigger: event,
+            };
+            if let Err(why) = crate::webhooks::send_for_workflow(tx, now, actor.user_id, &send)? {
+                return Ok(Err(No::Refused(why)));
+            }
         }
         LinkAction::AddLabel { label_id } | LinkAction::RemoveLabel { label_id } => {
             let add = matches!(link.action, LinkAction::AddLabel { .. });
@@ -2642,6 +2657,7 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
             LinkAction::RemoveLabel { label_id } => {
                 format!("remove the label {}", label(*label_id)?)
             }
+            LinkAction::SendWebhook { webhook } => format!("send it to the webhook {webhook}"),
             LinkAction::StartAgent { agent, .. } => format!("start a run of agent {agent}"),
         })
     };

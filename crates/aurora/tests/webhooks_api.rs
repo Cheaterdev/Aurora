@@ -903,6 +903,67 @@ fn a_pending_retry_survives_a_restart_and_is_sent_after_it() {
     assert_checks_green(&db, "after the restart");
 }
 
+#[test]
+fn a_workflow_block_sends_retries_and_survives_restarts() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let receiver = Receiver::start(vec![reply(500)]);
+    let env = [
+        ("AURORA_WORKFLOW_ENGINE", "1"),
+        ("AURORA_WEBHOOK_RETRY_DELAYS_MS", "3000"),
+    ];
+    let mut server = start(&db, None, &env);
+    let addr = server.addr.clone();
+    let (_, done) = board(&addr, &owner);
+    let hook = create_hook(&addr, &owner, &receiver.url(), &[]);
+    let id = hook["id"].as_i64().expect("id");
+    let definition = json!({"name": "notify", "links": [
+        {"key": "tell", "on": "issue.moved", "settle_seconds": 3,
+         "action": {"kind": "send_webhook", "webhook": "hook"}}
+    ]});
+    let made = json!({"definition": definition});
+    let path = "/api/v1/projects/TRK/workflows";
+    ok(&addr, &owner, "POST", path, Some(made));
+    let enable = "/api/v1/projects/TRK/workflows/notify/enable";
+    ok(&addr, &owner, "POST", enable, None);
+
+    // Killed between the event and the send.
+    move_issue(&addr, &owner, done);
+    server.kill();
+    drop(server);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM webhook_delivery"), 0);
+    assert!(receiver.hits().is_empty());
+
+    // Killed again with the first try failed and the second still to come.
+    let mut server = start(&db, None, &env);
+    receiver.wait_for(1);
+    let until = Instant::now() + Duration::from_secs(30);
+    while count(&db, "SELECT COUNT(*) FROM webhook_attempt") < 1 {
+        assert!(Instant::now() < until, "the failed try was never recorded");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server.kill();
+    drop(server);
+
+    let again = start(&db, None, &env);
+    let addr = again.addr.clone();
+    let hits = receiver.wait_for(2);
+    assert_eq!(hits[1].header("x-aurora-event"), "workflow.webhook_sent");
+    assert_eq!(
+        hits[1].header("x-aurora-delivery"),
+        hits[0].header("x-aurora-delivery")
+    );
+    assert!(hits[1].header("x-aurora-signature").starts_with("sha256="));
+    let body: Value = serde_json::from_str(&hits[1].body).expect("json");
+    assert_eq!(body["payload"]["issue"]["key"], "TRK-1");
+    let delivery = deliveries(&addr, &owner, id)[0]["id"].as_i64().expect("id");
+    wait_state(&addr, &owner, id, delivery, "delivered");
+    assert_eq!(deliveries(&addr, &owner, id).len(), 1);
+    drop(again);
+    assert_checks_green(&db, "after a workflow's webhook");
+}
+
 // ---- the HTTP client, in-process ----
 
 fn client(policy: UrlPolicy, timeout: Duration, resolver: Resolver) -> Client {

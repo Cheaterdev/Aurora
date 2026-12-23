@@ -967,7 +967,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "workflow.arranged"
         | "workflow.plan_check"
         | "workflow.plan_validated"
-        | "workflow.replan_needed" => {}
+        | "workflow.replan_needed"
+        | "workflow.webhook_sent" => {}
         "workflow.created" => {
             s.workflows.insert(
                 e.entity_id,

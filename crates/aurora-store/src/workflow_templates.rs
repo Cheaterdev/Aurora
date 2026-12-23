@@ -97,6 +97,10 @@ pub struct Template {
     /// An import reads them from the nodes, not from this list.
     #[serde(default)]
     pub roles: Vec<String>,
+    /// The webhooks the blocks send to, by the name they had; an import says
+    /// which of the project's takes each. Read from the blocks, as `roles`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhooks: Vec<String>,
     /// The definition without name, description, agents and planning document.
     pub workflow: Map<String, Value>,
 }
@@ -135,6 +139,9 @@ pub struct Import {
     /// By role, ignoring case.
     #[serde(default)]
     pub roles: BTreeMap<String, Binding>,
+    /// The project's webhook for each one the template names, ignoring case.
+    #[serde(default)]
+    pub webhooks: BTreeMap<String, String>,
     /// The new workflow's name. Absent: the template's.
     #[serde(default)]
     pub name: Option<String>,
@@ -170,6 +177,9 @@ pub struct Update {
     pub edited_here: bool,
     /// The roles that need an agent in `roles` before it can be applied.
     pub unmapped_roles: Vec<String>,
+    /// The webhooks that need one in `webhooks` before it can be applied.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmapped_webhooks: Vec<String>,
     /// What the new file changes compared with the earlier one.
     pub differences: Vec<Difference>,
 }
@@ -193,6 +203,7 @@ enum Target {
     AgentName,
     AgentId,
     AgentUser,
+    Webhook,
 }
 
 impl Target {
@@ -205,6 +216,7 @@ impl Target {
             Target::AgentName => "$agent",
             Target::AgentId => "$agent_id",
             Target::AgentUser => "$agent_user",
+            Target::Webhook => "$webhook",
         }
     }
 
@@ -259,6 +271,7 @@ fn each_reference(def: &mut Map<String, Value>, swap: &mut Swap<'_>) -> Result<(
             ("label_id", Target::Label),
             ("assignee_id", Target::AgentUser),
             ("agent", Target::AgentName),
+            ("webhook", Target::Webhook),
         ] {
             let value = link
                 .get_mut("action")
@@ -367,6 +380,25 @@ fn roles_of(def: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
+/// The webhook a block of a file names.
+fn block_webhook(link: &Value) -> Option<&str> {
+    link.pointer("/action/webhook/$webhook")
+        .and_then(Value::as_str)
+}
+
+/// The distinct webhooks of a file, as first written.
+fn webhooks_of(def: &Map<String, Value>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let links = def.get("links").and_then(Value::as_array);
+    links
+        .into_iter()
+        .flatten()
+        .filter_map(block_webhook)
+        .filter(|name| seen.insert(role_key(name)))
+        .map(|name| name.trim().to_string())
+        .collect()
+}
+
 // ---- export ----
 
 /// The columns of a state type, in board order.
@@ -400,6 +432,8 @@ fn portable(
             .optional()?)
     };
     let reference = match target {
+        // A definition holds the name already.
+        Target::Webhook => value.clone(),
         Target::Column => {
             let id = value.as_i64().ok_or_else(unknown)?;
             let state = text(
@@ -598,6 +632,7 @@ pub fn export(
     let name = name.trim();
     check_heading(name, version, &description)?;
     let roles = roles_of(&body);
+    let webhooks = webhooks_of(&body);
     let mut file = Value::Object(body);
     redact(&mut file);
     let Value::Object(body) = file else {
@@ -610,6 +645,10 @@ pub fn export(
         version,
         description: crate::runs::redact_keys(&description),
         roles: roles.iter().map(|r| crate::runs::redact_keys(r)).collect(),
+        webhooks: webhooks
+            .iter()
+            .map(|w| crate::runs::redact_keys(w))
+            .collect(),
         workflow: body,
     })
 }
@@ -652,6 +691,7 @@ pub fn open(raw: &Value) -> Result<Template, StoreError> {
         None => read_template(raw)?,
     };
     template.roles = roles_of(&template.workflow);
+    template.webhooks = webhooks_of(&template.workflow);
     Ok(template)
 }
 
@@ -747,10 +787,66 @@ fn cast_roles(
     Ok((cast, created))
 }
 
+/// The project's webhook for each one the file names, by [`role_key`]. Refused
+/// unless every one, and nothing else, is mapped to a webhook it has.
+fn pick_webhooks(
+    conn: &Connection,
+    project: &Project,
+    wanted: &[String],
+    given: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, StoreError> {
+    let mut stmt = conn.prepare("SELECT name FROM webhook WHERE project_id = ?1 ORDER BY name")?;
+    let known = stmt
+        .query_map([project.id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut picked = BTreeMap::new();
+    for (name, to) in given {
+        let here = known
+            .iter()
+            .find(|k| k.eq_ignore_ascii_case(to.trim()))
+            .ok_or_else(|| {
+                refused(
+                    "webhooks",
+                    format!("{to:?} is not a webhook of project {}", project.key),
+                )
+            })?;
+        if picked.insert(role_key(name), here.clone()).is_some() {
+            return Err(refused("webhooks", format!("{name:?} is mapped twice")));
+        }
+    }
+    let unmapped: Vec<&str> = wanted
+        .iter()
+        .filter(|w| !picked.contains_key(&role_key(w)))
+        .map(String::as_str)
+        .collect();
+    if !unmapped.is_empty() {
+        let known = if known.is_empty() {
+            "none; the owner adds them".to_string()
+        } else {
+            known.join(", ")
+        };
+        return Err(invalid(format!(
+            "say which webhook each one of this template is before it can be imported; not \
+             mapped: {}. Webhooks of project {}: {known}",
+            unmapped.join(", "),
+            project.key
+        )));
+    }
+    let asked: BTreeSet<String> = wanted.iter().map(|w| role_key(w)).collect();
+    if let Some(extra) = picked.keys().find(|key| !asked.contains(*key)) {
+        return Err(refused(
+            "webhooks",
+            format!("the template names no webhook {extra:?}"),
+        ));
+    }
+    Ok(picked)
+}
+
 fn local(
     conn: &Connection,
     project: &Project,
     cast: &BTreeMap<String, String>,
+    webhooks: &BTreeMap<String, String>,
     value: &Value,
     target: Target,
     place: &Place<'_>,
@@ -795,6 +891,11 @@ fn local(
             .optional()?)
     };
     Ok(match target {
+        Target::Webhook => json!(
+            webhooks
+                .get(&role_key(name))
+                .ok_or_else(|| missing(format!("webhook mapped for {name:?}")))?
+        ),
         Target::Label => json!(
             id(
                 "SELECT id FROM label WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE
@@ -1012,6 +1113,8 @@ pub fn import(
     let mut body = template.workflow.clone();
     let roles = roles_of(&body);
     let mut bindings = request.roles;
+    let webhooks = webhooks_of(&body);
+    let mut chosen = request.webhooks;
 
     let mut target = None;
     if let Some(origin) = older_copy(tx, &project, &template, request.name.as_deref())? {
@@ -1033,6 +1136,26 @@ pub fn import(
                 bindings.insert(role.clone(), Binding::Agent(agent));
             }
         }
+        // Likewise a webhook, found by the block of the same key.
+        let given: BTreeSet<String> = chosen.keys().map(|w| role_key(w)).collect();
+        let links = body.get("links").and_then(Value::as_array);
+        for link in links.into_iter().flatten() {
+            let Some(name) = block_webhook(link) else {
+                continue;
+            };
+            if given.contains(&role_key(name)) || chosen.contains_key(name.trim()) {
+                continue;
+            }
+            let key = link.get("key").and_then(Value::as_str);
+            let here = current
+                .definition
+                .links
+                .iter()
+                .find(|l| Some(l.key.as_str()) == key);
+            if let Some(LinkAction::SendWebhook { webhook }) = here.map(|l| &l.action) {
+                chosen.insert(name.trim().to_string(), webhook.clone());
+            }
+        }
         let earlier: Template = serde_json::from_str(&origin.file)?;
         let part = |t: &Template| json!({"description": t.description, "workflow": t.workflow});
         let mut changes = Vec::new();
@@ -1046,6 +1169,11 @@ pub fn import(
             unmapped_roles: roles
                 .iter()
                 .filter(|r| !mapped.contains(&role_key(r)))
+                .cloned()
+                .collect(),
+            unmapped_webhooks: webhooks
+                .iter()
+                .filter(|w| !chosen.keys().any(|c| role_key(c) == role_key(w)))
                 .cloned()
                 .collect(),
             differences: changes,
@@ -1070,6 +1198,7 @@ pub fn import(
         ));
     }
     let (cast, created_agents) = cast_roles(tx, now, actor, &project, &roles, bindings)?;
+    let picked = pick_webhooks(tx, &project, &webhooks, &chosen)?;
 
     for (i, node) in list_mut(&mut body, "nodes").iter_mut().enumerate() {
         let at = format!("nodes[{i}]");
@@ -1107,7 +1236,7 @@ pub fn import(
         }
     }
     each_reference(&mut body, &mut |value, target, place| {
-        *value = local(tx, &project, &cast, value, target, place)?;
+        *value = local(tx, &project, &cast, &picked, value, target, place)?;
         Ok(())
     })?;
 

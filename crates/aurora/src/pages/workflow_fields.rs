@@ -46,6 +46,7 @@ pub struct Choices {
     pub labels: Vec<(i64, String)>,
     pub types: Vec<(i64, String)>,
     pub users: Vec<(i64, String)>,
+    pub webhooks: Vec<String>,
 }
 
 fn by_id(list: &[(i64, String)]) -> Vec<(String, String)> {
@@ -229,6 +230,10 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             chosen(f("action.agent", "Agent", Required), choices.agents.clone()),
             f("action.context", "Context", Text),
             f("action.message", "What to tell the agent", Long),
+            chosen(
+                f("action.webhook", "Webhook", Required),
+                choices.webhooks.clone(),
+            ),
         ]);
     }
     // A block after another has none of these, and a list would pick one.
@@ -439,6 +444,7 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 "assign" => &["kind", "assignee_id"],
                 "add_label" | "remove_label" => &["kind", "label_id"],
                 "start_agent" => &["kind", "agent", "context", "message"],
+                "send_webhook" => &["kind", "webhook"],
                 _ => &["kind"],
             };
             let mut action = action.clone();

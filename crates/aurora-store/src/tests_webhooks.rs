@@ -387,7 +387,6 @@ async fn bad_webhooks_are_refused_with_a_reason() {
         }
     };
     for kinds in [
-        vec![],
         vec!["nonsense"],
         vec!["user.created"],
         vec!["key.created"],

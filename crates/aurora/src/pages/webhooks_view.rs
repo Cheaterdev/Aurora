@@ -143,7 +143,8 @@ fn hook_form(
                         (field_error(&format!("{id}-url"), message_for("url")))
                     }
                     fieldset.field {
-                        legend { (label_text("Events", true)) }
+                        legend { (label_text("Events", false)) }
+                        p.hint { "None: only workflows send to it." }
                         div.chips {
                             @for family in FAMILIES {
                                 label {
@@ -204,6 +205,7 @@ fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
                 p.url { (hook.url) }
                 p.kinds {
                     @for kind in &hook.kinds { span.badge data-variant="outline" { (kind) } }
+                    @if hook.kinds.is_empty() { span.badge data-variant="outline" { "workflows only" } }
                 }
                 @if let Some(reason) = &hook.disabled_reason {
                     p.meta role="status" { (reason) " Fix it, then turn it on." }

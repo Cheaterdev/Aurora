@@ -41,6 +41,9 @@ use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invali
 pub const CURSOR_PREFIX: &str = "webhook.";
 /// The kind of the event a test ping writes.
 pub const PING_KIND: &str = "webhook.ping";
+/// The kind of the event a workflow's "send webhook" block writes. It goes to
+/// the webhook the block names only, never by subscription.
+pub const WORKFLOW_KIND: &str = "workflow.webhook_sent";
 pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_URL_CHARS: usize = 2048;
 pub const MAX_KINDS: usize = 50;
@@ -526,11 +529,7 @@ fn check_name(name: &str) -> Result<String, StoreError> {
 }
 
 fn check_kinds(kinds: &[String]) -> Result<Vec<String>, StoreError> {
-    if kinds.is_empty() {
-        return Err(invalid(
-            "choose at least one event kind to send, such as issue.moved or issue.*",
-        ));
-    }
+    // None at all is fine: such a webhook is an endpoint for workflows only.
     if kinds.len() > MAX_KINDS {
         return Err(invalid(format!("at most {MAX_KINDS} event kinds")));
     }
@@ -958,6 +957,88 @@ pub fn ping(
         params![id, event_id, PING_KIND, now],
     )?;
     load_delivery(tx, id, tx.last_insert_rowid())
+}
+
+// ---- workflows ----
+
+/// What a workflow's block sends; the card and the trigger are added here.
+pub(crate) struct FromWorkflow<'a> {
+    pub project_id: i64,
+    pub workflow_id: i64,
+    pub workflow: &'a str,
+    pub link: &'a str,
+    /// The name of the webhook of the project.
+    pub webhook: &'a str,
+    pub issue_id: i64,
+    pub trigger: &'a events::Event,
+}
+
+/// Writes a [`WORKFLOW_KIND`] event and its delivery in the caller's
+/// transaction, so both exist exactly when what set them off is committed.
+/// `Err` says why nothing was written.
+pub(crate) fn send_for_workflow(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: i64,
+    send: &FromWorkflow<'_>,
+) -> Result<Result<(), String>, StoreError> {
+    let hook: Option<(i64, bool, String)> = tx
+        .query_row(
+            "SELECT id, enabled, name FROM webhook
+             WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE",
+            params![send.project_id, send.webhook],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, enabled, name)) = hook else {
+        return Ok(Err(format!("there is no webhook named {:?}", send.webhook)));
+    };
+    if !enabled {
+        return Ok(Err(format!("the webhook {name:?} is switched off")));
+    }
+    let issue = tx.query_row(
+        "SELECT p.key, i.number, i.title, c.state_type
+         FROM issue i JOIN project p ON p.id = i.project_id
+         JOIN \"column\" c ON c.id = i.column_id WHERE i.id = ?1",
+        [send.issue_id],
+        |r| {
+            let key: String = r.get(0)?;
+            let number: i64 = r.get(1)?;
+            Ok(json!({
+                "id": send.issue_id,
+                "key": format!("{key}-{number}"),
+                "title": r.get::<_, String>(2)?,
+                "state_type": r.get::<_, String>(3)?,
+            }))
+        },
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(actor),
+        Some(send.project_id),
+        "workflow",
+        send.workflow_id,
+        WORKFLOW_KIND,
+        &json!({
+            "workflow": send.workflow,
+            "link": send.link,
+            "webhook": name,
+            "issue": issue,
+            "trigger": {
+                "id": send.trigger.id,
+                "kind": send.trigger.kind,
+                "payload": send.trigger.payload,
+            },
+        }),
+    )?;
+    let event_id = events::latest_event_id(tx)?;
+    tx.execute(
+        "INSERT INTO webhook_delivery (webhook_id, event_id, kind, state, round_started, next_attempt, created)
+         VALUES (?1, ?2, ?3, 'pending', ?4, ?4, ?4)",
+        params![id, event_id, WORKFLOW_KIND, now],
+    )?;
+    Ok(Ok(()))
 }
 
 // ---- the consumer ----

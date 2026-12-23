@@ -24,6 +24,7 @@ mod held;
 mod limits;
 mod pause;
 mod plan;
+mod send_webhook;
 mod start_agent;
 
 fn owner() -> Principal {

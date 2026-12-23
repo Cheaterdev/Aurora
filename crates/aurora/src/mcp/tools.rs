@@ -1879,6 +1879,10 @@ fn build_specs() -> Vec<Spec> {
                         "roles",
                         json!({"type": "object", "description": "By role: an agent's name, or {\"create\": {name, command, ..}} to register one (owner only)"}),
                     ),
+                    (
+                        "webhooks",
+                        json!({"type": "object", "description": "For each webhook the template names: the project's webhook to send to. A workflow that sends is saved by the owner only"}),
+                    ),
                     ("name", string("Workflow name; default: the template's")),
                     (
                         "plan_document",
@@ -1978,7 +1982,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "create_webhook",
-            "Create a webhook that sends events of the project to a URL (owner only). `kinds` names the event kinds to send: exact (issue.moved) or a family (issue.*); there is no default. The URL is https; plain http only for localhost or hosts the server's owner allowed. The answer carries the signing `secret`, shown once: a repeated call with the same request_id does not show it again.",
+            "Create a webhook that sends events of the project to a URL (owner only). `kinds` names the event kinds to send: exact (issue.moved) or a family (issue.*); there is no default, and an empty list makes a webhook only workflow blocks send to. The URL is https; plain http only for localhost or hosts the server's owner allowed. The answer carries the signing `secret`, shown once: a repeated call with the same request_id does not show it again.",
             object(
                 vec![
                     project(),
@@ -5599,9 +5603,15 @@ async fn import_workflow_template(
             )
         })?,
     };
+    let webhooks = match args.take("webhooks") {
+        None | Some(Value::Null) => Default::default(),
+        Some(value) => serde_json::from_value(value)
+            .map_err(|_| expected("webhooks", "an object of webhook names"))?,
+    };
     let import = Import {
         template,
         roles,
+        webhooks,
         name: args.opt_str("name")?,
         plan_document: args.opt_i64("plan_document")?,
         update: args.opt_i64("update")?,

@@ -241,6 +241,11 @@ pub enum LinkAction {
     RemoveLabel {
         label_id: i64,
     },
+    /// Blocks only: sends the card and the trigger to a saved webhook.
+    SendWebhook {
+        /// The webhook's name. Its URL and secret are never in a definition.
+        webhook: String,
+    },
     /// Blocks only: starts a run of an agent on the card, with no node.
     StartAgent {
         /// The agent's name.
@@ -265,7 +270,10 @@ impl LinkAction {
     /// The event kind this action writes, for actions on the board.
     fn writes(&self) -> Option<&'static str> {
         match self {
-            LinkAction::StartNode | LinkAction::Delegate | LinkAction::StartAgent { .. } => None,
+            LinkAction::StartNode
+            | LinkAction::Delegate
+            | LinkAction::StartAgent { .. }
+            | LinkAction::SendWebhook { .. } => None,
             LinkAction::CreateCard { .. } => Some("issue.created"),
             LinkAction::Comment { .. } => Some("comment.created"),
             LinkAction::Move { .. } => Some("issue.moved"),
@@ -539,6 +547,8 @@ pub struct World {
     pub documents: BTreeSet<i64>,
     pub types: BTreeSet<i64>,
     pub users: BTreeSet<i64>,
+    /// Names of the project's webhooks, lowercased (ASCII, as they are unique).
+    pub webhooks: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -841,6 +851,18 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                     p.add(
                         format!("{at}.action.label_id"),
                         format!("{label_id} is not a label of this project"),
+                    );
+                }
+                check_block_only(&mut p, &at, link);
+            }
+            LinkAction::SendWebhook { webhook } => {
+                if !world.webhooks.contains(&webhook.to_ascii_lowercase()) {
+                    p.add(
+                        format!("{at}.action.webhook"),
+                        format!(
+                            "there is no webhook named {webhook:?} in project {}",
+                            world.project
+                        ),
                     );
                 }
                 check_block_only(&mut p, &at, link);
@@ -1425,6 +1447,12 @@ fn world_of(conn: &Connection, project: &Project) -> Result<World, StoreError> {
     world.users = stmt
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT name FROM webhook WHERE project_id = ?1")?;
+    world.webhooks = stmt
+        .query_map([project.id], |r| {
+            Ok(r.get::<_, String>(0)?.to_ascii_lowercase())
+        })?
+        .collect::<Result<_, _>>()?;
     let mut stmt = conn.prepare("SELECT id, user_id FROM agent ORDER BY id")?;
     let ids: Vec<(i64, i64)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1554,6 +1582,22 @@ pub(crate) fn person_only(what: &str) -> StoreError {
         "only a person may {what}: turning a workflow on authorises its agents"
     ))
     .into()
+}
+
+/// A workflow that sends to a webhook takes data out of the server, so only the
+/// owner may save one.
+fn owner_if_sending(actor: &Principal, def: &Definition) -> Result<(), StoreError> {
+    let sends = def
+        .links
+        .iter()
+        .any(|l| matches!(l.action, LinkAction::SendWebhook { .. }));
+    if sends && !actor.is_owner() {
+        return Err(Rejection::Forbidden(
+            "only the owner can save a workflow that sends to a webhook".into(),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 // ---- reading ----
@@ -1862,6 +1906,7 @@ pub fn create_workflow(
 ) -> Result<Workflow, StoreError> {
     let project = managed(tx, actor, project_key)?;
     let def = accepted(tx, &project, &draft.definition)?;
+    owner_if_sending(actor, &def)?;
     free_name(tx, &project, &def.name, 0)?;
     tx.execute(
         "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
@@ -1915,6 +1960,7 @@ pub fn update_workflow(
     if def == current.definition {
         return Ok(current);
     }
+    owner_if_sending(actor, &def)?;
     free_name(tx, &project, &def.name, current.id)?;
     tx.execute(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
@@ -2266,6 +2312,7 @@ mod tests {
             documents: BTreeSet::from([3]),
             types: BTreeSet::from([4]),
             users: BTreeSet::from([5]),
+            webhooks: BTreeSet::from(["ci".into()]),
         }
     }
 

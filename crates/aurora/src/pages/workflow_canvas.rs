@@ -74,6 +74,7 @@ pub fn action_words(kind: &str) -> &str {
         "add_label" => "add a label",
         "remove_label" => "remove a label",
         "start_agent" => "start an agent",
+        "send_webhook" => "send a webhook",
         other => other,
     }
 }
@@ -95,6 +96,7 @@ pub fn action_icon(kind: &str) -> &'static str {
         "comment" => listing::ICON_SEND,
         "move" => listing::ICON_FLOW,
         "assign" => listing::ICON_INBOX,
+        "send_webhook" => listing::ICON_HOOK,
         _ => listing::ICON_WRENCH,
     }
 }
@@ -105,6 +107,9 @@ fn block_words(link: &Value) -> String {
     match text(action, "kind") {
         "start_agent" if !text(action, "agent").is_empty() => {
             format!("start {}", text(action, "agent"))
+        }
+        "send_webhook" if !text(action, "webhook").is_empty() => {
+            format!("send to {}", text(action, "webhook"))
         }
         kind => action_words(kind).to_string(),
     }
