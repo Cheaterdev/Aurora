@@ -329,6 +329,9 @@ pub fn render_prompt_with(
             output.truncated |= back.truncated;
         }
     }
+    if let Some(others) = crate::follow_up::statement(conn, context.project_id, request.number)? {
+        output.text = format!("{}\n\n{others}\n", output.text.trim_end());
+    }
     // Not a template variable: no template can leave the limit out.
     let limit = match request.run_id {
         Some(id) => crate::write_limit::of_run(conn, id)?,

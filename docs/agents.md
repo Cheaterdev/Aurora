@@ -596,6 +596,15 @@ The owner can allow one revision, giving a reason; both are recorded on the
 task. A newer revision needs a new decision. An agent cannot allow it, and
 cannot move a task out of a context that limits it.
 
+### Work that belongs to another context
+
+The first message of a run on a task with a context lists the project's other
+contexts and tells the agent to ask for changes that belong to one of them with
+`create_follow_up` (see [mcp.md](mcp.md)). The new task sits in that context,
+unassigned, and blocks the task that asked. That task shows what it waits on;
+once the blockers are completed or canceled it says it can be started. Nothing
+starts it by itself.
+
 Use **Import legacy contexts** on the project tab to copy approved instructions
 from an agent context. Review the suggested issue tags and select the ones to
 apply. Link agents after importing. Old sessions and run history stay attached

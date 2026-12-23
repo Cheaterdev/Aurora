@@ -195,6 +195,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
+| `create_follow_up` | ISSUE, **context_id**, **title**, description, type_id, priority, request_id | no | - |
 | `get_issue_areas` | ISSUE | yes | - |
 | `get_change` | ISSUE | yes | issues.read |
 | `get_change_files` | ISSUE, revision | yes | issues.read |
@@ -517,6 +518,18 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 ### `unlink_issues`
 
 `link_id` (from `get_issue`) and `project` or `issue`; optional `request_id`.
+
+### `create_follow_up`
+
+`issue` or `project` + `number` of the task that needs the work, `context_id` of
+the context that is to do it, `title`, and optionally `description`, `type_id`,
+`priority` and `request_id`. Makes a task in that context which blocks this one.
+Asking again with the same context and title returns the open one (`created:
+false`). See `POST .../follow-ups` in [api.md](api.md).
+
+```json
+{"name": "create_follow_up", "arguments": {"issue": "DEMO-12", "context_id": 3, "title": "Add the due date column"}}
+```
 
 ### `get_issue_areas`
 

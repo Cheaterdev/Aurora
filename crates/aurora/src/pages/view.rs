@@ -4331,13 +4331,29 @@ fn areas_section(
     }
 }
 
+/// Whether a blocker still counts, as for [`Issue::blocked`].
+fn holds_up(blocker: &LinkedIssue) -> bool {
+    !blocker.archived
+        && !matches!(
+            blocker.state_type,
+            StateType::Completed | StateType::Canceled
+        )
+}
+
 fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'_>) -> Markup {
     let none = *links == IssueLinks::default();
     html! {
         section #links.empty-section[none && !blocked] aria-labelledby="links-heading" {
             h2 #links-heading { "Links" }
             @if blocked {
-                p.blocked-note { strong { "Blocked" } " until its blockers are done." }
+                p.blocked-note {
+                    strong { "Blocked" } " until its blockers are done. Waiting on "
+                    (links.blocked_by.iter().filter(|b| holds_up(b))
+                        .map(|b| b.identifier.as_str()).collect::<Vec<_>>().join(", "))
+                    "; it can be started again after that."
+                }
+            } @else if !links.blocked_by.is_empty() {
+                p.meta #unblocked-note { "Nothing blocks this any more; it can be started." }
             }
             @if none {
                 p.empty { "No links." }

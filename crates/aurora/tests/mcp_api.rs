@@ -323,6 +323,7 @@ async fn tools_list_describes_every_tool() {
         "delete_comment",
         "link_issues",
         "unlink_issues",
+        "create_follow_up",
         "get_issue_areas",
         "set_issue_areas",
         "search",

@@ -381,6 +381,28 @@ fn build_specs() -> Vec<Spec> {
             false,
         ),
         write_spec(
+            "create_follow_up",
+            "Ask another context for work your task needs: makes a task in that context which blocks your task. Asking again with the same context and title returns the open one.",
+            object(
+                with(
+                    issue_props(),
+                    vec![
+                        ("context_id", integer("The context that is to do the work")),
+                        ("title", string("Title, at most 300 characters")),
+                        ("description", string("What is needed and why (Markdown)")),
+                        (
+                            "type_id",
+                            integer("Issue type id; your task's type if left out"),
+                        ),
+                        ("priority", priority_schema(false)),
+                    ],
+                ),
+                &["context_id", "title"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
             "update_issue",
             "Change fields of an issue; only the arguments you pass change, and null clears description, assignee_id, assignee, parent, initiative and priority. labels replaces the whole label set. To change the column use move_issue.",
             object(
@@ -2659,6 +2681,7 @@ async fn run(
         "list_issues" => list_issues(store, args).await,
         "get_issue" => get_issue(store, args).await,
         "create_issue" => create_issue(store, p, args, key).await,
+        "create_follow_up" => create_follow_up(store, p, args, key).await,
         "update_issue" => update_issue(store, p, args, key).await,
         "move_issue" => move_issue(store, checks, p, args, key).await,
         "triage_issue" => triage_issue(store, p, args, key).await,
@@ -3218,6 +3241,35 @@ async fn create_issue(
         };
         let detail = issues::create_issue(tx, now_millis(), &p, &key, new)?;
         Ok(issue_made("Created", &detail))
+    })
+    .await
+}
+
+async fn create_follow_up(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let (key, number) = (target.key, target.number);
+    // The rest are the fields of the REST body.
+    let body: aurora_store::follow_up::FollowUp = serde_json::from_value(Value::Object(args.map))
+        .map_err(|e| format!("bad arguments: {e}"))?;
+    write_tool(store, request, move |tx| {
+        let done = aurora_store::follow_up::create(tx, now_millis(), &p, &key, number, body)?;
+        let verb = if done.created {
+            "Created"
+        } else {
+            "Already asked for"
+        };
+        Ok(made(
+            format!(
+                "{verb} {} {:?}; {key}-{number} waits on it",
+                done.issue.issue.identifier, done.issue.issue.title
+            ),
+            js(&done),
+        ))
     })
     .await
 }

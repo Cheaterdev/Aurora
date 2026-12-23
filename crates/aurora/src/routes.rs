@@ -716,6 +716,11 @@ fn api_tables() -> (Table, Table) {
             get(list_links).post(add_link),
         )
         .route(
+            "/projects/{key}/issues/{number}/follow-ups",
+            &["POST"],
+            post(create_follow_up),
+        )
+        .route(
             "/projects/{key}/issues/{number}/areas",
             &["GET", "PUT"],
             get(areas::get_areas).put(areas::put_areas),
@@ -1687,6 +1692,18 @@ async fn create_issue(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::CREATED, move |tx| {
         issues::create_issue(tx, now_millis(), &actor, &key, body)
+    })
+    .await
+}
+
+async fn create_follow_up(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<aurora_store::follow_up::FollowUp>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        aurora_store::follow_up::create(tx, now_millis(), &actor, &key, number, body)
     })
     .await
 }

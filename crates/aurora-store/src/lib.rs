@@ -29,6 +29,7 @@ pub mod documents;
 pub mod events;
 pub mod extensions;
 pub mod failpoints;
+pub mod follow_up;
 pub mod fsio;
 pub mod gate_recheck;
 pub mod gates;

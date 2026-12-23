@@ -607,6 +607,87 @@ async fn the_per_run_key_works_during_the_run_and_dies_with_it() {
 }
 
 #[tokio::test]
+async fn a_run_asks_another_context_for_work_once_and_its_task_waits_on_it() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let context = async |name: &str| {
+        server
+            .owner("POST", "/projects/AA/contexts", Some(json!({"name": name})))
+            .await["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let pages = context("Pages").await;
+    let store = context("Store").await;
+    let folder = tempfile::tempdir().unwrap();
+    let call = json!({"tool": "create_follow_up",
+        "arguments": {"context_id": store, "title": "Add the column"}});
+    // Delivered twice, with no request id.
+    std::fs::write(
+        folder.path().join("AA-1.json"),
+        json!([call, call]).to_string(),
+    )
+    .unwrap();
+    let (_, user, _) = server
+        .agent(
+            &fake_agent(),
+            &["--calls", &folder.path().display().to_string()],
+        )
+        .await;
+    server
+        .owner(
+            "PATCH",
+            "/projects/AA/issues/1",
+            Some(json!({"context_id": pages})),
+        )
+        .await;
+    server.assign(1, user).await;
+    let run = server.wait_run(None, true).await;
+    let output = tail(&run);
+    assert_eq!(
+        output
+            .matches("CALL create_follow_up: http 200 error=false")
+            .count(),
+        2,
+        "{output}"
+    );
+    let message = run["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("- Store (context_id {store})"))
+            && message.contains("create_follow_up")
+            && !message.contains("- Pages"),
+        "{message}"
+    );
+
+    let task = server.owner("GET", "/projects/AA/issues/1", None).await;
+    assert_eq!(task["blocked"], true, "{task}");
+    let blockers = task["links"]["blocked_by"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1, "{task}");
+    assert_eq!(blockers[0]["title"], "Add the column");
+    let made = server
+        .owner(
+            "GET",
+            &format!("/projects/AA/issues/{}", blockers[0]["number"]),
+            None,
+        )
+        .await;
+    assert_eq!(made["context_id"], store, "{made}");
+    let all = server.owner("GET", "/projects/AA/issues", None).await;
+    assert_eq!(all["total"], 2, "{all}");
+
+    // The API answers a repeat with the same task.
+    let again = server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/follow-ups",
+            Some(json!({"context_id": store, "title": "Add the column"})),
+        )
+        .await;
+    assert_eq!(again["created"], false, "{again}");
+    assert_eq!(again["issue"]["number"], blockers[0]["number"]);
+}
+
+#[tokio::test]
 async fn a_claude_named_command_gets_an_mcp_config_and_placeholders_are_substituted() {
     let server = Server::start().await;
     server.project("AA").await;

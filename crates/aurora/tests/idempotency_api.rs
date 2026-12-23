@@ -2411,6 +2411,16 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample(
             "POST",
+            "/projects/{key}/issues/{number}/follow-ups",
+            &format!("{p}/issues/7/follow-ups"),
+            201,
+        )
+        .body(
+            json!({"context_id": w.project_context, "title": "Elsewhere"}),
+            json!({"context_id": w.project_context, "title": "Elsewhere, other"}),
+        ),
+        sample(
+            "POST",
             "/projects/{key}/issues/{number}/links",
             &format!("{p}/issues/5/links"),
             201,
@@ -3367,6 +3377,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "create_issue",
             json!({"project": "TRK", "title": "From MCP", "type": "Task"}),
             json!({"project": "TRK", "title": "From MCP, other", "type": "Task"}),
+        ),
+        (
+            "create_follow_up",
+            json!({"issue": "TRK-8", "context_id": w.project_context, "title": "From MCP"}),
+            json!({"issue": "TRK-8", "context_id": w.project_context, "title": "From MCP, other"}),
         ),
         (
             "update_issue",

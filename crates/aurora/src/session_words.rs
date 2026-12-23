@@ -319,6 +319,9 @@ fn aurora_summary(tool: &str, input: &Value) -> Option<String> {
         "create_issue" => {
             text(input, &["title"]).map(|t| format!("Created an issue: {}", cut(t, 120)))
         }
+        "create_follow_up" => {
+            text(input, &["title"]).map(|t| format!("Asked another context for: {}", cut(t, 120)))
+        }
         "list_issues" => text(input, &["project"]).map(|p| format!("Listed issues in {p}")),
         "get_project" => text(input, &["project"]).map(|p| format!("Read project {p}")),
         "search" => text(input, &["query"]).map(|q| format!("Searched for “{}”", cut(q, 120))),

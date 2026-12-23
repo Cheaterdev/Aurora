@@ -138,7 +138,9 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
         ["agents", _, "contexts" | "context-rules"] => {
             Call::new("manage_contexts", None, Reach::Wide)
         }
-        ["projects", key, "issues"] if post => create_card(Some(key), body),
+        ["projects", key, "issues"] | ["projects", key, "issues", _, "follow-ups"] if post => {
+            create_card(Some(key), body)
+        }
         ["projects", key, "issues", n, "move"] if post => {
             move_card(Some(key), n.parse().ok()?, body)
         }
@@ -212,7 +214,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "get_inbox"
         | "get_area_map"
         | "get_coordinator_notes" => Call::new("read", project, Reach::Wide),
-        "create_issue" => create_card(project, args),
+        "create_issue" | "create_follow_up" => create_card(project, args),
         "move_issue" => move_card(project, number?, args),
         "triage_issue" => Call::new("triage", project, Reach::Wide),
         "review_removal" => Call::new("removal_review", project, Reach::Wide),

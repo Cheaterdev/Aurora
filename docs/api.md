@@ -391,6 +391,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/links` | Any | issues.read |
 | POST | `/projects/{key}/issues/{number}/links` | Writer | links.write |
 | DELETE | `/projects/{key}/links/{id}` | Writer | links.write |
+| POST | `/projects/{key}/issues/{number}/follow-ups` | Writer | - |
 | GET | `/projects/{key}/dependency-graph` | Any | issues.read |
 | GET | `/projects/{key}/issues/{number}/areas` | Any | issues.read |
 | PUT | `/projects/{key}/issues/{number}/areas` | Writer | issues.write |
@@ -1934,6 +1935,18 @@ Body `{"kind": "blocks"|"relates"|"duplicates", "to": number | "KEY-n", "directi
 ### `DELETE /api/v1/projects/{key}/links/{id}`
 
 `204`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/follow-ups`
+
+Asks another context for work the issue needs. Body `{"context_id", "title",
+"description"?, "type_id"?, "priority"?}`; the type defaults to the issue's. In
+one transaction it creates a task in that context, as `POST .../issues` would
+(the same rights, and the same routing to the wanted column), and makes it
+block the issue. `201` with `{"created": true, "issue": {...}}`. While a task
+with that context and title still blocks the issue and is not completed,
+canceled or archived, it is returned with `"created": false` and nothing is
+written. `422` for the issue's own context, an archived one or one of another
+project. In a workflow node's run it needs the node right `create_cards`.
 
 ### `GET /api/v1/projects/{key}/dependency-graph`
 
