@@ -280,7 +280,7 @@ fn start(
             mark: Mark {
                 workflow_id: workflow.id,
                 version: host.version,
-                node: &node.key,
+                node: Some(&node.key),
                 link: &host.link_key,
                 round,
                 message: &node.message,

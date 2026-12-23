@@ -73,6 +73,7 @@ pub fn action_words(kind: &str) -> &str {
         "assign" => "assign",
         "add_label" => "add a label",
         "remove_label" => "remove a label",
+        "start_agent" => "start an agent",
         other => other,
     }
 }

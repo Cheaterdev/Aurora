@@ -169,7 +169,7 @@ by posting the page, and deleting does not ask.
 | `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
 | `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
-| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`. | required |
+| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
@@ -181,7 +181,7 @@ The whole definition is at most 128 KiB.
 
 A link with neither `from` nor `to`, and an action other than `start_node` or
 `delegate`, is an action block: after its trigger and condition it does one
-thing on the board, and no agent is needed for it.
+thing, and no node is needed for it.
 
 ```json
 { "name": "rules",
@@ -198,6 +198,7 @@ thing on the board, and no agent is needed for it.
 | `create_card` | Makes a card in `column_id` of the type `type_id`, else of the event card's type. On `initiative.completed` it joins the initiative unless `in_initiative` is `false`. |
 | `assign` | Assigns the card to `assignee_id`, a user; `null` (which must be written) unassigns. |
 | `add_label`, `remove_label` | Adds or removes `label_id`, keeping the other labels. |
+| `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
 
 - It acts as the user `automation`, with an agent's authority, as an
   [automation](automations.md) does.
@@ -222,8 +223,36 @@ thing on the board, and no agent is needed for it.
   is one on a `run.*` event that starts a run without a round limit. Other
   loops, those through automation rules included, end at the
   [round limit](#limits).
-- Templates cannot carry `assign`, the label actions or `type_id` yet, and the
-  canvas has no fields for them: edit the definition as text.
+- Templates cannot carry `assign`, the label actions, `start_agent` or
+  `type_id` yet, and the canvas has no fields for them: edit the definition as
+  text.
+
+### Starting an agent
+
+```json
+{ "name": "review",
+  "budget": { "max_runs_per_day": 10 },
+  "links": [ { "key": "review", "on": "issue.moved",
+               "condition": { "field": "to_state_type", "op": "eq", "value": "completed" },
+               "action": { "kind": "start_agent", "agent": "review-bot",
+                           "message": "Review what was done on {{issue.title}}." } } ] }
+```
+
+- `agent` must be registered for the project. `context`, if given, must be an
+  active context of that agent. `message` is the run's first-message layer, as a
+  node's `message` is; `{issue}` and the other one-brace names are not replaced.
+- The workflow needs a `budget`, also when it has no node. The block counts as
+  one run against it, together with any run the blocks applied with it start.
+- The run starts as a node's does: the agent's queue and budgets, area holds and
+  gates apply, and a card with an active run refuses the block. An event that
+  already started a run of that agent refuses it too.
+- The run is a run of the workflow, with the link and round but no node, so no
+  node's rights or scope narrow it. A block that answers a limited run (the end
+  of a node's run, say) starts a run held to that run's limits.
+- The blocks applied together can start only one agent this way. A block that
+  waits or asks has a firing of its own and can start another.
+- On a `run.*` event the block needs a round limit. It cannot follow a completed
+  initiative, which has no card.
 
 ### Blocks after blocks
 
@@ -256,7 +285,8 @@ a straight line.
   a run; a block applied with the one before it takes none. Budgets and creation
   caps count what the whole run does.
 - A run budget must cover every agent run that the blocks applied together would
-  start: each new assignment of an agent and each agent a comment mentions. If it
+  start: each new assignment of an agent, each agent a comment mentions and a
+  `start_agent` block. If it
   does not, none of them is applied and the firing is `stopped_limit`. A block
   that waits or asks is counted when its own firing is due. Cost budgets stop
   only a firing that comes after the money is spent.
@@ -851,7 +881,7 @@ The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
   includes the review.
 - In the activity, a firing that further events joined after a rename shows the
   old name beside the newer version, and `run_id` is set only for `start_node`
-  links.
+  links and `start_agent` blocks.
 - The pages have no pause or resume button, and the on/off switch drops unsaved
   changes.
 
@@ -913,8 +943,9 @@ Every problem is reported with its path, such as `nodes[1].agent`:
   a cycle;
 - a link on `initiative.completed` with a `from`, an action other than
   `create_card`, no `to` or a condition on a card's field;
-- `assign` or a label action on a link with a `from` or `to`, a block that
-  would trigger itself, a workflow with no node and no link;
+- `assign`, a label action or `start_agent` on a link with a `from` or `to`, a
+  block that would trigger itself, a workflow with no node and no link;
+- two `start_agent` blocks applied together;
 - a missing budget, duplicate keys, an unknown event, a bad condition, a column
   of another project and exceeded size limits.
 

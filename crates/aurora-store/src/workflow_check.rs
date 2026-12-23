@@ -121,7 +121,7 @@ pub(crate) fn start(
             mark: Mark {
                 workflow_id: workflow.id,
                 version: workflow.version,
-                node: &node.key,
+                node: Some(&node.key),
                 link: CHECK_LINK,
                 round: 0,
                 message: message.trim_start(),

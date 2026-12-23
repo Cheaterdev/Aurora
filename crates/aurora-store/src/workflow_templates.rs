@@ -499,6 +499,13 @@ pub fn export(
                 "assigning, labels and a chosen card type cannot be carried in a template yet",
             ));
         }
+        // A template casts agents by role, and a block has none.
+        if matches!(link.action, LinkAction::StartAgent { .. }) {
+            return Err(refused(
+                &format!("links[{i}].action"),
+                "a block that starts an agent cannot be carried in a template yet",
+            ));
+        }
     }
     let cast: Vec<(String, String, String)> = definition
         .nodes

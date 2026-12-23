@@ -175,6 +175,40 @@ fn assert_chain(db: &Path) {
     );
 }
 
+/// The real runner starts the run of a `start_agent` block, with its message
+/// and its context.
+#[test]
+fn a_start_agent_block_runs_an_agent_through_the_runner() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    project(&server.addr, &owner, &["a-bot"]);
+    enable(
+        &server.addr,
+        &owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 5},
+            "links": [{"key": "go", "on": "issue.created", "settle_seconds": 0,
+                       "action": {"kind": "start_agent", "agent": "a-bot",
+                                  "message": "Look at {{issue.title}}."}}],
+        }),
+    );
+    card(&server.addr, &owner);
+    wait_for(&db, SUCCEEDED, 1);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM run WHERE workflow_link = 'go' AND workflow_node IS NULL
+               AND message LIKE '%Look at one.%'"
+        ),
+        1
+    );
+    drop(server);
+    assert_checks_green(&db, "after a start_agent block");
+}
+
 #[test]
 fn a_three_node_chain_runs_in_order() {
     let dir = tempfile::tempdir().expect("a folder");

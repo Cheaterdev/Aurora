@@ -99,7 +99,8 @@ pub struct StartNode<'a> {
 pub struct Mark<'a> {
     pub workflow_id: i64,
     pub version: i64,
-    pub node: &'a str,
+    /// Absent for a `start_agent` block.
+    pub node: Option<&'a str>,
     pub link: &'a str,
     /// Links of this workflow followed to get here, this one included.
     pub round: i64,
@@ -1284,6 +1285,8 @@ enum Done {
     },
     Board {
         created_issue: Option<i64>,
+        /// The run of a `start_agent` block.
+        run: Option<Box<runs::Created>>,
     },
     /// A move refused because a person has to confirm the card: the card is
     /// marked ready for them, and that is kept.
@@ -1417,8 +1420,10 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         }
         Ok(Ok(Done::Board {
             created_issue: made,
+            run,
         })) => {
             created_issue = made;
+            started = run.map(|run| *run);
             ("fired", String::new())
         }
         Ok(Ok(Done::AskedPerson(why))) => {
@@ -1649,7 +1654,8 @@ fn act(
         return stale("the idea no longer waits for its planner");
     }
     if body.link.is_block() {
-        return act_block(tx, now, due, &workflow, &body, event, Some(card.number));
+        let number = Some(card.number);
+        return act_block(tx, now, starter, due, &workflow, &body, event, number);
     }
     let Some(node) = &body.node else {
         return refused("the link names no node to act as".into());
@@ -1794,7 +1800,7 @@ fn act(
             mark: Mark {
                 workflow_id: workflow.id,
                 version: due.version,
-                node: &node.key,
+                node: Some(&node.key),
                 link: &due.link_key,
                 round,
                 message: &node.message,
@@ -1859,7 +1865,7 @@ fn act_completed(
         return stale("the link's condition no longer holds");
     }
     if body.link.is_block() {
-        return act_block(tx, now, due, &workflow, &body, event, None);
+        return act_block(tx, now, starter, due, &workflow, &body, event, None);
     }
     let LinkAction::CreateCard {
         title,
@@ -1972,7 +1978,7 @@ fn act_completed(
             mark: Mark {
                 workflow_id: workflow.id,
                 version: due.version,
-                node: &node.key,
+                node: Some(&node.key),
                 link: &due.link_key,
                 round: round_of(workflow.id, &body.origin),
                 message: &node.message,
@@ -1996,9 +2002,11 @@ fn act_completed(
 /// A due action block: no node, so the automation user does it, under the same
 /// limits, confirmation and plan check as a node's action. `number` is absent
 /// for a completed initiative.
+#[allow(clippy::too_many_arguments)]
 fn act_block(
     tx: &Transaction<'_>,
     now: i64,
+    starter: &dyn NodeStarter,
     due: &Due,
     workflow: &Workflow,
     body: &Body,
@@ -2040,8 +2048,18 @@ fn act_block(
     let before = events::latest_event_id(tx)?;
     let mut created = None;
     let mut cards = 0_i64;
+    let mut start = None;
     // Anything but done returns at once: the caller rolls all of it back.
     for link in body.segment() {
+        if let LinkAction::StartAgent {
+            agent,
+            context,
+            message,
+        } = &link.action
+        {
+            start = Some((agent, context, message));
+            continue;
+        }
         let done = board_action(
             tx,
             now,
@@ -2056,7 +2074,7 @@ fn act_block(
             },
         )?;
         match done {
-            Ok(Done::Board { created_issue }) => {
+            Ok(Done::Board { created_issue, .. }) => {
                 if let Some(id) = created_issue {
                     created = Some(id);
                     cards += 1;
@@ -2076,14 +2094,62 @@ fn act_block(
             other => return Ok(other),
         }
     }
-    if let Some(over) = over_budget(tx, now, due, runs_asked(tx, before)?)? {
+    // Asked before the run of a `start_agent` block is made: from then on the
+    // budget would count it twice.
+    let asked = runs_asked(tx, before)?.saturating_add(i64::from(start.is_some()));
+    if let Some(over) = over_budget(tx, now, due, asked)? {
         return Ok(Err(over));
     }
     if let Some(own) = own {
         workflow_plan::keep(tx, &own)?;
     }
+    let mut run = None;
+    if let (Some((agent, context, message)), Some(number)) = (start, number) {
+        let agent_id: Option<i64> = tx
+            .query_row(
+                "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
+                 WHERE u.name = ?1 COLLATE NOCASE",
+                [agent],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(agent_id) = agent_id else {
+            return refused(&format!("unknown agent {agent:?}"));
+        };
+        let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
+        // Inside `_under`: the run takes the limits of the run it answers.
+        let made = starter.start_node(
+            tx,
+            now,
+            &StartNode {
+                agent_id,
+                project: &due.project,
+                number,
+                trigger_event_id: Some(due.event_id),
+                actor: event.actor,
+                context_name: context.as_deref(),
+                mark: Mark {
+                    workflow_id: workflow.id,
+                    version: due.version,
+                    node: None,
+                    link: &due.link_key,
+                    round: round_of(workflow.id, &body.origin),
+                    message,
+                    plan_version: validated.as_deref(),
+                    batch: None,
+                },
+            },
+        )?;
+        if made.duplicate {
+            return refused(&format!(
+                "this event already started a run of agent {agent}"
+            ));
+        }
+        run = Some(Box::new(made));
+    }
     Ok(Ok(Done::Board {
         created_issue: created,
+        run,
     }))
 }
 
@@ -2131,6 +2197,7 @@ fn wakes_agent(
         }
     };
     match &link.action {
+        LinkAction::StartAgent { .. } => Ok(true),
         LinkAction::Comment { text } => mentions_agent(conn, &filled(text)?),
         LinkAction::CreateCard { description, .. } => {
             mentions_agent(conn, &card_description(description, event))
@@ -2158,7 +2225,8 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
         // Only action blocks have these, and they have no node.
         LinkAction::Assign { .. }
         | LinkAction::AddLabel { .. }
-        | LinkAction::RemoveLabel { .. } => None,
+        | LinkAction::RemoveLabel { .. }
+        | LinkAction::StartAgent { .. } => None,
     }
 }
 
@@ -2264,7 +2332,10 @@ fn board_action(
             params![workflow.id, node.map(|n| &n.key), ended_run(event), id],
         )?;
         created_issue = Some(id);
-        return Ok(Ok(Done::Board { created_issue }));
+        return Ok(Ok(Done::Board {
+            created_issue,
+            run: None,
+        }));
     }
     let Some(number) = *number else {
         return Ok(Err(No::Refused("the event has no card".into())));
@@ -2284,7 +2355,7 @@ fn board_action(
     };
     match &link.action {
         // The card was made above.
-        LinkAction::StartNode | LinkAction::CreateCard { .. } => {
+        LinkAction::StartNode | LinkAction::CreateCard { .. } | LinkAction::StartAgent { .. } => {
             return Ok(Err(No::Refused("not a board action".into())));
         }
         LinkAction::Delegate => {
@@ -2347,7 +2418,10 @@ fn board_action(
             issues::move_issue(tx, now, actor, project, number, target)?;
         }
     }
-    Ok(Ok(Done::Board { created_issue }))
+    Ok(Ok(Done::Board {
+        created_issue,
+        run: None,
+    }))
 }
 
 /// The creation cap one more card would pass, in words, and whether it clears
@@ -2568,6 +2642,7 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
             LinkAction::RemoveLabel { label_id } => {
                 format!("remove the label {}", label(*label_id)?)
             }
+            LinkAction::StartAgent { agent, .. } => format!("start a run of agent {agent}"),
         })
     };
     // Whoever confirms sees everything they let happen.

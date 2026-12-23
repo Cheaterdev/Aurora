@@ -241,6 +241,16 @@ pub enum LinkAction {
     RemoveLabel {
         label_id: i64,
     },
+    /// Blocks only: starts a run of an agent on the card, with no node.
+    StartAgent {
+        /// The agent's name.
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+        /// The first-message layer of the run.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        message: String,
+    },
 }
 
 fn yes() -> bool {
@@ -255,7 +265,7 @@ impl LinkAction {
     /// The event kind this action writes, for actions on the board.
     fn writes(&self) -> Option<&'static str> {
         match self {
-            LinkAction::StartNode | LinkAction::Delegate => None,
+            LinkAction::StartNode | LinkAction::Delegate | LinkAction::StartAgent { .. } => None,
             LinkAction::CreateCard { .. } => Some("issue.created"),
             LinkAction::Comment { .. } => Some("comment.created"),
             LinkAction::Move { .. } => Some("issue.moved"),
@@ -297,7 +307,9 @@ impl Link {
     /// An action block: no node's work leads to it and no node acts for it, so
     /// the automation user does it.
     pub fn is_block(&self) -> bool {
-        self.from.is_none() && self.to.is_none() && self.action.writes().is_some()
+        self.from.is_none()
+            && self.to.is_none()
+            && !matches!(self.action, LinkAction::StartNode | LinkAction::Delegate)
     }
 
     pub fn settle_millis(&self) -> i64 {
@@ -833,6 +845,33 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 }
                 check_block_only(&mut p, &at, link);
             }
+            LinkAction::StartAgent {
+                agent,
+                context,
+                message,
+            } => {
+                check_block_only(&mut p, &at, link);
+                check_start_agent(&mut p, &at, agent, context.as_deref(), message, world);
+                let head = head_of(def, link);
+                if trigger.starts_with("run.")
+                    && head
+                        .and_then(|h| h.round_limit)
+                        .or(def.round_limit)
+                        .is_none()
+                {
+                    p.add(
+                        format!("{at}.round_limit"),
+                        "a cycle without a round limit: this block starts a run whenever any run \
+                         ends",
+                    );
+                }
+                if starts_agent_before(def, link) {
+                    p.add(
+                        format!("{at}.action"),
+                        "a card has one active run: blocks applied together start one agent",
+                    );
+                }
+            }
         }
     }
 
@@ -846,7 +885,7 @@ fn starts_run(action: &LinkAction, world: &World) -> bool {
     let names: Vec<&str> = world.agents.keys().map(String::as_str).collect();
     let mentions = |text: &str| !crate::comments::mention_ranges(text, &names).is_empty();
     match action {
-        LinkAction::StartNode | LinkAction::Delegate => true,
+        LinkAction::StartNode | LinkAction::Delegate | LinkAction::StartAgent { .. } => true,
         LinkAction::Assign {
             assignee_id: Some(id),
         } => world.agents.values().any(|a| a.user_id == *id),
@@ -854,6 +893,75 @@ fn starts_run(action: &LinkAction, world: &World) -> bool {
         LinkAction::CreateCard { description, .. } => mentions(description),
         _ => false,
     }
+}
+
+/// The agent and context of a `start_agent` block must exist, as a node's must.
+fn check_start_agent(
+    p: &mut Problems,
+    at: &str,
+    name: &str,
+    context: Option<&str>,
+    message: &str,
+    world: &World,
+) {
+    p.text(
+        format!("{at}.action.message"),
+        message,
+        0,
+        MAX_MESSAGE_CHARS,
+    );
+    if let Err(err) = crate::prompt::check_template("message", message) {
+        p.add(format!("{at}.action.message"), err.to_string());
+    }
+    let Some(agent) = world.agents.get(&name.to_lowercase()) else {
+        p.add(
+            format!("{at}.action.agent"),
+            format!("unknown agent {name:?}"),
+        );
+        return;
+    };
+    if !agent.projects.contains(&world.project) {
+        p.add(
+            format!("{at}.action.agent"),
+            format!(
+                "agent {name} is not registered for project {}",
+                world.project
+            ),
+        );
+    }
+    let Some(context) = context else {
+        return;
+    };
+    match agent.contexts.get(&context.trim().to_lowercase()) {
+        Some(true) => {}
+        Some(false) => p.add(
+            format!("{at}.action.context"),
+            format!("context {context:?} is archived"),
+        ),
+        None => p.add(
+            format!("{at}.action.context"),
+            format!("unknown context {context:?} of agent {name}"),
+        ),
+    }
+}
+
+/// Whether a block applied together with `link`, earlier in the chain, starts
+/// an agent too.
+fn starts_agent_before(def: &Definition, link: &Link) -> bool {
+    let mut at = link;
+    for _ in 0..def.links.len() {
+        if !at.joined() {
+            return false;
+        }
+        let Some(before) = def.links.iter().find(|l| Some(&l.key) == at.after.as_ref()) else {
+            return false;
+        };
+        if matches!(before.action, LinkAction::StartAgent { .. }) {
+            return true;
+        }
+        at = before;
+    }
+    false
 }
 
 fn check_block_only(p: &mut Problems, at: &str, link: &Link) {
@@ -2390,6 +2498,69 @@ mod tests {
                 .any(|p| p.starts_with(path) && p.contains(words)),
             "{path} {words}: {found:?}"
         );
+    }
+
+    #[test]
+    fn a_block_that_starts_an_agent_needs_a_budget_and_a_known_agent() {
+        let start = |action: Value| {
+            block(
+                "issue.created",
+                json!({}),
+                // `kind` last, so that a case can leave the rest out.
+                action,
+            )
+        };
+        let found = block_problems(start(json!({"kind": "start_agent", "agent": "bot"})));
+        says(&found, "budget", "needs a budget");
+        let mut sound = start(
+            json!({"kind": "start_agent", "agent": "Bot", "context": "Main",
+                                     "message": "{{issue.title}}"}),
+        );
+        sound["budget"] = json!({"max_runs_per_day": 1});
+        assert_eq!(block_problems(sound), Vec::<String>::new());
+
+        for (field, value, words) in [
+            ("agent", "nobody", "unknown agent"),
+            ("agent", "stranger", "not registered"),
+            ("context", "other", "unknown context"),
+            ("context", "old", "archived"),
+            ("message", "{{nope}}", "nope"),
+        ] {
+            let mut action = json!({"kind": "start_agent", "agent": "bot"});
+            action[field] = json!(value);
+            let found = block_problems(start(action));
+            says(&found, &format!("links[0].action.{field}"), words);
+        }
+        let go = json!({"kind": "start_agent", "agent": "bot"});
+        let found = block_problems(block(
+            "run.finished",
+            json!({"field": "run_outcome",
+            "op": "eq", "value": "success"}),
+            go.clone(),
+        ));
+        says(&found, "links[0].round_limit", "cycle");
+    }
+
+    #[test]
+    fn a_start_agent_block_has_no_node_and_one_per_run_of_blocks() {
+        let go = json!({"kind": "start_agent", "agent": "bot"});
+        let found = chain(json!([
+            {"key": "a", "on": "issue.created", "action": go},
+            {"key": "b", "after": "a", "action": {"kind": "comment", "text": "x"}},
+            {"key": "c", "after": "b", "action": go},
+        ]));
+        says(&found, "links[2].action", "one active run");
+        // A block that waits starts its agent in a run of its own.
+        let found = chain(json!([
+            {"key": "a", "on": "issue.created", "action": go},
+            {"key": "b", "after": "a", "settle_seconds": 60, "action": go},
+        ]));
+        assert!(
+            !found.iter().any(|p| p.contains("one active run")),
+            "{found:?}"
+        );
+        let found = chain(json!([{"key": "a", "on": "issue.created", "action": go, "to": "n"}]));
+        says(&found, "links[0].action", "action block");
     }
 
     #[test]
