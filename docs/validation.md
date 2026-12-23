@@ -95,7 +95,8 @@ A rule says: at this trigger, run these definitions.
 ### Levels and inheritance
 
 Rules are written for the **project**, for an **area** (a path such as
-`crates/aurora-store`, or an `@name` from the project's area map) or for one
+`crates/aurora-store`, or `@name` for the paths of the project context with that
+name) or for one
 **task**. They apply in that order.
 
 - `add` keeps what the broader levels give for the trigger. `replace` drops it,

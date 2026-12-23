@@ -710,11 +710,7 @@ fn api_tables() -> (Table, Table) {
             &["GET", "PUT"],
             get(areas::get_areas).put(areas::put_areas),
         )
-        .route(
-            "/projects/{key}/areas",
-            &["GET", "PUT"],
-            get(areas::get_map).put(areas::put_map),
-        )
+        .route("/projects/{key}/areas", &["GET"], get(areas::get_map))
         .route(
             "/projects/{key}/notes",
             &["GET", "PUT", "DELETE"],

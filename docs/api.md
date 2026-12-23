@@ -394,7 +394,6 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}/areas` | Any | issues.read |
 | PUT | `/projects/{key}/issues/{number}/areas` | Writer | issues.write |
 | GET | `/projects/{key}/areas` | Any | issues.read |
-| PUT | `/projects/{key}/areas` | Owner | - |
 | GET | `/projects/{key}/contexts` | Any | - |
 | POST | `/projects/{key}/contexts` | Owner | - |
 | POST | `/projects/{key}/contexts/import` | Owner | - |
@@ -989,7 +988,7 @@ in `env`.
 - `timeout_seconds`: 1-21600, default 600.
 - `cost_class`: `cheap`, `normal` (default) or `expensive`.
 - `areas`: the code it covers, as issues declare areas: paths and `@names`
-  (names must be in the project's area map, when it has one).
+  (once any context makes a name, a name must be one of them).
 - `evidence`: what decides that it passed; only `exit_code` (the default, 0
   passes).
 
@@ -1985,9 +1984,10 @@ An area is a folder or a file of the repository (`crates/aurora-store`,
 a named area written `@name` (`@store`; letters, digits, `- _ . :`, compared
 without case). Two paths overlap when they are equal or one is a folder that
 contains the other (whole components: `crates/a` does not contain
-`crates/ab`). A named area is replaced by the paths the project's area map
-gives it (see `PUT /projects/{key}/areas`) before two areas are compared. A name
-the map does not contain is unknown and counts as touching everything.
+`crates/ab`). A named area `@name` is the [project context](#get-apiv1projectskeycontexts)
+called `name`: it is replaced by that context's paths before two areas are
+compared. A name with no such context, or whose context has no paths, is unknown
+and counts as touching everything.
 
 ### `PUT /api/v1/projects/{key}/issues/{number}/areas`
 
@@ -1995,8 +1995,8 @@ Body `{"areas": ["crates/aurora-store", "@docs"]}` replaces the list (at most
 50 areas of at most 300 characters; they are normalised and repeats collapse).
 `200` with the answer of `GET`. An unchanged list writes nothing;
 `issue.areas_changed` `{areas}` is the event otherwise. It takes a request id.
-`422` for an invalid area, or for a name that is not in the project's area map
-when the project has one.
+`422` for an invalid area, or, once any context makes a name, for a name that no
+context with paths has.
 
 ### `GET /api/v1/projects/{key}/contexts`
 
@@ -2005,7 +2005,8 @@ archived entries and their agent links.
 
 Issue creation and updates accept `context_id`. A null update clears the tag.
 The issue listing accepts `?context_id=<id>`. After a project adds its first
-context, runs apply the task context only when the selected agent has an active
+context (one that only lists paths, with no instructions or agent links, does not
+count), runs apply the task context only when the selected agent has an active
 link. The run response includes `project_context_id`, `project_context_revision`,
 `context_model` and `context_effort` when applicable. The context name and
 instructions are captured when the run is enqueued.
@@ -2015,8 +2016,11 @@ instructions are captured when the run is enqueued.
 Create a context as the owner. Pass `name` and optional `instructions`,
 `archived` and `paths`.
 
-`paths` are written and limited like issue areas (at most 50, names must be in
-the area map when the project has one). Every task in the context touches them.
+`paths` are folders or files written like issue areas (at most 50; an `@name` is
+refused). Every task in the context touches them, and a context whose name can
+follow `@` (letters, digits, `- _ . :`) is that named area. Renaming it changes
+what `@name` means: tasks and rules still using the old name then count it as
+unknown.
 
 ### `PUT /api/v1/projects/{key}/contexts/{id}`
 
@@ -2039,19 +2043,14 @@ to remove the link. The agent must have access to the project before it can be l
 ### `GET /api/v1/projects/{key}/areas`
 
 The project's named areas: `{"areas": [{"name": "@store", "prefixes":
-["crates/aurora-store"]}]}`, in the order the owner gave them; empty when there
-are none.
+["crates/aurora-store"]}]}`, ordered by name; empty when there are none. Each
+entry is a project context that has paths and a name that can follow `@`,
+archived ones included.
 
-### `PUT /api/v1/projects/{key}/areas`
-
-Owner only (members and agents get `403`). Body `{"areas": [{"name": "@store",
-"prefixes": ["crates/aurora-store", "docs/api.md"]}]}` replaces the whole map.
-Names are written like issue areas (`@` and a slug, compared without case) and
-are unique; prefixes are paths normalised like issue areas, repeats collapse. At
-most 100 names and 50 prefixes each; a name with no prefix is refused (`422`).
-`200` with the new map. An unchanged map writes nothing; otherwise the event is
-`project.areas_changed` `{names}`. It takes a request id. A name used by an
-issue and later removed from the map counts as unknown for that issue.
+There is no `PUT` on this address: names are changed through the project's
+contexts (`POST` and `PUT /api/v1/projects/{key}/contexts`). Named areas that
+existed before became contexts of the same name; where a context already had the
+name, their paths were added to it.
 
 ### `GET /api/v1/projects/{key}/notes`
 

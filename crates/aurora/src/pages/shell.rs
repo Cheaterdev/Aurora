@@ -70,7 +70,7 @@ const GLOBAL: [Entry; 7] = [
     },
 ];
 
-const PROJECT: [Entry; 11] = [
+const PROJECT: [Entry; 10] = [
     Entry {
         name: "Board",
         path: "",
@@ -102,18 +102,6 @@ const PROJECT: [Entry; 11] = [
         pages: &["graph"],
     },
     Entry {
-        name: "Areas",
-        path: "/areas",
-        icon: "M3 7l6-3 6 3 6-3v13l-6 3-6-3-6 3z M9 4v13 M15 7v13",
-        pages: &["areas"],
-    },
-    Entry {
-        name: "Contexts",
-        path: "/contexts",
-        icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5",
-        pages: &["project-contexts"],
-    },
-    Entry {
         name: "Automations",
         path: "/automations",
         icon: "M13 3L5 14h6l-1 7 9-12h-6z",
@@ -136,6 +124,12 @@ const PROJECT: [Entry; 11] = [
         path: "/webhooks",
         icon: "M4 12h12 M12 7l5 5-5 5 M20 5v14",
         pages: &["webhooks"],
+    },
+    Entry {
+        name: "Project settings",
+        path: "/settings",
+        icon: ICON_SETTINGS,
+        pages: &["project-contexts"],
     },
 ];
 

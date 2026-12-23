@@ -305,7 +305,7 @@ pub fn save(
         // Paths alone leave the revision, so the agents keep their sessions.
         let moved = paths != stored;
         if moved {
-            areas::check_names_known(tx, project.id, &paths)?;
+            areas::check_context_paths(&paths)?;
             tx.execute(
                 "UPDATE project_context SET paths = ?1 WHERE id = ?2",
                 params![encode(&paths), id],
@@ -314,7 +314,7 @@ pub fn save(
         (id, changed || moved, "project_context.updated", paths)
     } else {
         let paths = wanted.unwrap_or_default();
-        areas::check_names_known(tx, project.id, &paths)?;
+        areas::check_context_paths(&paths)?;
         tx.execute(
             "INSERT INTO project_context (project_id, name, instructions, archived, paths)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -504,9 +504,13 @@ pub(crate) fn resolve(
         |row| row.get::<_, Option<i64>>(0),
     )?;
     let Some(id) = tag else {
-        // A project switches to issue-driven selection when its first context is configured.
+        // A project switches to issue-driven selection when its first context is
+        // configured. One that only names paths is not: it may be what a named
+        // area was.
         let configured = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_context WHERE project_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM project_context c WHERE c.project_id = ?1
+             AND (c.paths = '[]' OR c.instructions <> '' OR EXISTS(
+                 SELECT 1 FROM project_context_agent l WHERE l.context_id = c.id)))",
             [project],
             |row| row.get::<_, bool>(0),
         )?;

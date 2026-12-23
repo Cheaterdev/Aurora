@@ -632,7 +632,6 @@ async fn migration_on_a_populated_database_adds_areas_and_the_backup_counts_them
     store
         .write(|tx| {
             areas::set_areas(tx, 5, &owner(), "AA", 1, &[s("docs"), s("@store")])?;
-            areas::set_map(tx, 6, &owner(), "AA", &[named("@store", &["crates/a"])])?;
             Ok(())
         })
         .await
@@ -640,7 +639,82 @@ async fn migration_on_a_populated_database_adds_areas_and_the_backup_counts_them
     store.close().await;
     let (_, manifest) = snapshot::take(&path, &dir.path().join("backups")).unwrap();
     assert_eq!(manifest.tables["issue_area"], 2);
-    assert_eq!(manifest.tables["project_area"], 1);
+}
+
+#[tokio::test]
+async fn named_areas_become_contexts_that_mean_the_same_paths() {
+    use crate::OpenOptions;
+    use crate::migrations::MIGRATIONS;
+    use crate::validation_policy::{Trigger, task_policy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let old =
+        Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..97]).unwrap();
+    old.close().await;
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        r#"INSERT INTO user (id, name, kind, role) VALUES (4242, 'Owner', 'human', 'owner');
+         INSERT INTO project (id, key, name, created, next_issue_number) VALUES (1, 'AA', 'First', 10, 3);
+         INSERT INTO "column" (id, project_id, name, state_type, position)
+             VALUES (1, 1, 'Todo', 'unstarted', 0);
+         INSERT INTO issue_type (id, project_id, name) VALUES (1, 1, 'Task');
+         INSERT INTO project_context (id, project_id, name, instructions, paths)
+             VALUES (7, 1, 'UI', 'Keep it small', '["assets","@store"]');
+         INSERT INTO project_area (project_id, name, prefixes, position) VALUES
+             (1, '@store', '["crates/a","docs"]', 0),
+             (1, '@ui', '["web","assets"]', 1);
+         INSERT INTO issue (id, project_id, number, type_id, column_id, title, position, created, updated, context_id)
+             VALUES (1, 1, 1, 1, 1, 'one', 1.0, 1, 1, NULL),
+                    (2, 1, 2, 1, 1, 'two', 2.0, 1, 1, 7);
+         INSERT INTO issue_area (issue_id, area, position) VALUES (1, '@store', 0);
+         INSERT INTO test_definition (id, project_id, name, command, dir, env, timeout_seconds,
+             cost_class, areas, evidence, created, updated)
+             VALUES (1, 1, 'unit', '["true"]', '', '{}', 60, 'cheap', '[]', 'exit_code', 1, 1);
+         INSERT INTO validation_policy (project_id, area, rules, updated)
+             VALUES (1, '@store', '[{"trigger":"task_completion","definitions":[1]}]', 1);"#,
+    )
+    .unwrap();
+    drop(raw);
+
+    let store = Store::open(&path).unwrap();
+    let map = store
+        .read(|c| areas::map_of_project(c, "AA"))
+        .await
+        .unwrap();
+    assert_eq!(
+        map,
+        [
+            named("@store", &["crates/a", "docs"]),
+            named("@ui", &["assets", "crates/a", "docs", "web"]),
+        ]
+    );
+    let own = store
+        .read(|c| areas::check_issue(c, "AA", 1))
+        .await
+        .unwrap();
+    assert_eq!(own.effective, ["@store"]);
+    assert!(own.unknown.is_empty());
+    let tagged = store
+        .read(|c| areas::check_issue(c, "AA", 2))
+        .await
+        .unwrap();
+    assert_eq!(tagged.effective, ["assets", "crates/a", "docs", "web"]);
+    for number in [1, 2] {
+        let policy = store
+            .read(move |c| task_policy(c, "AA", number))
+            .await
+            .unwrap();
+        let done = policy
+            .effective
+            .triggers
+            .iter()
+            .find(|t| t.trigger == Trigger::TaskCompletion)
+            .unwrap();
+        assert_eq!(done.run.len(), 1, "task {number}");
+        assert_eq!(done.run[0].definition, "unit");
+    }
+    store.close().await;
 }
 
 fn named(name: &str, prefixes: &[&str]) -> areas::NamedArea {
@@ -648,15 +722,6 @@ fn named(name: &str, prefixes: &[&str]) -> areas::NamedArea {
         name: name.to_string(),
         prefixes: prefixes.iter().map(|p| p.to_string()).collect(),
     }
-}
-
-async fn set_map(w: &World, list: Vec<areas::NamedArea>) -> Result<(), StoreError> {
-    w.store
-        .write(move |tx| {
-            areas::set_map(tx, 5, &owner(), "TRK", &list)?;
-            Ok(())
-        })
-        .await
 }
 
 #[test]
@@ -691,84 +756,35 @@ fn a_name_expands_to_its_prefixes_before_areas_are_compared() {
 }
 
 #[tokio::test]
-async fn the_area_map_is_validated_capped_owner_only_and_each_change_is_an_event() {
+async fn a_name_stands_for_the_paths_of_the_context_that_has_it() {
     let w = world().await;
-    for bad in [
-        vec![named("store", &["a"])],
-        vec![named("@", &["a"])],
-        vec![named("@store", &[])],
-        vec![named("@store", &["../x"])],
-        vec![named("@store", &["@docs"])],
-        vec![named("@store", &["a"]), named("@Store", &["b"])],
-    ] {
-        let err = set_map(&w, bad.clone()).await.unwrap_err();
-        assert!(
-            matches!(err, StoreError::Rejected(Rejection::Invalid(_))),
-            "{bad:?}: {err:?}"
-        );
-    }
-    let many: Vec<String> = (0..=areas::MAX_PREFIXES).map(|n| format!("p{n}")).collect();
-    let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    assert!(set_map(&w, vec![named("@big", &many)]).await.is_err());
-    assert!(
-        set_map(&w, vec![named("@big", &many[..areas::MAX_PREFIXES])])
-            .await
-            .is_ok()
-    );
-    let names: Vec<_> = (0..=areas::MAX_NAMES)
-        .map(|n| named(&format!("@n{n}"), &["x"]))
-        .collect();
-    assert!(set_map(&w, names.clone()).await.is_err());
-    assert!(
-        set_map(&w, names[..areas::MAX_NAMES].to_vec())
-            .await
-            .is_ok()
-    );
-
-    set_map(
-        &w,
-        vec![named("@Store", &["./crates\\a/", "crates/a", "docs"])],
-    )
-    .await
-    .unwrap();
+    context(&w, None, "Store", &["./crates\\a/", "crates/a", "docs"]).await;
+    context(&w, None, "Two words", &["web"]).await;
+    context(&w, None, "empty", &[]).await;
     let map = w
         .store
         .read(|c| areas::map_of_project(c, "TRK"))
         .await
         .unwrap();
     assert_eq!(map, [named("@store", &["crates/a", "docs"])]);
-    // The same map again writes nothing.
-    set_map(&w, vec![named("@store", &["crates/a", "docs"])])
-        .await
-        .unwrap();
-    let events: i64 = w
+
+    let err = w
         .store
-        .read(|c| {
-            Ok(c.query_row(
-                "SELECT COUNT(*) FROM event WHERE kind = 'project.areas_changed'",
-                [],
-                |r| r.get(0),
-            )?)
+        .write(|tx| {
+            let input = ContextInput {
+                name: "other".into(),
+                paths: Some(vec![s("@store")]),
+                ..ContextInput::default()
+            };
+            project_contexts::save(tx, 6, &owner(), "TRK", None, input)?;
+            Ok(())
         })
         .await
-        .unwrap();
-    assert_eq!(events, 3, "big, 100 names, and the last change");
-
-    for role in [Role::Member, Role::Agent] {
-        let who = Principal { role, ..owner() };
-        let err = w
-            .store
-            .write(move |tx| {
-                areas::set_map(tx, 6, &who, "TRK", &[])?;
-                Ok(())
-            })
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, StoreError::Rejected(Rejection::Forbidden(_))),
-            "{role:?}: {err:?}"
-        );
-    }
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Rejected(Rejection::Invalid(_))),
+        "{err:?}"
+    );
     invariants_hold(&w).await;
 }
 
@@ -776,9 +792,7 @@ async fn the_area_map_is_validated_capped_owner_only_and_each_change_is_an_event
 async fn an_issue_may_only_declare_names_the_map_knows_once_there_is_a_map() {
     let w = world().await;
     declare(&w, "TRK", 1, &["@anything"]).await;
-    set_map(&w, vec![named("@store", &["crates/a"])])
-        .await
-        .unwrap();
+    context(&w, None, "store", &["crates/a"]).await;
     declare(&w, "TRK", 2, &["@store"]).await;
     let refused = w
         .store
@@ -798,9 +812,7 @@ async fn an_issue_may_only_declare_names_the_map_knows_once_there_is_a_map() {
 async fn named_areas_hold_runs_through_the_map_and_an_unknown_name_holds_with_a_warning() {
     let w = world().await;
     declare(&w, "TRK", 4, &["@gone"]).await;
-    set_map(&w, vec![named("@store", &["crates/a"])])
-        .await
-        .unwrap();
+    context(&w, None, "store", &["crates/a"]).await;
     declare(&w, "TRK", 1, &["@store"]).await;
     declare(&w, "TRK", 2, &["crates/a/src/x.rs"]).await;
     declare(&w, "TRK", 3, &["docs"]).await;
@@ -817,7 +829,11 @@ async fn named_areas_hold_runs_through_the_map_and_an_unknown_name_holds_with_a_
     let view = w.store.read(|c| queue_view(c, None, None)).await.unwrap();
     let entry = view.queued.iter().find(|e| e.issue == "TRK-4").unwrap();
     assert!(entry.reason.starts_with("touches the same code as TRK-1"));
-    assert!(entry.reason.contains("warning: @gone not in the area map"));
+    assert!(
+        entry
+            .reason
+            .contains("warning: @gone names no context with paths")
+    );
 
     let check = w
         .store

@@ -951,7 +951,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_area_map",
-            "The project's named areas: each name (@store) and the path prefixes it stands for. Names an issue declares are expanded through this map when runs are compared.",
+            "The project's named areas: each name (@store) is a project context and stands for that context's paths. Names an issue declares are expanded this way when runs are compared. Change them with save_project_context.",
             object(vec![project()], &["project"]),
         ),
         read_spec(
@@ -992,22 +992,6 @@ fn build_specs() -> Vec<Spec> {
                     ("unlink", boolean("Remove the link")),
                 ],
                 &["project", "context_id", "agent_id"],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "set_area_map",
-            "Replace the project's whole area map (owner only; agents are refused). Each entry is a name starting with @ and 1 to 50 repository paths; at most 100 names. A name with no path is refused.",
-            object(
-                vec![
-                    project(),
-                    (
-                        "areas",
-                        json!({"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "prefixes": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "prefixes"]}, "description": "The new map, e.g. [{\"name\": \"@store\", \"prefixes\": [\"crates/aurora-store\"]}]"}),
-                    ),
-                ],
-                &["project", "areas"],
             ),
             false,
             true,
@@ -2709,7 +2693,6 @@ async fn run(
         "list_project_contexts" => list_project_contexts(store, args).await,
         "save_project_context" => save_project_context(store, p, args, key).await,
         "set_project_context_agent" => set_project_context_agent(store, p, args, key).await,
-        "set_area_map" => set_area_map(store, p, args, key).await,
         "get_coordinator_notes" => get_coordinator_notes(store, args).await,
         "pin_coordinator_notes" => pin_coordinator_notes(store, p, args, key).await,
         "unpin_coordinator_notes" => unpin_coordinator_notes(store, p, args, key).await,
@@ -4367,26 +4350,6 @@ async fn set_project_context_agent(
             "Saved agent link",
             json!({"context_id": context, "agent_id": agent}),
         ))
-    })
-    .await
-}
-
-async fn set_area_map(
-    store: &Store,
-    p: Principal,
-    mut args: Args,
-    request: Option<RequestKey>,
-) -> Outcome {
-    let key = args.req_str("project")?;
-    let list: Vec<aurora_store::areas::NamedArea> = match args.take("areas") {
-        Some(value) => serde_json::from_value(value)
-            .map_err(|_| expected("areas", "an array of {name, prefixes}"))?,
-        None => return Err(expected("areas", "an array of {name, prefixes}")),
-    };
-    args.finish()?;
-    write_tool(store, request, move |tx| {
-        let map = aurora_store::areas::set_map(tx, now_millis(), &p, &key, &list)?;
-        Ok(area_map_outcome(&map))
     })
     .await
 }

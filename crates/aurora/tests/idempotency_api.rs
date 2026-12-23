@@ -1978,10 +1978,6 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"areas": ["docs", "@store"]}),
             json!({"areas": ["crates"]}),
         ),
-        sample("PUT", "/projects/{key}/areas", &format!("{p}/areas"), 200).body(
-            json!({"areas": [{"name": "@store", "prefixes": ["crates/aurora-store"]}]}),
-            json!({"areas": [{"name": "@docs", "prefixes": ["docs"]}]}),
-        ),
         sample("PUT", "/projects/{key}/notes", &format!("{p}/notes"), 200).body(
             json!({"document_id": d(0)}),
             json!({"document_id": d(1)}),
@@ -3433,11 +3429,6 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "set_issue_areas",
             json!({"issue": "TRK-5", "areas": ["docs"]}),
             json!({"issue": "TRK-5", "areas": ["crates"]}),
-        ),
-        (
-            "set_area_map",
-            json!({"project": "TRK", "areas": [{"name": "@store", "prefixes": ["docs"]}]}),
-            json!({"project": "TRK", "areas": [{"name": "@docs", "prefixes": ["docs"]}]}),
         ),
         (
             "pin_coordinator_notes",

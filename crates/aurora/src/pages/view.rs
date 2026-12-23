@@ -3669,7 +3669,7 @@ pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
                     p.meta {
                         "Project contexts "
                         @for (project, id, name) in &data.linked_contexts {
-                            a.badge data-variant="secondary" href={ "/p/" (project) "/contexts#context-" (id) } { (project) " · " (name) }
+                            a.badge data-variant="secondary" href={ "/p/" (project) "/settings/contexts#context-" (id) } { (project) " · " (name) }
                             " "
                         }
                     }
@@ -4395,7 +4395,7 @@ fn add_link_form() -> Markup {
 fn areas_form(areas: &[String]) -> Markup {
     html! {
         p.hint {
-            "The folders, files or named areas (such as @store) this task touches. "
+            "The folders and files this task touches, or a context's name (such as @store). "
             "Runs that touch the same code do not start at the same time."
         }
         label for="f-areas" { "One area per line" }
@@ -5660,7 +5660,7 @@ fn side_facts(data: &IssueData, key: &str) -> Markup {
             p.blocked-note #touches-unknown role="status" {
                 strong { "Warning: " }
                 (data.areas.unknown.join(", "))
-                " is not in the project's named areas, so it counts as touching everything."
+                " names no context with paths, so it counts as touching everything."
             }
         }
         @if !data.areas.names.is_empty() {

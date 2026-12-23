@@ -44,12 +44,6 @@ pub(crate) async fn put_areas(
     .await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct MapBody {
-    areas: Vec<areas::NamedArea>,
-}
-
 /// The project's named areas: `{"areas": [{"name": "@store", "prefixes": [...]}]}`.
 pub(crate) async fn get_map(
     State(store): State<Store>,
@@ -57,21 +51,6 @@ pub(crate) async fn get_map(
 ) -> ApiResult<Response> {
     let map = store.read(move |c| areas::map_of_project(c, &key)).await?;
     Ok(Json(serde_json::json!({ "areas": map })).into_response())
-}
-
-/// Replaces the project's whole area map. Owners only (the store refuses the
-/// others, agents included).
-pub(crate) async fn put_map(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path(key): Path<String>,
-    ApiJson(body): ApiJson<MapBody>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        let map = areas::set_map(tx, now_millis(), &actor, &key, &body.areas)?;
-        Ok(serde_json::json!({ "areas": map }))
-    })
-    .await
 }
 
 /// Which open tasks of the project could run at the same time, which must wait.

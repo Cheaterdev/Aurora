@@ -363,28 +363,19 @@ async fn tools_list_describes_every_tool() {
 }
 
 #[tokio::test]
-async fn the_area_map_tools_answer_an_owner_and_refuse_an_empty_name() {
+async fn a_context_with_paths_is_listed_by_the_area_map_tool() {
     let server = Server::start().await;
     server.project().await;
     let owner = server.owner.clone();
-    let map = json!({"project": "TRK", "areas": [{"name": "@Store", "prefixes": ["./crates/"]}]});
-    let set = server.ok_as(&owner, "set_area_map", map).await;
-    assert_eq!(
-        set["areas"],
-        json!([{"name": "@store", "prefixes": ["crates"]}])
-    );
+    let context = json!({"project": "TRK", "name": "Store", "paths": ["./crates/"]});
+    server.ok_as(&owner, "save_project_context", context).await;
     let got = server
         .ok_as(&owner, "get_area_map", json!({"project": "TRK"}))
         .await;
-    assert_eq!(got["areas"], set["areas"]);
-    let bad = server
-        .err_as(
-            &owner,
-            "set_area_map",
-            json!({"project": "TRK", "areas": [{"name": "@empty", "prefixes": []}]}),
-        )
-        .await;
-    assert!(bad.contains("stands for no path"), "{bad}");
+    assert_eq!(
+        got["areas"],
+        json!([{"name": "@store", "prefixes": ["crates"]}])
+    );
 }
 
 #[tokio::test]
@@ -825,14 +816,11 @@ async fn an_agent_works_an_issue_through_tools_only() {
     assert_eq!(got["areas"]["areas"], json!(["Crates/x", "@store"]));
     assert_eq!(got["areas"]["state"], "unchecked");
 
-    // The area map: anyone reads, only an owner-level caller writes.
+    // The area map: anyone reads; it changes only through project contexts.
     let none = server
         .ok_as(&key, "get_area_map", json!({"project": "TRK"}))
         .await;
     assert_eq!(none["areas"], json!([]));
-    let map = json!({"project": "TRK", "areas": [{"name": "@Store", "prefixes": ["./crates/"]}]});
-    let why = server.err_as(&key, "set_area_map", map.clone()).await;
-    assert!(why.contains("only an owner"), "{why}");
 
     let listed = server
         .ok_as(

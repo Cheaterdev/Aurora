@@ -2805,8 +2805,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/p/WEB/ideas",
         "/p/WEB/ideas/graph",
         "/p/WEB/graph",
-        "/p/WEB/areas",
-        "/p/WEB/contexts",
+        "/p/WEB/settings/contexts",
         "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/webhooks",
@@ -2877,12 +2876,11 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB/documents",
         "/p/WEB/ideas",
         "/p/WEB/graph",
-        "/p/WEB/areas",
-        "/p/WEB/contexts",
         "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/validation",
         "/p/WEB/webhooks",
+        "/p/WEB/settings",
     ];
     for (path, in_project) in [("/dashboard", false), ("/p/WEB/webhooks", true)] {
         let resp = get(server.addr, path, Some(&cookie)).await;
@@ -2965,7 +2963,19 @@ async fn project_context_setup_opens_to_the_agent_picker_after_creation() {
     assert_eq!(status, 201);
     let agent_id = agent["id"].as_i64().unwrap();
 
-    let path = format!("/p/WEB/contexts?setup={context_id}&tab=agents");
+    for old in ["/p/WEB/contexts?setup=1", "/p/WEB/areas", "/p/WEB/settings"] {
+        let moved = get(server.addr, old, Some(&cookie)).await;
+        assert_eq!(moved.status, 303, "{old}");
+        let query = old
+            .split_once('?')
+            .map_or(String::new(), |(_, q)| format!("?{q}"));
+        assert_eq!(
+            moved.header("location").unwrap(),
+            format!("/p/WEB/settings/contexts{query}")
+        );
+    }
+
+    let path = format!("/p/WEB/settings/contexts?setup={context_id}&tab=agents");
     let response = get(server.addr, &path, Some(&cookie)).await;
     assert_eq!(response.status, 200);
     let body = response.body;

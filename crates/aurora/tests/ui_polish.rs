@@ -449,7 +449,6 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         ("/p/WEB/initiatives", "new-initiative"),
         ("/p/WEB/documents", "new-document"),
         ("/p/WEB/ideas", "new-idea"),
-        ("/p/WEB/areas", "area-name"),
         ("/p/WEB/automations", "rule-sheet-new"),
         ("/p/WEB/webhooks", "hook-new"),
     ] {

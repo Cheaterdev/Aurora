@@ -5577,40 +5577,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   color: var(--muted-foreground);
 }
 
-/* Named areas */
-.area-map-page .table-container {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg, 12px);
-  overflow: hidden;
-}
-
-.area-map-page .table :is(th, td) {
-  vertical-align: middle;
-}
-
-.area-map-page .area-name {
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.area-map-page .paths {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.area-map-page .paths code {
-  font-size: 0.75rem;
-}
-
-.area-map-page .row-tools {
-  width: 48px;
-}
-
-.area-map-page #area-map > .item-group {
-  margin-top: var(--space-2);
-}
-
 .json-box {
   min-height: 220px;
   font: 0.78125rem/1.5 var(--font-mono);

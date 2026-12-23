@@ -6,11 +6,11 @@
 //! * a **path** in the repository: a folder (`crates/aurora-store`) or a file
 //!   (`docs/api.md`), with `/` as separator, no leading `./` or `/`, no trailing
 //!   `/`, no `..`. `.` is the whole repository;
-//! * a **named area** (`@store`, `@docs`): a name the team agrees on for a crate,
-//!   a module or a theme. The project's area map (see [`set_map`]) says which
-//!   path prefixes a name stands for; before two area sets are compared every
-//!   name is replaced by its prefixes ([`resolve`]). A name that is not in the
-//!   map is *unknown* and counts as touching everything, the safe default.
+//! * a **named area** (`@store`, `@docs`): the project context of that name
+//!   (compared without case). The paths of the context are what the name stands
+//!   for ([`get_map`]); before two area sets are compared every name is replaced
+//!   by them ([`resolve`]). A name with no such context, or whose context has no
+//!   paths, is *unknown* and counts as touching everything, the safe default.
 //!
 //! Two paths overlap when they are equal or one is a folder that contains the
 //! other (compared by whole components, so `crates/a` does not contain
@@ -48,8 +48,6 @@
 //! # Events
 //!
 //! Entity kind `issue`: `issue.areas_changed` `{areas: [...]}` (the new list).
-//! Entity kind `project`: `project.areas_changed` `{names: [...]}` (the new map's
-//! names).
 //! Entity kind `run`: `run.hold_overridden` `{issue}`. Neither changes anything
 //! the replay models.
 
@@ -73,10 +71,6 @@ pub const MAX_AREA_CHARS: usize = 300;
 pub const MAX_CHANGED_PATHS: usize = 500;
 /// The prompt lists at most this many tasks per list.
 pub const MAX_PLAN_ITEMS: usize = 100;
-/// A project's area map has at most this many names.
-pub const MAX_NAMES: usize = 100;
-/// One name stands for at most this many path prefixes.
-pub const MAX_PREFIXES: usize = 50;
 
 /// The text of a hold, as the queue and the run show it.
 pub fn hold_reason(identifiers: &[String]) -> String {
@@ -159,14 +153,13 @@ fn unknown_warning(unknown: &[String]) -> String {
         return String::new();
     }
     format!(
-        " (warning: {} not in the area map, so it counts as touching everything)",
+        " (warning: {} names no context with paths, so it counts as touching everything)",
         unknown.join(", ")
     )
 }
 
 /// One named area of a project: the path prefixes the name stands for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NamedArea {
     pub name: String,
     pub prefixes: Vec<String>,
@@ -214,10 +207,13 @@ pub fn resolve(map: &[NamedArea], areas: &[String]) -> Resolved {
     out
 }
 
-/// The area map of a project, in the order the owner gave it.
+/// What the names of a project stand for: its contexts that have paths and a
+/// name that can be written after `@`. Archived contexts keep their name's
+/// meaning, so archiving does not turn `@name` into "everything".
 pub fn get_map(conn: &Connection, project_id: i64) -> Result<Vec<NamedArea>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT name, prefixes FROM project_area WHERE project_id = ?1 ORDER BY position",
+        "SELECT name, paths FROM project_context
+         WHERE project_id = ?1 AND paths <> '[]' ORDER BY name, id",
     )?;
     let rows = stmt
         .query_map([project_id], |row| {
@@ -226,9 +222,11 @@ pub fn get_map(conn: &Connection, project_id: i64) -> Result<Vec<NamedArea>, Sto
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
-        .map(|(name, raw)| NamedArea {
-            name,
-            prefixes: serde_json::from_str(&raw).unwrap_or_default(),
+        .filter_map(|(name, raw)| {
+            Some(NamedArea {
+                name: normalize(&format!("@{name}")).ok()?,
+                prefixes: serde_json::from_str(&raw).unwrap_or_default(),
+            })
         })
         .collect())
 }
@@ -248,102 +246,19 @@ fn resolved_of_issue(conn: &Connection, issue_id: i64) -> Result<Resolved, Store
     Ok(resolve(&get_map(conn, project_id)?, &areas))
 }
 
-/// Checks a map as a request gives it: names normalised and unique, prefixes
-/// normalised paths (duplicates collapse), nothing empty, within the caps.
-pub fn validate_map(list: &[NamedArea]) -> Result<Vec<NamedArea>, StoreError> {
-    if list.len() > MAX_NAMES {
-        return Err(invalid(format!(
-            "an area map has at most {MAX_NAMES} names"
-        )));
+/// The paths of a context are what its name stands for, so none of them may be
+/// a name itself.
+pub(crate) fn check_context_paths(paths: &[String]) -> Result<(), StoreError> {
+    match paths.iter().find(|path| is_named(path)) {
+        Some(name) => Err(invalid(format!(
+            "{name} is a name: a context lists folders or files"
+        ))),
+        None => Ok(()),
     }
-    let mut out: Vec<NamedArea> = Vec::new();
-    for entry in list {
-        let name = normalize(&entry.name).map_err(invalid)?;
-        if !is_named(&name) {
-            return Err(invalid(format!(
-                "{:?} is not a name: a name starts with @",
-                entry.name
-            )));
-        }
-        if out.iter().any(|existing| existing.name == name) {
-            return Err(invalid(format!("{name} is listed twice")));
-        }
-        let mut prefixes: Vec<String> = Vec::new();
-        for text in &entry.prefixes {
-            let prefix = normalize(text).map_err(invalid)?;
-            if is_named(&prefix) {
-                return Err(invalid(format!(
-                    "{name} lists {text:?}: a name stands for paths, not for another name"
-                )));
-            }
-            if !prefixes.contains(&prefix) {
-                prefixes.push(prefix);
-            }
-        }
-        if prefixes.is_empty() {
-            return Err(invalid(format!("{name} stands for no path")));
-        }
-        if prefixes.len() > MAX_PREFIXES {
-            return Err(invalid(format!(
-                "{name} stands for more than {MAX_PREFIXES} paths"
-            )));
-        }
-        out.push(NamedArea { name, prefixes });
-    }
-    Ok(out)
 }
 
-/// Replaces a project's whole area map. Owners only. An unchanged map writes
-/// nothing. Errors: not an owner (forbidden), a bad map (invalid).
-pub fn set_map(
-    tx: &Transaction<'_>,
-    now: i64,
-    actor: &Principal,
-    key: &str,
-    list: &[NamedArea],
-) -> Result<Vec<NamedArea>, StoreError> {
-    if actor.role != crate::auth::Role::Owner {
-        return Err(StoreError::from(crate::projects::Rejection::Forbidden(
-            "only an owner can change the area map".into(),
-        )));
-    }
-    let map = validate_map(list)?;
-    let project = get_project(tx, key)?;
-    if get_map(tx, project.id)? == map {
-        return Ok(map);
-    }
-    tx.execute(
-        "DELETE FROM project_area WHERE project_id = ?1",
-        [project.id],
-    )?;
-    for (position, entry) in map.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO project_area (project_id, name, prefixes, position) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                project.id,
-                entry.name,
-                serde_json::to_string(&entry.prefixes).unwrap_or_else(|_| "[]".into()),
-                i64::try_from(position).unwrap_or(i64::MAX)
-            ],
-        )?;
-    }
-    let names: Vec<&str> = map.iter().map(|entry| entry.name.as_str()).collect();
-    emit(
-        tx,
-        now,
-        actor,
-        project.id,
-        "project",
-        project.id,
-        "project.areas_changed",
-        &json!({ "names": names }),
-    )?;
-    Ok(map)
-}
-
-/// Whether a name is known when a map exists; an issue's names are checked
-/// against it on save. With no map at all any name is accepted (it is unknown
-/// until the map says what it stands for).
+/// An issue's names are checked on save once any name stands for paths. Until
+/// then any name is accepted (and unknown).
 pub(crate) fn check_names_known(
     conn: &Connection,
     project_id: i64,
@@ -355,7 +270,9 @@ pub(crate) fn check_names_known(
     }
     for area in areas.iter().filter(|area| is_named(area)) {
         if !map.iter().any(|entry| entry.name == *area) {
-            return Err(invalid(format!("{area} is not in this project's area map")));
+            return Err(invalid(format!(
+                "{area} names no context with paths in this project"
+            )));
         }
     }
     Ok(())
@@ -704,7 +621,7 @@ impl Gate for AreaHold {
         &[
             "run.finished",
             "issue.areas_changed",
-            "project.areas_changed",
+            "project_context.created",
             "project_context.updated",
         ]
     }

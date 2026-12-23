@@ -683,8 +683,6 @@
       setInitiativeStatus(button);
     } else if (action === 'delete-initiative-row') {
       deleteInitiativeRow(button);
-    } else if (action === 'remove-area') {
-      removeArea(button);
     } else if (action === 'delete-rule') {
       deleteThing(button, '/automations/' + button.dataset.ruleId, 'Its firing log stays.');
     } else if (action === 'delete-webhook') {
@@ -723,8 +721,6 @@
       removeLink(button);
     } else if (action === 'save-areas') {
       saveAreas(button);
-    } else if (action === 'save-area-map') {
-      saveAreaMap(button);
     } else if (action === 'override-hold') {
       overrideHold(button);
     } else if (action === 'show-reply' || action === 'show-edit') {
@@ -2202,18 +2198,6 @@
         location.href = '/p/' + encodeURIComponent(project) + '/initiatives/' + made.id;
       });
     },
-    'area-name': function (form) {
-      var name = '@' + form.elements.name.value.trim().replace(/^@/, '');
-      var original = form.elements.original.value;
-      var prefixes = form.elements.paths.value.split('\n').map(function (p) { return p.trim(); })
-        .filter(function (p) { return p !== ''; });
-      var areas = areasShown();
-      var at = -1;
-      areas.forEach(function (area, i) { if (area.name === (original || name)) { at = i; } });
-      if (!original && at !== -1) { return Promise.reject(new Error(name + ' is already listed; edit it from its menu.')); }
-      if (at === -1) { areas.push({ name: name, prefixes: prefixes }); } else { areas[at] = { name: name, prefixes: prefixes }; }
-      return putAreas(areas);
-    },
     'new-document': function (form) {
       var payload = { title: form.elements.title.value.trim() };
       if (form.elements.parent.value) { payload.parent = Number(form.elements.parent.value); }
@@ -2512,55 +2496,6 @@
       .then(reloadCard, function (err) {
         button.disabled = false;
         message($('#areas-msg'), err.message, 'error');
-      });
-  }
-
-  // One name per line, "@name = path, path"; the server checks and normalises.
-  // The names as the table shows them; a change to one name sends them all.
-  function areasShown() {
-    return $$('#area-map tr[data-area-name]').map(function (row) {
-      return {
-        name: row.dataset.areaName,
-        prefixes: row.dataset.areaPaths.split('\n').filter(function (p) { return p !== ''; })
-      };
-    });
-  }
-
-  function putAreas(areas) {
-    return api('PUT', '/projects/' + encodeURIComponent(project) + '/areas', { areas: areas })
-      .then(function () { location.reload(); });
-  }
-
-  function removeArea(button) {
-    if (!window.confirm('Remove ' + button.dataset.name + '? Tasks that name it then count as touching everything.')) { return; }
-    putAreas(areasShown().filter(function (area) { return area.name !== button.dataset.name; }))
-      .catch(function (err) { toast(err.message, 'error'); });
-  }
-
-  function saveAreaMap(button) {
-    var box = $('#f-area-map');
-    if (!box) { return; }
-    var areas = [];
-    var lines = box.value.split('\n').map(function (line) { return line.trim(); })
-      .filter(function (line) { return line !== ''; });
-    for (var i = 0; i < lines.length; i++) {
-      var at = lines[i].indexOf('=');
-      if (at < 1) {
-        message($('#area-map-msg'), 'Line ' + (i + 1) + ' needs a name, an equals sign and paths.', 'error');
-        return;
-      }
-      areas.push({
-        name: lines[i].slice(0, at).trim(),
-        prefixes: lines[i].slice(at + 1).split(',').map(function (p) { return p.trim(); })
-          .filter(function (p) { return p !== ''; })
-      });
-    }
-    button.disabled = true;
-    message($('#area-map-msg'), '');
-    api('PUT', '/projects/' + encodeURIComponent(project) + '/areas', { areas: areas })
-      .then(function () { location.reload(); }, function (err) {
-        button.disabled = false;
-        message($('#area-map-msg'), err.message, 'error');
       });
   }
 

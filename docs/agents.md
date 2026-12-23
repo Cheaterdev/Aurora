@@ -390,7 +390,9 @@ task touches the same code as a run that is going; see below).
 
 A task can list the areas it touches (`PUT
 /api/v1/projects/{key}/issues/{number}/areas`, or the Areas box on the issue
-page): folders or files of the repository, or a named area such as `@store`. A
+page): folders or files of the repository, or a named area such as `@store`,
+which stands for the paths of the [project context](#project-contexts) named
+`store`. A
 run waits in the queue, with the reason `touches the same code as DEMO-n`, while
 a run of another task in the same repository has an overlapping area; a person
 can release it with "Run anyway" (`POST /api/v1/runs/{id}/override-hold`). A
@@ -545,7 +547,8 @@ branch and doing it again:
 
 ## Project contexts
 
-Open **Contexts** in the project to create a context such as UI or Packaging.
+Open **Project settings** in the project to create a context such as UI or
+Packaging (`/p/{key}/settings/contexts`).
 Write the project instructions and link the agents that should use them. The
 link can override model and effort for supported commands. Leave those fields
 blank to inherit the agent's settings.
@@ -567,11 +570,19 @@ the validation policy. The task page marks which come from the context. A run
 keeps the list it was created with, so editing a context's paths affects later
 runs only. An archived context adds no paths.
 
+A context with paths is also the named area `@name`, when its name is letters,
+digits and `- _ . :`. Areas that reference it, on tasks or in validation rules,
+use its current paths, also after it is archived. A project's earlier named areas
+became contexts of the same name; where one already existed, the area's paths
+were added to it.
+
 Use **Import legacy contexts** on the project tab to copy approved instructions
 from an agent context. Review the suggested issue tags and select the ones to
 apply. Link agents after importing. Old sessions and run history stay attached
 to their original records. After the first project context is created, runs
-in that project use the issue tag and agent link to select a context.
+in that project use the issue tag and agent link to select a context. A context
+that only lists paths, with no instructions or linked agents, does not switch
+this on.
 
 ## Legacy agent contexts
 

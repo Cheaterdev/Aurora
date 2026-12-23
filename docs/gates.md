@@ -162,7 +162,7 @@ already queued only the runs that go ahead of it count, and a run a person
 released is never held. Its block says:
 
 - `reason`: the hold text the queue shows, "touches the same code as DEMO-1",
-  with the warning about names missing from the area map when there are any;
+  with the warning about names that no context with paths has, when there are any;
 - `owner`: `areas`; `lasting`: `temporary` (it clears when the other run
   ends); `lift`: `person`, which is "Run anyway" (`POST /api/v1/runs/{id}/override-hold`
   in the API, `areas::override_hold` in the store).
@@ -336,7 +336,7 @@ with that event as `cause_event_id` and no actor:
 
 | Gate | Re-checked on | Subjects asked again |
 |---|---|---|
-| `areas` | `run.finished`, `issue.areas_changed`, `project.areas_changed` | every queued run (`start_run`) |
+| `areas` | `run.finished`, `issue.areas_changed`, `project_context.created`, `project_context.updated` | every queued run (`start_run`) |
 | `workflow_limits`, `creation_caps` | `workflow.updated` | every firing of the event's project whose last recorded decision is a block (`follow_link`) |
 
 Moves are never recorded, so nothing of theirs is asked again; the pause

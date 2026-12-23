@@ -13,7 +13,6 @@
 //! owner), except fragment requests from the script, which get a 401.
 
 mod appearance;
-mod area_map;
 mod artifact_images;
 mod artifact_settings;
 mod artifacts_view;
@@ -149,8 +148,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/ideas/graph", get(ideas_graph::page))
         .route("/p/{key}/ideas/{number}", get(ideas::idea_page))
         .route("/p/{key}/graph", get(graph::page))
-        .route("/p/{key}/areas", get(area_map::page))
-        .route("/p/{key}/contexts", get(project_contexts::page))
+        .route("/p/{key}/settings", get(project_contexts::moved))
+        .route("/p/{key}/settings/contexts", get(project_contexts::page))
+        .route("/p/{key}/areas", get(project_contexts::moved))
+        .route("/p/{key}/contexts", get(project_contexts::moved))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/webhooks", get(webhooks::page))
         .route("/p/{key}/validation", get(validation::page))

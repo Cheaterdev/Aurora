@@ -1,8 +1,9 @@
 use rusqlite::{Connection, Transaction};
 
-use crate::areas::{self, NamedArea};
+use crate::areas;
 use crate::auth::{Principal, Role, Scope};
 use crate::issues::{self, NewIssue};
+use crate::project_contexts::{self, ContextInput};
 use crate::test_definitions::{self, NewTestDefinition};
 use crate::tests_support::projects::{create_issue_type, create_project};
 use crate::validation_policy::*;
@@ -36,11 +37,12 @@ async fn world() -> (tempfile::TempDir, Connection, Principal) {
                 ..Default::default()
             };
             issues::create_issue(tx, 1, &owner, "TRK", issue)?;
-            let map = [NamedArea {
-                name: "@ui".into(),
-                prefixes: vec!["crates/aurora/assets".into()],
-            }];
-            areas::set_map(tx, 1, &owner, "TRK", &map)?;
+            let ui = ContextInput {
+                name: "ui".into(),
+                paths: Some(vec!["crates/aurora/assets".into()]),
+                ..ContextInput::default()
+            };
+            project_contexts::save(tx, 1, &owner, "TRK", None, ui)?;
             for name in ["compile", "unit", "full"] {
                 let new = NewTestDefinition {
                     name: name.into(),

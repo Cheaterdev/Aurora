@@ -1449,45 +1449,31 @@ async fn named_areas_hold_a_run_and_the_run_page_offers_run_anyway_to_people_onl
         .agent(&["--sleep", "30"], json!({"max_concurrent": 3}))
         .await;
 
-    // The map: owners only, validated, and the page lists it.
-    let empty = server.page("/p/AA/areas", &server.owner).await;
-    assert_eq!(empty.status, 200);
-    assert!(empty.body.contains("No named areas yet"), "{}", empty.body);
+    // Contexts: owners only, and a context with paths is a name.
     let put = server
         .raw(
-            "PUT",
-            "/api/v1/projects/AA/areas",
+            "POST",
+            "/api/v1/projects/AA/contexts",
             Some(&agent_key),
             "Content-Type: application/json\r\n",
-            r#"{"areas":[{"name":"@store","prefixes":["src"]}]}"#,
+            r#"{"name":"Store","paths":["src"]}"#,
         )
         .await;
     assert_eq!(put.status, 403, "{}", put.body);
-    let none = server
-        .raw(
-            "PUT",
-            "/api/v1/projects/AA/areas",
-            Some(&server.owner),
-            "Content-Type: application/json\r\n",
-            r#"{"areas":[{"name":"@store","prefixes":[]}]}"#,
-        )
-        .await;
-    assert_eq!(none.status, 422, "{}", none.body);
-    let made = server
+    server
         .owner(
-            "PUT",
-            "/projects/AA/areas",
-            Some(json!({"areas": [{"name": "@Store", "prefixes": ["./src/"]}]})),
+            "POST",
+            "/projects/AA/contexts",
+            Some(json!({"name": "Store", "paths": ["./src/"]})),
         )
         .await;
+    let map = server.owner("GET", "/projects/AA/areas", None).await;
     assert_eq!(
-        made["areas"],
+        map["areas"],
         json!([{"name": "@store", "prefixes": ["src"]}])
     );
-    let listed = server.page("/p/AA/areas", &server.owner).await;
-    assert!(listed.body.contains("@store"), "{}", listed.body);
-    assert!(listed.body.contains("id=\"f-area-map\""));
-    assert!(!listed.body.contains("No named areas yet"));
+    let listed = server.page("/p/AA/settings/contexts", &server.owner).await;
+    assert!(listed.body.contains("Store"), "{}", listed.body);
 
     // A name the map lacks is refused for an issue; a known one expands.
     let refused = server

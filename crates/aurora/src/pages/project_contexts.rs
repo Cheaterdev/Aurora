@@ -3,7 +3,8 @@ use aurora_store::auth::{self, Principal};
 use aurora_store::project_contexts::{self, ContextAgent, LegacySource, ProjectContext, Provider};
 use aurora_store::{Store, projects};
 use axum::Extension;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
+use axum::response::Redirect;
 use maud::{Markup, html};
 use serde::Deserialize;
 
@@ -24,6 +25,13 @@ struct AgentOption {
     name: String,
     provider: Option<Provider>,
     enabled: bool,
+}
+
+/// Older addresses (`/p/{key}/contexts`, `/p/{key}/areas`) and the bare
+/// project settings lead to the page.
+pub(super) async fn moved(Path(key): Path<String>, RawQuery(query): RawQuery) -> Redirect {
+    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+    Redirect::to(&format!("/p/{key}/settings/contexts{query}"))
 }
 
 pub(super) async fn page(
@@ -66,7 +74,7 @@ pub(super) async fn page(
         &frame,
         html! {
             section.page.projects-page.list-page.project-contexts-page {
-                (listing::head("Contexts", Some(html! { "Project instructions and agent settings for recurring work." }), html! {
+                (listing::head("Contexts", Some(html! { "Instructions, agents and paths for recurring work. A task can name a context that has paths, as in @store." }), html! {
                     @if !legacy.is_empty() {
                         (setup_button("context-import", "Import legacy contexts", None, false))
                     }
@@ -122,6 +130,14 @@ fn context_card(context: &ProjectContext, owner: bool) -> Markup {
                 p.hint { "No instructions yet" }
             } @else {
                 p.context-excerpt { (context.instructions.trim()) }
+            }
+            @if !context.paths.is_empty() {
+                p.hint {
+                    @for path in &context.paths {
+                        span.badge data-variant="secondary" { code { (path) } }
+                        " "
+                    }
+                }
             }
             footer {
                 span.context-linked.meta {
