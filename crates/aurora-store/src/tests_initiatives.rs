@@ -1696,3 +1696,96 @@ async fn the_migration_counts_already_complete_initiatives_as_reported() {
     assert_eq!(flags, [true, false, true]);
     s.store.close().await;
 }
+
+/// A history with every sketch, requirement and link event replays, so the
+/// integrity check accepts the database.
+#[tokio::test]
+async fn a_history_of_sketches_requirements_and_links_passes_the_integrity_check() {
+    use crate::ideas::{
+        LinkKind, NewRequirement, RequirementKind, RequirementPatch, RequirementStatus,
+    };
+    use crate::initiative_content::{
+        add_link, add_requirement, approve_initiative, remove_link, remove_requirement,
+        update_requirement,
+    };
+    use crate::initiatives::{create_initiative, delete_initiative, update_initiative};
+
+    let s = setup().await;
+    s.store
+        .write(|tx| {
+            let owner = crate::tests_support::test_actor(tx);
+            let sketch = |name: &str| NewInitiative {
+                status: Some(InitiativeStatus::Proposed),
+                ..named(name)
+            };
+            let to = |status| crate::initiatives::InitiativePatch {
+                status: Some(status),
+                ..Default::default()
+            };
+            let a = create_initiative(tx, 10, &owner, "TRK", sketch("A"))?
+                .initiative
+                .id;
+            let b = create_initiative(tx, 10, &owner, "TRK", sketch("B"))?
+                .initiative
+                .id;
+            let c = create_initiative(tx, 10, &owner, "TRK", named("C"))?
+                .initiative
+                .id;
+            let new = |text: &str| NewRequirement {
+                text: text.into(),
+                kind: RequirementKind::Question,
+                status: None,
+            };
+            let kept = add_requirement(tx, 11, &ROBOT, "TRK", a, new("kept"))?.id;
+            let gone = add_requirement(tx, 11, &ROBOT, "TRK", a, new("gone"))?.id;
+            let patch = RequirementPatch {
+                status: Some(RequirementStatus::Answered),
+                ..Default::default()
+            };
+            update_requirement(tx, 12, &ROBOT, "TRK", a, kept, patch)?;
+            remove_requirement(tx, 13, &ROBOT, "TRK", a, gone)?;
+            add_link(tx, 14, &ROBOT, "TRK", a, LinkKind::DependsOn, b)?;
+            let link = add_link(tx, 14, &ROBOT, "TRK", a, LinkKind::Refines, c)?.id;
+            remove_link(tx, 15, &ROBOT, "TRK", a, link)?;
+            approve_initiative(tx, 16, &owner, "TRK", a, None)?;
+            add_requirement(tx, 17, &owner, "TRK", a, new("later"))?;
+            approve_initiative(tx, 18, &owner, "TRK", a, None)?;
+            // Dropped, reopened and turned back into a sketch.
+            for status in [
+                InitiativeStatus::Canceled,
+                InitiativeStatus::Active,
+                InitiativeStatus::Proposed,
+            ] {
+                update_initiative(tx, 19, &owner, "TRK", b, to(status))?;
+            }
+            update_initiative(tx, 20, &owner, "TRK", b, to(InitiativeStatus::Canceled))?;
+            // Goes with its requirements and links.
+            delete_initiative(tx, 21, &owner, "TRK", a)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let report = s
+        .store
+        .read(|c| Ok(crate::invariants::check(c)))
+        .await
+        .unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+    let kinds: std::collections::BTreeSet<String> = s
+        .log("initiative.")
+        .await
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    for kind in [
+        "approved",
+        "requirement_added",
+        "requirement_updated",
+        "requirement_removed",
+        "link_added",
+        "link_removed",
+    ] {
+        assert!(kinds.contains(&format!("initiative.{kind}")), "{kind}");
+    }
+    s.store.close().await;
+}
