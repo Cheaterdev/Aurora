@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::agents::{self, AgentPatch, NewAgent};
-use crate::automations::{RunStarter, StartAgent, TestRequest};
+use crate::automations::TestRequest;
 use crate::contexts::Pick;
 use crate::runs::{
     self, Created, LimitHit, Limits as RunLimits, NewRun, Outcome, RunReason, RunStatus,
@@ -14,23 +14,23 @@ use crate::runs::{
 /// What the server's runner does for `start_agent`, reduced to the store call.
 struct Starter;
 
-impl RunStarter for Starter {
-    fn start(
+impl NodeStarter for Starter {
+    fn start_node(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &Transaction<'_>,
         now: i64,
-        request: &StartAgent<'_>,
+        request: &StartNode<'_>,
     ) -> Result<Created, StoreError> {
-        runs::create_run_choosing(
+        let created = runs::create_run_choosing(
             tx,
             now,
-            Some(request.actor),
+            request.actor,
             NewRun {
                 agent_id: request.agent_id,
                 project: request.project.to_string(),
                 number: request.number,
                 reason: RunReason::Manual,
-                trigger_event_id: Some(request.trigger_event_id),
+                trigger_event_id: request.trigger_event_id,
                 message: Some("go".into()),
                 template_source: None,
                 template_id: None,
@@ -45,26 +45,28 @@ impl RunStarter for Starter {
             &request
                 .context_name
                 .map_or(Pick::Auto, |name| Pick::Name(name.to_string())),
-        )
+        )?;
+        engine::mark_run(tx, created.run.id, &request.mark)?;
+        Ok(created)
     }
 }
 
-/// The consumer, with agents it can start, until it has caught up. Returns the
-/// runs it created.
+/// The engine, with agents it can start, until it has nothing more to do.
+/// Returns the runs it created.
 pub(super) async fn pump_runs(w: &World, limits: Limits, now: i64) -> Vec<Created> {
     let mut all = Vec::new();
     for _ in 0..200 {
-        let (more, mut started) = w
+        let mut done = w
             .store
-            .write(move |tx| automations::step_with(tx, now, limits, &Starter))
+            .write(move |tx| step(tx, now, limits, &Starter))
             .await
             .unwrap();
-        all.append(&mut started);
-        if !more {
+        all.append(&mut done.started);
+        if !done.more {
             return all;
         }
     }
-    panic!("the consumer does not settle");
+    panic!("the engine does not settle");
 }
 
 /// An agent registered for `projects`; returns its registry id and user id.
@@ -472,7 +474,7 @@ async fn event_of(w: &World, kind: &'static str) -> i64 {
 
 async fn test_it(w: &World, request: TestRequest) -> Result<automations::TestResult, Rejection> {
     w.store
-        .read(move |c| automations::test_rule(c, "TRK", request))
+        .read(move |c| rules::test_rule(c, "TRK", request))
         .await
         .map_err(rejection)
 }
@@ -616,8 +618,9 @@ async fn the_dry_run_says_what_would_happen_and_changes_nothing() {
         issue: None,
     };
     assert!(invalid(test_it(&w, broken).await.unwrap_err()).contains("condition"));
-    // Nothing was written: no event beyond the saved rule's, no firing, no comment.
-    assert_eq!(all_events(&w.store).await.len(), events_before + 1);
+    // Nothing was written: no event beyond the saved rule's two (made, turned
+    // on), no firing, no comment.
+    assert_eq!(all_events(&w.store).await.len(), events_before + 2);
     assert!(firings(&w).await.is_empty());
     assert!(comments_of(&w, n).await.is_empty());
     assert!(issue_of(&w, n).await.issue.labels.is_empty());
@@ -649,9 +652,7 @@ async fn an_agent_manages_rules_only_with_the_flag_and_only_for_its_projects() {
         async move {
             rejection(
                 store
-                    .write(move |tx| {
-                        automations::create_rule(tx, 10, &agent_principal(who), key, new)
-                    })
+                    .write(move |tx| rules::create_rule(tx, 10, &agent_principal(who), key, new))
                     .await
                     .unwrap_err(),
             )
@@ -671,14 +672,14 @@ async fn an_agent_manages_rules_only_with_the_flag_and_only_for_its_projects() {
     let new = mk("c");
     let made = w
         .store
-        .write(move |tx| automations::create_rule(tx, 10, &agent_principal(trusted), "TRK", new))
+        .write(move |tx| rules::create_rule(tx, 10, &agent_principal(trusted), "TRK", new))
         .await
         .unwrap();
     let id = made.id;
     w.store
         .write(move |tx| {
-            automations::set_enabled(tx, 11, &agent_principal(trusted), "TRK", id, false)?;
-            automations::update_rule(
+            rules::set_enabled(tx, 11, &agent_principal(trusted), "TRK", id, false)?;
+            rules::update_rule(
                 tx,
                 12,
                 &agent_principal(trusted),
@@ -689,7 +690,7 @@ async fn an_agent_manages_rules_only_with_the_flag_and_only_for_its_projects() {
                     ..RulePatch::default()
                 },
             )?;
-            automations::delete_rule(tx, 13, &agent_principal(trusted), "TRK", id)
+            rules::delete_rule(tx, 13, &agent_principal(trusted), "TRK", id)
         })
         .await
         .unwrap();
@@ -713,7 +714,7 @@ async fn an_agent_manages_rules_only_with_the_flag_and_only_for_its_projects() {
     assert!(on.manage_automations);
     let new = mk("d");
     w.store
-        .write(move |tx| automations::create_rule(tx, 15, &agent_principal(plain), "TRK", new))
+        .write(move |tx| rules::create_rule(tx, 15, &agent_principal(plain), "TRK", new))
         .await
         .unwrap();
     let off = w

@@ -1,8 +1,8 @@
-//! Automations: the condition grammar, saving rules, firing, exactly-once
-//! delivery, loop prevention, the policies an automation is held to, the log,
-//! replay and backups.
+//! Automation rules, saved through the rule view and acted on by the workflow
+//! engine: the condition grammar, saving rules, firing, exactly-once delivery,
+//! loop prevention, the policies a rule is held to, the log, replay and backups.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use serde_json::{Value, json};
 
 use crate::auth::{Principal, Role, Scope};
@@ -13,9 +13,12 @@ use crate::links::LinkKind;
 use crate::migrations::MIGRATIONS;
 use crate::projects::Rejection;
 use crate::replay;
+use crate::runs;
 use crate::snapshot;
 use crate::tests_support::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::tests_support::{links, projects, test_actor};
+use crate::workflow_engine::{self as engine, NodeStarter, StartNode};
+use crate::workflows::rule_view as rules;
 use crate::{OpenOptions, Store, StoreError};
 
 fn owner() -> Principal {
@@ -81,7 +84,7 @@ async fn world() -> World {
                     })?,
                 )
             };
-            automations::register_consumer(tx, 2)?;
+            engine::register_consumer(tx, 2)?;
             Ok((
                 col("Todo")?,
                 col("In Progress")?,
@@ -117,7 +120,7 @@ fn rule(name: &str, trigger: &str, condition: Value, actions: Vec<Value>) -> New
 
 async fn add_rule(w: &World, new: NewRule) -> automations::Rule {
     w.store
-        .write(move |tx| automations::create_rule(tx, 10, &member(), "TRK", new))
+        .write(move |tx| rules::create_rule(tx, 10, &member(), "TRK", new))
         .await
         .unwrap()
 }
@@ -125,7 +128,7 @@ async fn add_rule(w: &World, new: NewRule) -> automations::Rule {
 async fn add_rule_err(w: &World, new: NewRule) -> Rejection {
     rejection(
         w.store
-            .write(move |tx| automations::create_rule(tx, 10, &member(), "TRK", new))
+            .write(move |tx| rules::create_rule(tx, 10, &member(), "TRK", new))
             .await
             .unwrap_err(),
     )
@@ -168,21 +171,58 @@ async fn move_to(w: &World, number: i64, column: i64) {
         .unwrap();
 }
 
-/// Runs the consumer until it has caught up.
+/// A server that runs no agents: `start_agent` is refused.
+struct NoAgents;
+
+impl NodeStarter for NoAgents {
+    fn start_node(
+        &self,
+        _tx: &Transaction<'_>,
+        _now: i64,
+        _request: &StartNode<'_>,
+    ) -> Result<runs::Created, StoreError> {
+        Err(crate::projects::conflict("this server cannot start agents"))
+    }
+}
+
+/// One transaction of the engine. Rules are action blocks, so they act with the
+/// agent steps off.
+fn step(
+    tx: &Transaction<'_>,
+    now: i64,
+    limits: Limits,
+    starter: &dyn NodeStarter,
+) -> Result<engine::Step, StoreError> {
+    let settings = engine::Settings {
+        agent_steps: false,
+        rule_limits: limits,
+    };
+    engine::step_with(tx, now, settings, starter)
+}
+
+/// Runs the engine until it has nothing more to do.
 async fn pump(w: &World, limits: Limits, now: i64) -> usize {
     let mut handled = 0;
     loop {
         let more = w
             .store
-            .write(move |tx| automations::step(tx, now, limits))
+            .write(move |tx| step(tx, now, limits, &NoAgents))
             .await
-            .unwrap();
+            .unwrap()
+            .more;
         if !more {
             return handled;
         }
         handled += 1;
-        assert!(handled < 200, "the consumer does not settle");
+        assert!(handled < 200, "the engine does not settle");
     }
+}
+
+async fn engine_cursor(w: &World) -> events::Cursor {
+    w.store
+        .read(|c| events::get_cursor(c, engine::CONSUMER))
+        .await
+        .unwrap()
 }
 
 async fn firings(w: &World) -> Vec<automations::Firing> {
@@ -381,7 +421,7 @@ async fn saving_checks_the_trigger_the_actions_and_the_project() {
     let denied = w
         .store
         .write(move |tx| {
-            automations::create_rule(
+            rules::create_rule(
                 tx,
                 10,
                 &bot(),
@@ -395,7 +435,7 @@ async fn saving_checks_the_trigger_the_actions_and_the_project() {
     let unknown = rejection(
         w.store
             .write(|tx| {
-                automations::create_rule(
+                rules::create_rule(
                     tx,
                     10,
                     &owner(),
@@ -433,7 +473,7 @@ async fn rules_can_be_updated_turned_off_and_deleted() {
     let updated = w
         .store
         .write(move |tx| {
-            automations::update_rule(
+            rules::update_rule(
                 tx,
                 11,
                 &member(),
@@ -452,14 +492,14 @@ async fn rules_can_be_updated_turned_off_and_deleted() {
     assert_eq!(updated.trigger.event, "issue.created");
     let off = w
         .store
-        .write(move |tx| automations::set_enabled(tx, 12, &member(), "TRK", id, false))
+        .write(move |tx| rules::set_enabled(tx, 12, &member(), "TRK", id, false))
         .await
         .unwrap();
     assert!(!off.enabled);
     // No change, no event.
     let before = all_events(&w.store).await.len();
     w.store
-        .write(move |tx| automations::set_enabled(tx, 13, &member(), "TRK", id, false))
+        .write(move |tx| rules::set_enabled(tx, 13, &member(), "TRK", id, false))
         .await
         .unwrap();
     assert_eq!(all_events(&w.store).await.len(), before);
@@ -467,24 +507,25 @@ async fn rules_can_be_updated_turned_off_and_deleted() {
         .await
         .into_iter()
         .map(|e| e.kind)
-        .filter(|k| k.starts_with("automation."))
+        .filter(|k| k.starts_with("workflow."))
         .collect();
     assert_eq!(
         kinds,
         [
-            "automation.created",
-            "automation.updated",
-            "automation.disabled"
+            "workflow.created",
+            "workflow.enabled",
+            "workflow.updated",
+            "workflow.disabled"
         ]
     );
     checks_green(&w.store).await;
     w.store
-        .write(move |tx| automations::delete_rule(tx, 14, &member(), "TRK", id))
+        .write(move |tx| rules::delete_rule(tx, 14, &member(), "TRK", id))
         .await
         .unwrap();
     let gone = w
         .store
-        .read(move |c| automations::get_rule(c, "TRK", id))
+        .read(move |c| rules::get_rule(c, "TRK", id))
         .await
         .unwrap_err();
     assert!(matches!(rejection(gone), Rejection::NotFound(_)));
@@ -541,11 +582,7 @@ async fn a_rule_fires_when_its_event_and_condition_match_and_logs_it() {
         .await
         .unwrap();
     assert_eq!(author, "automation");
-    let listed = w
-        .store
-        .read(|c| automations::list_rules(c, "TRK"))
-        .await
-        .unwrap();
+    let listed = w.store.read(|c| rules::list_rules(c, "TRK")).await.unwrap();
     assert_eq!(
         listed[0].last_firing.as_ref().map(|f| f.outcome.as_str()),
         Some("fired")
@@ -612,20 +649,20 @@ async fn handling_an_event_twice_fires_a_rule_once() {
         ),
     )
     .await;
+    let before = engine_cursor(&w).await.last_event_id;
     new_issue(&w, "one").await;
-    let events = all_events(&w.store).await;
-    let created = events
-        .iter()
-        .find(|e| e.kind == "issue.created")
-        .unwrap()
-        .clone();
-    for _ in 0..2 {
-        let event = created.clone();
-        w.store
-            .write(move |tx| automations::process_event(tx, 50, Limits::default(), &event))
-            .await
-            .unwrap();
-    }
+    pump(&w, Limits::default(), 50).await;
+    // Delivered again, as after a lost acknowledgement.
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE consumer_cursor SET last_event_id = ?1 WHERE name = ?2",
+                rusqlite::params![before, engine::CONSUMER],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     pump(&w, Limits::default(), 51).await;
     assert_eq!(comments_of(&w, 1).await, ["hi"]);
     assert_eq!(firings(&w).await.len(), 1);
@@ -646,29 +683,24 @@ async fn an_uncommitted_firing_leaves_nothing_and_fires_once_after_a_retry() {
     )
     .await;
     new_issue(&w, "one").await;
-    // A step that fails after the actions rolls everything back, cursor included.
-    let cursor_before = w
-        .store
-        .read(|c| events::get_cursor(c, automations::CONSUMER))
-        .await
-        .unwrap();
-    let failed = w
-        .store
-        .write(|tx| {
-            automations::step(tx, 60, Limits::default())?;
+    // A step that fails rolls everything back: first the one that reads the
+    // event, cursor included, then the one that acts on it.
+    let fail_a_step = || {
+        w.store.write(|tx| {
+            step(tx, 60, Limits::default(), &NoAgents)?;
             Err::<(), _>(StoreError::Panicked)
         })
-        .await;
-    assert!(failed.is_err());
+    };
+    let cursor_before = engine_cursor(&w).await;
+    assert!(fail_a_step().await.is_err());
+    assert_eq!(engine_cursor(&w).await, cursor_before);
+    w.store
+        .write(|tx| step(tx, 60, Limits::default(), &NoAgents))
+        .await
+        .unwrap();
+    assert!(fail_a_step().await.is_err());
     assert!(comments_of(&w, 1).await.is_empty());
     assert!(firings(&w).await.is_empty());
-    assert_eq!(
-        w.store
-            .read(|c| events::get_cursor(c, automations::CONSUMER))
-            .await
-            .unwrap(),
-        cursor_before
-    );
     pump(&w, Limits::default(), 61).await;
     assert_eq!(comments_of(&w, 1).await, ["hi"]);
     assert_eq!(firings(&w).await.len(), 1);
@@ -689,7 +721,7 @@ async fn a_rule_that_is_off_does_not_fire_and_is_not_replayed_when_turned_on() {
     .await;
     let id = made.id;
     w.store
-        .write(move |tx| automations::set_enabled(tx, 11, &member(), "TRK", id, false))
+        .write(move |tx| rules::set_enabled(tx, 11, &member(), "TRK", id, false))
         .await
         .unwrap();
     let first = new_issue(&w, "while off").await;
@@ -699,7 +731,7 @@ async fn a_rule_that_is_off_does_not_fire_and_is_not_replayed_when_turned_on() {
     // when the rule is turned on, is not delivered to it.
     let second = new_issue(&w, "waiting").await;
     w.store
-        .write(move |tx| automations::set_enabled(tx, 12, &member(), "TRK", id, true))
+        .write(move |tx| rules::set_enabled(tx, 12, &member(), "TRK", id, true))
         .await
         .unwrap();
     pump(&w, Limits::default(), 101).await;
@@ -735,12 +767,7 @@ async fn the_consumer_skips_ahead_when_no_rule_is_on() {
     new_issue(&w, "two").await;
     assert_eq!(pump(&w, Limits::default(), 100).await, 0);
     let latest = w.store.read(events::latest_event_id).await.unwrap();
-    let cursor = w
-        .store
-        .read(|c| events::get_cursor(c, automations::CONSUMER))
-        .await
-        .unwrap();
-    assert_eq!(cursor.last_event_id, latest);
+    assert_eq!(engine_cursor(&w).await.last_event_id, latest);
 }
 
 // ---- loops ----
@@ -1004,7 +1031,7 @@ async fn the_firing_log_survives_the_rule_and_the_backup_counts_the_tables() {
     pump(&w, Limits::default(), 100).await;
     let id = made.id;
     w.store
-        .write(move |tx| automations::delete_rule(tx, 101, &owner(), "TRK", id))
+        .write(move |tx| rules::delete_rule(tx, 101, &owner(), "TRK", id))
         .await
         .unwrap();
     let log = firings(&w).await;
@@ -1020,14 +1047,11 @@ async fn the_firing_log_survives_the_rule_and_the_backup_counts_the_tables() {
     let backups = w.dir.path().join("backups");
     let (_, manifest) = snapshot::take(&w.dir.path().join("test.db"), &backups).unwrap();
     assert_eq!(manifest.tables["automation_firing"], 1);
-    assert_eq!(manifest.tables["automation"], 0);
-    assert!(manifest.tables["automation_origin"] >= 1);
+    assert_eq!(manifest.tables["workflow_rule"], 0);
+    // What a firing wrote is recorded, against the loops.
+    assert!(manifest.tables["workflow_firing_event"] >= 1);
     // The audit events are not on the list of what retention may remove.
-    for kind in [
-        "automation.fired",
-        "automation.refused",
-        "automation.created",
-    ] {
+    for kind in ["automation.fired", "automation.refused", "workflow.created"] {
         assert!(!crate::retention::PRUNABLE_KINDS.contains(&kind));
     }
 }
@@ -1066,10 +1090,7 @@ async fn migration_on_a_populated_database_adds_the_tables_and_changes_nothing_e
         .await
         .unwrap();
     assert_eq!(count, 0);
-    let rules = store
-        .read(|c| automations::list_rules(c, "AA"))
-        .await
-        .unwrap();
+    let rules = store.read(|c| rules::list_rules(c, "AA")).await.unwrap();
     assert!(rules.is_empty());
     store.close().await;
 }

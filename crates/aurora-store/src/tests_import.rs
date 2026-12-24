@@ -10,10 +10,23 @@ use crate::events::{self, Event, EventFilter};
 use crate::import::{self, Bundle, Count, Options, Report};
 use crate::migrations::MIGRATIONS;
 use crate::webhooks::{self, NewWebhook, UrlPolicy};
-use crate::{
-    OpenOptions, Store, StoreError, agents, automations, initiatives, invariants, projects,
-    snapshot,
-};
+use crate::workflow_engine::{self as engine, NodeStarter, StartNode};
+use crate::workflows::rule_view;
+use crate::{OpenOptions, Store, StoreError, agents, initiatives, invariants, projects, snapshot};
+
+/// The rule here only comments, so the engine never asks for a run.
+struct NoAgents;
+
+impl NodeStarter for NoAgents {
+    fn start_node(
+        &self,
+        _tx: &rusqlite::Transaction<'_>,
+        _now: i64,
+        _request: &StartNode<'_>,
+    ) -> Result<crate::runs::Created, StoreError> {
+        Err(crate::projects::conflict("no agents here"))
+    }
+}
 
 pub(crate) const SAMPLE: &str = include_str!("import/sample.json");
 
@@ -352,8 +365,8 @@ async fn imported_events_trigger_no_agent_automation_or_webhook() {
                     ..agents::NewAgent::default()
                 },
             )?;
-            automations::register_consumer(tx, 3)?;
-            automations::create_rule(
+            engine::register_consumer(tx, 3)?;
+            rule_view::create_rule(
                 tx,
                 3,
                 &owner,
@@ -410,9 +423,10 @@ async fn imported_events_trigger_no_agent_automation_or_webhook() {
         .unwrap();
     assert_eq!(triggers, 0);
     while store
-        .write(|tx| automations::step(tx, 20_000, automations::Limits::default()))
+        .write(|tx| engine::step(tx, 20_000, &NoAgents))
         .await
         .unwrap()
+        .more
     {}
     while store.write(|tx| webhooks::step(tx, 20_000)).await.unwrap() {}
     let fired = "SELECT (SELECT COUNT(*) FROM webhook_delivery)
@@ -438,9 +452,10 @@ async fn imported_events_trigger_no_agent_automation_or_webhook() {
         .await
         .unwrap();
     while store
-        .write(|tx| automations::step(tx, 40_000, automations::Limits::default()))
+        .write(|tx| engine::step(tx, 40_000, &NoAgents))
         .await
         .unwrap()
+        .more
     {}
     while store.write(|tx| webhooks::step(tx, 40_000)).await.unwrap() {}
     // One comment by the rule; deliveries for the issue and for that comment.

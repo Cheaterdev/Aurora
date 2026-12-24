@@ -2680,7 +2680,13 @@ fn act_block(
                 project: &due.project,
                 number,
                 trigger_event_id: Some(due.event_id),
-                actor: event.actor,
+                // A rule's run is the automation user's. Naming whoever caused
+                // the event would, for one, bar them from approving it.
+                actor: if workflow.unbudgeted() {
+                    Some(actor.user_id)
+                } else {
+                    event.actor
+                },
                 context_name: context.as_deref(),
                 mark: Mark {
                     workflow_id: workflow.id,
