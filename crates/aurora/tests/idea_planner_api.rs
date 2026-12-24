@@ -467,10 +467,10 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
 
     let page = b.page(&format!("/p/AA/initiatives/{id}"));
     for part in [
-        "Discovery report",
+        "What the planner found",
         "Card search on the board",
         "Large projects",
-        "Possible duplicates of existing work",
+        "Possibly there already",
         "data-duplicate=\"AA-1\"",
         "href=\"/p/AA/1\"",
     ] {

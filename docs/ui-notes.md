@@ -182,8 +182,14 @@ and is never shown as 0. The tiles are part of the live fragment, so they update
 with the sections. Charts draw successful runs and measured values in the accent
 colour.
 
-The initiative page has the same frames: its name and description, its progress
-and issues, its documents and its fields.
+The page of an initiative starts with its stage: Sketch, Planned, In progress,
+Done, and below them the one next step with its button. A paused, canceled or
+dropped initiative says so at the stage it had reached. Below are cards on the
+left (what waits for a person first, then the text, the requirements and the
+issues) and the facts, links and documents on the right. The text, a requirement
+and an evaluation are edited in dialogs. The page follows changes made elsewhere
+without a reload; while a dialog or menu is open or a field is in use only the
+health and the issues follow.
 
 A "Not found" page shown to a signed-in person keeps the sidebar and the top bar.
 That includes an address that no page route matches, and one a route cannot read
@@ -516,7 +522,7 @@ state chips of board cards stay `chip`, as the board and other pages share them.
 On these pages the fields, selects, textareas and buttons are the library's
 (`label`, `input`, `select`, `textarea`, `btn`: primary for the one action of a
 form, outline for the rest, `btn danger` for archive, delete and unlink). The
-crumbs of the document, revision, history, initiative and workflow pages are the
+crumbs of the document, revision, history and workflow pages are the
 library's `breadcrumb`. The status words (a run's status and outcome, an
 initiative's status, "current", "archived", a workflow's version, a linked
 initiative, an issue's column on an initiative) are `badge`s: a run that is going

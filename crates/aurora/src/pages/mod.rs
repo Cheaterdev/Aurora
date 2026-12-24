@@ -6,7 +6,7 @@
 //! `assets/app.js` talks to the JSON API and re-fetches the board, activity,
 //! comments and initiative fragments (`/p/{key}/board`, `/p/{key}/{n}/activity`,
 //! `/p/{key}/{n}/comments`, `/p/{key}/initiatives/list`,
-//! `/p/{key}/initiatives/{id}/progress`, `/p/{key}/documents/list`,
+//! `/p/{key}/initiatives/{id}`, `/p/{key}/documents/list`,
 //! `/p/{key}/documents/{id}/content`, `/dashboard/live`) when
 //! `/events/stream` reports a change. Pages need the session cookie; a request
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
@@ -133,10 +133,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/initiatives", get(initiatives_page))
         .route("/p/{key}/initiatives/list", get(initiatives_fragment))
         .route("/p/{key}/initiatives/{id}", get(initiative_page))
-        .route(
-            "/p/{key}/initiatives/{id}/progress",
-            get(initiative_progress_fragment),
-        )
         .route("/p/{key}/documents", get(documents_page))
         .route("/p/{key}/documents/list", get(documents_fragment))
         .route("/p/{key}/documents/{id}", get(document_page))
@@ -929,17 +925,6 @@ async fn initiatives_fragment(
     Ok(ok(view::initiatives_fragment(&data)))
 }
 
-async fn load_initiative(
-    store: &Store,
-    principal: Principal,
-    key: String,
-    id: i64,
-) -> Result<data::InitiativeData, PageError> {
-    Ok(store
-        .read(move |c| data::load_initiative(c, &principal, &key, id))
-        .await?)
-}
-
 #[derive(Deserialize)]
 struct InitiativePageQuery {
     done: Option<String>,
@@ -955,15 +940,6 @@ async fn initiative_page(
         .read(move |c| ideas::load_page(c, &principal, &key, id, query.done.as_deref()))
         .await?;
     Ok(no_store(ok(view::initiative_page(&data))))
-}
-
-async fn initiative_progress_fragment(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-) -> PageResult {
-    let data = load_initiative(&store, principal, key, id).await?;
-    Ok(ok(view::initiative_progress_fragment(&data)))
 }
 
 #[derive(Deserialize)]

@@ -295,6 +295,11 @@ async fn deliver(server: &Server) {
         .unwrap();
 }
 
+/// The heading of the open questions with their number.
+fn questions(n: usize) -> String {
+    format!("Open questions<span class=\"badge\" data-variant=\"secondary\">{n}</span>")
+}
+
 /// Where `first` and `second` start in `page`, which must hold both.
 fn order(page: &str, first: &str, second: &str) -> bool {
     page.find(first).expect(first) < page.find(second).expect(second)
@@ -337,8 +342,18 @@ async fn a_sketch_is_approved_planned_and_its_proposal_accepted() {
         )
         .await;
     let page = server.page(at).await.body;
-    assert!(page.contains("Open questions (1)"), "{page}");
+    assert!(page.contains(&questions(1)), "{page}");
     assert!(page.contains("data-action=\"approve-initiative\""));
+    // Its forms go through the script; there is no idea to post them to yet.
+    for part in [
+        "data-form=\"initiative-answer\"",
+        "data-question=\"Which separator?\"",
+        "data-action=\"status-initiative-requirement\"",
+        "data-fill-text=\"Writes a CSV file\"",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(!page.contains("/p/WEB/ideas"));
     assert!(!page.contains("id=\"proposal\""));
 
     // With a planner on, the approved sketch is planned as an idea.
@@ -390,11 +405,9 @@ async fn a_sketch_is_approved_planned_and_its_proposal_accepted() {
         )
         .await;
     let page = server.page(at).await.body;
-    assert!(page.contains("Proposed breakdown"), "{page}");
+    assert!(page.contains("Proposed plan"), "{page}");
     assert!(page.contains("Write the file"));
-    // The requirements are collapsed until the person works in them.
     assert!(page.contains("id=\"requirements\""));
-    assert!(!page.contains("<details open"), "{page}");
     // The stage follows planning, so the page offers no control to set it.
     assert!(!page.contains("data-action=\"delete-initiative\""));
     assert!(!page.contains("data-field=\"status\""));
@@ -410,8 +423,8 @@ async fn a_sketch_is_approved_planned_and_its_proposal_accepted() {
     assert_eq!(to, "/p/WEB/initiatives/1?done=accepted");
     assert_eq!(server.state(1).await.0, "in_delivery");
     let page = server.page(&to).await.body;
-    assert!(page.contains("The proposal was accepted"), "{page}");
-    assert!(page.contains("Covering tasks:"));
+    assert!(page.contains("The plan was accepted"), "{page}");
+    assert!(page.contains("data-task=\""));
     let listed = server.page(list).await.body;
     assert!(listed.contains("In progress"), "{listed}");
     server.shutdown().await;
@@ -453,9 +466,8 @@ async fn a_planned_initiative_shows_stage_next_actor_and_progress() {
     let page = server.page("/p/WEB/ideas/1").await.body;
     assert!(page.contains(ESCAPED));
     assert!(!page.contains("<script>"));
-    assert!(page.contains("Draft"), "{page}");
-    assert!(page.contains("keep shaping the idea"));
-    assert!(page.contains("Not planned yet"));
+    assert!(page.contains("Next: approve this sketch"), "{page}");
+    assert!(page.contains("No issues yet"));
 
     // Another site cannot send a form.
     let foreign = send(
@@ -494,12 +506,10 @@ async fn a_planned_initiative_shows_stage_next_actor_and_progress() {
         .await
         .unwrap();
     let idea = server.page("/p/WEB/ideas/1").await.body;
-    let progress = "0 of 1 must requirements covered by finished tasks \u{00b7} \
-                    0 of 2 requirements have a task";
-    assert!(idea.contains(progress), "{idea}");
-    assert!(idea.contains("Open questions (1)"));
-    assert!(idea.contains("finish the tasks"));
-    assert_eq!(idea.matches("Covering tasks: none linked.").count(), 2);
+    assert!(idea.contains("0 of 1 must done"), "{idea}");
+    assert!(idea.contains(&questions(1)));
+    assert!(idea.contains("Next: finish the cards"));
+    assert_eq!(idea.matches(">no card<").count(), 1);
     server.shutdown().await;
 }
 
@@ -524,9 +534,9 @@ async fn the_page_edits_the_text_and_requirements() {
     let page = server.page(at).await.body;
     assert!(page.contains("Offline work"));
     assert!(page.contains("<strong>On</strong>"));
-    assert!(page.contains("Open questions (1)"));
+    assert!(page.contains(&questions(1)));
     assert!(order(&page, "id=\"req-1\"", "id=\"req-2\""));
-    assert!(!page.contains("Covering tasks"));
+    assert!(!page.contains("data-task=\""));
 
     server
         .done(&format!("{add}/2/move"), &[("direction", "up")])
@@ -537,11 +547,9 @@ async fn the_page_edits_the_text_and_requirements() {
     let changed = [("text", HOSTILE), ("kind", "should"), ("status", "open")];
     let to = server.done(&format!("{add}/1/save"), &changed).await;
     assert_eq!(to, "/p/WEB/initiatives/1?done=requirement#req-1");
-    // The section the form was in stays open.
-    assert!(server.page(&to).await.body.contains("<details open"));
     let page = server.page(at).await.body;
     assert!(order(&page, "id=\"req-2\"", "id=\"req-1\""));
-    assert!(page.contains("Open questions (0)"));
+    assert!(!page.contains("id=\"open-questions\""));
     assert!(page.contains("data-kind=\"should\""));
     assert!(page.contains(ESCAPED));
     assert!(!page.contains("<script>"));
@@ -568,11 +576,10 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
         .done(&add, &[("text", "Which format?"), ("kind", "question")])
         .await;
     let page = server.page(at).await.body;
-    assert!(page.contains("Approve version 2"), "{page}");
-    assert!(page.contains("Approving records version 2"));
-    assert!(page.contains("Open questions: 1. Approving does not answer them."));
+    assert!(page.contains(">Approve</button>"), "{page}");
+    assert!(page.contains("1 question is still open; approving does not answer them."));
     assert!(page.contains("name=\"version\" value=\"2\""));
-    assert!(page.contains("Dropping closes the idea"));
+    assert!(page.contains("cannot be reopened"));
     assert!(!page.contains("Confirm done"));
 
     // Edited after the page was read.
@@ -585,7 +592,7 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
         .await;
     assert_eq!(stale.status, 409);
     assert!(stale.body.contains("the idea is at version 3, not 2"));
-    assert!(stale.body.contains("Approve version 3"));
+    assert!(stale.body.contains("name=\"version\" value=\"3\""));
     assert_eq!(server.state(1).await, ("draft".into(), 3, None));
 
     let approve = [
@@ -599,16 +606,16 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
     }
     assert_eq!(server.state(1).await, ("approved".into(), 3, Some(3)));
     let page = server.page(&format!("{at}?done=approved")).await.body;
-    assert!(page.contains("The idea was approved."));
-    assert!(page.contains("Approved version 3"));
-    assert!(!page.contains("Approve version"));
-    assert!(page.contains("plan the approved version"));
+    assert!(page.contains("The initiative was approved."));
+    assert!(page.contains("3, approved"));
+    assert!(!page.contains(">Approve</button>"));
+    assert!(page.contains("Next: the planner"));
 
     let edit = [("title", "Export all"), ("body", "")];
     server.done(&format!("{at}/save"), &edit).await;
     let page = server.page(at).await.body;
-    assert!(page.contains("Approve version 4"));
-    assert!(page.contains("Version 3 is approved. The idea has been edited since."));
+    assert!(page.contains("Next: approve the edits"));
+    assert!(page.contains("Version 3 is approved. It has been edited since."));
     server
         .done(&decide, &[("stage", "approved"), ("version", "4")])
         .await;
@@ -618,10 +625,10 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
     assert_eq!(server.post(&decide, &confirm).await.status, 409);
     deliver(&server).await;
     let page = server.page(at).await.body;
-    assert!(page.contains("Covering tasks:"), "{page}");
-    assert!(page.contains("Confirming done becomes possible"));
+    assert!(page.contains("data-task=\""), "{page}");
+    assert!(page.contains("It can be confirmed done once"));
     assert!(!page.contains("Confirm done</button>"));
-    assert!(!page.contains("Approve version"));
+    assert!(!page.contains(">Approve</button>"));
     let task = server.page("/p/WEB/1").await.body;
     assert!(task.contains("Requirements served"), "{task}");
     assert!(task.contains("planned from version 4"), "{task}");
@@ -639,8 +646,8 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
         .await
         .unwrap();
     let page = server.page(at).await.body;
-    assert!(page.contains("confirm that the idea is done"), "{page}");
-    assert!(page.contains("Offered as done"));
+    assert!(page.contains("Next: confirm it is done"), "{page}");
+    assert!(page.contains("Finished cards cover what it requires."));
     assert!(page.contains("Confirm done</button>"));
     server.done(&decide, &confirm).await;
     assert_eq!(server.state(1).await, ("done".into(), 4, Some(4)));
@@ -712,7 +719,7 @@ async fn only_the_owner_or_an_approver_decides() {
     .await;
     assert_eq!(granted.status, 200, "{}", granted.body);
     let page = send(server.addr, "GET", at, &as_mia[..1], "").await;
-    assert!(page.body.contains("Approve version 1"));
+    assert!(page.body.contains(">Approve</button>"));
     let approved = send(server.addr, "POST", &decide, &as_mia, &body).await;
     assert_eq!(approved.status, 303, "{}", approved.body);
     assert_eq!(server.state(1).await, ("approved".into(), 1, Some(1)));
@@ -785,7 +792,7 @@ async fn an_assistants_additions_show_their_author() {
     assert_eq!(added.status, 201, "{}", added.body);
     let page = server.page("/p/WEB/ideas/1").await.body;
     assert!(page.contains("by helper-bot"), "{page}");
-    assert_eq!(page.matches("chip-assistant").count(), 1);
+    assert_eq!(page.matches("data-author=\"assistant\"").count(), 1);
     assert!(page.contains("by owner"));
     server.shutdown().await;
 }
@@ -851,16 +858,16 @@ async fn a_proposal_shows_its_tasks_and_is_accepted_from_the_page() {
     let id = propose(&server, 2).await;
 
     let page = server.page(at).await.body;
-    assert!(page.contains("Proposed breakdown"), "{page}");
-    assert!(page.contains("Made from version 2 by owner"));
+    assert!(page.contains("Proposed plan"), "{page}");
+    assert!(page.contains("By owner, from version 2"));
     assert!(order(&page, "Choose the columns", "Write the file"));
     assert!(page.contains("A CSV opens in a spreadsheet"));
     assert!(page.contains("Medium"));
-    // The dependency reads as the other task's title.
-    assert!(page.contains("<dd>Choose the columns</dd>"), "{page}");
+    // The dependency reads as the other card's place in the list.
+    assert!(page.contains(">after 1<"), "{page}");
     assert!(page.contains("Writes a CSV file"));
-    assert!(page.contains("Accept proposal"));
-    assert!(page.contains("Refuse with a reason"));
+    assert!(page.contains("Accept plan"));
+    assert!(page.contains("Send the plan back"));
 
     let accept = format!("{at}/proposal/accept");
     let id_text = id.to_string();
@@ -878,9 +885,9 @@ async fn a_proposal_shows_its_tasks_and_is_accepted_from_the_page() {
     assert_eq!(planned["cards"].as_array().unwrap().len(), 2);
     assert_eq!(server.state(1).await, ("in_delivery".into(), 2, Some(2)));
     let page = server.page(&format!("{at}?done=accepted")).await.body;
-    assert!(page.contains("The proposal was accepted"));
+    assert!(page.contains("The plan was accepted"));
     assert!(!page.contains("id=\"proposal\""));
-    assert!(page.contains("Covering tasks:"));
+    assert!(page.contains("data-task=\""));
 
     // A proposal that is not the current one is refused with the API's reason.
     let stale = server.post(&accept, &[("proposal_id", "99")]).await;
@@ -916,9 +923,9 @@ async fn a_proposal_is_refused_with_a_reason_from_the_page() {
         json!(["One task is enough"])
     );
     let page = server.page("/p/WEB/ideas/1").await.body;
-    assert!(page.contains("Last proposal, sent back"), "{page}");
+    assert!(page.contains("Last plan, sent back"), "{page}");
     assert!(page.contains("One task is enough"));
-    assert!(!page.contains("Accept proposal"));
+    assert!(!page.contains("Accept plan"));
     server.shutdown().await;
 }
 
@@ -935,8 +942,8 @@ async fn open_questions_are_answered_from_the_page() {
     assert_eq!(server.state(1).await.0, "needs_answers");
     let at = "/p/WEB/ideas/1";
     let page = server.page(at).await.body;
-    assert!(page.contains("Open questions (2)"));
-    assert_eq!(page.matches("Answer question").count(), 2);
+    assert!(page.contains(&questions(2)));
+    assert_eq!(page.matches("/answer\"").count(), 2);
     assert!(page.contains(ESCAPED));
     assert!(!page.contains("<script>"));
 
@@ -967,7 +974,7 @@ async fn open_questions_are_answered_from_the_page() {
     let idea = api_get(&server, "/projects/WEB/ideas/1").await;
     assert_eq!(idea["requirements"][2]["text"], HOSTILE);
     assert_eq!(idea["stage"], "planning");
-    assert!(server.page(at).await.body.contains("Open questions (0)"));
+    assert!(!server.page(at).await.body.contains("id=\"open-questions\""));
     server.shutdown().await;
 }
 
@@ -1000,9 +1007,9 @@ async fn the_difference_to_the_planned_version_shows_after_an_edit() {
     assert_eq!(idea["stage"], "planning");
     let difference = &idea["difference"];
     let page = server.page(at).await.body;
-    assert!(page.contains("Changed since the planned version"), "{page}");
+    assert!(page.contains("Changed since it was planned"), "{page}");
     assert!(page.contains(&format!(
-        "The cards were planned from version {}; the idea is at version {} now.",
+        "The cards were made from version {}; it is at version {} now.",
         difference["from_version"], difference["to_version"]
     )));
     assert!(page.contains("<del>Writes a CSV file</del>"));
@@ -1036,7 +1043,7 @@ async fn a_dropped_ideas_open_cards_are_decided_from_the_page() {
         )
         .await;
     let page = server.page(at).await.body;
-    assert!(page.contains("Open cards of the dropped idea"), "{page}");
+    assert!(page.contains("Next: decide on 2 open cards"), "{page}");
     assert_eq!(page.matches("name=\"tasks\"").count(), 2);
     let open = api_get(&server, "/projects/WEB/ideas/1").await["open_tasks"].clone();
     let first = open[0]["number"].as_i64().unwrap().to_string();
@@ -1067,7 +1074,7 @@ async fn a_dropped_ideas_open_cards_are_decided_from_the_page() {
         .await;
     let idea = api_get(&server, "/projects/WEB/ideas/1").await;
     assert!(idea.get("open_tasks").is_none(), "{idea}");
-    assert!(!server.page(at).await.body.contains("id=\"open-tasks\""));
+    assert!(!server.page(at).await.body.contains("id=\"open-cards\""));
     server.shutdown().await;
 }
 
@@ -1120,7 +1127,7 @@ async fn agents_and_members_cannot_accept_refuse_or_decide_from_the_page() {
             page.body
                 .contains("Only the owner or an approver of this project can accept")
         );
-        assert!(!page.body.contains("Accept proposal"));
+        assert!(!page.body.contains("Accept plan"));
         for (path, body) in [("accept", &accept), ("refuse", &refuse)] {
             let path = format!("{at}/proposal/{path}");
             let refused = send(server.addr, "POST", &path, &headers, body).await;
@@ -1242,7 +1249,7 @@ async fn a_delivered_idea_is_evaluated_and_a_proposed_evaluation_confirmed_from_
         page.contains("data-after-delivery=\"awaiting_evaluation\""),
         "{page}"
     );
-    assert!(page.contains("Awaiting evaluation"));
+    assert!(page.contains("Not evaluated yet"));
     assert!(page.contains("Write the evaluation"));
     assert!(page.contains("name=\"verdict-1\""));
 

@@ -717,11 +717,12 @@
       saveField($('#f-description'));
     } else if (action === 'approve-initiative') {
       initiativeAction(button, 'POST', '/approve', { version: Number(button.dataset.version) });
-    } else if (action === 'mark-initiative-requirement') {
+    } else if (action === 'status-initiative-requirement') {
       initiativeAction(button, 'PATCH', '/requirements/' + button.dataset.id, { status: button.dataset.status });
     } else if (action === 'move-initiative-requirement') {
       initiativeAction(button, 'POST', '/requirements/' + button.dataset.id + '/move', { direction: button.dataset.direction });
     } else if (action === 'remove-initiative-requirement') {
+      if (!window.confirm('Remove this requirement?')) { return; }
       initiativeAction(button, 'DELETE', '/requirements/' + button.dataset.id);
     } else if (action === 'remove-initiative-link') {
       initiativeAction(button, 'DELETE', '/links/' + button.dataset.id);
@@ -2219,13 +2220,25 @@
         location.href = '/p/' + encodeURIComponent(project) + '/initiatives/' + made.id;
       });
     },
+    'initiative-edit': function (form) {
+      var payload = { name: form.elements.name.value.trim(), description: form.elements.description.value };
+      return api('PATCH', initiativePath(), payload).then(showInitiative);
+    },
     'initiative-requirement': function (form) {
+      var id = form.elements.id.value;
       var payload = { text: form.elements.text.value, kind: form.elements.kind.value };
-      return api('POST', initiativePath() + '/requirements', payload).then(function () { reloadAt('requirements'); });
+      return api(id ? 'PATCH' : 'POST', initiativePath() + '/requirements' + (id ? '/' + id : ''), payload).then(showInitiative);
+    },
+    // The answer is kept below the question, as the form of an idea keeps it.
+    'initiative-answer': function (form) {
+      var answer = form.elements.answer.value.trim();
+      var payload = { status: 'answered' };
+      if (answer) { payload.text = form.dataset.question.trimEnd() + '\n\nAnswer: ' + answer; }
+      return api('PATCH', initiativePath() + '/requirements/' + form.dataset.id, payload).then(showInitiative);
     },
     'initiative-link': function (form) {
       var payload = { kind: form.elements.kind.value, to: Number(form.elements.to.value) };
-      return api('POST', initiativePath() + '/links', payload).then(function () { location.reload(); });
+      return api('POST', initiativePath() + '/links', payload).then(showInitiative);
     },
     'new-document': function (form) {
       var payload = { title: form.elements.title.value.trim() };
@@ -2412,18 +2425,10 @@
     return '/projects/' + encodeURIComponent(project) + '/initiatives/' + body.dataset.initiativeId;
   }
 
-  // Reloads with the section the person was working in named in the address.
-  function reloadAt(id) {
-    if (id) { history.replaceState(history.state, '', '#' + id); }
-    location.reload();
-  }
-
   // A collapsed section that holds what the address points at opens.
   function openTargetSection() {
     var target = location.hash && document.getElementById(location.hash.slice(1));
     if (!target) { return; }
-    var inner = target.querySelector(':scope > details');
-    if (inner) { inner.open = true; }
     for (var at = target.closest('details'); at; at = at.parentElement.closest('details')) { at.open = true; }
     target.scrollIntoView();
   }
@@ -2431,8 +2436,7 @@
   function initiativeAction(button, method, path, payload) {
     button.disabled = true;
     message($('#page-msg'), '');
-    var section = path.indexOf('/requirements') === 0 ? 'requirements' : '';
-    api(method, initiativePath() + path, payload).then(function () { reloadAt(section); }, function (err) {
+    api(method, initiativePath() + path, payload).then(showInitiative, function (err) {
       button.disabled = false;
       message($('#page-msg'), err.message, 'error');
     });
@@ -2499,8 +2503,6 @@
     if (assignee) { assignee.disabled = true; holder.disabled = true; }
     request(holder).then(function () {
       remember(holder);
-      var title = $('#initiative-title');
-      if (page === 'initiative' && holder.dataset.field === 'name' && title) { title.textContent = holder.value.trim(); }
       message(out, 'Saved', 'saved');
       if (holder.closest('#card-edit')) { refreshCardText(); }
       setTimeout(function () { if (out && out.classList.contains('saved')) { message(out, ''); } }, 2500);
@@ -2707,7 +2709,8 @@
   }
 
   // Opens the dialog a button names, emptied, with the values the button
-  // carries as data-fill-<field>.
+  // carries as data-fill-<field>. One dialog adds and edits where the button
+  // names the form's address.
   function openDialog(button) {
     var dialog = document.getElementById(button.dataset.dialog);
     if (!dialog) { return; }
@@ -2718,6 +2721,7 @@
     var form = $('form', dialog);
     if (form) {
       form.reset();
+      if (button.dataset.formAction) { form.setAttribute('action', button.dataset.formAction); }
       $$('.picker', form).forEach(function (picker) { setPicker(picker, picker.dataset.default); });
       $$('.field-msg', form).forEach(function (out) { message(out, ''); });
       Object.keys(button.dataset).forEach(function (key) {
@@ -2736,7 +2740,7 @@
 
   function setInitiativeStatus(button) {
     api('PATCH', '/projects/' + encodeURIComponent(project) + '/initiatives/' + button.dataset.initiativeId,
-      { status: button.dataset.status }).then(function () { return refreshInitiative(); },
+      { status: button.dataset.status }).then(page === 'initiative' ? showInitiative : refreshInitiative,
       function (err) { toast(err.message, 'error'); });
   }
 
@@ -3038,33 +3042,83 @@
   function initiativesPath() { return '/p/' + encodeURIComponent(project) + '/initiatives'; }
 
   function deleteInitiative(button) {
-    if (!window.confirm('Delete this initiative? Its issues stay, but leave the initiative.')) { return; }
     button.disabled = true;
     api('DELETE', initiativePath()).then(function () { location.href = initiativesPath(); }, function (err) {
       button.disabled = false;
+      button.closest('dialog').close();
       message($('#page-msg'), err.message, 'error');
     });
   }
 
-  // The list or the progress section is swapped; the fields being edited are left alone.
   function refreshInitiative() {
-    var onList = page === 'initiatives';
-    var url = onList ? initiativesPath() + '/list' : initiativesPath() + '/' + body.dataset.initiativeId + '/progress';
-    return fetchFragment(url).then(function (html) {
-      var current = $(onList ? '#initiative-list' : '#initiative-progress');
-      if (!html || !current) { return; }
-      var fresh = parseFragment(html);
+    return fetchFragment(initiativesPath() + '/list').then(function (html) {
+      var current = $('#initiative-list');
+      var fresh = html && current && parseFragment(html);
       if (!fresh) { return; }
       current.replaceWith(fresh);
       sizeBars(fresh);
       localizeTimes(fresh);
-      if (onList) { applyListFilter(); }
+      applyListFilter();
     });
+  }
+
+  // Swaps the parts `ids` of the initiative's page for fresh ones.
+  function swapInitiative(ids, own) {
+    return fetchFragment(initiativesPath() + '/' + body.dataset.initiativeId).then(function (html) {
+      if (!html) { return; }
+      var fresh = new DOMParser().parseFromString(html, 'text/html');
+      // A person may have begun something while the page was on its way.
+      if (!own && initiativeBusy()) { ids = INITIATIVE_FACTS; }
+      document.title = fresh.title;
+      ids.forEach(function (id) {
+        var current = document.getElementById(id);
+        var next = fresh.getElementById(id);
+        if (!current || !next) { return; }
+        next = document.importNode(next, true);
+        $$('details[id][open]', current).forEach(function (open) {
+          var same = next.querySelector('#' + open.id);
+          if (same) { same.open = true; }
+        });
+        // Answers typed and not sent yet.
+        $$('li[data-question] textarea', current).forEach(function (area) {
+          var same = next.querySelector('li[data-question="' + area.closest('li').dataset.question + '"] textarea');
+          if (same && area.value !== area.defaultValue) { same.value = area.value; }
+        });
+        current.replaceWith(next);
+        localizeTimes(next);
+        $$('[data-field]', next).forEach(remember);
+      });
+    });
+  }
+
+  var INITIATIVE_FACTS = ['initiative-health', 'initiative-progress'];
+
+  // After the person's own change: what they had open is done with.
+  function showInitiative() {
+    $$('dialog[open]').forEach(function (dialog) { dialog.close(); });
+    if (document.activeElement) { document.activeElement.blur(); }
+    return swapInitiative(['initiative-content'], true);
+  }
+
+  // An open dialog or menu, a form on its way, or a field in use.
+  function initiativeBusy() {
+    var content = $('#initiative-content');
+    if (!content) { return false; }
+    return !!$('dialog[open], [aria-expanded="true"], form[data-sending]', content) ||
+      !!(content.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'));
+  }
+
+  // While the person is busy only the read-only facts follow; the rest is
+  // tried again until they are done.
+  function followInitiative() {
+    if (!initiativeBusy()) { return swapInitiative(['initiative-content']); }
+    initiativeTimer = setTimeout(followInitiative, 5000);
+    return swapInitiative(INITIATIVE_FACTS);
   }
 
   function scheduleInitiativeRefresh() {
     clearTimeout(initiativeTimer);
-    initiativeTimer = setTimeout(refreshInitiative, 150);
+    initiativeTimer = setTimeout(page === 'initiative' ? followInitiative : refreshInitiative, 150);
   }
 
   // ---- documents ----
@@ -3469,7 +3523,7 @@
       if (data.entity_kind === 'initiative' && String(data.entity_id) === body.dataset.initiativeId) {
         if (data.kind === 'initiative.deleted') { location.href = initiativesPath(); return; }
         scheduleInitiativeRefresh();
-      } else if (data.entity_kind === 'issue' || data.entity_kind === 'workflow') {
+      } else if (data.entity_kind === 'issue' || data.entity_kind === 'workflow' || data.entity_kind === 'idea') {
         // A workflow event can raise or take down a card's waiting marker.
         scheduleInitiativeRefresh();
       }

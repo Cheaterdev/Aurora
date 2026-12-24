@@ -11,13 +11,12 @@ use std::collections::HashMap;
 
 use aurora_store::auth::{self as store_auth, Principal};
 use aurora_store::idea_discovery::{self, Discovery};
-use aurora_store::idea_evaluation::{self, AfterDelivery, NewEvaluation, Outcome, Verdict};
+use aurora_store::idea_evaluation::{self, NewEvaluation, Outcome, Verdict};
 use aurora_store::idea_planning::{self, Proposal};
 use aurora_store::idea_replanning::{self, OpenChoice, OpenTasks};
-use aurora_store::idea_tracing::Progress;
 use aurora_store::ideas::{
-    self, Idea, IdeaDetail, IdeaPatch, NewRequirement, Requirement, RequirementKind,
-    RequirementPatch, RequirementStatus, Stage, StageMove,
+    self, IdeaDetail, IdeaPatch, NewRequirement, Requirement, RequirementKind, RequirementPatch,
+    RequirementStatus, Stage, StageMove,
 };
 use aurora_store::projects::Rejection;
 use aurora_store::rusqlite::{Connection, Transaction};
@@ -64,21 +63,26 @@ pub struct IdeaData {
     pub may_edit: bool,
     /// Whether the person may approve, drop and confirm done.
     pub may_approve: bool,
-    /// What the last form did, as its redirect named it.
-    pub done: Option<String>,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
     pub draft: Option<Draft>,
+}
+
+impl IdeaData {
+    /// Where the forms of the idea post to.
+    pub fn base(&self) -> String {
+        format!("/p/{}/ideas/{}", self.key, self.idea.idea.number)
+    }
+
+    pub fn name(&self, user_id: i64) -> &str {
+        self.names.get(&user_id).map_or("", String::as_str)
+    }
 }
 
 /// Whether the idea has been broken down into tasks.
 pub fn is_planned(detail: &IdeaDetail) -> bool {
     matches!(detail.idea.stage, Stage::InDelivery | Stage::Done)
         || detail.tracing.progress.tasks > 0
-}
-
-pub fn progress(detail: &IdeaDetail) -> Option<Progress> {
-    is_planned(detail).then_some(detail.tracing.progress)
 }
 
 pub fn open_questions(detail: &IdeaDetail) -> impl Iterator<Item = &Requirement> {
@@ -88,53 +92,21 @@ pub fn open_questions(detail: &IdeaDetail) -> impl Iterator<Item = &Requirement>
         .filter(|r| r.kind == RequirementKind::Question && r.status == RequirementStatus::Open)
 }
 
-/// Who is expected to act next, and what is expected of them.
-pub fn next_actor(
-    idea: &Idea,
-    offered_done: bool,
-    after: Option<AfterDelivery>,
-) -> (&'static str, &'static str) {
-    match idea.stage {
-        Stage::InDelivery if offered_done => ("Owner", "confirm that the idea is done"),
-        Stage::Done if after == Some(AfterDelivery::AwaitingEvaluation) => {
-            ("Approver", "evaluate the outcome against the requirements")
-        }
-        Stage::Done if after == Some(AfterDelivery::EvaluationProposed) => {
-            ("Approver", "confirm the proposed evaluation")
-        }
-        Stage::Draft => ("Author", "keep shaping the idea"),
-        Stage::Proposed => ("Approver", "approve or drop it"),
-        Stage::Approved if idea.approved_version != Some(idea.version) => {
-            ("Approver", "approve the edited version")
-        }
-        Stage::Approved | Stage::Planning if idea.planner_attention.is_some() => (
-            "Approver",
-            "look at the planner's failed run and plan again",
-        ),
-        Stage::Approved => ("Planner", "plan the approved version"),
-        Stage::Planning => ("Planner", "finish the plan"),
-        Stage::NeedsAnswers => ("Owner", "answer the open questions"),
-        Stage::BreakdownProposed => ("Owner", "decide on the proposed breakdown"),
-        Stage::InDelivery => ("Delivery", "finish the tasks"),
-        Stage::Done | Stage::Dropped => ("Nobody", "the idea is closed"),
-    }
-}
-
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
-        "saved" => "The idea was saved.",
+        "saved" => "The initiative was saved.",
         "added" => "The requirement was added.",
         "requirement" => "The requirement was saved.",
         "moved" => "The requirement was moved.",
         "removed" => "The requirement was removed.",
-        "approved" => "The idea was approved.",
-        "dropped" => "The idea was dropped.",
-        "confirmed" => "The idea was confirmed done.",
+        "approved" => "The initiative was approved.",
+        "dropped" => "The initiative was dropped.",
+        "confirmed" => "The initiative was confirmed done.",
         "answered" => "The question was answered.",
-        "accepted" => "The proposal was accepted and its cards were made.",
-        "refused" => "The proposal was refused; the idea is back with the planner.",
+        "accepted" => "The plan was accepted and its cards were made.",
+        "refused" => "The plan was sent back to the planner.",
         "open-tasks" => "The choice for the open cards was recorded.",
-        "plan-again" => "The planner was asked to plan the idea again.",
+        "plan-again" => "The planner was asked to plan it again.",
         "evaluated" => "The evaluation was saved.",
         "evaluation-confirmed" => "The evaluation was confirmed.",
         _ => return None,
@@ -181,7 +153,6 @@ fn load_idea(
         proposal: idea_planning::current_proposal(conn, key, number)?,
         discovery: idea_discovery::list(conn, key, number)?,
         idea,
-        done: done.map(str::to_string),
         notice: notice_text(done),
         error: None,
         draft: None,
@@ -348,7 +319,7 @@ pub(super) async fn add_requirement(
         .run(
             fingerprint,
             "added",
-            "#add-requirement",
+            "#requirements",
             Some(draft),
             move |tx, by, key, number| {
                 ideas::add_requirement(tx, now_millis(), by, key, number, new).map(|_| ())

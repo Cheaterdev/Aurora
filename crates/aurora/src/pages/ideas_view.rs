@@ -1,33 +1,34 @@
-//! The sections of a planned initiative's page (see `ideas.rs`). Every value is
-//! escaped by maud; the free text goes through the Markdown renderer.
+//! What a planned initiative (an idea) adds to its page (see `ideas.rs` and
+//! `initiative_content.rs`): who acts next, the planner's proposal and report,
+//! what changed since planning, the evaluation and their dialogs. Every value
+//! is escaped by maud.
 
 use aurora_store::idea_discovery::{Duplicate, DuplicateKind, Match};
-use aurora_store::idea_evaluation::{AfterDelivery, EvaluationStatus, Verdict};
-use aurora_store::idea_planning::{Proposal, Size};
+use aurora_store::idea_evaluation::{AfterDelivery, Evaluation, EvaluationStatus, Verdict};
+use aurora_store::idea_planning::{Proposal, Size, Task};
 use aurora_store::idea_replanning::{Change, Difference};
-use aurora_store::idea_tracing::{Progress, TaskState};
-use aurora_store::ideas::{AuthorKind, Requirement, RequirementKind, RequirementStatus, Stage};
+use aurora_store::idea_tracing::TaskState;
+use aurora_store::ideas::{RequirementKind, Stage};
 use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
+use super::data::InitiativeData;
 use super::forms::label_text;
-use super::ideas::{Draft, IdeaData, is_planned, next_actor, open_questions, progress};
-use super::listing;
-use crate::markdown;
+use super::ideas::{Draft, IdeaData, open_questions};
+use super::initiative_content::{NOT_YOURS, Next, kind_mark, left, open_dialog};
+use super::runs_view::{ICON_CHECK, ICON_X};
+use super::settings_parts::{card, quiet};
+use super::view::{ICON_CHEVRON, picker_field};
+use super::{listing, shell};
 
-const KINDS: [RequirementKind; 3] = [
-    RequirementKind::Must,
-    RequirementKind::Should,
-    RequirementKind::Question,
-];
+pub(super) const REPORT: &str = "planner-report";
+pub(super) const DROP: &str = "drop-initiative";
+const DIFFERENCE: &str = "planned-difference";
+const REFUSE: &str = "refuse-plan";
+const OPEN_CARDS: &str = "open-cards";
+const EVALUATE: &str = "write-evaluation";
 
-const STATUSES: [RequirementStatus; 3] = [
-    RequirementStatus::Open,
-    RequirementStatus::Answered,
-    RequirementStatus::Covered,
-];
-
-pub(super) fn stage_label(stage: Stage) -> &'static str {
+fn stage_label(stage: Stage) -> &'static str {
     match stage {
         Stage::Draft => "Draft",
         Stage::Proposed => "Proposed",
@@ -38,89 +39,6 @@ pub(super) fn stage_label(stage: Stage) -> &'static str {
         Stage::InDelivery => "In delivery",
         Stage::Done => "Done",
         Stage::Dropped => "Dropped",
-    }
-}
-
-fn kind_label(kind: RequirementKind) -> &'static str {
-    match kind {
-        RequirementKind::Must => "Must",
-        RequirementKind::Should => "Should",
-        RequirementKind::Question => "Question",
-    }
-}
-
-fn status_label(status: RequirementStatus) -> &'static str {
-    match status {
-        RequirementStatus::Open => "Open",
-        RequirementStatus::Answered => "Answered",
-        RequirementStatus::Covered => "Covered",
-    }
-}
-
-fn author(name: &str, kind: AuthorKind) -> Markup {
-    html! {
-        "by " (name)
-        @if kind == AuthorKind::Assistant {
-            " " span.chip.chip-assistant { "Assistant" }
-        }
-    }
-}
-
-fn progress_text(progress: Option<Progress>) -> String {
-    match progress {
-        None => "Not planned yet".to_string(),
-        Some(p) => format!(
-            "{} of {} must requirements covered by finished tasks \u{00b7} \
-             {} of {} requirements have a task \u{00b7} {} of {} tasks finished",
-            p.must_finished, p.must, p.covered, p.requirements, p.tasks_finished, p.tasks
-        ),
-    }
-}
-
-/// The cards that cover a requirement, each with where it stands.
-fn covering_tasks(data: &IdeaData, requirement_id: i64) -> Markup {
-    let key = &data.key;
-    let tasks = data
-        .idea
-        .tracing
-        .coverage
-        .iter()
-        .find(|c| c.requirement_id == requirement_id)
-        .map_or(&[][..], |c| &c.tasks[..]);
-    html! {
-        @if tasks.is_empty() {
-            p.rule-meta { "Covering tasks: none linked." }
-        } @else {
-            p.rule-meta { "Covering tasks:" }
-            ul.covering-tasks {
-                @for task in tasks {
-                    li data-task=(task.issue) {
-                        a href={ "/p/" (key) "/" (task.number) } { (task.issue) " " (task.title) }
-                        " \u{2013} " (task.column) ", " (task_state(task.state))
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn request_field() -> Markup {
-    html! { input type="hidden" name="request_id" value=(fresh_request_id()); }
-}
-
-/// The title and text fields, for a new idea and for an edit. The line break
-/// before the text keeps a first line break of the text itself.
-fn idea_fields(title: &str, body: &str) -> Markup {
-    html! {
-        div.field {
-            label for="idea-title" { (label_text("Title", true)) }
-            input #idea-title type="text" name="title" value=(title) required maxlength="200";
-        }
-        div.field {
-            label for="idea-body" { (label_text("Text", false)) }
-            textarea #idea-body name="body" rows="8" maxlength="100000" { "\n" (body) }
-            p.hint { "Free text; Markdown works." }
-        }
     }
 }
 
@@ -146,49 +64,16 @@ pub(super) fn stage_badge(stage: Stage) -> Markup {
     }
 }
 
-/// The idea's part of its initiative's page. Requirements, the discovery report
-/// and the evaluation are collapsed.
-pub(super) fn sections(data: &IdeaData) -> Markup {
-    let idea = &data.idea.idea;
-    let tracing = &data.idea.tracing;
-    let (who, what) = next_actor(idea, tracing.offered_done, tracing.after_delivery);
-    let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
-    html! {
-        div.idea-page {
-            p {
-                span.chip.idea-stage { (stage_label(idea.stage)) }
-                @if let Some(after) = tracing.after_delivery {
-                    " " span.chip.idea-evaluation data-after-delivery=(after_delivery_word(after)) {
-                        (after_delivery_label(after))
-                    }
-                }
-                " Idea #" (idea.number) " \u{00b7} Version " (idea.version)
-                @if let Some(approved) = idea.approved_version {
-                    " \u{00b7} Approved version " (approved)
-                }
-            }
-            p { "Next: " strong { (who) } " \u{2013} " (what) }
-            p.rule-meta { (author(name(idea.author_id), idea.author_kind)) }
-            p.rule-meta { "Progress: " (progress_text(progress(&data.idea))) }
-            @if tracing.offered_done {
-                p.notice {
-                    "Offered as done: finished tasks cover what this idea requires. "
-                    "It stays open until a person confirms it."
-                }
-            }
-            (attention_section(data))
-            (text_section(data))
-            (question_section(data))
-            (proposal_section(data))
-            (difference_section(data))
-            (open_tasks_section(data))
-            (decision_section(data))
-            (requirement_section(data))
-            (discovery_section(data))
-            (evaluation_section(data))
-        }
-    }
+pub(super) fn request_field() -> Markup {
+    html! { input type="hidden" name="request_id" value=(fresh_request_id()); }
 }
+
+/// A card of the project, `KEY-n`, as a link.
+fn card_link(key: &str, number: i64) -> Markup {
+    html! { a href={ "/p/" (key) "/" (number) } { (key) "-" (number) } }
+}
+
+// ---- what comes next ----
 
 fn attention_label(outcome: &str) -> &'static str {
     match outcome {
@@ -199,193 +84,180 @@ fn attention_label(outcome: &str) -> &'static str {
     }
 }
 
-/// The planner's last run ended without asking or proposing while the idea
-/// waits: what happened, a link to the run and, for an approver, Plan again.
-fn attention_section(data: &IdeaData) -> Markup {
-    let Some(attention) = &data.idea.idea.planner_attention else {
-        return html! {};
-    };
-    let key = &data.key;
-    let number = data.idea.idea.number;
-    html! {
-        section.surface-card #planner-attention aria-labelledby="planner-attention-h" {
-            h2 #planner-attention-h { "Planner needs attention" }
-            p.notice {
-                "The planner's "
-                a href={ "/p/" (key) "/runs/" (attention.run_id) } { "run " (attention.run_id) }
-                " " (attention_label(&attention.outcome)) ": " (attention.reason) ". "
-                "It is not started again by itself."
-            }
-            @if data.may_approve {
-                form.agent-form method="post"
-                    action={ "/p/" (key) "/ideas/" (number) "/plan-again" }
-                    data-busy="Working\u{2026}" {
-                    (request_field())
-                    div.row { button.btn data-variant="primary" type="submit" { "Plan again" } }
-                }
-            } @else {
-                p.hint { "Only the owner or an approver of this project can plan it again." }
-            }
-        }
-    }
-}
-
-/// A decision button. It carries the version on the page, so a decision about
-/// text that has changed since is refused.
+/// A button that decides at once. It carries the version on the page, so a
+/// decision about text that has changed since is refused.
 fn decision_form(data: &IdeaData, stage: &str, label: &str, variant: &str) -> Markup {
-    let idea = &data.idea.idea;
     html! {
-        form.agent-form method="post"
-            action={ "/p/" (data.key) "/ideas/" (idea.number) "/decide" }
-            data-busy="Working\u{2026}" {
+        form method="post" action={ (data.base()) "/decide" } data-busy="Working\u{2026}" {
             (request_field())
             input type="hidden" name="stage" value=(stage);
-            input type="hidden" name="version" value=(idea.version);
-            div.row { button.btn data-variant=(variant) type="submit" { (label) } }
+            input type="hidden" name="version" value=(data.idea.idea.version);
+            button.btn data-variant=(variant) type="submit" { (label) }
         }
     }
 }
 
-/// Approve, drop and confirm done, each only in the stages that allow it.
-fn decision_section(data: &IdeaData) -> Markup {
-    let idea = &data.idea.idea;
-    let edited = idea.stage == Stage::Approved && idea.approved_version != Some(idea.version);
-    let approvable = edited || matches!(idea.stage, Stage::Draft | Stage::Proposed);
-    let droppable = !matches!(idea.stage, Stage::Done | Stage::Dropped);
-    let confirmable = data.idea.tracing.offered_done;
-    if !droppable {
-        return html! {};
-    }
-    let questions = open_questions(&data.idea).count();
-    html! {
-        section.surface-card #decision aria-labelledby="decision-h" {
-            h2 #decision-h { "Decision" }
-            @if !data.may_approve {
-                p.hint {
-                    "Only the owner or an approver of this project can approve, drop or confirm this idea done."
-                }
-            } @else {
-                @if approvable {
-                    p {
-                        "Approving records version " (idea.version) " as the approved one: "
-                        "it says that this title, text and list of requirements are what should be built. "
-                        "A later edit needs a new approval."
-                    }
-                    @if let Some(approved) = idea.approved_version.filter(|_| edited) {
-                        p.notice {
-                            "Version " (approved) " is approved. The idea has been edited since."
-                        }
-                    }
-                    @if questions > 0 {
-                        p.notice {
-                            "Open questions: " (questions) ". Approving does not answer them."
-                        }
-                    }
-                    (decision_form(data, "approved", &format!("Approve version {}", idea.version),
-                        "primary"))
-                }
-                @if confirmable {
-                    p {
-                        "Confirming done says the idea has been delivered as intended and closes it. "
-                        "This cannot be undone."
-                    }
-                    (decision_form(data, "done", "Confirm done", "primary"))
-                } @else if idea.stage == Stage::InDelivery {
-                    p.hint {
-                        "Confirming done becomes possible once finished tasks cover every must "
-                        "requirement."
-                    }
-                }
-                details {
-                    summary { "Drop this idea" }
-                    p {
-                        "Dropping closes the idea without finishing it. It stays listed with its text "
-                        "and requirements, tasks are not changed, and it cannot be reopened."
-                    }
-                    (decision_form(data, "dropped", "Drop idea", "destructive"))
-                }
-            }
-        }
-    }
+fn go_to(id: &str, words: &str) -> Markup {
+    html! { a.btn data-variant="outline" href={ "#" (id) } { (words) } }
 }
 
-fn text_section(data: &IdeaData) -> Markup {
-    let key = &data.key;
+pub(super) fn next_step(page: &InitiativeData, data: &IdeaData) -> Next {
     let idea = &data.idea.idea;
-    let draft = match &data.draft {
-        Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
-        _ => None,
+    let tracing = &data.idea.tracing;
+    let next = |hue, icon, title: &str, text: Markup, action: Markup| Next {
+        hue,
+        icon,
+        title: title.to_string(),
+        text,
+        action,
     };
-    let (title, body) = draft.unwrap_or((&idea.title, &idea.body));
-    html! {
-        section.surface-card aria-labelledby="text-h" {
-            h2 #text-h { "Text" }
-            @if idea.body.trim().is_empty() {
-                p.empty { "No text yet." }
-            } @else {
-                div.markdown { (markdown::render(&idea.body)) }
-            }
-            @if data.may_edit {
-                details open[draft.is_some()] {
-                    summary { "Edit title and text" }
-                    form.agent-form method="post"
-                        action={ "/p/" (key) "/ideas/" (idea.number) "/save" }
-                        data-busy="Saving\u{2026}" {
-                        (request_field())
-                        (idea_fields(title, body))
-                        div.row { button.btn data-variant="primary" type="submit" { "Save idea" } }
-                    }
-                }
-            }
+    // An action only an approver has; anyone else reads who does.
+    let decide = |hue, icon, title: &str, text: Markup, action: Markup| Next {
+        hue,
+        icon,
+        title: title.to_string(),
+        text: html! { (text) @if !data.may_approve { " " (NOT_YOURS) } },
+        action: html! { @if data.may_approve { (action) } },
+    };
+    let questions = open_questions(&data.idea).count();
+    let still_open = html! {
+        @if questions > 0 {
+            " " (listing::count(questions, "question is", "questions are"))
+            " still open; approving does not answer them."
         }
+    };
+    match idea.stage {
+        Stage::Draft | Stage::Proposed => decide(
+            4,
+            listing::ICON_HAND,
+            "Next: approve this sketch",
+            html! { "Then it can be planned. You can still edit it before that." (still_open) },
+            decision_form(data, "approved", "Approve", "primary"),
+        ),
+        Stage::Approved if idea.approved_version != Some(idea.version) => decide(
+            4,
+            listing::ICON_HAND,
+            "Next: approve the edits",
+            html! {
+                "Version " (idea.approved_version.unwrap_or_default())
+                " is approved. It has been edited since." (still_open)
+            },
+            decision_form(data, "approved", "Approve", "primary"),
+        ),
+        Stage::Approved | Stage::Planning => match &idea.planner_attention {
+            Some(attention) => decide(
+                3,
+                listing::ICON_WARN,
+                "Planner needs attention",
+                html! {
+                    "The planner's "
+                    a href={ "/p/" (data.key) "/runs/" (attention.run_id) } { "run " (attention.run_id) }
+                    " " (attention_label(&attention.outcome)) ": " (attention.reason)
+                    ". It is not started again by itself."
+                },
+                html! {
+                    form method="post" action={ (data.base()) "/plan-again" } data-busy="Working\u{2026}" {
+                        (request_field())
+                        button.btn type="submit" { (shell::icon(listing::ICON_ROTATE)) "Plan again" }
+                    }
+                },
+            ),
+            None => next(
+                0,
+                listing::ICON_BRAIN,
+                "Next: the planner",
+                html! {
+                    "It asks questions or proposes cards. "
+                    @if questions > 0 { "An answer to an open question helps it." }
+                    @else { "Nothing for you to do." }
+                },
+                html! {},
+            ),
+        },
+        Stage::NeedsAnswers => next(
+            2,
+            listing::ICON_QUESTION,
+            &format!(
+                "Next: answer {}",
+                listing::count(questions, "question", "questions")
+            ),
+            html! { "The planner needs this before it can write a plan." },
+            go_to("open-questions", "Go to questions"),
+        ),
+        Stage::BreakdownProposed => next(
+            4,
+            listing::ICON_HAND,
+            "Next: decide on the plan",
+            html! {
+                @if let Some(proposal) = &data.proposal {
+                    "The planner proposed "
+                    (listing::count(proposal.breakdown.tasks.len(), "new card", "new cards")) "."
+                }
+                @if !data.may_approve { " " (NOT_YOURS) }
+            },
+            go_to("proposal", "Go to the plan"),
+        ),
+        Stage::InDelivery if tracing.offered_done => decide(
+            4,
+            listing::ICON_HAND,
+            "Next: confirm it is done",
+            html! { "Finished cards cover what it requires. Confirming closes it for good." },
+            decision_form(data, "done", "Confirm done", "primary"),
+        ),
+        Stage::InDelivery => next(
+            0,
+            listing::ICON_PLAY,
+            "Next: finish the cards",
+            html! {
+                (left(page))
+                " It can be confirmed done once finished cards cover every must."
+            },
+            html! {},
+        ),
+        Stage::Done => match tracing.after_delivery {
+            Some(AfterDelivery::AwaitingEvaluation) => decide(
+                2,
+                listing::ICON_CHECK_ALL,
+                "Next: evaluate the result",
+                html! { "Nobody has compared it with the requirements yet." },
+                open_dialog(EVALUATE, "primary", None, "Evaluate"),
+            ),
+            Some(AfterDelivery::EvaluationProposed) => next(
+                2,
+                listing::ICON_CHECK_ALL,
+                "Next: confirm the evaluation",
+                html! { "An agent compared the result with the requirements." },
+                go_to("evaluation", "Go to the evaluation"),
+            ),
+            _ => next(
+                1,
+                listing::ICON_CHECK_ALL,
+                "Done",
+                html! { "Nothing is left to do." },
+                html! {},
+            ),
+        },
+        Stage::Dropped if !tracing.open_tasks.is_empty() => decide(
+            3,
+            listing::ICON_INBOX,
+            &format!(
+                "Next: decide on {}",
+                listing::count(tracing.open_tasks.len(), "open card", "open cards")
+            ),
+            html! { "They were not finished when this was dropped." },
+            open_dialog(OPEN_CARDS, "primary", None, "Decide"),
+        ),
+        Stage::Dropped => next(
+            6,
+            listing::ICON_BAN,
+            "Dropped",
+            html! { "Nothing is left to do." },
+            html! {},
+        ),
     }
 }
 
-fn question_section(data: &IdeaData) -> Markup {
-    let key = &data.key;
-    let number = data.idea.idea.number;
-    let questions: Vec<&Requirement> = open_questions(&data.idea).collect();
-    html! {
-        section.surface-card #open-questions aria-labelledby="questions-h" {
-            h2 #questions-h { "Open questions (" (questions.len()) ")" }
-            @if questions.is_empty() {
-                p.empty { "No open questions." }
-            } @else {
-                @if !data.may_edit {
-                    p.hint { "Only a person can answer the questions of an idea past proposed." }
-                }
-                ol.rule-list.question-list {
-                    @for question in questions {
-                        li.rule-card.surface-list data-question=(question.id) {
-                            p.requirement-text { (question.text) }
-                            @if data.may_edit {
-                                @let draft = match &data.draft {
-                                    Some(Draft::Answer { id, text }) if *id == question.id => text.as_str(),
-                                    _ => "",
-                                };
-                                form.agent-form method="post"
-                                    action={ "/p/" (key) "/ideas/" (number) "/requirements/" (question.id) "/answer" }
-                                    data-busy="Saving\u{2026}" {
-                                    (request_field())
-                                    div.field {
-                                        label for={ "answer-" (question.id) } { (label_text("Answer", false)) }
-                                        textarea id={ "answer-" (question.id) } name="answer" rows="3"
-                                            maxlength="20000" { "\n" (draft) }
-                                        p.hint {
-                                            "The answer is added below the question, which is marked answered. "
-                                            "Leave it empty to only mark it answered."
-                                        }
-                                    }
-                                    div.row { button.btn data-variant="primary" type="submit" { "Answer question" } }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+// ---- the proposed plan ----
 
 fn size_label(size: Size) -> &'static str {
     match size {
@@ -395,64 +267,15 @@ fn size_label(size: Size) -> &'static str {
     }
 }
 
-fn text_list(list: &[String]) -> Markup {
-    html! {
-        @if list.is_empty() {
-            "None given"
-        } @else {
-            ul { @for entry in list { li.requirement-text { (entry) } } }
-        }
-    }
-}
-
-/// The planner's discovery report on the idea: the one of its current version,
-/// else the newest, marked as written for an earlier version.
-fn discovery_section(data: &IdeaData) -> Markup {
-    let Some(found) = data.discovery.first() else {
-        return html! {};
-    };
-    let idea = &data.idea.idea;
-    let report = &found.report;
-    let writer = data.names.get(&found.created_by).map_or("", String::as_str);
-    html! {
-        section.surface-card #discovery aria-labelledby="discovery-h" data-discovery-version=(found.idea_version) {
-            details {
-            summary { h2 #discovery-h { "Discovery report" } }
-            p.rule-meta {
-                "For version " (found.idea_version) " by " (writer)
-                @if found.idea_version != idea.version {
-                    " \u{00b7} the idea is at version " (idea.version) " now, which has no report yet"
-                }
-            }
-            dl.proposal-task {
-                dt { "Already exists" } dd.requirement-text { (report.existing) }
-                dt { "Feasibility" } dd.requirement-text { (report.feasibility) }
-                dt { "Dependencies" } dd { (text_list(&report.dependencies)) }
-                dt { "Alternatives" } dd { (text_list(&report.alternatives)) }
-                dt { "Risks" } dd { (text_list(&report.risks)) }
-                dt { "Open questions" } dd { (text_list(&report.open_questions)) }
-                dt { "Rough size" } dd { (size_label(report.size)) }
-            }
-            @if data.discovery.len() > 1 {
-                p.hint { (data.discovery.len() - 1) " earlier report(s) are kept and can be read over the API." }
-            }
-            }
-        }
-    }
-}
-
 fn duplicate_line(data: &IdeaData, proposal: &Proposal, duplicate: &Duplicate) -> Markup {
     let key = &data.key;
+    let tasks = &proposal.breakdown.tasks;
     let what = match &duplicate.task {
-        Some(task) => proposal
-            .breakdown
-            .tasks
-            .iter()
-            .find(|t| &t.key == task)
-            .map_or(task.clone(), |t| {
-                format!("Task \u{201c}{}\u{201d}", t.title)
-            }),
-        None => "The initiative of this idea".to_string(),
+        Some(task) => match tasks.iter().position(|t| &t.key == task) {
+            Some(n) => format!("Card {}", n + 1),
+            None => format!("Card {task}"),
+        },
+        None => "This initiative".to_string(),
     };
     let how = match duplicate.matched {
         Match::SameTitle => "has the same title as".to_string(),
@@ -462,14 +285,13 @@ fn duplicate_line(data: &IdeaData, proposal: &Proposal, duplicate: &Duplicate) -
         li data-duplicate=(duplicate.target) {
             (what) " " (how) " "
             @match duplicate.kind {
-                DuplicateKind::Card => {
-                    "the card " (card_link(key, duplicate.id)) " \u{201c}" (duplicate.title) "\u{201d}"
-                }
+                DuplicateKind::Card => (card_link(key, duplicate.id)),
                 DuplicateKind::Initiative => {
-                    "the initiative \u{201c}" (duplicate.title) "\u{201d}"
+                    "the initiative "
+                    a href={ "/p/" (key) "/initiatives/" (duplicate.id) } { "#" (duplicate.id) }
                 }
             }
-            " (" (duplicate.state) ")"
+            " \u{201c}" (duplicate.title) "\u{201d} (" (duplicate.state) ")"
         }
     }
 }
@@ -477,124 +299,85 @@ fn duplicate_line(data: &IdeaData, proposal: &Proposal, duplicate: &Duplicate) -
 /// A requirement of the idea by id, as a short line; a removed one by its id.
 fn requirement_line(data: &IdeaData, id: i64) -> Markup {
     match data.idea.requirements.iter().find(|r| r.id == id) {
-        Some(r) => {
-            html! { span.chip { (kind_label(r.kind)) } " " span.requirement-text { (r.text) } }
-        }
+        Some(r) => html! { span.requirement-text { (r.text) } },
         None => html! { "Requirement " (id) " (removed)" },
     }
 }
 
-/// A card of the project, `KEY-n`, as a link.
-fn card_link(key: &str, number: i64) -> Markup {
-    html! { a href={ "/p/" (key) "/" (number) } { (key) "-" (number) } }
+fn task_row(data: &IdeaData, proposal: &Proposal, n: usize, task: &Task) -> Markup {
+    let breakdown = &proposal.breakdown;
+    let after: Vec<String> = task
+        .depends_on
+        .iter()
+        .map(
+            |dep| match breakdown.tasks.iter().position(|t| &t.key == dep) {
+                Some(at) => (at + 1).to_string(),
+                None => dep.clone(),
+            },
+        )
+        .collect();
+    let covers: Vec<i64> = breakdown
+        .coverage
+        .iter()
+        .filter(|c| c.tasks.contains(&task.key))
+        .map(|c| c.requirement_id)
+        .collect();
+    html! {
+        li data-task-key=(task.key) {
+            details id={ "plan-" (n) } {
+                summary {
+                    span.ini-number { (n) }
+                    span.val-what {
+                        span.val-name { (task.title) }
+                        @if !after.is_empty() { span.val-meta { "after " (after.join(", ")) } }
+                    }
+                    span.val-chip { (size_label(task.size)) }
+                    (shell::icon(ICON_CHEVRON))
+                }
+                dl {
+                    dt { "Goal" } dd.requirement-text { (task.goal) }
+                    dt { "Done when" } dd.requirement-text { (task.done_when) }
+                    dt { "Covers" }
+                    dd {
+                        @if covers.is_empty() { "No requirement" }
+                        @for id in covers { div { (requirement_line(data, id)) } }
+                    }
+                }
+            }
+        }
+    }
 }
 
-/// The planner's newest proposal while it is not accepted: its tasks with their
-/// dependencies, done-when and the requirements they cover, what it changes on
-/// existing cards, what the check found, and accept and refuse.
-fn proposal_section(data: &IdeaData) -> Markup {
-    let Some(proposal) = data.proposal.as_ref().filter(|p| p.accepted.is_none()) else {
-        return html! {};
-    };
-    let idea = &data.idea.idea;
+/// What the plan does to cards that exist already.
+fn existing_cards(data: &IdeaData, proposal: &Proposal) -> Markup {
     let key = &data.key;
-    let waiting = idea.stage == Stage::BreakdownProposed;
     let breakdown = &proposal.breakdown;
-    let proposer = data
-        .names
-        .get(&proposal.created_by)
-        .map_or("", String::as_str);
-    let title_of = |task_key: &str| {
-        breakdown
-            .tasks
-            .iter()
-            .find(|t| t.key == task_key)
-            .map_or(task_key.to_string(), |t| t.title.clone())
-    };
     // Coverage that names existing cards (`KEY-n`) rather than new tasks.
-    let existing: Vec<(&str, i64)> = breakdown
+    let counted: Vec<(&str, i64)> = breakdown
         .coverage
         .iter()
         .flat_map(|c| c.tasks.iter().map(move |t| (t.as_str(), c.requirement_id)))
         .filter(|(t, _)| !breakdown.tasks.iter().any(|task| task.key == *t))
         .collect();
     html! {
-        section.surface-card #proposal aria-labelledby="proposal-h" data-proposal=(proposal.id) {
-            h2 #proposal-h {
-                @if waiting { "Proposed breakdown" } @else { "Last proposal, sent back" }
-            }
-            p.rule-meta {
-                "Made from version " (proposal.idea_version) " by " (proposer)
-                @if proposal.idea_version != idea.version {
-                    " \u{00b7} the idea is at version " (idea.version) " now"
-                }
-            }
-            @if !proposal.problems.is_empty() {
-                div.notice.proposal-problems {
-                    p { strong { "What is wrong with it:" } }
-                    ul { @for problem in &proposal.problems { li.requirement-text { (problem) } } }
-                }
-            }
-            @if !proposal.duplicates.is_empty() {
-                div.notice.proposal-duplicates {
-                    p { strong { "Possible duplicates of existing work:" } }
-                    ul { @for duplicate in &proposal.duplicates { (duplicate_line(data, proposal, duplicate)) } }
-                    p.hint { "Found by matching titles only. Check them before you accept." }
-                }
-            }
-            @if breakdown.tasks.is_empty() {
-                p.empty { "No new tasks." }
-            } @else {
-                h3 { "New tasks (" (breakdown.tasks.len()) ")" }
-                ol.rule-list.proposal-tasks {
-                    @for task in &breakdown.tasks {
-                        li.rule-card.surface-list data-task-key=(task.key) {
-                            p {
-                                strong { (task.title) } " "
-                                span.chip { (size_label(task.size)) }
-                            }
-                            dl.proposal-task {
-                                dt { "Goal" } dd.requirement-text { (task.goal) }
-                                dt { "Done when" } dd.requirement-text { (task.done_when) }
-                                dt { "Depends on" }
-                                dd {
-                                    @if task.depends_on.is_empty() { "Nothing" }
-                                    @for (i, dep) in task.depends_on.iter().enumerate() {
-                                        @if i > 0 { ", " }
-                                        (title_of(dep))
+        @if !breakdown.changes.is_empty() {
+            h3 { "Changes to existing cards" }
+            ul.ini-plan {
+                @for change in &breakdown.changes {
+                    li data-change=(change.card) {
+                        details id={ "change-" (change.card) } {
+                            summary {
+                                (shell::icon(listing::ICON_EDIT))
+                                span.val-what {
+                                    (card_link(key, change.card))
+                                    @if let Some(title) = &change.title {
+                                        span.val-meta { "new title: " (title) }
                                     }
                                 }
-                                dt { "Covers" }
-                                dd {
-                                    @let covers: Vec<i64> = breakdown.coverage.iter()
-                                        .filter(|c| c.tasks.contains(&task.key))
-                                        .map(|c| c.requirement_id).collect();
-                                    @if covers.is_empty() { "No requirement" }
-                                    ul { @for id in covers { li { (requirement_line(data, id)) } } }
-                                }
+                                span {}
+                                (shell::icon(ICON_CHEVRON))
                             }
-                        }
-                    }
-                }
-            }
-            @if !existing.is_empty() {
-                h3 { "Existing cards it counts on" }
-                ul {
-                    @for (card, requirement) in &existing {
-                        li { (card) " covers " (requirement_line(data, *requirement)) }
-                    }
-                }
-            }
-            @if !breakdown.changes.is_empty() {
-                h3 { "Changes to existing cards" }
-                ul.rule-list {
-                    @for change in &breakdown.changes {
-                        li.rule-card.surface-list data-change=(change.card) {
-                            p {
-                                (card_link(key, change.card))
-                                @if let Some(title) = &change.title { " new title: " strong { (title) } }
-                            }
-                            dl.proposal-task {
+                            dl {
                                 dt { "Goal" } dd.requirement-text { (change.goal) }
                                 dt { "Done when" } dd.requirement-text { (change.done_when) }
                             }
@@ -602,63 +385,145 @@ fn proposal_section(data: &IdeaData) -> Markup {
                     }
                 }
             }
-            @if !breakdown.removals.is_empty() {
-                h3 { "Cards it no longer needs" }
-                ul {
-                    @for removal in &breakdown.removals {
-                        li data-removal=(removal.card) {
-                            (card_link(key, removal.card)) ": " span.requirement-text { (removal.reason) }
-                        }
+        }
+        @if !counted.is_empty() {
+            h3 { "Existing cards it counts on" }
+            ul.ini-lines {
+                @for (card, requirement) in &counted {
+                    li { (card) " covers " (requirement_line(data, *requirement)) }
+                }
+            }
+        }
+        @if !breakdown.removals.is_empty() {
+            h3 { "Cards it no longer needs" }
+            ul.ini-lines {
+                @for removal in &breakdown.removals {
+                    li data-removal=(removal.card) {
+                        (card_link(key, removal.card)) ": " span.requirement-text { (removal.reason) }
                     }
                 }
-                p.hint { "Accepting asks for each of these to be removed; none is removed by it." }
             }
-            @if waiting {
-                (proposal_decision(data, proposal))
-            }
+            p.hint { "Accepting asks for each of these to be removed; none is removed by it." }
         }
     }
 }
 
-fn proposal_decision(data: &IdeaData, proposal: &Proposal) -> Markup {
-    let base = format!("/p/{}/ideas/{}/proposal", data.key, data.idea.idea.number);
-    let new = proposal.breakdown.tasks.len();
+/// The planner's newest proposal while it is not accepted.
+pub(super) fn proposal_card(data: &IdeaData) -> Markup {
+    let Some(proposal) = data.proposal.as_ref().filter(|p| p.accepted.is_none()) else {
+        return html! {};
+    };
+    let idea = &data.idea.idea;
+    let waiting = idea.stage == Stage::BreakdownProposed;
+    let tasks = &proposal.breakdown.tasks;
+    let title = if waiting {
+        "Proposed plan"
+    } else {
+        "Last plan, sent back"
+    };
+    let mut about = format!(
+        "By {}, from version {}",
+        data.name(proposal.created_by),
+        proposal.idea_version
+    );
+    if proposal.idea_version != idea.version {
+        about.push_str(&format!("; it is at version {} now", idea.version));
+    }
+    html! {
+        div #proposal data-proposal=(proposal.id) {
+            (card("proposal-h", title, Some(tasks.len()), &about, html! {
+                @if !data.discovery.is_empty() {
+                    (open_dialog(REPORT, "ghost", Some(listing::ICON_DOCS), "What it found"))
+                }
+            }, html! {
+                section.ini-proposal {
+                    @if !proposal.problems.is_empty() {
+                        div.alert {
+                            (shell::icon(listing::ICON_WARN))
+                            h3 { "What is wrong with it" }
+                            section { ul { @for problem in &proposal.problems { li.requirement-text { (problem) } } } }
+                        }
+                    }
+                    @if !proposal.duplicates.is_empty() {
+                        div.alert {
+                            (shell::icon(listing::ICON_WARN))
+                            h3 { "Possibly there already" }
+                            section {
+                                ul { @for duplicate in &proposal.duplicates { (duplicate_line(data, proposal, duplicate)) } }
+                                p { "Found by matching titles only." }
+                            }
+                        }
+                    }
+                    @if tasks.is_empty() {
+                        p.hint { "No new cards." }
+                    } @else {
+                        ol.ini-plan {
+                            @for (n, task) in tasks.iter().enumerate() {
+                                (task_row(data, proposal, n + 1, task))
+                            }
+                        }
+                    }
+                    (existing_cards(data, proposal))
+                }
+                @if waiting {
+                    footer {
+                        @if data.may_approve {
+                            span.ini-note { "Accepting also approves version " (proposal.idea_version) }
+                            (open_dialog(REFUSE, "outline", None, "Send back\u{2026}"))
+                            form method="post" action={ (data.base()) "/proposal/accept" }
+                                data-busy="Working\u{2026}" {
+                                (request_field())
+                                input type="hidden" name="proposal_id" value=(proposal.id);
+                                button.btn type="submit" { (shell::icon(ICON_CHECK)) "Accept plan" }
+                            }
+                        } @else {
+                            span.ini-note {
+                                "Only the owner or an approver of this project can accept it or send it back."
+                            }
+                        }
+                    }
+                }
+            }))
+        }
+    }
+}
+
+fn refuse_dialog(data: &IdeaData) -> Markup {
+    let Some(proposal) = data
+        .proposal
+        .as_ref()
+        .filter(|p| p.accepted.is_none() && data.idea.idea.stage == Stage::BreakdownProposed)
+    else {
+        return html! {};
+    };
     let reason = match &data.draft {
         Some(Draft::Refusal { reason }) => Some(reason.as_str()),
         _ => None,
     };
-    html! {
-        @if !data.may_approve {
-            p.hint { "Only the owner or an approver of this project can accept or refuse the proposal." }
-        } @else {
-            p {
-                "Accepting makes " (listing::count(new, "card", "cards"))
-                " under this initiative and approves version "
-                (proposal.idea_version) "."
-            }
-            form.agent-form method="post" action={ (base) "/accept" } data-busy="Working\u{2026}" {
+    listing::dialog(
+        REFUSE,
+        reason.is_some(),
+        html! {
+            form method="post" action={ (data.base()) "/proposal/refuse" } data-busy="Working\u{2026}" {
                 (request_field())
                 input type="hidden" name="proposal_id" value=(proposal.id);
-                div.row { button.btn data-variant="primary" type="submit" { "Accept proposal" } }
-            }
-            details open[reason.is_some()] {
-                summary { "Refuse with a reason" }
-                form.agent-form method="post" action={ (base) "/refuse" } data-busy="Working\u{2026}" {
-                    (request_field())
-                    input type="hidden" name="proposal_id" value=(proposal.id);
-                    div.field {
-                        label for="refuse-reason" { (label_text("Reason", true)) }
-                        textarea #refuse-reason name="reason" rows="3" required maxlength="20000" {
-                            "\n" (reason.unwrap_or_default())
+                (listing::dialog_parts(REFUSE, "Send the plan back", "The planner tries again with your reason.", html! {
+                    section {
+                        div.field {
+                            label for="refuse-reason" { (label_text("What should change", true)) }
+                            textarea.textarea #refuse-reason name="reason" rows="4" required maxlength="20000" {
+                                "\n" (reason.unwrap_or_default())
+                            }
                         }
-                        p.hint { "The idea goes back to the planner with this reason." }
                     }
-                    div.row { button.btn data-variant="destructive" type="submit" { "Refuse proposal" } }
-                }
+                    footer { (listing::cancel()) button.btn type="submit" { "Send back" } }
+                }))
             }
-        }
-    }
+        },
+    )
 }
+
+// ---- what changed since planning ----
 
 fn change_label(change: Change) -> &'static str {
     match change {
@@ -676,108 +541,197 @@ fn task_state(state: TaskState) -> &'static str {
     }
 }
 
-/// How the idea differs from the version its cards were planned from.
-fn difference_section(data: &IdeaData) -> Markup {
-    let Some(diff): Option<&Difference> = data.idea.tracing.difference.as_ref() else {
+pub(super) fn difference_notice(data: &IdeaData) -> Markup {
+    let Some(diff) = data.idea.tracing.difference.as_ref() else {
         return html! {};
     };
-    let key = &data.key;
     html! {
-        section.surface-card #difference aria-labelledby="difference-h" {
-            h2 #difference-h { "Changed since the planned version" }
-            p {
-                "The cards were planned from version " (diff.from_version)
-                "; the idea is at version " (diff.to_version) " now."
+        div.alert #difference {
+            (shell::icon(listing::ICON_WARN))
+            h2 { "Changed since it was planned" }
+            section {
+                p {
+                    "The cards were made from version " (diff.from_version)
+                    "; it is at version " (diff.to_version) " now. "
+                    button.ini-link type="button" data-action="open-dialog" data-dialog=(DIFFERENCE)
+                        aria-controls=(DIFFERENCE) { "See what changed" }
+                }
             }
-            @if diff.text_changed {
-                p { "The title or the text changed." }
-            }
-            @if !diff.requirements.is_empty() {
-                ul.rule-list.difference-list {
-                    @for change in &diff.requirements {
-                        li.rule-card.surface-list data-change=(change.requirement_id) {
-                            p { strong { (change_label(change.change)) } " " span.chip { (kind_label(change.kind)) } }
-                            @if let (Some(kind), Some(text)) = (change.was_kind, &change.was_text) {
-                                p { "Was " span.chip { (kind_label(kind)) } }
-                                p.requirement-text.was { del { (text) } }
-                                p { "Now" }
-                                p.requirement-text { ins { (change.text) } }
-                            } @else if change.change == Change::Removed {
-                                p.requirement-text { del { (change.text) } }
-                            } @else {
-                                p.requirement-text { (change.text) }
+        }
+    }
+}
+
+/// How the idea differs from the version its cards were planned from.
+fn difference_sheet(data: &IdeaData, diff: &Difference) -> Markup {
+    let key = &data.key;
+    let about = format!(
+        "From version {}, which was planned, to version {}",
+        diff.from_version, diff.to_version
+    );
+    listing::sheet(
+        DIFFERENCE,
+        "What changed",
+        &about,
+        false,
+        html! {
+            section.ini-report {
+                @if diff.text_changed { p { "The title or the text changed." } }
+                @if !diff.requirements.is_empty() {
+                    ul.ini-lines {
+                        @for change in &diff.requirements {
+                            li data-change=(change.requirement_id) {
+                                p { span.badge data-variant="outline" { (change_label(change.change)) } " " (kind_mark(change.kind)) }
+                                @if let (Some(kind), Some(text)) = (change.was_kind, &change.was_text) {
+                                    @if kind != change.kind { p { "Was " (kind_mark(kind)) } }
+                                    p.requirement-text { del { (text) } }
+                                    p.requirement-text { ins { (change.text) } }
+                                } @else if change.change == Change::Removed {
+                                    p.requirement-text { del { (change.text) } }
+                                } @else {
+                                    p.requirement-text { (change.text) }
+                                }
                             }
                         }
                     }
                 }
-            }
-            @if !diff.affected.is_empty() {
-                h3 { "Cards that cover a changed or removed requirement" }
-                ul {
-                    @for card in &diff.affected {
-                        li data-affected=(card.issue) {
-                            (card_link(key, card.number)) " " (card.title) " \u{2013} " (task_state(card.state))
+                @if !diff.affected.is_empty() {
+                    h3 { "Cards that cover a changed or removed requirement" }
+                    ul.ini-lines {
+                        @for card in &diff.affected {
+                            li data-affected=(card.issue) {
+                                (card_link(key, card.number)) " " (card.title) " \u{2013} " (task_state(card.state))
+                            }
                         }
                     }
                 }
+                p.hint { "The planner answers this with a further plan, which then shows on the page." }
             }
-            p.hint { "The planner answers this with a further proposal, which shows above once it is made." }
+            footer { button.btn type="button" data-action="close-dialog" { "Done" } }
+        },
+    )
+}
+
+// ---- the planner's report ----
+
+fn text_list(list: &[String]) -> Markup {
+    html! {
+        @if list.is_empty() {
+            "None given"
+        } @else {
+            ul { @for entry in list { li.requirement-text { (entry) } } }
         }
     }
+}
+
+/// The planner's discovery report: the one of the current version, else the
+/// newest, marked as written for an earlier version.
+fn report_sheet(data: &IdeaData) -> Markup {
+    let Some(found) = data.discovery.first() else {
+        return html! {};
+    };
+    let report = &found.report;
+    let version = data.idea.idea.version;
+    let mut about = format!(
+        "For version {} by {}",
+        found.idea_version,
+        data.name(found.created_by)
+    );
+    if found.idea_version != version {
+        about.push_str(&format!("; version {version} has no report yet"));
+    }
+    listing::sheet(
+        REPORT,
+        "What the planner found",
+        &about,
+        false,
+        html! {
+            section.ini-report data-discovery-version=(found.idea_version) {
+                dl {
+                    div { dt { "Rough size" } dd { (size_label(report.size)) } }
+                    div { dt { "Already there" } dd.requirement-text { (report.existing) } }
+                    div { dt { "Can it be done" } dd.requirement-text { (report.feasibility) } }
+                    div { dt { "Depends on" } dd { (text_list(&report.dependencies)) } }
+                    div { dt { "Other ways" } dd { (text_list(&report.alternatives)) } }
+                    div { dt { "Risks" } dd { (text_list(&report.risks)) } }
+                    div { dt { "Open questions" } dd { (text_list(&report.open_questions)) } }
+                }
+                @if data.discovery.len() > 1 {
+                    p.hint { (data.discovery.len() - 1) " earlier report(s) are kept and can be read over the API." }
+                }
+            }
+            footer { button.btn type="button" data-action="close-dialog" { "Done" } }
+        },
+    )
+}
+
+// ---- dropping ----
+
+pub(super) fn may_drop(data: &IdeaData) -> bool {
+    data.may_approve && !matches!(data.idea.idea.stage, Stage::Done | Stage::Dropped)
+}
+
+fn drop_dialog(data: &IdeaData) -> Markup {
+    listing::dialog(
+        DROP,
+        false,
+        html! {
+            div {
+                (listing::dialog_parts(DROP, "Drop this initiative?",
+                    "It closes without being finished and cannot be reopened. Its text and cards stay.", html! {
+                    footer {
+                        (listing::cancel())
+                        (decision_form(data, "dropped", "Drop", "destructive"))
+                    }
+                }))
+            }
+        },
+    )
 }
 
 /// What happens to the unfinished cards of a dropped idea.
-fn open_tasks_section(data: &IdeaData) -> Markup {
+fn open_cards_dialog(data: &IdeaData) -> Markup {
     let open = &data.idea.tracing.open_tasks;
-    if data.idea.idea.stage != Stage::Dropped || open.is_empty() {
-        return html! {};
-    }
-    let key = &data.key;
-    let number = data.idea.idea.number;
-    html! {
-        section.surface-card #open-tasks aria-labelledby="open-tasks-h" {
-            h2 #open-tasks-h { "Open cards of the dropped idea" }
-            p { "These cards are not finished, and nobody has said yet what happens to them." }
-            @if !data.may_approve {
-                ul {
-                    @for card in open {
-                        li { (card_link(key, card.number)) " " (card.title) " \u{2013} " (card.column) }
-                    }
-                }
-                p.hint { "Only the owner or an approver of this project can decide on them." }
-            } @else {
-                form.agent-form method="post" action={ "/p/" (key) "/ideas/" (number) "/open-tasks" }
-                    data-busy="Working\u{2026}" {
-                    (request_field())
-                    fieldset {
-                        legend { "Cards" }
-                        @for card in open {
-                            label.open-task {
-                                input.input type="checkbox" name="tasks" value=(card.number) checked;
-                                (key) "-" (card.number) " " (card.title) " \u{2013} " (card.column)
+    let choices = [
+        ("keep", "Keep them", "They stay where they are"),
+        ("park", "Park them", "They move to the backlog"),
+        ("remove", "Remove them", "Asks for each to be removed"),
+    ];
+    listing::dialog(
+        OPEN_CARDS,
+        false,
+        html! {
+            form method="post" action={ (data.base()) "/open-tasks" } data-busy="Working\u{2026}" {
+                (request_field())
+                (listing::dialog_parts(OPEN_CARDS, "Open cards",
+                    "What happens to the cards that were not finished?", html! {
+                    section {
+                        fieldset.ini-choices {
+                            legend.sr-only { "Cards" }
+                            @for card in open {
+                                label {
+                                    input.input type="checkbox" name="tasks" value=(card.number) checked;
+                                    span { (card.issue) " " (card.title) small { (card.column) } }
+                                }
+                            }
+                        }
+                        fieldset.ini-choices {
+                            legend.sr-only { "What happens to the ticked cards" }
+                            @for (value, words, about) in choices {
+                                label {
+                                    input.input type="radio" name="choice" value=(value) checked[value == "keep"];
+                                    span { (words) small { (about) } }
+                                }
                             }
                         }
                     }
-                    fieldset {
-                        legend { "What happens to the ticked cards" }
-                        label { input.input type="radio" name="choice" value="keep" required; "Keep them as they are" }
-                        label { input.input type="radio" name="choice" value="park" required; "Park them in a backlog column" }
-                        label { input.input type="radio" name="choice" value="remove" required; "Ask for them to be removed" }
-                    }
-                    div.row { button.btn data-variant="primary" type="submit" { "Apply to the ticked cards" } }
-                }
+                    footer { (listing::cancel()) button.btn type="submit" { "Apply" } }
+                }))
             }
-        }
-    }
+        },
+    )
 }
 
-fn after_delivery_label(after: AfterDelivery) -> &'static str {
-    match after {
-        AfterDelivery::AwaitingEvaluation => "Awaiting evaluation",
-        AfterDelivery::EvaluationProposed => "Evaluation proposed",
-        AfterDelivery::Evaluated => "Evaluated",
-    }
-}
+// ---- the evaluation ----
 
 fn after_delivery_word(after: AfterDelivery) -> &'static str {
     match after {
@@ -795,287 +749,161 @@ fn verdict_label(verdict: Verdict) -> &'static str {
     }
 }
 
-/// The evaluation of a delivered idea: where it stands, the current note with
-/// its verdicts, Confirm for a proposed one and the form for a new note.
-fn evaluation_section(data: &IdeaData) -> Markup {
+fn verdict_mark(verdict: Verdict) -> Markup {
+    let icon = match verdict {
+        Verdict::Met => ICON_CHECK,
+        Verdict::PartlyMet => listing::ICON_WARN,
+        Verdict::NotMet => ICON_X,
+    };
+    html! {
+        span.ini-verdict data-verdict=(verdict.as_str()) { (shell::icon(icon)) (verdict_label(verdict)) }
+    }
+}
+
+fn evaluation_about(data: &IdeaData, evaluation: &Evaluation) -> String {
+    let by = data.name(evaluation.created_by);
+    let version = evaluation.idea_version;
+    match evaluation.status {
+        EvaluationStatus::Proposed => format!("Proposed by {by}, for version {version}"),
+        EvaluationStatus::Confirmed => match evaluation
+            .confirmed_by
+            .filter(|id| *id != evaluation.created_by)
+        {
+            Some(id) => format!(
+                "Written by {by}, confirmed by {}, for version {version}",
+                data.name(id)
+            ),
+            None => format!("Written by {by}, for version {version}"),
+        },
+    }
+}
+
+/// The evaluation of a delivered idea: the current note with its verdicts,
+/// Confirm for a proposed one and the way to a new note.
+pub(super) fn evaluation_card(data: &IdeaData) -> Markup {
     let tracing = &data.idea.tracing;
     let Some(after) = tracing.after_delivery else {
         return html! {};
     };
-    let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
-    let base = format!("/p/{}/ideas/{}/evaluation", data.key, data.idea.idea.number);
-    let open = matches!(data.draft, Some(Draft::Evaluation { .. }))
-        || matches!(
-            data.done.as_deref(),
-            Some("evaluated" | "evaluation-confirmed")
-        );
-    html! {
-        section.surface-card #evaluation aria-labelledby="evaluation-h" data-after-delivery=(after_delivery_word(after)) {
-            details open[open] {
-            summary { h2 #evaluation-h { "Evaluation" } }
-            @match after {
-                AfterDelivery::AwaitingEvaluation => p.notice {
-                    "This idea is delivered. Nobody has compared the outcome with the "
-                    "requirements yet."
-                },
-                AfterDelivery::EvaluationProposed => p.notice {
-                    "An agent proposed the evaluation below. It counts once a person confirms it."
-                },
-                AfterDelivery::Evaluated => {},
-            }
-            @if let Some(evaluation) = &tracing.evaluation {
-                p.rule-meta {
-                    @match evaluation.status {
-                        EvaluationStatus::Proposed => {
-                            "Proposed by " (name(evaluation.created_by))
-                        }
-                        EvaluationStatus::Confirmed => {
-                            "Written by " (name(evaluation.created_by))
-                            @if let Some(by) = evaluation.confirmed_by.filter(|by| *by != evaluation.created_by) {
-                                ", confirmed by " (name(by))
-                            }
-                        }
-                    }
-                    " \u{00b7} version " (evaluation.idea_version)
-                }
-                div.requirement-text data-evaluation=(evaluation.id) { (evaluation.note) }
-                @if !evaluation.outcomes.is_empty() {
-                    ul.evaluation-outcomes {
-                        @for outcome in &evaluation.outcomes {
-                            li data-verdict=(outcome.verdict.as_str()) {
-                                strong { (verdict_label(outcome.verdict)) } ": "
-                                (requirement_line(data, outcome.requirement_id))
-                                @if !outcome.remark.is_empty() {
-                                    " \u{2013} " span.requirement-text { (outcome.remark) }
-                                }
-                            }
-                        }
-                    }
-                }
-                @if evaluation.status == EvaluationStatus::Proposed && data.may_approve {
-                    form.agent-form method="post" action={ (base) "/confirm" } data-busy="Working\u{2026}" {
-                        (request_field())
-                        input type="hidden" name="evaluation_id" value=(evaluation.id);
-                        div.row { button.btn data-variant="primary" type="submit" { "Confirm evaluation" } }
-                    }
-                }
-            }
-            @if data.may_approve {
-                (evaluation_form(data, &base, after == AfterDelivery::AwaitingEvaluation))
-            } @else {
-                p.hint { "Only the owner or an approver of this project can write or confirm the evaluation." }
-            }
-            }
-        }
-    }
-}
-
-/// The note and a verdict per must or should requirement, open while the
-/// idea has no note yet or a refused note is shown again.
-fn evaluation_form(data: &IdeaData, action: &str, first: bool) -> Markup {
-    let draft = match &data.draft {
-        Some(Draft::Evaluation { note }) => Some(note.as_str()),
-        _ => None,
+    let about = match &tracing.evaluation {
+        Some(evaluation) => evaluation_about(data, evaluation),
+        None => "How the result compares with the requirements".to_string(),
     };
-    let judged = data
-        .idea
-        .requirements
-        .iter()
-        .filter(|r| r.kind != RequirementKind::Question);
+    let proposed = tracing
+        .evaluation
+        .as_ref()
+        .filter(|e| e.status == EvaluationStatus::Proposed && data.may_approve);
     html! {
-        details open[first || draft.is_some()] {
-            summary { @if first { "Write the evaluation" } @else { "Write a new evaluation" } }
-            form.agent-form method="post" action=(action) data-busy="Working\u{2026}" {
-                (request_field())
-                div.field {
-                    label for="evaluation-note" { (label_text("How the outcome compares with the requirements", true)) }
-                    textarea #evaluation-note name="note" rows="5" required maxlength="20000" {
-                        "\n" (draft.unwrap_or_default())
-                    }
-                }
-                @for requirement in judged {
-                    @let verdict = format!("verdict-{}", requirement.id);
-                    @let remark = format!("remark-{}", requirement.id);
-                    fieldset.field {
-                        legend { (requirement_line(data, requirement.id)) }
-                        select id=(verdict) name=(verdict) aria-label="Verdict" {
-                            option value="" { "Not judged" }
-                            @for v in [Verdict::Met, Verdict::PartlyMet, Verdict::NotMet] {
-                                option value=(v.as_str()) { (verdict_label(v)) }
-                            }
-                        }
-                        input type="text" id=(remark) name=(remark) maxlength="2000"
-                            placeholder="Remark (optional)" aria-label="Remark";
-                    }
-                }
-                p.hint { "Your note is confirmed when you save it. It becomes the current evaluation." }
-                div.row { button.btn data-variant="primary" type="submit" { "Save evaluation" } }
-            }
-        }
-    }
-}
-
-fn kind_select(id: &str, chosen: RequirementKind) -> Markup {
-    html! {
-        div.field {
-            label for=(id) { "Kind" }
-            select id=(id) name="kind" {
-                @for kind in KINDS {
-                    option value=(kind.as_str()) selected[kind == chosen] { (kind_label(kind)) }
-                }
-            }
-        }
-    }
-}
-
-/// A one-button form, so it works without the script.
-fn button_form(action: &str, field: Option<(&str, &str)>, label: &str, variant: &str) -> Markup {
-    html! {
-        form.switch-form method="post" action=(action) data-busy="Working\u{2026}" {
-            (request_field())
-            @if let Some((name, value)) = field {
-                input type="hidden" name=(name) value=(value);
-            }
-            button.btn data-variant=(variant) type="submit" { (label) }
-        }
-    }
-}
-
-fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) -> Markup {
-    let idea = &data.idea.idea;
-    let id = requirement.id;
-    let base = format!("/p/{}/ideas/{}/requirements/{id}", data.key, idea.number);
-    let draft = match &data.draft {
-        Some(Draft::Requirement {
-            id: Some(of),
-            text,
-            kind,
-            status,
-        }) if *of == id => Some((text.as_str(), *kind, *status)),
-        _ => None,
-    };
-    let (text, kind, status) = draft.unwrap_or((
-        requirement.text.as_str(),
-        requirement.kind,
-        requirement.status,
-    ));
-    let name = data
-        .names
-        .get(&requirement.author_id)
-        .map_or("", String::as_str);
-    let last = index + 1 == data.idea.requirements.len();
-    html! {
-        li.rule-card.requirement.surface-list id={ "req-" (id) } data-kind=(requirement.kind.as_str())
-            data-status=(requirement.status.as_str()) {
-            p {
-                span.chip { (kind_label(requirement.kind)) }
-                " "
-                span.chip { (status_label(requirement.status)) }
-            }
-            p.requirement-text { (requirement.text) }
-            p.rule-meta { (author(name, requirement.author_kind)) }
-            @if is_planned(&data.idea) && requirement.kind != RequirementKind::Question {
-                (covering_tasks(data, requirement.id))
-            }
-            @if data.may_edit {
-                div.row {
-                    @if requirement.status == RequirementStatus::Open {
-                        (button_form(&format!("{base}/status"), Some(("status", "answered")),
-                            "Mark answered", "outline"))
-                    } @else {
-                        (button_form(&format!("{base}/status"), Some(("status", "open")),
-                            "Open again", "outline"))
-                    }
-                    @if index > 0 {
-                        (button_form(&format!("{base}/move"), Some(("direction", "up")),
-                            "Move up", "outline"))
-                    }
-                    @if !last {
-                        (button_form(&format!("{base}/move"), Some(("direction", "down")),
-                            "Move down", "outline"))
-                    }
-                }
-                details open[draft.is_some()] {
-                    summary { "Edit" }
-                    form.agent-form method="post" action={ (base) "/save" } data-busy="Saving\u{2026}" {
-                        (request_field())
-                        div.field {
-                            label for={ "req-text-" (id) } { (label_text("Requirement", true)) }
-                            textarea id={ "req-text-" (id) } name="text" rows="3" required
-                                maxlength="20000" { "\n" (text) }
-                        }
-                        (kind_select(&format!("req-kind-{id}"), kind))
-                        div.field {
-                            label for={ "req-status-" (id) } { "Status" }
-                            select id={ "req-status-" (id) } name="status" {
-                                @for option in STATUSES {
-                                    option value=(option.as_str()) selected[option == status] {
-                                        (status_label(option))
+        div #evaluation data-after-delivery=(after_delivery_word(after)) {
+            (card("evaluation-h", "Evaluation", None, &about, html! {
+                @if proposed.is_some() { span.badge data-variant="outline" { "to confirm" } }
+            }, html! {
+                section {
+                    @if let Some(evaluation) = &tracing.evaluation {
+                        p.requirement-text data-evaluation=(evaluation.id) { (evaluation.note) }
+                        @if !evaluation.outcomes.is_empty() {
+                            ul.val-rows.ini-verdicts {
+                                @for outcome in &evaluation.outcomes {
+                                    li {
+                                        (verdict_mark(outcome.verdict))
+                                        div.val-what {
+                                            (requirement_line(data, outcome.requirement_id))
+                                            @if !outcome.remark.is_empty() {
+                                                span.val-meta.requirement-text { (outcome.remark) }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                        div.row { button.btn data-variant="primary" type="submit" { "Save requirement" } }
+                    } @else {
+                        (quiet(listing::ICON_CHECK_ALL, html! {
+                            strong { "Not evaluated yet" }
+                            "Say how the result compares with each requirement."
+                        }, html! {
+                            @if data.may_approve { (open_dialog(EVALUATE, "outline", None, "Write it")) }
+                        }))
                     }
-                    (button_form(&format!("{base}/remove"), None, "Remove requirement", "destructive"))
                 }
-            }
+                @if tracing.evaluation.is_some() {
+                    footer {
+                        @if data.may_approve {
+                            (open_dialog(EVALUATE, "outline", None, "Write a new one\u{2026}"))
+                        } @else {
+                            span.ini-note { (NOT_YOURS) }
+                        }
+                        @if let Some(evaluation) = proposed {
+                            form method="post" action={ (data.base()) "/evaluation/confirm" }
+                                data-busy="Working\u{2026}" {
+                                (request_field())
+                                input type="hidden" name="evaluation_id" value=(evaluation.id);
+                                button.btn type="submit" { (shell::icon(ICON_CHECK)) "Confirm evaluation" }
+                            }
+                        }
+                    }
+                }
+            }))
         }
     }
 }
 
-fn requirement_section(data: &IdeaData) -> Markup {
-    let key = &data.key;
-    let idea = &data.idea.idea;
+/// The note and a verdict per must or should requirement.
+fn evaluate_dialog(data: &IdeaData) -> Markup {
     let draft = match &data.draft {
-        Some(Draft::Requirement {
-            id: None,
-            text,
-            kind,
-            ..
-        }) => Some((text.as_str(), *kind)),
+        Some(Draft::Evaluation { note }) => Some(note.as_str()),
         _ => None,
     };
-    let (text, kind) = draft.unwrap_or(("", RequirementKind::Must));
-    // Collapsed, except while the person is working in it.
-    let open = matches!(data.draft, Some(Draft::Requirement { .. }))
-        || matches!(
-            data.done.as_deref(),
-            Some("added" | "requirement" | "moved" | "removed")
-        );
-    let count = data.idea.requirements.len();
-    html! {
-        section.surface-card #requirements aria-labelledby="requirements-h" {
-            details open[open] {
-            summary { h2 #requirements-h { "Requirements (" (count) ")" } }
-            @if !is_planned(&data.idea) {
-                p.hint { "The tasks that cover each requirement show here once the idea is planned." }
-            }
-            @if data.idea.requirements.is_empty() {
-                p.empty { "No requirements yet." }
-            } @else {
-                ol.rule-list.requirement-list {
-                    @for (index, requirement) in data.idea.requirements.iter().enumerate() {
-                        (requirement_card(data, index, requirement))
-                    }
-                }
-            }
-            @if data.may_edit {
-                form #add-requirement.agent-form method="post"
-                    action={ "/p/" (key) "/ideas/" (idea.number) "/requirements" }
-                    data-busy="Saving\u{2026}" {
-                    (request_field())
-                    div.field {
-                        label for="new-requirement" { (label_text("New requirement", true)) }
-                        textarea #new-requirement name="text" rows="3" required maxlength="20000" {
-                            "\n" (text)
+    let verdicts: Vec<(String, Markup)> =
+        std::iter::once((String::new(), html! { span { "Not judged" } }))
+            .chain(
+                [Verdict::Met, Verdict::PartlyMet, Verdict::NotMet]
+                    .map(|v| (v.as_str().to_string(), verdict_mark(v))),
+            )
+            .collect();
+    listing::dialog(
+        EVALUATE,
+        draft.is_some(),
+        html! {
+            form method="post" action={ (data.base()) "/evaluation" } data-busy="Saving\u{2026}" {
+                (request_field())
+                (listing::dialog_parts(EVALUATE, "Write the evaluation",
+                    "It counts as confirmed and becomes the current one.", html! {
+                    section {
+                        div.field {
+                            label for="evaluation-note" { (label_text("How the result compares", true)) }
+                            textarea.textarea #evaluation-note name="note" rows="4" required maxlength="20000" {
+                                "\n" (draft.unwrap_or_default())
+                            }
+                        }
+                        @for requirement in data.idea.requirements.iter()
+                            .filter(|r| r.kind != RequirementKind::Question) {
+                            @let id = requirement.id;
+                            div.ini-judge {
+                                (picker_field(&format!("verdict-{id}"), &format!("verdict-{id}"),
+                                    &requirement.text, &verdicts))
+                                input.input type="text" name={ "remark-" (id) } maxlength="2000"
+                                    placeholder="Remark (optional)" aria-label={ "Remark on " (requirement.text) };
+                            }
                         }
                     }
-                    (kind_select("new-requirement-kind", kind))
-                    div.row { button.btn data-variant="primary" type="submit" { "Add requirement" } }
-                }
+                    footer { (listing::cancel()) button.btn type="submit" { "Save evaluation" } }
+                }))
             }
-            }
+        },
+    )
+}
+
+/// The dialogs and sheets that the stage of the idea offers the reader.
+pub(super) fn dialogs(data: &IdeaData) -> Markup {
+    let tracing = &data.idea.tracing;
+    html! {
+        (report_sheet(data))
+        @if let Some(diff) = &tracing.difference { (difference_sheet(data, diff)) }
+        @if may_drop(data) { (drop_dialog(data)) }
+        @if data.may_approve {
+            (refuse_dialog(data))
+            @if !tracing.open_tasks.is_empty() { (open_cards_dialog(data)) }
+            @if tracing.after_delivery.is_some() { (evaluate_dialog(data)) }
         }
     }
 }

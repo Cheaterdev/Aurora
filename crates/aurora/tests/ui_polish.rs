@@ -724,7 +724,6 @@ async fn a_limit_marker_shows_on_the_card_and_only_this_site_may_dismiss_it() {
         "/p/WEB".to_string(),
         "/p/WEB/board".to_string(),
         format!("/p/WEB/initiatives/{initiative}"),
-        format!("/p/WEB/initiatives/{initiative}/progress"),
     ];
     for list in &lists {
         let resp = server.page(list).await;

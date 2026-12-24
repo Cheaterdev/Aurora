@@ -1790,22 +1790,18 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
     let body = &resp.body;
     assert!(body.contains(r#"data-page="initiative""#));
     assert!(body.contains(&format!(r#"data-initiative-id="{id}""#)));
-    assert!(body.contains(r#"data-field="name""#));
-    assert!(body.contains(r#"data-field="description""#));
-    assert!(body.contains(r#"data-field="status""#));
+    assert!(body.contains(r#"data-form="initiative-edit""#));
     assert!(body.contains(r#"data-field="target_date""#));
     assert!(body.contains(r#"type="date" value="2031-02-03""#));
-    assert!(
-        body.contains(r#"<option value="paused" selected>paused</option>"#),
-        "{body}"
-    );
-    assert!(body.contains(r#"<option value="active">in progress</option>"#));
+    // The stage it has is named; the menu and the next step offer the others.
+    assert!(body.contains("<strong>Paused</strong>"), "{body}");
+    assert!(body.contains(r#"data-status="active""#));
+    assert!(!body.contains(r#"data-status="paused""#));
     assert!(body.contains(r#"data-action="delete-initiative""#));
-    assert!(body.contains(r#"data-action="save-description""#));
 
     // Progress counts the two live issues (one done); the archived one is out.
-    assert!(body.contains("1 of 2 done (50%)"), "{body}");
-    assert!(body.contains("Completed 1, canceled 0, in progress 0, not started 1."));
+    assert!(body.contains("1 of 2 done"), "{body}");
+    assert!(body.contains(r#"aria-label="1 done, 1 not started""#));
     assert!(body.contains(r#"href="/p/WEB/1""#));
     assert!(body.contains(r#"href="/p/WEB/3""#));
     assert!(
@@ -1822,30 +1818,6 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
     assert_eq!(body.matches("<script").count(), 4);
     assert!(!body.contains(" style="));
 
-    // The progress fragment on its own.
-    let frag = get(
-        server.addr,
-        &format!("/p/WEB/initiatives/{id}/progress"),
-        Some(&cookie),
-    )
-    .await;
-    assert_eq!(frag.status, 200);
-    assert!(frag.body.starts_with("<section"), "{}", frag.body);
-    assert!(frag.body.contains(r#"id="initiative-progress""#));
-    assert!(frag.body.contains("1 of 2 done (50%)"));
-    assert!(!frag.body.contains("<html"));
-    assert!(!frag.body.contains(r#"data-field="name""#));
-    assert_eq!(
-        get(
-            server.addr,
-            &format!("/p/WEB/initiatives/{id}/progress"),
-            None
-        )
-        .await
-        .status,
-        303
-    );
-
     // An empty initiative says so and offers no broken bar.
     let empty = initiative(&server, &cookie, json!({"name": "Empty"})).await;
     let resp = get(
@@ -1854,15 +1826,13 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
         Some(&cookie),
     )
     .await;
-    assert!(resp.body.contains("0 of 0 done (0%)"));
     assert!(resp.body.contains("No issues yet"));
-    assert!(resp.body.contains(r#"max="1" value="0""#));
+    assert!(!resp.body.contains("ini-bar"));
 
     // Unknown ids, and ids of other projects, are 404 pages.
     for path in [
         format!("/p/WEB/initiatives/{}", id + 100),
         format!("/p/NOPE/initiatives/{id}"),
-        format!("/p/WEB/initiatives/{}/progress", id + 100),
     ] {
         assert_eq!(
             get(server.addr, &path, Some(&cookie)).await.status,
@@ -1944,7 +1914,7 @@ async fn issue_page_picks_the_initiative_and_the_board_and_activity_show_it() {
         "delete-initiative",
         "/initiatives",
         "/list'",
-        "/progress'",
+        "swapInitiative",
         "initiativeId",
         "initiative.deleted",
         "page === 'initiatives'",

@@ -2375,8 +2375,9 @@ percent}`; `health` is `on_track`, `at_risk`, `off_track` or `none`. The text
 (`/p/{key}/initiatives`) shows each initiative's stage (Sketch, Planned, In
 progress, Paused, Done, Canceled), with an idea's own stage beside it, and
 filters by stage; a title and a few lines add a sketch. The initiative's page
-shows the text, the open questions and, for an idea, the proposal; its
-requirements, discovery report and evaluation are collapsed sections. The old
+shows where it stands and the one next step, then the open questions, the text,
+the requirements and the issues; an idea's proposal and evaluation have cards of
+their own, and its discovery report opens from the proposal. The old
 addresses lead there: `/p/{key}/ideas/{number}` to the idea's initiative,
 `/p/{key}/ideas` and `/p/{key}/ideas/graph` to the list. Links between ideas are
 read and changed over the API only.
