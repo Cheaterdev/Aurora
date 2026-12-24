@@ -1414,6 +1414,8 @@ enum No {
     /// The board or the workflow moved on.
     Stale(String),
     Refused(String),
+    /// What the block names is gone or no longer allowed.
+    Broken(String),
     /// A round limit or a budget: a person decides what happens next.
     Limit(Box<Decision>),
     /// A creation cap: refused.
@@ -1575,6 +1577,14 @@ fn fire(
     // What a gate said, to be written once the firing is decided.
     let mut gated = None;
     let mut rate_limited = None;
+    // Refused for what a rule would count as failed, not refused.
+    let broken = match &decision {
+        Ok(Err(No::Broken(_))) => true,
+        Err(StoreError::Rejected(why)) => {
+            !matches!(why, Rejection::Conflict(_) | Rejection::Forbidden(_))
+        }
+        _ => false,
+    };
     let mut gate_says = |decision: Box<Decision>| {
         let why = decision.reason().unwrap_or_default();
         gated = Some(decision);
@@ -1603,7 +1613,7 @@ fn fire(
             ("refused", why)
         }
         Ok(Err(No::Stale(why))) => ("skipped_stale", why),
-        Ok(Err(No::Refused(why))) => ("refused", why),
+        Ok(Err(No::Refused(why) | No::Broken(why))) => ("refused", why),
         Ok(Err(No::Quiet(why))) => {
             told = true;
             ("refused", why)
@@ -1628,6 +1638,14 @@ fn fire(
         }
         Err(StoreError::Rejected(why)) => ("refused", why.to_string()),
         Err(err) => ("failed", err.to_string()),
+    };
+    // What a rule's firing log calls it; a stale or waiting firing is not in it.
+    let rule_outcome = match state {
+        "fired" => Some("fired"),
+        "failed" => Some("failed"),
+        "refused" if broken => Some("failed"),
+        "refused" | "stopped_limit" => Some("refused"),
+        _ => None,
     };
     let run_id = started.as_ref().map(|c| c.run.id);
     let decided = (state != "waiting").then_some(now);
@@ -1678,6 +1696,9 @@ fn fire(
     {
         report(tx, now, &due, state, &reason)?;
     }
+    if let Some(outcome) = rule_outcome {
+        log_as_rule(tx, now, &due, outcome, &reason, rate_limited)?;
+    }
     tx.execute(
         "INSERT INTO workflow_firing_event (workflow_id, link_key, event_id, firing_id)
          SELECT 0, '', id, ?1 FROM event WHERE id > ?2",
@@ -1719,6 +1740,56 @@ fn fire(
         more: true,
         started: started.into_iter().collect(),
     })
+}
+
+/// Adds what a workflow that stands for a rule did to the rule's firing log.
+fn log_as_rule(
+    tx: &Transaction<'_>,
+    now: i64,
+    due: &Due,
+    outcome: &str,
+    reason: &str,
+    rate_limited: Option<i64>,
+) -> Result<(), StoreError> {
+    let Some((project_id, rule)) = workflows::rule_view::standing_for(tx, due.workflow_id)? else {
+        return Ok(());
+    };
+    if let Some(per_minute) = rate_limited {
+        automations::warn_rate(tx, now, project_id, &rule, per_minute)?;
+    }
+    // The rule itself may have logged this event before the workflow took over.
+    let logged: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM automation_firing WHERE rule_id = ?1 AND event_id = ?2)",
+        params![rule.id, due.event_id],
+        |r| r.get(0),
+    )?;
+    if logged {
+        return Ok(());
+    }
+    let as_rule = acts_as_rule(tx, due.workflow_id)?;
+    let chain = serde_json::from_str::<Body>(&due.body).map_or(0, |b| {
+        if as_rule {
+            b.origin.direct.len()
+        } else {
+            b.origin.path.len()
+        }
+    });
+    let actions = if outcome == "fired" {
+        &rule.actions[..]
+    } else {
+        &[]
+    };
+    automations::write_firing(
+        tx,
+        now,
+        project_id,
+        &rule,
+        due.event_id,
+        i64::try_from(chain).unwrap_or(i64::MAX).saturating_add(1),
+        outcome,
+        reason,
+        actions,
+    )
 }
 
 /// Writes `workflow.rate_limited`, at most once a minute per workflow.
@@ -2262,16 +2333,33 @@ fn act_block(
     rules: automations::Limits,
 ) -> Result<Result<Done, No>, StoreError> {
     let refused = |why: &str| Ok(Err(No::Refused(why.to_string())));
+    // A rule may name two agents; it is then refused, not broken.
+    let starts = body
+        .segment()
+        .filter(|l| matches!(l.action, LinkAction::StartAgent { .. }))
+        .count();
+    if workflow.unbudgeted() && starts > 1 {
+        return refused("a card has one active run: blocks applied together start one agent");
+    }
     if let Some(problem) = workflows::problems_now(tx, workflow)?.first() {
-        return refused(&format!("{}: {}", problem.path, problem.message));
+        return Ok(Err(No::Broken(format!(
+            "{}: {}",
+            problem.path, problem.message
+        ))));
     }
     if workflow.from_rule_version.is_some() {
+        // The words a rule's firing log uses, while it acts as one.
+        let (link, links) = if workflow.unbudgeted() {
+            ("rule", "automations")
+        } else {
+            ("link", "links")
+        };
         let chain = if workflow.unbudgeted() {
             let this = step_key(workflow.id, &due.link_key);
             if body.origin.direct.contains(&this) {
-                return Ok(Err(No::Quiet(
-                    "loop: this event was caused by this link".into(),
-                )));
+                return Ok(Err(No::Quiet(format!(
+                    "loop: this event was caused by this {link}"
+                ))));
             }
             &body.origin.direct
         } else {
@@ -2280,7 +2368,7 @@ fn act_block(
         let depth = i64::try_from(chain.len()).unwrap_or(i64::MAX);
         if depth >= rules.max_depth {
             return Ok(Err(No::Quiet(format!(
-                "loop: the chain of links is already {depth} deep, the limit"
+                "loop: the chain of {links} is already {depth} deep, the limit"
             ))));
         }
         let recent: i64 = tx.query_row(

@@ -3,14 +3,11 @@
 //! has edited it, its blocks act as a rule does (see [`Workflow::unbudgeted`]).
 
 use super::*;
-use crate::automations::{self, Action, Rule};
+use crate::automations::{self, Action};
 
 /// Saves the workflow that does what the rule `rule_id` does, on or off as the
-/// rule is. The rule itself is left as it is, so the caller must see that only
-/// one of the two acts.
-///
-/// The definition is not checked: what a rule names may be gone since it was
-/// saved, and the workflow then fails when it acts, as the rule does.
+/// rule is, and under the rule's id (see [`super::rule_view`]). The rule itself
+/// is left as it is, so the caller must see that only one of the two acts.
 pub fn convert_rule(
     tx: &Transaction<'_>,
     now: i64,
@@ -24,54 +21,20 @@ pub fn convert_rule(
         [rule.id],
         |r| r.get(0),
     )?;
-    let def = definition_of(&rule, free_name_for(tx, &project, &rule.name)?);
-    tx.execute(
-        "INSERT INTO workflow (project_id, name, description, budget_json, caps_json, burst_json,
-                               created_by, updated_by, created, updated, since_event,
-                               from_rule_version)
-         VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, 1)",
-        params![
-            project.id,
-            def.name,
-            serde_json::to_string(&def.budget)?,
-            serde_json::to_string(&def.caps)?,
-            serde_json::to_string(&def.burst)?,
-            rule.created_by,
-            rule.created,
-            now,
-            since
-        ],
-    )?;
-    let id = tx.last_insert_rowid();
-    write_parts(tx, id, &def)?;
-    let announce = |workflow: &Workflow, kind: &str| {
-        emit_as(
-            tx,
-            now,
-            None,
-            Some(project.id),
-            "workflow",
-            id,
-            kind,
-            &payload(workflow),
-        )
-    };
-    let mut workflow = load(tx, &project, id)?;
-    announce(&workflow, "workflow.created")?;
-    if rule.enabled {
-        tx.execute("UPDATE workflow SET enabled = 1 WHERE id = ?1", [id])?;
-        workflow = load(tx, &project, id)?;
-        announce(&workflow, "workflow.enabled")?;
-    }
-    Ok(workflow)
+    super::rule_view::save_new(tx, now, None, &project, &rule, since)
 }
 
-/// The rule's name without what a workflow name may not hold, numbered when it
-/// is taken.
-fn free_name_for(conn: &Connection, project: &Project, name: &str) -> Result<String, StoreError> {
+/// The rule's name without what a workflow name may not hold, numbered when
+/// another workflow than `except` has it.
+pub(super) fn free_name_for(
+    conn: &Connection,
+    project: &Project,
+    name: &str,
+    except: i64,
+) -> Result<String, StoreError> {
     let base = name.replace(['/', '\\'], "-");
     let reserved = base.eq_ignore_ascii_case("validate") || base == "." || base == "..";
-    if !reserved && free_name(conn, project, &base, 0).is_ok() {
+    if !reserved && free_name(conn, project, &base, except).is_ok() {
         return Ok(base);
     }
     let mut n = 2_u64;
@@ -79,7 +42,7 @@ fn free_name_for(conn: &Connection, project: &Project, name: &str) -> Result<Str
         let suffix = format!(" {n}");
         let kept: String = base.chars().take(MAX_NAME_CHARS - suffix.len()).collect();
         let candidate = format!("{}{suffix}", kept.trim_end());
-        match free_name(conn, project, &candidate, 0) {
+        match free_name(conn, project, &candidate, except) {
             Ok(()) => return Ok(candidate),
             Err(StoreError::Rejected(_)) => n += 1,
             Err(err) => return Err(err),
@@ -88,21 +51,26 @@ fn free_name_for(conn: &Connection, project: &Project, name: &str) -> Result<Str
 }
 
 /// One block per action, each after the one before, so that all are applied or
-/// none.
-fn definition_of(rule: &Rule, name: String) -> Definition {
+/// none. `name` is the workflow's.
+pub(super) fn definition_of(
+    rule_name: &str,
+    on: &str,
+    condition: &Value,
+    actions: &[Action],
+    name: String,
+) -> Definition {
     // `{rule}` in a text stands for the workflow's name from now on.
     let text = |text: &str, max: usize| {
-        let named = text.replace("{rule}", &rule.name);
-        if name != rule.name && named.chars().count() <= max {
+        let named = text.replace("{rule}", rule_name);
+        if name != rule_name && named.chars().count() <= max {
             named
         } else {
             text.to_string()
         }
     };
-    let on = rule.trigger.event.clone();
     let mut links: Vec<Link> = Vec::new();
     let mut started: BTreeSet<String> = BTreeSet::new();
-    for action in &rule.actions {
+    for action in actions {
         let action = match action {
             Action::Move { column_id } => LinkAction::Move {
                 column_id: *column_id,
@@ -148,13 +116,9 @@ fn definition_of(rule: &Rule, name: String) -> Definition {
         links.push(Link {
             key: format!("step-{}", links.len() + 1),
             from: None,
-            on: if head { on.clone() } else { String::new() },
+            on: if head { on.to_string() } else { String::new() },
             after,
-            condition: if head {
-                rule.condition.clone()
-            } else {
-                always()
-            },
+            condition: if head { condition.clone() } else { always() },
             action,
             to: None,
             requires_confirmation: false,

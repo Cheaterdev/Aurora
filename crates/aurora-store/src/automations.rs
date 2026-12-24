@@ -952,11 +952,11 @@ fn parse_actions(
     Ok(actions)
 }
 
-struct Checked {
-    name: String,
-    trigger: Trigger,
-    condition: Value,
-    actions: Vec<Action>,
+pub(crate) struct Checked {
+    pub(crate) name: String,
+    pub(crate) trigger: Trigger,
+    pub(crate) condition: Value,
+    pub(crate) actions: Vec<Action>,
 }
 
 /// `create_card` belongs to the trigger without a card, at most once; there,
@@ -992,7 +992,7 @@ fn check_card_actions(trigger: &Trigger, actions: &[Action]) -> Result<(), Store
     Ok(())
 }
 
-fn check(
+pub(crate) fn check(
     conn: &Connection,
     project: &Project,
     name: &str,
@@ -1099,7 +1099,7 @@ pub fn list_rules(conn: &Connection, project_key: &str) -> Result<Vec<Rule>, Sto
 /// Owners and members manage rules, and so do extensions (their permission is
 /// checked where the request enters). An agent does only when its registry
 /// entry has `manage_automations` and the project is on its list.
-fn require_manager(
+pub(crate) fn require_manager(
     conn: &Connection,
     actor: &Principal,
     project: &Project,
@@ -1400,6 +1400,16 @@ pub fn test_rule(
     project_key: &str,
     request: TestRequest,
 ) -> Result<TestResult, StoreError> {
+    test_with(conn, project_key, request, get_rule)
+}
+
+/// [`test_rule`] with `saved` giving the rule a request names by id.
+pub(crate) fn test_with(
+    conn: &Connection,
+    project_key: &str,
+    request: TestRequest,
+    saved: fn(&Connection, &str, i64) -> Result<Rule, StoreError>,
+) -> Result<TestResult, StoreError> {
     let project = get_project(conn, project_key)?;
     let (name, trigger, condition, actions) = match (request.rule, request.rule_id) {
         (Some(new), None) => {
@@ -1414,7 +1424,7 @@ pub fn test_rule(
             (c.name, c.trigger, c.condition, c.actions)
         }
         (None, Some(id)) => {
-            let rule = get_rule(conn, project_key, id)?;
+            let rule = saved(conn, project_key, id)?;
             (rule.name, rule.trigger, rule.condition, rule.actions)
         }
         _ => return Err(invalid("give exactly one of rule and rule_id")),
@@ -1796,7 +1806,7 @@ fn process_with(
             |r| r.get(0),
         )?;
         if recent >= limits.per_minute {
-            warn_rate(tx, now, &rule, limits)?;
+            warn_rate(tx, now, project_id, &rule, limits.per_minute)?;
             log(
                 tx,
                 now,
@@ -1817,11 +1827,13 @@ fn process_with(
     Ok(())
 }
 
-fn warn_rate(
+/// Writes `automation.rate_limited`, at most once a minute per rule.
+pub(crate) fn warn_rate(
     tx: &Transaction<'_>,
     now: i64,
+    project_id: i64,
     rule: &Rule,
-    limits: Limits,
+    per_minute: i64,
 ) -> Result<(), StoreError> {
     let recently: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM event
@@ -1832,11 +1844,6 @@ fn warn_rate(
     if recently {
         return Ok(());
     }
-    let project_id: i64 = tx.query_row(
-        "SELECT project_id FROM automation WHERE id = ?1",
-        [rule.id],
-        |r| r.get(0),
-    )?;
     emit_as(
         tx,
         now,
@@ -1845,7 +1852,7 @@ fn warn_rate(
         "automation",
         rule.id,
         "automation.rate_limited",
-        &json!({ "name": rule.name, "per_minute": limits.per_minute }),
+        &json!({ "name": rule.name, "per_minute": per_minute }),
     )
 }
 
@@ -2160,6 +2167,25 @@ fn log(
         [rule.id],
         |r| r.get(0),
     )?;
+    let depth = origin.depth + 1;
+    write_firing(
+        tx, now, project_id, rule, event.id, depth, outcome, reason, actions,
+    )
+}
+
+/// One row of the firing log and its event.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_firing(
+    tx: &Transaction<'_>,
+    now: i64,
+    project_id: i64,
+    rule: &Rule,
+    event_id: i64,
+    depth: i64,
+    outcome: &str,
+    reason: &str,
+    actions: &[Action],
+) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO automation_firing (rule_id, rule_name, project_id, event_id, time, outcome,
                                         reason, actions_json, depth)
@@ -2168,12 +2194,12 @@ fn log(
             rule.id,
             rule.name,
             project_id,
-            event.id,
+            event_id,
             now,
             outcome,
             reason,
             serde_json::to_string(actions)?,
-            origin.depth + 1
+            depth
         ],
     )?;
     emit_as(
@@ -2190,10 +2216,10 @@ fn log(
         },
         &json!({
             "name": rule.name,
-            "event_id": event.id,
+            "event_id": event_id,
             "outcome": outcome,
             "reason": reason,
-            "depth": origin.depth + 1,
+            "depth": depth,
         }),
     )
 }

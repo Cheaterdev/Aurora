@@ -53,6 +53,7 @@ use crate::idea_planner;
 use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
 
 mod convert;
+pub mod rule_view;
 
 pub use convert::convert_rule;
 
@@ -2045,6 +2046,7 @@ pub fn update_workflow(
 ) -> Result<Workflow, StoreError> {
     let project = managed(tx, actor, project_key)?;
     let current = find(tx, &project, name)?;
+    rule_view::guard(tx, actor, &project, current.id)?;
     if current.enabled && is_agent(actor) {
         return Err(person_only("edit a workflow that is on"));
     }
@@ -2113,6 +2115,7 @@ pub fn set_enabled(
         return Err(person_only("turn a workflow on"));
     }
     let current = find(tx, &project, name)?;
+    rule_view::guard(tx, actor, &project, current.id)?;
     if current.enabled == enabled {
         return Ok(current);
     }
@@ -2162,6 +2165,7 @@ pub fn delete_workflow(
 ) -> Result<(), StoreError> {
     let project = managed(tx, actor, project_key)?;
     let current = find(tx, &project, name)?;
+    rule_view::guard(tx, actor, &project, current.id)?;
     if current.enabled && is_agent(actor) {
         return Err(person_only("delete a workflow that is on"));
     }
@@ -2204,6 +2208,7 @@ pub fn pause(
 ) -> Result<Paused, StoreError> {
     let project = managed(tx, actor, project_key)?;
     let current = find(tx, &project, name)?;
+    rule_view::guard(tx, actor, &project, current.id)?;
     let reason = crate::runs::redact_keys(request.reason.trim());
     if reason.is_empty() || reason.chars().count() > REASON_CHARS {
         return Err(invalid(format!(
@@ -2277,6 +2282,7 @@ pub fn resume(
 ) -> Result<Resumed, StoreError> {
     let project = managed(tx, actor, project_key)?;
     let current = find(tx, &project, name)?;
+    rule_view::guard(tx, actor, &project, current.id)?;
     if current.paused.is_none() {
         return Ok(Resumed {
             workflow: current,

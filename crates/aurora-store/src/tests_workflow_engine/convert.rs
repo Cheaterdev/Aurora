@@ -241,6 +241,25 @@ const SEEN: &[&str] = &[
      JOIN issue i ON i.id = r.issue_id ORDER BY r.id",
 ];
 
+/// The rules' firing log, which the workflows go on writing.
+const FIRING_LOG: &str = "SELECT f.rule_id || '|' || f.rule_name || '|' || e.kind || '|'
+         || f.depth || '|' || f.actions_json || '|' || f.reason || '|' || f.outcome
+     FROM automation_firing f JOIN event e ON e.id = f.event_id ORDER BY f.id";
+
+/// The places of the depth and the reason in a row of [`FIRING_LOG`].
+const DEPTH: usize = 3;
+const REASON: usize = 5;
+
+fn without(seen: &[Vec<String>], field: usize) -> Vec<Vec<String>> {
+    let mut seen = seen.to_vec();
+    for row in &mut seen[5] {
+        let mut fields: Vec<&str> = row.split('|').collect();
+        fields.remove(field);
+        *row = fields.join("|");
+    }
+    seen
+}
+
 /// Runs `ops` with `rules` acting as rules, or as the workflows made of them.
 async fn play(rules: &[Value], ops: &[Op], limits: Limits, converted: bool) -> Vec<Vec<String>> {
     let (_dir, store) = world(0).await;
@@ -311,7 +330,7 @@ async fn play(rules: &[Value], ops: &[Op], limits: Limits, converted: bool) -> V
     let seen = store
         .read(move |c| {
             SEEN.iter()
-                .chain([&log])
+                .chain([&log, &FIRING_LOG])
                 .map(|sql| {
                     let mut stmt = c.prepare(sql)?;
                     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -345,7 +364,7 @@ async fn same_with(rules: Value, ops: &[Op], limits: Limits, want: &[&str]) {
     let as_rules = play(&rules, ops, limits, false).await;
     let as_workflows = play(&rules, ops, limits, true).await;
     assert_eq!(as_rules, as_workflows);
-    assert_eq!(as_rules.last().unwrap(), want);
+    assert_eq!(as_rules[4], want);
 }
 
 async fn same(rules: Value, ops: &[Op], want: &[&str]) {
@@ -528,18 +547,18 @@ async fn the_rate_limit_and_a_person_s_burst_of_changes_act_alike() {
 
 #[tokio::test]
 async fn a_refused_action_leaves_nothing_and_says_nothing_alike() {
-    // A second agent cannot start while the first has its run.
-    same(
-        json!([rule(
-            "two",
-            "issue.updated",
-            by_person(),
-            json!([say("go"), start("bot"), start("helper")])
-        )]),
-        &[retitle_one],
-        &["two|refused"],
-    )
-    .await;
+    // A second agent cannot start while the first has its run. The workflow
+    // says so in other words.
+    let two = [rule(
+        "two",
+        "issue.updated",
+        by_person(),
+        json!([say("go"), start("bot"), start("helper")]),
+    )];
+    let as_rules = play(&two, &[retitle_one], Limits::default(), false).await;
+    let as_workflows = play(&two, &[retitle_one], Limits::default(), true).await;
+    assert_eq!(without(&as_rules, REASON), without(&as_workflows, REASON));
+    assert_eq!(as_rules[4], ["two|refused"]);
     same(
         json!([
             rule("first", "issue.updated", by_person(), json!([start("bot")])),
@@ -667,7 +686,9 @@ async fn an_agent_woken_by_assignment_or_mention_starts_the_same() {
         let ops: [Op; 2] = [retitle_one, end_run];
         let as_rules = play(&rules, &ops, Limits::default(), false).await;
         let as_workflows = play(&rules, &ops, Limits::default(), true).await;
-        assert_eq!(as_rules, as_workflows);
+        // The workflows count the woken run as one step of the chain, which a
+        // rule does not: the logged depth differs.
+        assert_eq!(without(&as_rules, DEPTH), without(&as_workflows, DEPTH));
         assert_eq!(as_rules[3].len(), 1, "{:?}", as_rules[3]);
         assert_eq!(as_rules[4], ["after|fired", "wake|fired"]);
     }

@@ -25,6 +25,7 @@ mod held;
 mod limits;
 mod pause;
 mod plan;
+mod rule_view;
 mod rules;
 mod send_webhook;
 mod start_agent;

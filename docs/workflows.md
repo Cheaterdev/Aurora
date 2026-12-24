@@ -376,7 +376,8 @@ a straight line.
 A converter makes a workflow that does what an
 [automation rule](automations.md) does, and marks it as having taken over the
 rule. Nothing calls it yet: rules still run as rules, and nothing in the API
-converts one or sets the mark.
+converts one or sets the mark. See [Read and written as rules](#read-and-written-as-rules)
+for the other direction.
 
 The workflow is on or off as the rule is and has one action block per action,
 each after the one before. It has the rule's name, with `/` and `\` replaced by
@@ -405,6 +406,34 @@ also after edits: a firing whose chain is already 5 deep, and a link's firing
 after 30 in a minute, are `refused`, without a comment on the card. The second
 also writes a `workflow.rate_limited` event (`name`, `link`, `per_minute`), at
 most one a minute per workflow, in place of `automation.rate_limited`.
+
+### Read and written as rules
+
+The store can serve the automation operations (list, read, create, change, on,
+off, delete, dry run, firing log) from the workflows that stand for a rule,
+with the answers and refusals rules give. The REST API, MCP and pages do not use
+it yet.
+
+- A rule keeps its id, and a new one gets an id no rule has had. What the
+  workflow does is added to the same [firing log](automations.md#the-firing-log),
+  with its `automation.fired`, `.refused` and `.rate_limited` events, as long as
+  the workflow is listed as a rule. Changes to the rule itself are recorded as
+  `workflow.*` events, not `automation.*`.
+- A workflow edited as a workflow stays listed while a rule still says all of
+  it: one straight run of at most 5 action blocks on a rule's event, the first
+  with no settle time, and no budget, caps, description, hold label or plan.
+  Otherwise it is not listed and writes no more to the log. Changing it, or
+  switching it, as a rule makes it act as a rule again.
+- Rule operations need the rights rules need (for an agent,
+  `manage_automations`; it may turn a rule on). A pause set on the Workflows
+  page stays, and a paused rule cannot be deleted.
+- Changing, switching, pausing, resuming or deleting such a workflow as a
+  workflow needs the rule right too: `manage_workflows` (for an extension,
+  `workflows.manage`) alone is refused.
+
+Known differences from rules: the logged chain depth counts a run started by an
+assignment or mention as a step, and the reason given for two agents in one rule
+is worded differently.
 
 ## Completed initiatives
 
