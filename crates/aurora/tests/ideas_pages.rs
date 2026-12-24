@@ -729,17 +729,16 @@ async fn only_the_owner_or_an_approver_decides() {
 #[tokio::test]
 async fn project_settings_hold_the_approver_list() {
     let server = Server::start().await;
-    let settings = "/p/WEB/settings/contexts";
-    let save = "/p/WEB/settings/approvers";
+    let settings = "/p/WEB/settings/approvers";
     let (mia, cookie) = server.member("mia").await;
     let id = mia.to_string();
     let page = server.page(settings).await.body;
-    assert!(page.contains("No approvers besides the owners."), "{page}");
-    assert!(page.contains("Add approver"));
+    assert!(!page.contains("Remove approver"), "{page}");
+    assert!(page.contains("Choose a person"));
 
     let add = [("user_id", id.as_str()), ("allowed", "true")];
-    let to = server.done(save, &add).await;
-    assert_eq!(to, "/p/WEB/settings/contexts#approvers");
+    let to = server.done(settings, &add).await;
+    assert_eq!(to, settings);
     let page = server.page(settings).await.body;
     assert!(
         page.contains("aria-label=\"Remove approver mia\""),
@@ -756,11 +755,11 @@ async fn project_settings_hold_the_approver_list() {
     assert!(own.body.contains("mia"));
     assert!(!own.body.contains("Remove approver"), "{}", own.body);
     let body = encode(&[("user_id", &id), ("allowed", "false")]);
-    let refused = send(server.addr, "POST", save, &as_mia, &body).await;
+    let refused = send(server.addr, "POST", settings, &as_mia, &body).await;
     assert_eq!(refused.status, 403, "{}", refused.body);
 
     server
-        .done(save, &[("user_id", &id), ("allowed", "false")])
+        .done(settings, &[("user_id", &id), ("allowed", "false")])
         .await;
     assert_eq!(server.count("SELECT COUNT(*) FROM idea_approver").await, 0);
     server.shutdown().await;

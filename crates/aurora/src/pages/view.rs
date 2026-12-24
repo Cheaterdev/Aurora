@@ -6,6 +6,8 @@
 //! the script goes in `data-*` attributes: the content security policy
 //! forbids inline script and style.
 
+mod card_window;
+
 use std::collections::HashMap;
 
 use aurora_store::agents::Agent;
@@ -32,8 +34,8 @@ use super::claude_form;
 use super::contexts::fresh_request_id;
 use super::data::{
     ActivityData, AgentData, AgentsData, BoardData, CommentsData, DocumentData, DocumentsData,
-    HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData, RevisionData,
-    RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
+    HistoryData, HomeData, InitiativeData, InitiativesData, IssueData, PromptData, RunPageData,
+    RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, empty_box, error_summary, field_error, label_text};
 use super::ideas_view::stage_badge;
@@ -43,6 +45,8 @@ use super::shell;
 use super::theme;
 use super::time::{utc_text, when_tag};
 use crate::markdown;
+
+pub use card_window::{issue_window, run_part};
 
 const PRIORITIES: [Priority; 4] = [
     Priority::Urgent,
@@ -528,7 +532,7 @@ fn view_button(view: &str, name: &str, icon: &str, on: bool) -> Markup {
 }
 
 /// One of six colours, from the key, so a project keeps its colour.
-fn project_hue(key: &str) -> u32 {
+pub(super) fn project_hue(key: &str) -> u32 {
     key.bytes().map(u32::from).sum::<u32>() % 6
 }
 
@@ -1439,98 +1443,6 @@ pub fn board_fragment(data: &BoardData) -> Markup {
     }
 }
 
-/// The repository runs take their working copies from. Owner only: the caller
-/// does not build it for anyone else.
-fn repository_form(project: &Project) -> Markup {
-    html! {
-        form.settings-form data-form="repo-settings" {
-            p.hint {
-                "Each run of an agent without a fixed working folder gets its own git worktree of this repository. "
-                "Leave it empty to give runs an empty folder instead."
-            }
-            div.field {
-                label.label for="repo-path" { "Repository folder" }
-                input.input #repo-path name="repo_path" maxlength="1000" autocomplete="off"
-                    value=(project.repo_path.as_deref().unwrap_or(""))
-                    placeholder="The folder of an existing git repository";
-            }
-            div.field {
-                label.label for="base-branch" { "Base branch" }
-                input.input #base-branch name="base_branch" maxlength="200" autocomplete="off"
-                    value=(project.base_branch.as_deref().unwrap_or(""))
-                    placeholder="Empty: the repository's default branch";
-            }
-            button.btn data-variant="outline" type="submit" { "Save repository" }
-            p.field-msg role="alert" {}
-        }
-    }
-}
-
-/// "Allow integration". Owner only: the caller does not build it for anyone
-/// else.
-fn integration_form(allowed: bool) -> Markup {
-    html! {
-        form.settings-form data-form="integration-settings" {
-            h3 { "Integration" }
-            p.hint {
-                "When this is on, a person or a coordinator agent can integrate a task's change: "
-                "Aurora joins its newest revision into the base branch of the repository on this server. "
-                "It never happens by itself, and a change with conflicting files is left as it is. "
-                "Off by default."
-            }
-            div.field {
-                label.label.switch-line {
-                    input.input type="checkbox" role="switch" name="allowed" checked[allowed];
-                    "Allow integration"
-                }
-            }
-            button.btn data-variant="outline" type="submit" { "Save integration" }
-            p.field-msg role="alert" {}
-        }
-    }
-}
-
-fn review_requirement_form(required: bool) -> Markup {
-    html! {
-        form.settings-form data-form="review-requirement-settings" {
-            h3 { "Review before integration" }
-            p.hint {
-                "When this is on, a change is integrated only after its newest revision "
-                "is approved. The owner can override it for one revision, with a reason."
-            }
-            div.field {
-                label.label.switch-line {
-                    input.input type="checkbox" role="switch" name="required" checked[required];
-                    "Require review before integration"
-                }
-            }
-            button.btn data-variant="outline" type="submit" { "Save review requirement" }
-            p.field-msg role="alert" {}
-        }
-    }
-}
-
-fn validation_requirement_form(required: bool) -> Markup {
-    html! {
-        form.settings-form data-form="validation-requirement-settings" {
-            h3 { "Validation before integration" }
-            p.hint {
-                "When this is on, a change is integrated only after the checks the validation "
-                "policy requires for its newest revision have passed. The owner can override it "
-                "for one revision, with a reason. Off by default."
-            }
-            div.field {
-                label.label.switch-line {
-                    input.input type="checkbox" role="switch" name="required" checked[required];
-                    "Validation required before integration"
-                }
-            }
-            button.btn data-variant="outline" type="submit" { "Save validation requirement" }
-            p.field-msg role="alert" {}
-        }
-    }
-}
-
 /// The task's validation, apart from its column.
 fn validation_field(validation: &aurora_store::validation_gate::Validation) -> Markup {
     use aurora_store::validation_gate::Status;
@@ -1560,29 +1472,8 @@ fn validation_field(validation: &aurora_store::validation_gate::Validation) -> M
     }
 }
 
-fn agent_approvals_form(counts: bool) -> Markup {
-    html! {
-        form.settings-form data-form="agent-approvals-settings" {
-            h3 { "Agent approvals" }
-            p.hint {
-                "An agent's approval of a change is always recorded and shown as an agent's. "
-                "When this is on, it also counts towards the revision being approved. "
-                "Off by default: only a person's approval counts."
-            }
-            div.field {
-                label.label.switch-line {
-                    input.input type="checkbox" role="switch" name="counts" checked[counts];
-                    "Agent approvals count"
-                }
-            }
-            button.btn data-variant="outline" type="submit" { "Save agent approvals" }
-            p.field-msg role="alert" {}
-        }
-    }
-}
-
 /// One line, the library's Alert, while a document is pinned. Pinning and
-/// unpinning are in the settings sheet.
+/// unpinning are in the project's settings.
 fn coordinator_notes_line(data: &BoardData) -> Markup {
     let key = &data.project.key;
     html! {
@@ -1602,171 +1493,22 @@ fn coordinator_notes_line(data: &BoardData) -> Markup {
     }
 }
 
-/// The Notes tab of the settings sheet. Owner only: the caller does not build
-/// it for anyone else.
-fn pin_notes_form(data: &BoardData) -> Markup {
-    html! {
-        p.hint { "A pinned document is given to every agent that works in this project." }
-        @if data.documents.is_empty() {
-            p.hint {
-                a href={ "/p/" (data.project.key) "/documents" } { "Create a document" }
-                " first; it can then be pinned here."
-            }
-        } @else {
-            form.settings-form data-form="pin-notes" {
-                div.field {
-                    label.label for="notes-document" { "Document to pin" }
-                    select.select #notes-document name="document" {
-                        @for doc in &data.documents {
-                            option value=(doc.id)
-                                selected[data.notes.pinned.as_ref().is_some_and(|p| p.document_id == doc.id)] {
-                                (doc.title)
-                            }
-                        }
-                    }
-                }
-                button.btn data-variant="outline" type="submit" { "Pin as coordinator notes" }
-                p.field-msg role="alert" {}
-            }
-        }
-        @if data.notes.pinned.is_some() {
-            form.settings-form data-form="unpin-notes" {
-                button.btn data-variant="ghost" type="submit" { "Unpin" }
-                p.field-msg role="alert" {}
-            }
-        }
-    }
-}
-
-/// A tab of the settings sheet and its panel; the library switches them.
-fn settings_tab(id: &str, name: &str, first: bool) -> Markup {
-    html! {
-        button type="button" role="tab" id={ "settings-tab-" (id) } aria-controls={ "settings-" (id) }
-            aria-selected=(first.to_string()) tabindex=(if first { "0" } else { "-1" }) { (name) }
-    }
-}
-
-fn settings_panel(id: &str, first: bool, body: Markup) -> Markup {
-    html! {
-        div role="tabpanel" id={ "settings-" (id) } aria-labelledby={ "settings-tab-" (id) } tabindex="-1"
-            hidden[!first] { (body) }
-    }
-}
-
-/// The project's settings: the library's Sheet from the right, with Tabs.
-/// Notes and the repository are for an owner only.
-fn settings_sheet(data: &BoardData) -> Markup {
-    let owner = data.user.role == Role::Owner;
-    let used = |pick: &dyn Fn(&Issue) -> bool| data.issues.iter().filter(|i| pick(i)).count();
-    let issues = |count: usize| format!("{count} {}", if count == 1 { "issue" } else { "issues" });
-    html! {
-        dialog.sheet #board-settings data-side="right" aria-labelledby="settings-title"
-            aria-describedby="settings-about" {
-            div {
-                header {
-                    h2 #settings-title { "Project settings" }
-                    p #settings-about { (data.project.name) " · " (data.project.key) }
-                }
-                section {
-                    div.tabs #settings-tabs {
-                        nav role="tablist" aria-label="Project settings" aria-orientation="horizontal" {
-                            (settings_tab("types", "Issue types", true))
-                            (settings_tab("labels", "Labels", false))
-                            @if owner {
-                                (settings_tab("notes", "Notes", false))
-                                (settings_tab("repository", "Repository", false))
-                            }
-                        }
-                        (settings_panel("types", true, html! {
-                            @if data.types.is_empty() {
-                                p.hint { "No issue types yet. Issues need one, such as Task or Bug." }
-                            } @else {
-                                ul.set-list {
-                                    @for kind in &data.types {
-                                        li { span { (kind.name) } span.meta { (issues(used(&|i| i.type_id == kind.id))) } }
-                                    }
-                                }
-                            }
-                            form.settings-form data-form="new-type" {
-                                div.add-row {
-                                    label.sr-only for="type-name" { "Name of the new type" }
-                                    input.input #type-name name="name" required maxlength="100"
-                                        placeholder="New type, such as Task" autocomplete="off";
-                                    button.btn data-variant="outline" type="submit" { "Add type" }
-                                }
-                                p.field-msg role="alert" {}
-                            }
-                        }))
-                        (settings_panel("labels", false, html! {
-                            @if data.labels.is_empty() {
-                                p.hint { "No labels yet." }
-                            } @else {
-                                ul.set-list {
-                                    @for label in &data.labels {
-                                        li {
-                                            span { span.dot data-color=(label.color) {} (label.name) }
-                                            span.meta { (issues(used(&|i| i.labels.contains(&label.id)))) }
-                                        }
-                                    }
-                                }
-                            }
-                            form.settings-form data-form="new-label" {
-                                div.add-row {
-                                    label.swatch title="Colour" {
-                                        span.sr-only { "Colour of the new label" }
-                                        input #label-color name="color" type="color" value="#808080";
-                                    }
-                                    label.sr-only for="label-name" { "Name of the new label" }
-                                    input.input #label-name name="name" required maxlength="100"
-                                        placeholder="New label, such as bug" autocomplete="off";
-                                    button.btn data-variant="outline" type="submit" { "Add label" }
-                                }
-                                p.field-msg role="alert" {}
-                            }
-                        }))
-                        @if owner {
-                            (settings_panel("notes", false, pin_notes_form(data)))
-                            (settings_panel("repository", false, html! {
-                                (repository_form(&data.project))
-                                (integration_form(data.integration_allowed))
-                                (review_requirement_form(data.review_required))
-                                (validation_requirement_form(data.validation_required))
-                                (agent_approvals_form(data.agent_approvals_count))
-                            }))
-                        }
-                    }
-                }
-                button type="button" data-action="close-dialog" aria-label="Close" {
-                    (shell::icon(ICON_CLOSE))
-                }
-            }
-        }
-    }
-}
-
-/// The empty side panel. The script fills it with the content of a card's own
-/// page. It stays outside `#board`, which live updates replace as a whole.
-fn card_panel() -> Markup {
-    html! {
-        dialog #card-panel.card-panel.surface-card aria-label="Card" {
-            div.panel-head {
-                a.btn #card-panel-full data-variant="ghost" data-size="sm" {
-                    (shell::icon(ICON_EXTERNAL))
-                    "Open full page"
-                }
-                button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="close-panel"
-                    title="Close" {
-                    (shell::icon(ICON_CLOSE))
-                    span.sr-only { "Close" }
-                }
-            }
-            div #card-panel-body.panel-body tabindex="-1" {}
-        }
-    }
-}
-
 pub fn board_page(data: &BoardData) -> Markup {
-    let mut frame = Frame::new(&data.project.name, "board");
+    board(data, None)
+}
+
+/// The board with the project's settings open over it.
+pub(super) fn board_with_settings(data: &BoardData, window: Markup) -> Markup {
+    board(data, Some(window))
+}
+
+fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
+    let key = &data.project.key;
+    let title = match settings {
+        Some(_) => format!("Project settings: {}", data.project.name),
+        None => data.project.name.clone(),
+    };
+    let mut frame = Frame::new(&title, "board");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
     frame.last_event = Some(data.last_event);
@@ -1795,8 +1537,8 @@ pub fn board_page(data: &BoardData) -> Markup {
                                 aria-label="Filter cards by title or number" autocomplete="off";
                         }
                         (filter_menu(data))
-                        button.btn data-variant="outline" data-size="icon" type="button" data-action="open-settings"
-                            aria-controls="board-settings" title="Project settings" {
+                        a.btn data-variant="outline" data-size="icon" href={ "/p/" (key) "/settings" }
+                            title="Project settings" {
                             (shell::icon(ICON_GEAR))
                             span.sr-only { "Project settings" }
                         }
@@ -1805,16 +1547,17 @@ pub fn board_page(data: &BoardData) -> Markup {
                 (coordinator_notes_line(data))
                 @if data.types.is_empty() {
                     p.notice {
-                        "This project has no issue types yet. Add one in Project settings, the gear above the board."
+                        "This project has no issue types yet, and issues need one. "
+                        a href={ "/p/" (key) "/settings/types" } { "Add one" } "."
                     }
                 }
                 (board_fragment(data))
-                (card_panel())
+                (card_window::frame())
                 @if !data.types.is_empty() {
                     (new_issue_dialog(data))
                 }
-                (settings_sheet(data))
             }
+            @if let Some(window) = settings { (window) }
         },
     )
 }
@@ -2577,53 +2320,6 @@ fn doc_link_dialog(data: &DocumentData) -> Markup {
     )
 }
 
-fn doc_history_sheet(data: &DocumentData) -> Markup {
-    let key = data.project.key.as_str();
-    let doc = &data.detail.document;
-    listing::sheet(
-        "doc-history",
-        &format!("History of \u{201c}{}\u{201d}", doc.title),
-        "Every save is a revision. Restoring one makes it a new revision; nothing is lost.",
-        false,
-        html! {
-            section.doc-revisions {
-                @for revision in &data.revisions {
-                    @let current = revision.number == doc.revision;
-                    div.doc-revision data-current[current] {
-                        span.num { "#" (revision.number) }
-                        div {
-                            strong { (revision.title) }
-                            p {
-                                (revision.author.as_deref().unwrap_or("unknown")) " \u{b7} "
-                                (when_tag(revision.created)) " \u{b7} "
-                                (listing::count(usize::try_from(revision.chars).unwrap_or(0), "character", "characters"))
-                                @if let Some(note) = &revision.note { " \u{b7} " (note) }
-                            }
-                        }
-                        @if current {
-                            span.badge data-variant="secondary" { "current" }
-                        } @else {
-                            span.doc-revision-tools {
-                                a.btn data-variant="ghost" data-size="sm"
-                                    href={ "/p/" (key) "/documents/" (doc.id) "/history/" (revision.number) } { "View" }
-                                @if !doc.archived {
-                                    button.btn data-variant="outline" data-size="sm" type="button" data-action="restore-revision"
-                                        data-revision=(revision.number) data-base-revision=(doc.revision) {
-                                        (shell::icon(listing::ICON_ROTATE)) "Restore"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            footer {
-                button.btn data-variant="outline" type="button" data-action="close-dialog" { "Close" }
-            }
-        },
-    )
-}
-
 /// A document with pages inside cannot be archived; the window says so instead.
 fn doc_archive_dialog(doc: &Document, children: usize) -> Markup {
     let about = if children == 0 {
@@ -2835,7 +2531,7 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
                 }
                 (doc_side(data))
             }
-            (doc_history_sheet(data))
+            (super::document_history::history_window(data))
             @if !doc.archived {
                 (doc_link_dialog(data))
                 (new_document_dialog(&data.documents))
@@ -2845,7 +2541,7 @@ pub fn document_fragment(data: &DocumentData) -> Markup {
     }
 }
 
-fn document_crumbs(project: &Project, detail: &DocumentDetail) -> Markup {
+pub(super) fn document_crumbs(project: &Project, detail: &DocumentDetail) -> Markup {
     let key = project.key.as_str();
     html! {
         nav.breadcrumb.crumbs aria-label="Breadcrumb" {
@@ -3585,7 +3281,7 @@ pub fn agent_page(data: &AgentData, saved: bool) -> Markup {
                     p.meta {
                         "Project contexts "
                         @for (project, id, name) in &data.linked_contexts {
-                            a.badge data-variant="secondary" href={ "/p/" (project) "/settings/contexts#context-" (id) } { (project) " · " (name) }
+                            a.badge data-variant="secondary" href=(super::project_contexts::address(project, *id)) { (project) " · " (name) }
                             " "
                         }
                     }
@@ -3814,53 +3510,6 @@ pub fn history_page(data: &HistoryData) -> Markup {
                             }
                         }
                     }
-                }
-            }
-        },
-    )
-}
-
-pub fn revision_page(data: &RevisionData) -> Markup {
-    let key = data.project.key.as_str();
-    let doc = &data.detail.document;
-    let revision = &data.revision;
-    let title = format!("{} revision {}", doc.title, revision.number);
-    let mut frame = Frame::new(&title, "revision");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.document_id = Some(doc.id);
-    layout(
-        &frame,
-        html! {
-            section.page {
-                (document_crumbs(&data.project, &data.detail))
-                nav.breadcrumb.crumbs aria-label="History" {
-                    ol {
-                        li { a href={ "/p/" (key) "/documents/" (doc.id) "#history" } { "History" } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { span aria-current="page" { "Revision " (revision.number) } }
-                    }
-                }
-                div.issue-head {
-                    h1 { (revision.title) }
-                    @if revision.number == doc.revision {
-                        span.badge data-variant="secondary" { "current" }
-                    } @else if !doc.archived {
-                        button.btn data-variant="outline" type="button" data-action="restore-revision"
-                            data-revision=(revision.number) data-base-revision=(doc.revision) {
-                            "Restore this revision"
-                        }
-                    }
-                }
-                p.meta {
-                    "Revision " (revision.number) " by "
-                    (revision.author.as_deref().unwrap_or("unknown")) " "
-                    (when_tag(revision.created))
-                    @if let Some(note) = &revision.note { " \u{2013} " (note) }
-                }
-                p.field-msg #page-msg role="alert" {}
-                section.markdown aria-label="Document" {
-                    (markdown::render(&revision.body))
                 }
             }
         },
@@ -5380,6 +5029,33 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
     }
 }
 
+/// The workflow step that set off a run.
+fn started_by(run: &Run) -> Markup {
+    html! {
+        @if let Some(step) = &run.workflow_step {
+            p.meta #started-by {
+                @if let Some(name) = &step.workflow {
+                    "Started by workflow " (name)
+                } @else {
+                    "Started by a deleted workflow"
+                }
+                // A run an action block set off has no node.
+                @if !step.node.is_empty() { ": node " (step.node) }
+                @if step.link.is_empty() {
+                    " to check the plan"
+                } @else {
+                    " via link " (step.link) " (round " (step.round) ")"
+                }
+                @if let Some(version) = &step.plan_version {
+                    ", plan version " code title=(version) {
+                        (version.chars().take(12).collect::<String>())
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn run_page(data: &RunPageData) -> Markup {
     let run = &data.detail.run;
     let key = data.project.key.as_str();
@@ -5401,27 +5077,7 @@ pub fn run_page(data: &RunPageData) -> Markup {
                     span { "Run " (run.id) }
                 }
                 p.field-msg #page-msg role="alert" {}
-                @if let Some(step) = &run.workflow_step {
-                    p.meta #started-by {
-                        @if let Some(name) = &step.workflow {
-                            "Started by workflow " (name)
-                        } @else {
-                            "Started by a deleted workflow"
-                        }
-                        // A run an action block set off has no node.
-                        @if !step.node.is_empty() { ": node " (step.node) }
-                        @if step.link.is_empty() {
-                            " to check the plan"
-                        } @else {
-                            " via link " (step.link) " (round " (step.round) ")"
-                        }
-                        @if let Some(version) = &step.plan_version {
-                            ", plan version " code title=(version) {
-                                (version.chars().take(12).collect::<String>())
-                            }
-                        }
-                    }
-                }
+                (started_by(run))
                 (run_fragment(data))
                 (output_panel("run-output", Some(run), &data.detail.output_tail))
             }
@@ -5687,8 +5343,6 @@ const ICON_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3z M12 13v7";
 const ICON_GEAR: &str = "M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
 const ICON_REFINED: &str =
     "M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2 2 M16 16l2 2 M6 18l2-2 M16 8l2-2";
-const ICON_EXTERNAL: &str =
-    "M15 3h6v6 M10 14L21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
 const ICON_CLOSE: &str = "M18 6L6 18 M6 6l12 12";
 const ICON_HEADING: &str = "M6 4v16 M18 4v16 M6 12h12";
 const ICON_BOLD: &str = "M7 5h6a3.5 3.5 0 0 1 0 7H7z M7 12h7a3.5 3.5 0 0 1 0 7H7z";
@@ -5722,19 +5376,28 @@ fn issue_menu() -> Markup {
     }
 }
 
+/// The description. The script redraws `#card-title` and `#card-text` alone
+/// after a save, so typed text elsewhere on the card is left as it is.
+fn card_words(issue: &Issue) -> Markup {
+    html! {
+        div #card-text {
+            @if issue.description.trim().is_empty() {
+                p.empty { "No description." }
+            } @else {
+                div.markdown { (markdown::render(&issue.description)) }
+            }
+        }
+    }
+}
+
 /// The title and description as text, and the form the Edit button shows in
-/// their place. The script redraws `#card-text` alone after a save, so typed
-/// text elsewhere on the card is left as it is.
+/// their place.
 fn card_text(issue: &Issue) -> Markup {
     html! {
         div.card-read #card-read {
-            div #card-text {
-                h2.card-title { (issue.title) }
-                @if issue.description.trim().is_empty() {
-                    p.empty { "No description." }
-                } @else {
-                    div.markdown { (markdown::render(&issue.description)) }
-                }
+            div {
+                h2.card-title #card-title { (issue.title) }
+                (card_words(issue))
             }
             button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
                 aria-controls="card-edit" title="Edit" {
@@ -5742,6 +5405,12 @@ fn card_text(issue: &Issue) -> Markup {
                 span.sr-only { "Edit title and description" }
             }
         }
+        (card_editor(issue))
+    }
+}
+
+fn card_editor(issue: &Issue) -> Markup {
+    html! {
         div.card-edit.surface-card #card-edit hidden {
             div.field {
                 label for="f-title" { "Title" }
@@ -5826,109 +5495,126 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (output_panel("issue-output", None, ""))
                         (conversation(data, &lookup))
                     }
-                    aside.issue-side.surface-card aria-label="Fields" {
-                        (validation_field(&data.validation))
-                        div.field {
-                            label for="f-column" { "Column" }
-                            select.select #f-column data-field="column" {
-                                @for column in &data.columns {
-                                    option value=(column.id) selected[column.id == issue.column_id] {
-                                        (column.name) " (" (column.state_type.as_str()) ")"
-                                    }
-                                }
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-type" { "Type" }
-                            select.select #f-type data-field="type_id" {
-                                @for kind in &data.types {
-                                    option value=(kind.id) selected[kind.id == issue.type_id] {
-                                        (kind.name)
-                                    }
-                                }
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-priority" { "Priority" }
-                            select.select #f-priority data-field="priority" {
-                                option value="" selected[issue.priority.is_none()] { "None" }
-                                @for priority in PRIORITIES {
-                                    option value=(priority.as_str())
-                                        selected[issue.priority == Some(priority)] {
-                                        (priority.as_str())
-                                    }
-                                }
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-context" { "Context" }
-                            select.select #f-context data-field="context_id" data-context-picker {
-                                (context_options(&data.contexts, issue.context_id))
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-assignee" { "Assignee" }
-                            select.select #f-assignee data-field="assignee_id" {
-                                option value="" selected[issue.assignee_id.is_none()] { "Unassigned" }
-                                @for user in data.users.iter().filter(|u| !u.disabled || Some(u.id) == issue.assignee_id) {
-                                    option value=(user.id) selected[Some(user.id) == issue.assignee_id] data-agent[user.role == Role::Agent] {
-                                        (user.name)
-                                    }
-                                }
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-initiative" { "Initiative" }
-                            select.select #f-initiative data-field="initiative" {
-                                option value="" selected[issue.initiative_id.is_none()] { "None" }
-                                @for initiative in &data.initiatives {
-                                    option value=(initiative.id)
-                                        selected[Some(initiative.id) == issue.initiative_id] {
-                                        (initiative.name)
-                                        " (" (status_name(initiative.status)) ")"
-                                    }
-                                }
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        div.field {
-                            label for="f-parent" { "Parent" span.sr-only { " issue number" } }
-                            input.input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"
-                                placeholder="None" value=[issue.parent];
-                            p.field-msg role="alert" {}
-                        }
-                        fieldset.field data-field="labels" {
-                            legend { "Labels" }
-                            @if data.labels.is_empty() {
-                                p.empty { "No labels in this project." }
-                            }
-                            // Not direct children of the `.field`: the library draws
-                            // those as bordered choice cards.
-                            div.check-list {
-                                @for label in &data.labels {
-                                    label.label.check {
-                                        input.input type="checkbox" value=(label.id)
-                                            checked[issue.labels.contains(&label.id)];
-                                        span.chip.chip-label data-color=(label.color) { (label.name) }
-                                    }
-                                }
-                            }
-                            p.field-msg role="alert" {}
-                        }
-                        (side_facts(data, key))
-                        p.meta {
-                            "Created "
-                            (when_tag(issue.created))
-                            "."
-                        }
-                    }
+                    (fields(data, false))
                 }
             }
         },
     )
+}
+
+/// The card's properties, each saved as it is changed. In the window
+/// (`compact`) only the labels the card has are shown until one is added.
+fn fields(data: &IssueData, compact: bool) -> Markup {
+    let issue = &data.detail.issue;
+    html! {
+        aside.issue-side.surface-card aria-label="Fields" {
+            (validation_field(&data.validation))
+            div.field {
+                label for="f-column" { "Column" }
+                select.select #f-column data-field="column" {
+                    @for column in &data.columns {
+                        option value=(column.id) selected[column.id == issue.column_id] {
+                            (column.name)
+                            @if !compact { " (" (column.state_type.as_str()) ")" }
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-type" { "Type" }
+                select.select #f-type data-field="type_id" {
+                    @for kind in &data.types {
+                        option value=(kind.id) selected[kind.id == issue.type_id] {
+                            (kind.name)
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-priority" { "Priority" }
+                select.select #f-priority data-field="priority" {
+                    option value="" selected[issue.priority.is_none()] { "None" }
+                    @for priority in PRIORITIES {
+                        option value=(priority.as_str())
+                            selected[issue.priority == Some(priority)] {
+                            (priority.as_str())
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-context" { "Context" }
+                select.select #f-context data-field="context_id" data-context-picker {
+                    (context_options(&data.contexts, issue.context_id))
+                }
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-assignee" { "Assignee" }
+                select.select #f-assignee data-field="assignee_id" {
+                    option value="" selected[issue.assignee_id.is_none()] { "Unassigned" }
+                    @for user in data.users.iter().filter(|u| !u.disabled || Some(u.id) == issue.assignee_id) {
+                        option value=(user.id) selected[Some(user.id) == issue.assignee_id] data-agent[user.role == Role::Agent] {
+                            (user.name)
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-initiative" { "Initiative" }
+                select.select #f-initiative data-field="initiative" {
+                    option value="" selected[issue.initiative_id.is_none()] { "None" }
+                    @for initiative in &data.initiatives {
+                        option value=(initiative.id)
+                            selected[Some(initiative.id) == issue.initiative_id] {
+                            (initiative.name)
+                            " (" (status_name(initiative.status)) ")"
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            }
+            div.field {
+                label for="f-parent" { "Parent" span.sr-only { " issue number" } }
+                input.input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"
+                    placeholder="None" value=[issue.parent];
+                p.field-msg role="alert" {}
+            }
+            fieldset.field data-field="labels" data-compact[compact] {
+                legend { "Labels" }
+                @if data.labels.is_empty() {
+                    p.empty { "No labels in this project." }
+                }
+                // Not direct children of the `.field`: the library draws
+                // those as bordered choice cards.
+                div.check-list {
+                    @for label in &data.labels {
+                        label.label.check {
+                            input.input type="checkbox" value=(label.id)
+                                checked[issue.labels.contains(&label.id)];
+                            span.chip.chip-label data-color=(label.color) { (label.name) }
+                        }
+                    }
+                    @if compact && !data.labels.is_empty() {
+                        button.btn data-variant="ghost" data-size="icon-sm" type="button"
+                            data-action="pick-labels" aria-expanded="false" title="Change the labels" {
+                            (shell::icon(ICON_PLUS))
+                            span.sr-only { "Change the labels" }
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            }
+            (side_facts(data, &data.project.key))
+            p.meta {
+                "Created "
+                (when_tag(issue.created))
+                "."
+            }
+        }
+    }
 }

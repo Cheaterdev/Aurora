@@ -435,7 +435,9 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
     for (path, text) in [
         ("/p/WEB/initiatives", "No initiatives yet."),
         ("/p/WEB/documents", "No documents yet."),
-        ("/p/WEB/settings/webhooks", "No webhooks yet."),
+        ("/p/WEB/settings/webhooks", "No webhooks yet"),
+        ("/p/WEB/settings/contexts", "No contexts yet"),
+        ("/p/WEB/settings/labels", "No labels yet"),
         ("/search?q=nothing", "Nothing found"),
     ] {
         let resp = server.page(path).await;
@@ -446,7 +448,6 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
     for (path, dialog) in [
         ("/p/WEB/initiatives", "new-initiative"),
         ("/p/WEB/documents", "new-document"),
-        ("/p/WEB/settings/webhooks", "hook-new"),
     ] {
         let page = server.page(path).await;
         assert!(
@@ -506,7 +507,18 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         format!("/p/WEB/{number}"),
         "/p/WEB/documents".to_string(),
         "/p/WEB/initiatives".to_string(),
+        "/p/WEB/settings".to_string(),
+        "/p/WEB/settings/columns".to_string(),
+        "/p/WEB/settings/types".to_string(),
+        "/p/WEB/settings/labels".to_string(),
+        "/p/WEB/settings/contexts".to_string(),
+        "/p/WEB/settings/contexts/new".to_string(),
+        "/p/WEB/settings/notes".to_string(),
+        "/p/WEB/settings/repository".to_string(),
+        "/p/WEB/settings/integration".to_string(),
+        "/p/WEB/settings/approvers".to_string(),
         "/p/WEB/settings/webhooks".to_string(),
+        "/p/WEB/settings/webhooks/new".to_string(),
         "/p/WEB/workflows".to_string(),
         "/p/WEB/workflow-new".to_string(),
         "/p/WEB/workflow-import".to_string(),
@@ -1133,17 +1145,13 @@ async fn the_notes_line_names_its_controls_and_shows_them_only_to_an_owner() {
     let (server, _) = full().await;
     let member = server.member_cookie().await;
 
-    // Nothing pinned: no line, and an owner pins from the settings sheet.
+    // Nothing pinned: no line, and an owner pins from the project settings.
+    let settings = "/p/WEB/settings/notes";
     let html = server.page("/p/WEB").await.body;
-    let all = tags(&html);
-    assert!(tag_with_id(&all, "h2", "notes-heading").is_none());
+    assert!(tag_with_id(&tags(&html), "h2", "notes-heading").is_none());
     assert!(!html.contains("board-notes"));
-    let sheet = html
-        .find(r#"id="board-settings""#)
-        .expect("the settings sheet");
-    let tab = html.find(r#"id="settings-notes""#).expect("the notes tab");
-    let form = html.find(r#"data-form="pin-notes""#).expect("the form");
-    assert!(sheet < tab && tab < form);
+    let html = server.page(settings).await.body;
+    let all = tags(&html);
     let label = all
         .iter()
         .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("notes-document"))
@@ -1157,8 +1165,9 @@ async fn the_notes_line_names_its_controls_and_shows_them_only_to_an_owner() {
     );
     assert!(!owner_forms.contains(&"unpin-notes".to_string()));
 
-    // A member sees neither the block nor a control.
-    let html = server.page_as(&member, "/p/WEB").await.body;
+    // A member sees neither the section nor a control.
+    assert_eq!(server.page_as(&member, settings).await.status, 404);
+    let html = server.page_as(&member, "/p/WEB/settings").await.body;
     assert!(!html.contains("Coordinator notes"));
     let seen = forms(&html);
     assert!(
@@ -1172,7 +1181,7 @@ async fn the_notes_line_names_its_controls_and_shows_them_only_to_an_owner() {
         .api("PUT", "/projects/WEB/notes", json!({"document_id": 1}))
         .await;
     assert_eq!(status, 200);
-    let html = server.page("/p/WEB").await.body;
+    let html = server.page(settings).await.body;
     let all = tags(&html);
     let owner_forms = forms(&html);
     assert!(
@@ -1186,6 +1195,8 @@ async fn the_notes_line_names_its_controls_and_shows_them_only_to_an_owner() {
         .expect("the unpin form");
     assert!(text_after(&html, unpin, &all).starts_with("Unpin"));
     // One line above the board names the notes.
+    let html = server.page("/p/WEB").await.body;
+    let all = tags(&html);
     let notes = all
         .iter()
         .find(|t| !t.closing && t.attr("class") == Some("alert board-notes"))

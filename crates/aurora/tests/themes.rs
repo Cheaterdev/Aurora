@@ -682,11 +682,9 @@ fn the_theme_wave_runs_once_and_only_where_it_is_wanted_and_supported() {
 #[test]
 fn the_sidebar_is_solid_and_the_page_has_no_glow() {
     assert!(!preview_script().contains("glass"));
-    assert!(
-        rules(CSS)
-            .iter()
-            .all(|r| !r.selector.contains("data-glass") && !uses(r, "backdrop-filter"))
-    );
+    // Only the page behind a window is blurred.
+    assert!(rules(CSS).iter().all(|r| !r.selector.contains("data-glass")
+        && (r.selector == "dialog.window::backdrop" || !uses(r, "backdrop-filter"))));
     assert!(!CSS.contains("glow"));
     // The sidebar is drawn in the library's own sidebar colours.
     let rail = rules(CSS)
@@ -769,7 +767,7 @@ fn every_transition_is_off_under_reduced_motion() {
     }
     // The overlays and the things that are pressed are among them.
     for selector in [
-        ".card-panel::backdrop",
+        ".command-search::backdrop",
         ".command-search",
         ".user-menu .menu",
         ".toast",

@@ -320,14 +320,7 @@ impl Server {
     }
 
     async fn page(&self, path: &str) -> Reply {
-        self.raw(
-            "GET",
-            path,
-            Some(&self.owner),
-            "X-Requested-With: aurora\r\n",
-            "",
-        )
-        .await
+        self.raw("GET", path, Some(&self.owner), "", "").await
     }
 }
 

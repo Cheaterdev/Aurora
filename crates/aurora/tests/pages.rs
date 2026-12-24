@@ -1123,7 +1123,7 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
     .body;
 
     // Text first; the form is there but hidden until Edit.
-    assert!(page.contains(r#"<h2 class="card-title">Read &lt;me&gt;</h2>"#));
+    assert!(page.contains(r#"<h2 class="card-title" id="card-title">Read &lt;me&gt;</h2>"#));
     assert!(page.contains("<strong>bold</strong>"), "{page}");
     assert!(!page.contains("<script>x()"));
     assert!(page.contains(r#"data-action="edit-card""#));
@@ -1144,7 +1144,7 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
     assert!(!page.contains("No description."));
 
     let js = get(server.addr, "/assets/app.js", None).await.body;
-    assert!(js.contains("'edit-card'") && js.contains("refreshCardText"));
+    assert!(js.contains("'edit-card'") && js.contains("refreshCardParts"));
 }
 
 #[tokio::test]
@@ -1353,17 +1353,45 @@ async fn board_panel_and_two_column_card_page() {
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
 
-    // The panel is empty, closed, and outside the board that live updates
+    // The window is empty, closed, and outside the board that live updates
     // replace; the card's link still leads to the full page.
     let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
     let at = |body: &str, needle: &str| index_of(body, needle);
-    let panel = r#"<dialog class="card-panel surface-card" id="card-panel" aria-label="Card">"#;
+    let frame = r#"<dialog class="window" id="card-panel" data-sections data-size="large" aria-label="Card">"#;
     assert!(
-        at(&board, r#"id="board""#) < at(&board, panel),
-        "the panel follows the board"
+        at(&board, r#"id="board""#) < at(&board, frame),
+        "the window follows the board"
     );
-    assert!(board.contains(r#"data-action="close-panel""#));
-    assert!(board.contains(r#"id="card-panel-full""#));
+    assert!(board.contains(r#"data-action="close-window""#));
+
+    // The script asks for the card's page and gets the inside of the window.
+    let inside = send(
+        server.addr,
+        "GET",
+        "/p/WEB/1",
+        &[("Cookie", &cookie), ("X-Requested-With", "aurora")],
+        "",
+    )
+    .await
+    .body;
+    assert!(inside.starts_with("<div class=\"window-box\""), "{inside}");
+    assert!(inside.contains(r#"data-issue-number="1""#));
+    for section in [
+        "task",
+        "comments",
+        "activity",
+        "changes",
+        "artifacts",
+        "runs",
+        "links",
+    ] {
+        assert!(
+            inside.contains(&format!("data-show=\"{section}\""))
+                && inside.contains(&format!("data-section=\"{section}\"")),
+            "{section}: {inside}"
+        );
+    }
+    assert!(inside.contains(r#"href="/p/WEB/1" data-leave"#), "{inside}");
     assert!(board.contains(r#"class="card-link" href="/p/WEB/1""#));
     let fragment = get(server.addr, "/p/WEB/board", Some(&cookie)).await.body;
     assert!(!fragment.contains("card-panel"), "{fragment}");
@@ -1431,8 +1459,8 @@ async fn board_panel_and_two_column_card_page() {
         "'#board .card-link'",
         "event.ctrlKey || event.metaKey",
         "showModal()",
-        "'article.issue'",
-        "'close-panel'",
+        "'.window-box'",
+        "'close-window'",
         "addEventListener('cancel'",
         "'#board .card[data-number=\"'",
         "onCardEvent(data)",
@@ -2750,14 +2778,81 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
             "{path}"
         );
     }
-    // A tab of the project's settings marks its entry and itself.
+    // The settings window marks its section; the board behind it keeps its own.
     let resp = get(server.addr, "/p/WEB/settings/webhooks", Some(&cookie)).await;
-    assert!(resp.body.contains("/settings\" aria-current=\"page\""));
     assert!(
         resp.body
             .contains("/settings/webhooks\" aria-current=\"page\"")
     );
     assert_eq!(resp.body.matches("aria-current=\"page\"").count(), 3);
+    server.shutdown().await;
+}
+
+/// Asked for by its address the window comes on the board; the script asks for
+/// the window alone and lays it over the page it is on.
+#[tokio::test]
+async fn project_settings_are_one_window_with_the_sections_a_person_may_use() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let token = server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (name, kind, role) VALUES ('mia', 'human', 'member')",
+                [],
+            )?;
+            let member = tx.last_insert_rowid();
+            Ok(aurora_store::auth::open_session(tx, aurora_store::now_millis(), member)?.token)
+        })
+        .await
+        .unwrap();
+    let member = format!("aurora_session={token}");
+    let sections = [
+        ("general", false),
+        ("columns", false),
+        ("types", false),
+        ("labels", false),
+        ("contexts", false),
+        ("notes", true),
+        ("repository", true),
+        ("integration", true),
+        ("approvers", false),
+        ("webhooks", false),
+    ];
+    for (section, _) in sections {
+        let path = format!("/p/WEB/settings/{section}");
+        let whole = get(server.addr, &path, Some(&cookie)).await;
+        assert_eq!(whole.status, 200, "{path}");
+        assert!(whole.body.contains("id=\"project-window\""), "{path}");
+        assert!(whole.body.contains("class=\"column surface-canvas\""));
+        let alone = send(
+            server.addr,
+            "GET",
+            &path,
+            &[("Cookie", &cookie), ("X-Requested-With", "aurora")],
+            "",
+        )
+        .await;
+        assert_eq!(alone.status, 200, "{path}");
+        assert!(alone.body.starts_with("<dialog class=\"window\""), "{path}");
+        let current = format!("href=\"{path}\" aria-current=\"page\"");
+        assert!(alone.body.contains(&current), "{path}");
+    }
+    for nothing in ["nope", "contexts/99"] {
+        let path = format!("/p/WEB/settings/{nothing}");
+        assert_eq!(get(server.addr, &path, Some(&cookie)).await.status, 404);
+    }
+
+    // The notes, the repository and the integration are the owner's.
+    let own = get(server.addr, "/p/WEB/settings", Some(&member)).await;
+    assert_eq!(own.status, 200);
+    for (section, owner_only) in sections {
+        let path = format!("/p/WEB/settings/{section}");
+        let link = own.body.contains(&format!("href=\"{path}\""));
+        let status = get(server.addr, &path, Some(&member)).await.status;
+        assert_eq!((link, status == 200), (!owner_only, !owner_only), "{path}");
+    }
     server.shutdown().await;
 }
 
@@ -2915,7 +3010,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
 }
 
 #[tokio::test]
-async fn project_context_setup_opens_to_the_agent_picker_after_creation() {
+async fn the_view_of_one_project_context_offers_the_agents_to_link() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
@@ -2940,7 +3035,7 @@ async fn project_context_setup_opens_to_the_agent_picker_after_creation() {
     assert_eq!(status, 201);
     let agent_id = agent["id"].as_i64().unwrap();
 
-    for old in ["/p/WEB/contexts?setup=1", "/p/WEB/areas", "/p/WEB/settings"] {
+    for old in ["/p/WEB/contexts?setup=1", "/p/WEB/areas"] {
         let moved = get(server.addr, old, Some(&cookie)).await;
         assert_eq!(moved.status, 303, "{old}");
         let query = old
@@ -2952,30 +3047,20 @@ async fn project_context_setup_opens_to_the_agent_picker_after_creation() {
         );
     }
 
-    let path = format!("/p/WEB/settings/contexts?setup={context_id}&tab=agents");
+    let old = format!("/p/WEB/settings/contexts?setup={context_id}&tab=agents");
+    let moved = get(server.addr, &old, Some(&cookie)).await;
+    let path = format!("/p/WEB/settings/contexts/{context_id}");
+    assert_eq!(moved.header("location"), Some(path.as_str()));
     let response = get(server.addr, &path, Some(&cookie)).await;
     assert_eq!(response.status, 200);
     let body = response.body;
-    assert!(body.contains(r#"class="context-tile surface-card""#));
-    assert!(body.contains(&format!("data-dialog=\"context-setup-{context_id}\"")));
+    assert!(body.contains("Check the layout."));
     let dialog = body
-        .split_once(&format!(
-            "<dialog class=\"dialog\" id=\"context-setup-{context_id}\""
-        ))
+        .split_once("<dialog class=\"dialog\" id=\"context-link-new\"")
         .unwrap()
         .1;
-    assert!(
-        dialog
-            .split_once('>')
-            .unwrap()
-            .0
-            .contains("data-open-on-load")
-    );
-    let agents_tab =
-        format!("aria-controls=\"context-setup-{context_id}-agents\" aria-selected=\"true\"");
-    assert!(dialog.contains(&agents_tab));
     assert!(dialog.contains("data-context-agent-picker"));
-    assert!(dialog.contains(&format!("data-context-agent-option=\"{agent_id}\" hidden")));
+    assert!(dialog.contains(&format!("data-context-agent-option=\"{agent_id}\"")));
     server.shutdown().await;
 }
 
@@ -3105,7 +3190,10 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     assert_eq!(body.matches("data-kind=\"open\"").count(), 2);
     assert!(body.contains("WEB-1 blocks WEB-2"));
     assert!(body.contains("Can start first"));
-    assert!(body.contains("id=\"graph-issue\""), "the sheet of an issue");
+    assert!(
+        body.contains("id=\"graph-issue\""),
+        "the window of an issue"
+    );
     assert!(body.contains("aria-current=\"page\""));
     assert!(!body.contains(" style="), "no inline style in the page");
 

@@ -14,8 +14,10 @@ use super::artifact_images::{self, Comparison, ImageView};
 use super::changes_view::issue_tabs;
 use super::contexts::fresh_request_id;
 use super::data::{ArtifactsData, TEXT_VIEW_BYTES};
+use super::project_settings_view::{ICON_BACK, head_text, row_arrow};
 use super::time::when_tag;
 use super::view::{Frame, layout};
+use super::{listing, shell};
 
 const REMOVED: &str = "File removed by retention";
 
@@ -80,23 +82,33 @@ fn list_part(data: &ArtifactsData) -> Markup {
     let key = data.project.key.as_str();
     let chosen = data.selected.as_ref().map(|a| a.id);
     html! {
-        section aria-labelledby="artifact-list" {
-            h2 #artifact-list { "Artifacts" }
-            ul.artifact-list {
+        section.window-section.artifact-index aria-label="Artifacts" {
+            (head_text("Artifacts", html! { "Files the agents and people made for this card." }, html! {}))
+            ul.window-rows.rows-artifacts {
                 @for artifact in &data.artifacts {
-                    li.artifact-item aria-current=[(Some(artifact.id) == chosen).then_some("true")] {
-                        a.artifact-name href={ (page_url(key, data.issue.number, artifact.id, None, false)) "#artifact-view" }
-                            aria-current=[(Some(artifact.id) == chosen).then_some("page")] {
-                            (artifact.name)
-                        }
-                        span.badge data-variant="secondary" { (artifact.kind) }
-                        @if let Some(latest) = &artifact.latest {
-                            span.meta {
-                                "revision " (latest.number) " of " (artifact.revision_count)
-                                ", " (size_text(latest.size)) ", "
-                                (provenance(data, latest)) ", " (when_tag(latest.created))
+                    @let picture = artifact.latest.as_ref().is_some_and(artifact_images::is_picture);
+                    li aria-current=[(Some(artifact.id) == chosen).then_some("true")] {
+                        (listing::tile(if picture { 4 } else { 0 }, if picture { listing::ICON_EYE } else { listing::ICON_DOC }))
+                        div {
+                            span.row-name {
+                                a.row-link href={ (page_url(key, data.issue.number, artifact.id, None, false)) "#artifact-view" }
+                                    aria-current=[(Some(artifact.id) == chosen).then_some("page")] {
+                                    (artifact.name)
+                                }
+                            }
+                            span.meta.row-line {
+                                (artifact.kind)
+                                @if let Some(latest) = &artifact.latest {
+                                    " \u{b7} " (size_text(latest.size))
+                                    " \u{b7} revision " (latest.number) " of " (artifact.revision_count)
+                                    " \u{b7} by " (who(data, latest.created_by)) ", " (when_tag(latest.created))
+                                }
                             }
                         }
+                        span.wide-only {
+                            @if let Some(latest) = &artifact.latest { (state_badge(latest.review_state)) }
+                        }
+                        (row_arrow())
                     }
                 }
             }
@@ -375,14 +387,25 @@ pub fn artifacts_page(data: &ArtifactsData) -> Markup {
                     h1 { span.ident { (issue.identifier) } " " (issue.title) }
                 }
                 (issue_tabs(key, issue.number, "artifacts", data.artifacts.len() as i64))
-                @if data.artifacts.is_empty() {
-                    p.empty { "No artifacts yet. Files a run or a person attaches to this task show here." }
-                } @else {
-                    (list_part(data))
-                    @if let Some((artifact, revision)) = shown {
-                        (viewer(data, artifact, revision))
-                        (review_part(data, artifact, revision))
-                        (history_part(data, artifact))
+                // The card's window on the board takes this out of the page. It
+                // shows either the list or the one picked in it (`data-one`).
+                div.window-section.artifacts-part data-part data-one[data.picked] {
+                    @if data.artifacts.is_empty() {
+                        (head_text("Artifacts", html! {
+                            "No artifacts yet. Files a run or a person attaches to this task show here."
+                        }, html! {}))
+                    } @else {
+                        (list_part(data))
+                        @if let Some((artifact, revision)) = shown {
+                            div.window-section.artifact-one {
+                                a.window-back href={ "/p/" (key) "/" (issue.number) "/artifacts" } {
+                                    (shell::icon(ICON_BACK)) "Artifacts"
+                                }
+                                (viewer(data, artifact, revision))
+                                (review_part(data, artifact, revision))
+                                (history_part(data, artifact))
+                            }
+                        }
                     }
                 }
             }

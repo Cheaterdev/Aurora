@@ -1,43 +1,42 @@
-//! The webhooks tab of a project's settings: the webhooks with their on/off
-//! switch, the workflows that use them, Ping, a new secret and an edit form,
-//! the delivery log of one of them with every try and a Redeliver button, and
-//! the form that makes a new one.
+//! The webhooks of a project in its settings window: the list with an on/off
+//! switch each, one webhook with its form, the workflows that use it, a new
+//! secret and its delivery log with every try, and the form that makes a new
+//! one.
 //!
 //! The forms are plain HTML posts that go through the same store functions as
 //! the REST API (so the same permission checks and events) and answer with a
-//! redirect. A refused form comes back as the page again with the reason and
+//! redirect. A refused form comes back as the view again with the reason and
 //! the text the person typed. Every form carries a request id, so sending it
 //! twice changes nothing the second time. The signing secret of a new webhook
 //! is shown once, in the answer to the form that made it, and nowhere else.
-//! Members see the page and the log; the forms are the owner's.
+//! Members see the webhooks and the log; the forms are the owner's.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use aurora_store::auth::{self as store_auth, Principal, User};
-use aurora_store::projects::{self, Project};
+use aurora_store::auth::Principal;
+use aurora_store::projects;
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::webhooks::{
     self, DeliveryDetail, NewWebhook, UrlPolicy, Webhook, WebhookPatch, WorkflowUse,
 };
-use aurora_store::{Store, StoreError, now_millis};
+use aurora_store::{Rejection, Store, StoreError, now_millis};
 use axum::extract::{Path, Query, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
 
 use super::contexts::{apply, fresh_request_id};
-use super::{PageResult, html_response, no_store, ok};
+use super::{PageResult, project_settings};
 use crate::routes::ApiError;
 
 /// Deliveries shown on one page of the log.
 const LOG_PAGE: i64 = 25;
 
-/// Text a person typed that is shown again after a refusal; `hook` is the
-/// webhook it was meant for, `None` for a new one.
+/// The text in the form: what a person typed that was refused, or what is saved.
 #[derive(Clone)]
 pub struct Draft {
-    pub hook: Option<i64>,
     pub name: String,
     pub url: String,
     pub kinds: String,
@@ -48,8 +47,31 @@ pub struct Draft {
 pub struct Log {
     pub hook: Webhook,
     pub deliveries: Vec<DeliveryDetail>,
+    /// The `before` this page of the log was asked with.
+    pub before: Option<i64>,
     /// The delivery id to pass as `before` for the next older page.
     pub older: Option<i64>,
+}
+
+/// Which part of the webhooks is shown.
+pub enum Part {
+    List,
+    New,
+    One(Box<Log>),
+}
+
+/// Which part is asked for.
+#[derive(Clone, Copy)]
+enum Asked {
+    List,
+    New,
+    One { hook: i64, before: Option<i64> },
+}
+
+impl Asked {
+    fn one(hook: i64) -> Asked {
+        Asked::One { hook, before: None }
+    }
 }
 
 /// The secret of a webhook just made or given a new one, shown once.
@@ -60,12 +82,11 @@ pub struct Fresh {
 }
 
 pub struct PageData {
-    pub user: User,
-    pub project: Project,
+    pub key: String,
     pub hooks: Vec<Webhook>,
     /// The workflows that send to each webhook, by its name in lower case.
     pub used: HashMap<String, Vec<WorkflowUse>>,
-    pub log: Option<Log>,
+    pub part: Part,
     pub manage: bool,
     pub now: i64,
     pub notice: Option<&'static str>,
@@ -94,22 +115,24 @@ fn load(
     conn: &aurora_store::rusqlite::Connection,
     principal: &Principal,
     key: &str,
-    hook: Option<i64>,
-    before: Option<i64>,
+    asked: Asked,
     done: Option<&str>,
 ) -> Result<PageData, StoreError> {
     let project = projects::get_project(conn, key)?;
     let hooks = webhooks::list(conn, principal, key)?;
-    let log = match hook {
-        Some(id) => Some(load_log(conn, principal, key, id, before)?),
-        None => None,
+    let part = match asked {
+        Asked::List => Part::List,
+        Asked::New if principal.is_owner() => Part::New,
+        Asked::New => return Err(Rejection::NotFound("webhook".into()).into()),
+        Asked::One { hook, before } => {
+            Part::One(Box::new(load_log(conn, principal, key, hook, before)?))
+        }
     };
     Ok(PageData {
-        user: store_auth::get_user(conn, principal.user_id)?,
-        project,
+        key: project.key,
         hooks,
         used: webhooks::usage(conn, principal, key)?,
-        log,
+        part,
         manage: principal.is_owner(),
         now: now_millis(),
         notice: notice_text(done),
@@ -143,8 +166,26 @@ fn load_log(
     Ok(Log {
         hook,
         deliveries,
+        before,
         older,
     })
+}
+
+/// The answer: the window with the webhooks in it.
+async fn draw(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    headers: &HeaderMap,
+    status: StatusCode,
+    data: PageData,
+) -> Result<Response, StoreError> {
+    let shown = super::webhooks_view::shown(&data);
+    let at = key.clone();
+    let window = store
+        .read(move |conn| project_settings::window(conn, &principal, &at, &shown))
+        .await?;
+    project_settings::respond(store, principal, key, headers, status, window).await
 }
 
 #[derive(Deserialize)]
@@ -157,25 +198,39 @@ pub(super) struct PageQuery {
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     Path(key): Path<String>,
     Query(query): Query<PageQuery>,
 ) -> PageResult {
+    let asked = match query.hook {
+        Some(hook) => Asked::One {
+            hook,
+            before: query.before,
+        },
+        None => Asked::List,
+    };
+    let at = key.clone();
     let data = store
-        .read(move |c| {
-            load(
-                c,
-                &principal,
-                &key,
-                query.hook,
-                query.before,
-                query.done.as_deref(),
-            )
-        })
+        .read(move |c| load(c, &principal, &at, asked, query.done.as_deref()))
         .await?;
-    Ok(no_store(ok(super::webhooks_view::page(&data))))
+    Ok(draw(&store, principal, key, &headers, StatusCode::OK, data).await?)
 }
 
-/// The address the page had before it became a tab of the project's settings.
+/// `GET /p/{key}/settings/webhooks/new`.
+pub(super) async fn new_page(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> PageResult {
+    let at = key.clone();
+    let data = store
+        .read(move |c| load(c, &principal, &at, Asked::New, None))
+        .await?;
+    Ok(draw(&store, principal, key, &headers, StatusCode::OK, data).await?)
+}
+
+/// The address the page had before it became part of the project's settings.
 pub(super) async fn moved(Path(key): Path<String>, RawQuery(query): RawQuery) -> Redirect {
     let query = query.map(|query| format!("?{query}")).unwrap_or_default();
     Redirect::to(&format!("/p/{key}/settings/webhooks{query}"))
@@ -189,23 +244,46 @@ fn back(key: &str, hook: Option<i64>, done: &str) -> Response {
     Redirect::to(&target).into_response()
 }
 
-/// The page again, with the reason and what the person typed.
+/// The view again, with the reason and what the person typed.
 async fn refused(
     store: &Store,
     principal: Principal,
     key: String,
-    hook: Option<i64>,
+    headers: &HeaderMap,
+    asked: Asked,
     err: ApiError,
     draft: Option<Draft>,
 ) -> Result<Response, ApiError> {
+    // Only an owner has the form; for anyone else the refusal is the answer.
+    if !principal.is_owner() {
+        return Err(err);
+    }
     let status = err.status();
     let message = err.message().to_string();
+    let at = key.clone();
     let mut data = store
-        .read(move |c| load(c, &principal, &key, hook, None, None))
+        .read(move |c| load(c, &principal, &at, asked, None))
         .await?;
     data.error = Some(message);
     data.draft = draft;
-    Ok(html_response(status, super::webhooks_view::page(&data)))
+    Ok(draw(store, principal, key, headers, status, data).await?)
+}
+
+/// The view with a secret that is shown this once.
+async fn with_secret(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    headers: &HeaderMap,
+    asked: Asked,
+    fresh: Fresh,
+) -> Result<Response, ApiError> {
+    let at = key.clone();
+    let mut data = store
+        .read(move |c| load(c, &principal, &at, asked, None))
+        .await?;
+    data.fresh = Some(fresh);
+    Ok(draw(store, principal, key, headers, StatusCode::OK, data).await?)
 }
 
 /// The kinds a person typed: separated by lines, commas or spaces.
@@ -229,11 +307,11 @@ pub(super) async fn create(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Extension(policy): Extension<Arc<UrlPolicy>>,
+    headers: HeaderMap,
     Path(key): Path<String>,
     Form(form): Form<HookForm>,
 ) -> Result<Response, ApiError> {
     let draft = Draft {
-        hook: None,
         name: form.name.clone(),
         url: form.url.clone(),
         kinds: form.kinds.clone(),
@@ -282,25 +360,23 @@ pub(super) async fn create(
         .await;
     match result {
         Ok(Run::Fresh(reply)) => {
-            let name = draft.name.trim().to_string();
-            let mut data = store
-                .read(move |c| load(c, &principal, &key, None, None, None))
-                .await?;
-            data.fresh = Some(Fresh {
-                name,
+            let fresh = Fresh {
+                name: draft.name.trim().to_string(),
                 secret: reply.body,
                 rotated: false,
-            });
-            Ok(no_store(ok(super::webhooks_view::page(&data))))
+            };
+            with_secret(&store, principal, key, &headers, Asked::List, fresh).await
         }
         Ok(Run::Replayed(_)) => Ok(back(&key, None, "repeated")),
         Err(err) => {
+            let err = ApiError::from(err);
             refused(
                 &store,
                 principal,
                 key,
-                None,
-                ApiError::from(err),
+                &headers,
+                Asked::New,
+                err,
                 Some(draft),
             )
             .await
@@ -320,11 +396,11 @@ pub(super) async fn save(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Extension(policy): Extension<Arc<UrlPolicy>>,
+    headers: HeaderMap,
     Path((key, id)): Path<(String, i64)>,
     Form(form): Form<SaveForm>,
 ) -> Result<Response, ApiError> {
     let draft = Draft {
-        hook: Some(id),
         name: form.name.clone(),
         url: form.url.clone(),
         kinds: form.kinds.clone(),
@@ -347,8 +423,11 @@ pub(super) async fn save(
     )
     .await;
     match result {
-        Ok(()) => Ok(back(&key, None, "saved")),
-        Err(err) => refused(&store, principal, key, None, err, Some(draft)).await,
+        Ok(()) => Ok(back(&key, Some(id), "saved")),
+        Err(err) => {
+            let asked = Asked::one(id);
+            refused(&store, principal, key, &headers, asked, err, Some(draft)).await
+        }
     }
 }
 
@@ -361,6 +440,7 @@ pub(super) struct ToggleForm {
 pub(super) async fn toggle(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     Path((key, id)): Path<(String, i64)>,
     Form(form): Form<ToggleForm>,
 ) -> Result<Response, ApiError> {
@@ -382,7 +462,7 @@ pub(super) async fn toggle(
     .await;
     match result {
         Ok(()) => Ok(back(&key, None, if enabled { "on" } else { "off" })),
-        Err(err) => refused(&store, principal, key, None, err, None).await,
+        Err(err) => refused(&store, principal, key, &headers, Asked::List, err, None).await,
     }
 }
 
@@ -395,6 +475,7 @@ pub(super) struct PlainForm {
 pub(super) async fn rotate(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     Path((key, id)): Path<(String, i64)>,
     Form(form): Form<PlainForm>,
 ) -> Result<Response, ApiError> {
@@ -424,27 +505,32 @@ pub(super) async fn rotate(
             })
         })
         .await;
+    let asked = Asked::one(id);
     match result {
         Ok(Run::Fresh(reply)) => {
-            let mut data = store
-                .read(move |c| load(c, &principal, &key, None, None, None))
+            let at = key.clone();
+            let hook = store
+                .read(move |c| webhooks::get(c, &principal, &at, id))
                 .await?;
-            let name = data.hooks.iter().find(|hook| hook.id == id);
-            data.fresh = Some(Fresh {
-                name: name.map(|hook| hook.name.clone()).unwrap_or_default(),
+            let fresh = Fresh {
+                name: hook.name,
                 secret: reply.body,
                 rotated: true,
-            });
-            Ok(no_store(ok(super::webhooks_view::page(&data))))
+            };
+            with_secret(&store, principal, key, &headers, asked, fresh).await
         }
-        Ok(Run::Replayed(_)) => Ok(back(&key, None, "repeated")),
-        Err(err) => refused(&store, principal, key, None, ApiError::from(err), None).await,
+        Ok(Run::Replayed(_)) => Ok(back(&key, Some(id), "repeated")),
+        Err(err) => {
+            let err = ApiError::from(err);
+            refused(&store, principal, key, &headers, asked, err, None).await
+        }
     }
 }
 
 pub(super) async fn ping(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     Path((key, id)): Path<(String, i64)>,
     Form(form): Form<PlainForm>,
 ) -> Result<Response, ApiError> {
@@ -460,13 +546,14 @@ pub(super) async fn ping(
     .await;
     match result {
         Ok(()) => Ok(back(&key, Some(id), "ping")),
-        Err(err) => refused(&store, principal, key, Some(id), err, None).await,
+        Err(err) => refused(&store, principal, key, &headers, Asked::one(id), err, None).await,
     }
 }
 
 pub(super) async fn redeliver(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     Path((key, id, delivery)): Path<(String, i64, i64)>,
     Form(form): Form<PlainForm>,
 ) -> Result<Response, ApiError> {
@@ -487,6 +574,6 @@ pub(super) async fn redeliver(
     .await;
     match result {
         Ok(()) => Ok(back(&key, Some(id), "redelivery")),
-        Err(err) => refused(&store, principal, key, Some(id), err, None).await,
+        Err(err) => refused(&store, principal, key, &headers, Asked::one(id), err, None).await,
     }
 }

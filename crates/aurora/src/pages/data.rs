@@ -50,16 +50,6 @@ pub struct BoardData {
     pub removals: std::collections::BTreeSet<i64>,
     /// The pinned coordinator notes, if any.
     pub notes: aurora_store::notes::NotesInfo,
-    /// The documents that can be pinned (not archived), flat.
-    pub documents: Vec<DocumentSummary>,
-    /// The project's "allow integration" setting.
-    pub integration_allowed: bool,
-    /// The project's "require review before integration" setting.
-    pub review_required: bool,
-    /// The project's "agent approvals count" setting.
-    pub agent_approvals_count: bool,
-    /// The project's "validation required before integration" setting.
-    pub validation_required: bool,
     /// The runs that are running now, newest first.
     pub running: Vec<Run>,
     /// The server's time, which the elapsed times of the running runs count from.
@@ -102,6 +92,8 @@ pub struct IssueData {
     /// `confirmed`, `rejected`, `gone`, `dismissed` or `unmarked`, right after
     /// a person decided.
     pub link_answer: Option<String>,
+    /// How many revisions the card's change has.
+    pub revisions: usize,
     pub last_event: i64,
     /// Shown on the Artifacts tab.
     pub artifact_count: i64,
@@ -334,6 +326,8 @@ pub struct RevisionData {
     pub project: Project,
     pub detail: DocumentDetail,
     pub revision: Revision,
+    /// The revision before it; the first one has none.
+    pub before: Option<Revision>,
 }
 
 /// The project's initiatives without their progress, to name them.
@@ -586,23 +580,6 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         triage: aurora_store::intake::board_statuses(conn, key)?,
         removals: aurora_store::removal::open_cards(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
-        documents: documents::list_documents(conn, key, false)?,
-        integration_allowed: {
-            let id = projects::get_project(conn, key)?.id;
-            aurora_store::integration::allowed(conn, id)?
-        },
-        validation_required: {
-            let id = projects::get_project(conn, key)?.id;
-            aurora_store::validation_gate::required(conn, id)?
-        },
-        review_required: {
-            let id = projects::get_project(conn, key)?.id;
-            aurora_store::review_gate::required(conn, id)?
-        },
-        agent_approvals_count: {
-            let id = projects::get_project(conn, key)?.id;
-            aurora_store::reviews::agent_approvals_count(conn, id)?
-        },
         running: runs::list_runs(
             conn,
             &RunFilter {
@@ -835,6 +812,8 @@ pub struct ArtifactsData {
     pub artifacts: Vec<aurora_store::artifacts::Artifact>,
     /// The artifact whose history is shown, with every revision.
     pub selected: Option<aurora_store::artifacts::Artifact>,
+    /// The address names it; otherwise it is the first of the list.
+    pub picked: bool,
     /// The revision number shown.
     pub shown: i64,
     pub actual_size: bool,
@@ -903,6 +882,7 @@ pub fn load_artifacts(
         user: auth::get_user(conn, user_id)?,
         issue: issues::get_issue(conn, key, number)?.issue,
         artifacts,
+        picked: artifact.is_some() && artifact == chosen,
         selected,
         shown,
         actual_size: false,
@@ -964,6 +944,8 @@ pub fn load_issue(
         blocks: aurora_store::why_blocked::for_issue(conn, key, number)?.blocks,
         validation: aurora_store::validation_gate::for_issue(conn, key, number)?,
         link_answer: None,
+        revisions: aurora_store::changes::for_issue(conn, key, number)?
+            .map_or(0, |change| change.revisions.len()),
         last_event,
         artifact_count: aurora_store::artifacts::count_artifacts(conn, key, number)?,
     })
@@ -1040,6 +1022,11 @@ pub fn load_revision(
         project: projects::get_project(conn, key)?,
         detail: documents::get_document(conn, key, id)?,
         revision: documents::get_revision(conn, key, id, number)?,
+        before: if number > 1 {
+            Some(documents::get_revision(conn, key, id, number - 1)?)
+        } else {
+            None
+        },
     })
 }
 

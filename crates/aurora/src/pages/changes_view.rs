@@ -12,11 +12,13 @@ use super::contexts::fresh_request_id;
 use super::data::ChangesData;
 use super::diff_view::{Layout, LineNotes, diff_files};
 use super::forms;
+use super::project_settings_view::head_text;
 use super::review_threads::{self, Notes};
 use super::review_view::review_part;
 use super::runs_view::diffstat;
 use super::time::when_tag;
 use super::view::{Frame, layout};
+use super::{listing, shell};
 use crate::gitwork::diff::{BASE, ChangeDiff, DiffError};
 
 /// The tabs of a task: its page and its Changes tab, one address each.
@@ -211,16 +213,22 @@ fn outside_paths_part(data: &ChangesData, change: &Change) -> Markup {
     }
 }
 
+const INTEGRATE_FORM: &str = "change-integrate";
+
+fn can_integrate(data: &ChangesData, change: &Change) -> bool {
+    data.may_integrate
+        && data.integration_allowed
+        && change.state.is_active()
+        && !change.revisions.is_empty()
+}
+
 /// The newest attempt to integrate, the reason the last press did nothing,
-/// and the Integrate button: a plain form post, drawn only for someone who
+/// and the form of the Integrate button: a plain form post, drawn only for someone who
 /// may integrate, while the project allows it and the change is worked on.
 fn integration_part(data: &ChangesData, change: &Change) -> Markup {
     let key = data.project.key.as_str();
     let number = data.issue.number;
-    let can_press = data.may_integrate
-        && data.integration_allowed
-        && change.state.is_active()
-        && !change.revisions.is_empty();
+    let can_press = can_integrate(data, change);
     html! {
         section aria-labelledby="change-integration" {
             h2 #change-integration { "Integration" }
@@ -230,14 +238,14 @@ fn integration_part(data: &ChangesData, change: &Change) -> Markup {
             (forms::flash(None, data.notice.as_deref()))
             (outside_paths_part(data, change))
             @if can_press {
-                form.change-integrate method="post"
+                // Its button is at the head of the tab.
+                form.change-integrate id=(INTEGRATE_FORM) method="post"
                     action={ "/p/" (key) "/" (number) "/changes/integrate" } {
                     input type="hidden" name="request_id" value=(fresh_request_id());
                     p.hint {
-                        "Joins the newest revision into the project's base branch on this server. "
+                        "Integrate joins the newest revision into the project's base branch on this server. "
                         "When a file conflicts, nothing changes and the files are listed here."
                     }
-                    button.btn type="submit" { "Integrate" }
                 }
             } @else if !data.integration_allowed {
                 p.hint {
@@ -417,7 +425,6 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
     let mut frame = Frame::new(&title, "changes");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
-    let shown = diff.and_then(|d| d.as_ref().ok());
     layout(
         &frame,
         html! {
@@ -435,43 +442,96 @@ pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffErr
                     h1 { span.ident { (issue.identifier) } " " (issue.title) }
                 }
                 (issue_tabs(key, issue.number, "changes", data.artifact_count))
-                @match (&data.change, diff) {
-                    (Some(change), Some(diff)) => {
-                        p.meta {
-                            span.badge data-variant="secondary" { (change.state.as_str()) }
-                            " " (change.provider) " " code { (change.identifier) }
-                        }
-                        (review_part(data, change))
-                        (integration_part(data, change))
-                        section aria-labelledby="change-revisions" {
-                            h2 #change-revisions { "Revisions" }
-                            ol.change-revisions {
-                                @for (at, revision) in change.revisions.iter().enumerate() {
-                                    (revision_row(key, at + 1, revision,
-                                        shown.is_some_and(|d| d.to == revision.revision)))
-                                }
-                            }
-                        }
-                        section aria-labelledby="change-diff" {
-                            h2 #change-diff { "Diff" }
-                            @let from = shown.map_or(BASE, |d| if d.from_label == BASE { BASE } else { d.from.as_str() });
-                            @let to = shown.map_or_else(
-                                || change.revisions.last().map_or("", |r| r.revision.as_str()),
-                                |d| d.to.as_str(),
-                            );
-                            (pair_form(change, from, to))
-                            (since_review(data, change, from, to))
-                            (review_threads::comments_part(data))
-                            (diff_part(data, change, diff))
-                        }
-                    }
-                    _ => {
-                        p.empty {
-                            "No change yet. When a run on this task commits work, its revision shows here."
-                        }
-                    }
-                }
+                (part(data, diff))
             }
         },
     )
+}
+
+/// What the tab holds. The card's window on the board takes this out of the
+/// page and shows it as its Changes section.
+fn part(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
+    let key = data.project.key.as_str();
+    let shown = diff.and_then(|d| d.as_ref().ok());
+    let (Some(change), Some(diff)) = (&data.change, diff) else {
+        return html! {
+            div.window-section data-part {
+                (head_text("Changes", html! {
+                    "No change yet. When a run on this task commits work, its revision shows here."
+                }, html! {}))
+            }
+        };
+    };
+    let about = html! {
+        span.badge data-variant="secondary" { (change.state.as_str()) }
+        " " (change.provider) " " code { (change.identifier) }
+        " \u{b7} " (listing::count(change.revisions.len(), "revision", "revisions"))
+    };
+    let tools = html! {
+        @if can_integrate(data, change) {
+            div.window-tools {
+                button.btn data-variant="primary" data-size="sm" type="submit" form=(INTEGRATE_FORM) {
+                    (shell::icon(listing::ICON_BRANCH)) "Integrate"
+                }
+            }
+        }
+    };
+    let from = shown.map_or(BASE, |d| {
+        if d.from_label == BASE {
+            BASE
+        } else {
+            d.from.as_str()
+        }
+    });
+    let to = shown.map_or_else(
+        || change.revisions.last().map_or("", |r| r.revision.as_str()),
+        |d| d.to.as_str(),
+    );
+    html! {
+        div.window-section data-part {
+            (head_text("Changes", about, tools))
+            section aria-labelledby="change-diff" {
+                h2.sr-only #change-diff { "Diff" }
+                (pair_form(change, from, to))
+                (since_review(data, change, from, to))
+                (diff_part(data, change, diff))
+                (review_threads::comments_part(data))
+            }
+            (tests_part(data, change))
+            (review_part(data, change))
+            (integration_part(data, change))
+            section aria-labelledby="change-revisions" {
+                h2 #change-revisions { "Revisions" }
+                ol.change-revisions {
+                    @for (at, revision) in change.revisions.iter().enumerate() {
+                        (revision_row(key, at + 1, revision,
+                            shown.is_some_and(|d| d.to == revision.revision)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How the newest revision did in the project's validation.
+fn tests_part(data: &ChangesData, change: &Change) -> Markup {
+    use aurora_store::validation_gate::Status;
+    let validation = &data.validation;
+    if validation.state == Status::NotRequired {
+        return html! {};
+    }
+    html! {
+        div.window-pinned data-state=(validation.state.as_str()) {
+            div {
+                strong {
+                    "Tests on revision " (change.revisions.len()) ": " (validation.state.as_str())
+                }
+                @if !validation.failed.is_empty() {
+                    span.meta { "Failed: " (validation.failed.join(", ")) }
+                }
+            }
+            a.btn data-variant="outline" data-size="sm"
+                href={ "/p/" (data.project.key) "/validation/runs" } { "See results" }
+        }
+    }
 }

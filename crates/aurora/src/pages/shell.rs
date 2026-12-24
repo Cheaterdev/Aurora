@@ -111,7 +111,8 @@ const PROJECT: [Entry; 7] = [
         name: "Project settings",
         path: "/settings",
         icon: ICON_SETTINGS,
-        pages: &["project-contexts", "webhooks"],
+        // A window over the page one is on, never a page of its own.
+        pages: &[],
     },
 ];
 

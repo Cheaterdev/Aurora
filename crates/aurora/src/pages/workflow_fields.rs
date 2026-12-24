@@ -47,6 +47,7 @@ pub struct Choices {
     pub types: Vec<(i64, String)>,
     pub users: Vec<(i64, String)>,
     pub webhooks: Vec<String>,
+    pub documents: Vec<(i64, String)>,
 }
 
 fn by_id(list: &[(i64, String)]) -> Vec<(String, String)> {
@@ -82,7 +83,7 @@ fn labelled(mut field: Field, choices: Vec<(String, String)>) -> Field {
     field
 }
 
-pub fn workflow_group() -> Group {
+pub fn workflow_group(choices: &Choices) -> Group {
     use Kind::{Dollars, Int, Long, Required};
     let f = |key, label, kind| field("", key, label, kind);
     Group {
@@ -101,19 +102,24 @@ pub fn workflow_group() -> Group {
                 "Spend for one card",
                 Dollars,
             ),
-            f("caps.cards_per_run", "Most cards created per run", Int),
-            f("caps.cards_per_day", "Most cards created per day", Int),
-            f("caps.links_per_run", "Most links created per run", Int),
-            f("caps.links_per_day", "Most links created per day", Int),
-            f("hold_label", "Hold label (label id)", Int),
-            f(
-                "burst.changes",
-                "Pause after this many changes by people",
-                Int,
+            f("caps.cards_per_run", "New cards in one run", Int),
+            f("caps.cards_per_day", "New cards a day", Int),
+            f("caps.links_per_run", "New links in one run", Int),
+            f("caps.links_per_day", "New links a day", Int),
+            labelled(
+                f("hold_label", "Leave cards with this label alone", Int),
+                by_id(&choices.labels),
             ),
+            f("burst.changes", "Changes by people", Int),
             f("burst.window_seconds", "Within this many seconds", Int),
-            f("plan_document", "Plan document (id)", Int),
-            f("plan_label", "Plan label (label id)", Int),
+            labelled(
+                f("plan_document", "Plan document", Int),
+                by_id(&choices.documents),
+            ),
+            labelled(
+                f("plan_label", "Label for planned cards", Int),
+                by_id(&choices.labels),
+            ),
         ],
     }
 }
@@ -246,7 +252,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
 
 /// Every group of the draft, the workflow's own first.
 pub fn groups(def: &Value, choices: &Choices) -> Vec<Group> {
-    let mut all = vec![workflow_group()];
+    let mut all = vec![workflow_group(choices)];
     for (i, node) in items(def, "nodes").iter().enumerate() {
         all.push(node_group(i, node, choices));
     }

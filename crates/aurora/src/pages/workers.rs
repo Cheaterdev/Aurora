@@ -7,7 +7,7 @@
 //! else: the request log keeps an empty body, so a repeated form can only say
 //! that the code was shown once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use aurora_store::agents::{self, Agent};
 use aurora_store::auth::{self as store_auth, Principal, User};
@@ -347,27 +347,45 @@ fn unprocessable(message: String) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-/// `name = value` lines; blank lines are skipped. The value may hold `=`.
-fn lines(what: &str, text: &str) -> Result<Vec<(String, String)>, ApiError> {
-    let mut out = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        match line.split_once('=') {
-            Some((name, value)) if !name.trim().is_empty() && !value.trim().is_empty() => {
-                out.push((name.trim().to_string(), value.trim().to_string()));
-            }
-            _ => {
-                return Err(unprocessable(format!(
-                    "{what}, line {}: write a name, an equals sign and a value",
-                    n + 1
-                )));
-            }
-        }
+/// The lines of a list, each sent as `<list>.name` and then `<list>.value`. A
+/// line without a value is left out.
+fn named(pairs: &[(String, String)], list: &str) -> Vec<(String, String)> {
+    let all = |part: &str| {
+        let field = format!("{list}.{part}");
+        pairs
+            .iter()
+            .filter(move |(k, _)| *k == field)
+            .map(|(_, v)| v.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    all("name")
+        .into_iter()
+        .zip(all("value"))
+        .filter(|(_, value)| !value.is_empty())
+        .collect()
+}
+
+/// The tools added by hand. A line filled in by half is a mistake, not one
+/// taken off the list.
+fn own_tools(pairs: &[(String, String)]) -> Result<Vec<CustomTool>, ApiError> {
+    let filled = |part: &str| {
+        let field = format!("custom_tools.{part}");
+        pairs
+            .iter()
+            .filter(|(k, v)| *k == field && !v.trim().is_empty())
+            .count()
+    };
+    let tools = named(pairs, "custom_tools");
+    let whole = tools.iter().filter(|(name, _)| !name.is_empty()).count();
+    if whole != filled("name") || whole != filled("value") {
+        return Err(unprocessable(
+            "a tool of your own needs a name and the command that shows it works".into(),
+        ));
     }
-    Ok(out)
+    Ok(tools
+        .into_iter()
+        .map(|(name, test_command)| CustomTool { name, test_command })
+        .collect())
 }
 
 fn number(what: &str, text: &str) -> Result<u32, ApiError> {
@@ -392,7 +410,7 @@ fn settings_from(pairs: &[(String, String)]) -> Result<(Settings, Option<i64>), 
             .collect::<Vec<_>>()
     };
     let mut tool_runs = BTreeMap::new();
-    for (name, value) in lines("Runs at once per tool", one("tool_runs"))? {
+    for (name, value) in named(pairs, "tool_runs") {
         tool_runs.insert(name, number("Runs at once per tool", &value)?);
     }
     let agents = if one("agents_scope") == "only" {
@@ -409,16 +427,9 @@ fn settings_from(pairs: &[(String, String)]) -> Result<(Settings, Option<i64>), 
     };
     let projects = (one("projects_scope") == "only").then(|| all("project"));
     let work_dir = Some(one("work_dir").trim().to_string()).filter(|d| !d.is_empty());
-    let tool_paths = lines("Tool paths", one("tool_paths"))?
-        .into_iter()
-        .collect();
-    let custom_tools = lines("Custom tools", one("custom_tools"))?
-        .into_iter()
-        .map(|(name, test_command)| CustomTool { name, test_command })
-        .collect();
-    let clone_urls = lines("Clone addresses", one("clone_urls"))?
-        .into_iter()
-        .collect();
+    let tool_paths = named(pairs, "tool_paths").into_iter().collect();
+    let custom_tools = own_tools(pairs)?;
+    let clone_urls = named(pairs, "clone_urls").into_iter().collect();
     let version = one("version").trim().parse().ok();
     Ok((
         Settings {
@@ -456,8 +467,7 @@ pub(super) async fn save_settings(
         .iter()
         .find(|(k, _)| k == "request_id")
         .map(|(_, v)| v.clone());
-    let fields: BTreeSet<&(String, String)> =
-        pairs.iter().filter(|(k, _)| k != "request_id").collect();
+    let fields: Vec<&(String, String)> = pairs.iter().filter(|(k, _)| k != "request_id").collect();
     let fingerprint = serde_json::json!(["worker-settings", id, fields]).to_string();
     let by = principal;
     let result = apply(
@@ -490,17 +500,25 @@ mod tests {
             ("version", "3"),
             ("state", "paused"),
             ("max_runs", "2"),
-            ("tool_runs", "claude = 1\r\n\r\ncodex=2"),
+            ("tool_runs.name", "claude"),
+            ("tool_runs.value", ""),
+            ("tool_runs.name", "codex"),
+            ("tool_runs.value", "2"),
             ("agents_scope", "only"),
             ("agent", "4"),
             ("agent", "7"),
             ("projects_scope", "any"),
             ("project", "WEB"),
             ("work_dir", "  D:\\aurora  "),
-            ("tool_paths", "claude = C:\\tools\\claude.exe"),
-            ("custom_tools", "mytool = mytool --version --x=1"),
+            ("tool_paths.name", "claude"),
+            ("tool_paths.value", "C:\\tools\\claude.exe"),
+            ("custom_tools.name", "mytool"),
+            ("custom_tools.value", "mytool --version --x=1"),
+            ("custom_tools.name", ""),
+            ("custom_tools.value", ""),
             ("lease_secs", "300"),
-            ("clone_urls", "WEB = https://example.com/web.git?a=b"),
+            ("clone_urls.name", "WEB"),
+            ("clone_urls.value", "https://example.com/web.git?a=b"),
         ]))
         .ok()
         .unwrap();
@@ -508,6 +526,8 @@ mod tests {
         assert!(!s.enabled);
         assert_eq!(s.max_runs, 2);
         assert_eq!(s.tool_runs.get("codex"), Some(&2));
+        assert_eq!(s.tool_runs.len(), 1, "a line without a value is left out");
+        assert_eq!(s.custom_tools.len(), 1);
         assert_eq!(s.agents, Some(vec![4, 7]));
         assert_eq!(s.projects, None);
         assert_eq!(s.work_dir.as_deref(), Some("D:\\aurora"));
@@ -519,17 +539,17 @@ mod tests {
     }
 
     #[test]
-    fn a_line_without_a_value_or_a_bad_number_is_refused() {
+    fn half_a_tool_or_a_bad_number_is_refused() {
         let base = [("max_runs", "1"), ("lease_secs", "300")];
-        let mut bad = pairs(&base);
-        bad.push(("tool_runs".into(), "claude".into()));
-        assert!(
-            settings_from(&bad)
-                .err()
-                .unwrap()
-                .message()
-                .contains("line 1")
-        );
+        for (name, command) in [("mytool", ""), ("", "mytool --version")] {
+            let mut bad = pairs(&base);
+            bad.extend(pairs(&[
+                ("custom_tools.name", name),
+                ("custom_tools.value", command),
+            ]));
+            let refused = settings_from(&bad).err().unwrap();
+            assert!(refused.message().contains("needs a name and the command"));
+        }
         let mut bad = pairs(&base);
         bad[0].1 = "many".into();
         assert!(settings_from(&bad).is_err());

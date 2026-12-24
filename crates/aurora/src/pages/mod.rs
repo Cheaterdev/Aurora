@@ -29,6 +29,7 @@ mod dashboards;
 mod dashboards_view;
 mod data;
 mod diff_view;
+mod document_history;
 mod forms;
 mod graph;
 mod ideas;
@@ -44,6 +45,8 @@ mod mcp_check;
 mod mcp_setup;
 mod notifications;
 mod project_contexts;
+mod project_settings;
+mod project_settings_view;
 mod review_threads;
 mod review_view;
 mod runs_view;
@@ -59,6 +62,8 @@ mod validation_view;
 mod view;
 mod webhooks;
 mod webhooks_view;
+mod window;
+mod worker_window;
 mod workers;
 mod workers_view;
 mod workflow_canvas;
@@ -147,12 +152,23 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/ideas/graph", get(to_initiatives))
         .route("/p/{key}/ideas/{number}", get(ideas::moved))
         .route("/p/{key}/graph", get(graph::page))
-        .route("/p/{key}/settings", get(project_contexts::moved))
+        .route("/p/{key}/settings", get(project_settings::index))
+        .route("/p/{key}/settings/{section}", get(project_settings::page))
+        .route(
+            "/p/{key}/settings/approvers",
+            get(project_settings::approvers),
+        )
         .route("/p/{key}/settings/contexts", get(project_contexts::page))
-        .route("/p/{key}/areas", get(project_contexts::moved))
-        .route("/p/{key}/contexts", get(project_contexts::moved))
+        .route("/p/{key}/settings/contexts/new", get(project_contexts::new))
+        .route(
+            "/p/{key}/settings/contexts/{id}",
+            get(project_contexts::one),
+        )
+        .route("/p/{key}/areas", get(project_settings::contexts_moved))
+        .route("/p/{key}/contexts", get(project_settings::contexts_moved))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/settings/webhooks", get(webhooks::page))
+        .route("/p/{key}/settings/webhooks/new", get(webhooks::new_page))
         .route("/p/{key}/webhooks", get(webhooks::moved))
         .route("/p/{key}/validation", get(validation::page))
         .route("/p/{key}/validation/runs", get(validation::runs_page))
@@ -232,7 +248,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         )
         .route(
             "/p/{key}/settings/approvers",
-            post(project_contexts::save_approver),
+            post(project_settings::save_approver),
         )
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
@@ -1021,11 +1037,16 @@ async fn revision_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, id, number)): Path<(String, i64, i64)>,
+    headers: HeaderMap,
 ) -> PageResult {
     let data = store
         .read(move |c| data::load_revision(c, principal.user_id, &key, id, number))
         .await?;
-    Ok(ok(view::revision_page(&data)))
+    Ok(ok(if project_settings::scripted(&headers) {
+        document_history::revision_part(&data)
+    } else {
+        document_history::revision_page(&data)
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1038,13 +1059,28 @@ async fn issue_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
+    headers: HeaderMap,
     Query(query): Query<IssueQuery>,
 ) -> PageResult {
-    let mut issue = store
-        .read(move |c| data::load_issue(c, principal.user_id, &key, number))
+    let window = project_settings::scripted(&headers);
+    let (mut issue, agents) = store
+        .read(move |c| {
+            let issue = data::load_issue(c, principal.user_id, &key, number)?;
+            // Who a run can be started with, from the window.
+            let mut agents = Vec::new();
+            if window {
+                agents = aurora_store::agents::list_agents(c, &principal)?;
+                agents.retain(|agent| agent.enabled && agent.projects.contains(&key));
+            }
+            Ok((issue, agents))
+        })
         .await?;
     issue.link_answer = query.link;
-    Ok(ok(view::issue_page(&issue)))
+    Ok(ok(if window {
+        view::issue_window(&issue, &agents)
+    } else {
+        view::issue_page(&issue)
+    }))
 }
 
 #[derive(Deserialize, Default)]
@@ -2037,9 +2073,14 @@ async fn run_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, id)): Path<(String, i64)>,
+    headers: HeaderMap,
 ) -> PageResult {
     let data = load_run(&store, principal, key, id).await?;
-    Ok(no_store(ok(view::run_page(&data))))
+    Ok(no_store(ok(if project_settings::scripted(&headers) {
+        view::run_part(&data)
+    } else {
+        view::run_page(&data)
+    })))
 }
 
 async fn run_fragment(

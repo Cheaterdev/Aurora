@@ -81,7 +81,7 @@ same words. Down and Up move between the box and the results, Enter opens the
 result in focus, or from the box the first one (a matching page comes before the
 cards; with no matching page it waits for the cards). Escape, Close, a click on
 the dimmed page or the shortcut again closes it and returns the focus. The
-shortcuts do nothing while the card side panel is open, so typed text is not
+shortcuts do nothing while the card window is open, so typed text is not
 left behind. The control is a link to the search page, which is where it goes
 without the script or without `dialog` support.
 
@@ -127,7 +127,7 @@ script keeps it ticking, and without it the page shows the time as it was loaded
 Queued and starting runs do not mark a card. Run data has no step list, so no
 recent steps are shown.
 
-## The card page and the side panel
+## The card page and the card window
 
 The card page has two columns from 800px: the content on the left and the
 properties on the right, with what a person picks (column, type, priority,
@@ -146,19 +146,28 @@ and takes little room. **Add a link** is always folded away, and so is the areas
 form while no area is declared and no run is reported. The properties in the
 right column are edited in place.
 
-With the script, a plain click (or Enter) on a card of the board opens it in a
-side panel, a modal `dialog` that stands outside the board because live updates
-replace the board as a whole. The script fetches the card's own page and shows
-its content, so the panel and the page cannot differ. A click with a modifier key
-or another button, and every click without the script or without `dialog`
-support, follows the link to the page; the panel also links to it. The address in
-the browser does not change while the panel is open.
+With the script, a plain click (or Enter) on a card of the board opens it in the
+largest size of [the window](#windows), a modal `dialog` that stands outside the
+board because live updates replace the board as a whole. Its sections are Task,
+Comments, Activity, Changes, Artifacts, Runs and Links. The script asks for the
+card's page with the `X-Requested-With` header and gets the inside of the window,
+drawn by `view/card_window.rs` from the parts the page is made of. A click with a
+modifier key or another button, and every click without the script or without
+`dialog` support, follows the link to the page; the window also links to it.
 
-Escape, the Close button and a click on the dimmed page close the panel and put
+The changes, one artifact and one run open inside the window. The changes and
+artifacts pages answer as always, and the script takes the element with
+`data-part` out of them; a run's page answers the header with that element
+alone. A link to another card of the project opens that card in the window; any
+other link leaves the board. The forms of these parts are sent from the window,
+which then shows the answer, a refusal included. The address holds the card and
+the section (`#card-14/changes`), so a reload or a link opens them again.
+
+Escape, the Close button and a click on the dimmed page close the window and put
 the focus on the card's link, found again by its number. Escape in a reply or
 edit form closes that form first. Closing asks before it throws away a typed
 comment, reply or areas list; the title and description save as they do on the
-page. In the panel, fields, comments, links, runs and workflow answers act as on
+page. In the window, fields, comments, links, runs and workflow answers act as on
 the page, and comments, activity, runs and a live run's output follow the event
 stream. As on the page, fields changed by someone else show after reopening.
 
@@ -195,6 +204,45 @@ A "Not found" page shown to a signed-in person keeps the sidebar and the top bar
 That includes an address that no page route matches, and one a route cannot read
 (a word where a number belongs). Under `/api` and `/mcp` an unknown address keeps
 the bare answer.
+
+## The project settings window
+
+`/p/{key}/settings` is one large window over the blurred page, the pattern for
+anything with many sections: the list of sections stands at its left in named
+groups, with counts, and never as tabs on top. The script asks for an address
+with the `X-Requested-With` header and gets the window alone, which it lays over
+whatever page is open; without the header the window comes on the project's
+board. Each section and each item has an address, so back, forward, reload and a
+link work.
+
+* An item (a context, a webhook) opens inside the window with a link back to its
+  list. Only a short question opens a dialog on top.
+* A form is saved from the bar at the bottom, which shows once something is
+  changed; leaving asks first. Switches and lists save at once.
+* A member does not see the owner's sections, and their addresses answer `404`.
+* Up to 760px the window fills the screen and shows either the list of sections
+  or one section.
+* When something was changed, the page behind is loaded again after closing.
+
+The markup is in `project_settings_view.rs`, the rules under "a window" in
+`app.css` (`.window…`).
+
+## Windows
+
+Nothing slides in from the side. What has sections is a window as above; what is
+one short look is a small dialog in the middle (`listing::glance`: an issue on
+the graph, what changed since the plan, what the planner found).
+
+`pages/window.rs` draws a window that is part of its page: a worker, a document's
+history (one line for each revision, with its text and what it changed) and a
+workflow's settings. The button that opens it names it in `data-dialog`, and may
+name a section in `data-at`. The section shown is in the address after a `#`, and
+a section with an address of its own is fetched when it is first shown. The size
+is `small`, `large` or, without `data-size`, that of the project settings.
+
+A worker's settings are saved from the bar at the bottom. A workflow's settings
+have no bar: they are part of the workflow being edited, and the editor's own
+**Save** keeps them.
 
 ## The list of runs
 
@@ -302,11 +350,11 @@ dashboard's tiles and charts ease in when a page opens, not on a live update.
 
 The CSS motion on overlays, presses, marks, tiles and pages is all inside one
 `prefers-reduced-motion: no-preference` block (`tests/themes.rs` holds it there).
-The card panel slides in and out and its backdrop fades; command search, the user
+Command search and its backdrop, the user
 menu and messages come and go briefly; board cards lift on hover; buttons, cards,
 theme cards and swatches shrink a little while pressed. Dialog exits need
 `transition-behavior: allow-discrete` and `overlay`; a browser without them closes
-at once. The script only keeps a closed panel's card, and a leaving message, long
+at once. The script only keeps a closed window's card, and a leaving message, long
 enough to be seen going (`LEAVE_MS`).
 
 `aurora` is the dark theme with a green, cyan and violet accent line. Text uses
@@ -478,8 +526,8 @@ reset), `field` (no gap between label and control) and `chart` (an SVG that
 keeps its own proportions). A new class name should be checked against the
 library's before it is used.
 
-Kept as the site's own, not moved: the card side panel and the command search
-(`dialog`, with their own slide-in and focus handling), the user menu, the
+Kept as the site's own, not moved: the windows and the command search
+(`dialog`, with their own focus handling), the user menu, the
 board's "Move to column" list and "Move" button (see-through list over the
 card), the variable chips of the prompt editor, status chips (the library has
 no equivalent of their meaning), toasts (built by `app.js` and tied to its
@@ -511,8 +559,7 @@ Document, Archived, Identifier match, a linked card's column) are `badge`s, red
 (`destructive`) for archived, blocked and removal; the empty and refused states
 are the library's `empty` and `alert`. The card page's crumbs are the library's
 `breadcrumb`. Links that are badges, crumbs, linked and child cards and the
-"Touches" link get a 44px target where a pointer is a finger. The card side
-panel is still the site's own `dialog` (`card-panel`), driven by the script. A
+"Touches" link get a 44px target where a pointer is a finger. A
 result is a framed list item (`search-hit`) in the library's colours, not a
 library `card`, whose name the board's card already uses. Label chips and the
 state chips of board cards stay `chip`, as the board and other pages share them.

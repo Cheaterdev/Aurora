@@ -80,9 +80,9 @@ the agent to read the diff (`get_change_diff`), comment (`add_review_comment`)
 and decide (`decide_review`), on that review only. The agent's settings and
 contexts apply as for any run.
 
-The project setting **agent approvals count** (off by default, the owner's
-alone; `PUT /projects/{key}/agent-approvals {counts}`, and the Repository tab
-of the project's settings) decides whether an agent's approval counts towards
+The project setting **Agents' approvals count** (off by default, the owner's
+alone; `PUT /projects/{key}/agent-approvals {counts}`, and Integration in the
+project settings) decides whether an agent's approval counts towards
 a revision being approved for integration. Either way an agent's approval is
 shown as an agent's.
 
@@ -107,10 +107,10 @@ Block fields: `owner` `review`, `lasting` `permanent` (it clears when the
 revision is approved, the setting is turned off or it is overridden), `lift`
 `person`. In practice only the owner can lift it.
 
-**Setting.** "Require review before integration" (`project.require_review`)
+**Setting.** "Review first" (`project.require_review`)
 is on by default; it matters once the owner allows integration. The owner
 turns it off or on with `PUT /projects/{key}/review-requirement
-{required}` or the Repository tab of the project's settings; `GET` answers
+{required}` or under Integration in the project settings; `GET` answers
 `{required}`. A `project.updated` event `{require_review}` records a change.
 
 **Override.** The owner lets the newest revision be integrated without an

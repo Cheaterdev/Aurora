@@ -2,7 +2,7 @@
 //! escaped by maud.
 //!
 //! The editor is the drawing first: a step or link picked on it opens its
-//! fields in a panel beside it, the workflow's own fields are in a sheet, and
+//! fields in a panel beside it, the workflow's own fields are in a window, and
 //! the whole definition as text in a dialog. All of them are one form, so a
 //! change of any field is checked as before.
 
@@ -16,9 +16,11 @@ use super::automations_view::firing_table;
 use super::encode_component;
 use super::forms::{flash, label_text};
 use super::listing;
+use super::project_settings_view::ICON_SLIDERS;
 use super::shell;
 use super::time::{utc_iso, utc_text};
 use super::view::{Frame, layout};
+use super::window::{self, Entry, Window};
 use super::workflow_canvas::{
     action_icon, action_words, canvas, condition_of, is_block, items, role_hue, role_icon, text,
     thumbnail, trigger_words,
@@ -662,54 +664,128 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
     }
 }
 
-/// The workflow's own fields, in the settings sheet.
+/// The workflow's own fields. They are part of the draft, so the editor's Save
+/// keeps them and the window has no bar of its own.
 fn settings(data: &EditorData) -> Markup {
-    let group = workflow_group();
-    let first = [
-        "name",
-        "description",
-        "budget.max_runs_per_day",
-        "budget.max_runs_per_workflow_run",
-        "round_limit",
-        "budget.max_cost_micros_per_day",
-        "budget.max_cost_micros_per_workflow_run",
-    ];
-    let field = |name: &str| group.fields.iter().find(|f| f.name == name);
-    let unit = |name: &str| match name {
-        "budget.max_runs_per_day" | "budget.max_runs_per_workflow_run" => Some("runs"),
-        "round_limit" => Some("rounds"),
-        _ => None,
+    const GENERAL: &str = "general";
+    let group = workflow_group(&data.choices);
+    let control = |name: &str| {
+        html! {
+            @if let Some(field) = group.fields.iter().find(|f| f.name == name) { (input(data, field)) }
+        }
     };
-    let inner = html! {
-        section.wf-sheet-body {
-            (panel_problems(data, &group.id))
-            @for name in &first[..2] {
-                @if let Some(f) = field(name) { (row(data, f, None)) }
+    let line = |name: &str, unit: Option<&str>, about: &str| {
+        html! {
+            @if let Some(field) = group.fields.iter().find(|f| f.name == name) {
+                div.field {
+                    label.label for=(field_id(field)) { (field.label) }
+                    @if let Some(unit) = unit {
+                        span.wf-unit { (input(data, field)) span.meta { (unit) } }
+                    } @else {
+                        (input(data, field))
+                    }
+                    @if !about.is_empty() { p.hint { (about) } }
+                }
             }
-            h3.wf-sub { "Limits" }
-            @for name in &first[2..] {
-                @if let Some(f) = field(name) { (row(data, f, unit(name))) }
-            }
-            details.wf-more {
-                summary { "More limits" }
-                div.wf-more-body {
-                    @for f in group.fields.iter().filter(|f| !first.contains(&f.name.as_str())) {
-                        (row(data, f, None))
+        }
+    };
+    // Two limits of one thing side by side; each is named for who cannot see
+    // the heads of the columns.
+    let grid = |heads: [&str; 2], rows: [(&str, [&str; 2]); 2]| {
+        html! {
+            div.window-grid {
+                span {}
+                @for head in heads { b { (head) } }
+                @for (what, names) in rows {
+                    span { (what) }
+                    @for name in names {
+                        @if let Some(field) = group.fields.iter().find(|f| f.name == name) {
+                            div {
+                                label.sr-only for=(field_id(field)) { (field.label) }
+                                (input(data, field))
+                            }
+                        }
                     }
                 }
             }
         }
-        footer {
-            button.btn type="button" data-action="close-dialog" { "Done" }
-        }
     };
-    listing::sheet(
-        "wf-settings",
-        "Workflow settings",
-        "Its name and what it may use. Applies to every step.",
-        false,
-        inner,
-    )
+    let section = |name, title, about: &str, body: Markup| {
+        let section = window::Section {
+            name,
+            title,
+            about: html! { (about) },
+            tools: html! {},
+            list: "Settings",
+        };
+        window::section(&section, GENERAL, body)
+    };
+    let entries = [
+        Entry::new(GENERAL, "General", ICON_SLIDERS),
+        Entry::new("limits", "Runs and spend", listing::ICON_CLOCK),
+        Entry::new("new-cards", "New cards", listing::ICON_PLUS),
+        Entry::new("holding", "Holding back", listing::ICON_HAND),
+        Entry::new("plan", "Plan", listing::ICON_DOC),
+    ];
+    let own = problems_of(data, &group.id);
+    let sections = html! {
+        @if !own.is_empty() { (panel_problems(data, &group.id)) }
+        (section(GENERAL, "General", "What it is called and what it is for.", html! {
+            div.window-form {
+                (line("name", None, ""))
+                (line("description", None, ""))
+            }
+        }))
+        (section("limits", "Runs and spend", "It waits when it reaches one of these. Empty means no limit.", html! {
+            (grid(["A day", "For one card"], [
+                ("Runs", ["budget.max_runs_per_day", "budget.max_runs_per_workflow_run"]),
+                ("Spend", ["budget.max_cost_micros_per_day", "budget.max_cost_micros_per_workflow_run"]),
+            ]))
+            (line("round_limit", Some("rounds"), "After this many, a person is asked."))
+        }))
+        (section("new-cards", "New cards", "How much it may add to the board. Empty means no limit.", html! {
+            (grid(["In one run", "A day"], [
+                ("Cards", ["caps.cards_per_run", "caps.cards_per_day"]),
+                ("Links", ["caps.links_per_run", "caps.links_per_day"]),
+            ]))
+        }))
+        (section("holding", "Holding back", "When people are at work, it keeps out of the way.", html! {
+            (line("hold_label", None, ""))
+            div.window-block {
+                h3 { "Pause when people change many cards" }
+                p.window-say {
+                    label for=("wf-burst.changes") { "After" } (control("burst.changes")) " changes "
+                    label for=("wf-burst.window_seconds") { "within" } (control("burst.window_seconds")) " seconds"
+                }
+            }
+        }))
+        (section("plan", "Plan", "For a workflow that works from a written plan.", html! {
+            (line("plan_document", None, ""))
+            (line("plan_label", None, ""))
+        }))
+    };
+    let name = text(&data.base, "name");
+    window::window(&Window {
+        id: "wf-settings",
+        label: "Workflow settings",
+        size: Some("small"),
+        open: false,
+        about: window::about(
+            listing::tile(0, listing::ICON_FLOW),
+            if name.is_empty() {
+                "New workflow"
+            } else {
+                name
+            },
+            html! { "Workflow settings" },
+        ),
+        list: html! {
+            (window::group("Workflow", &entries, GENERAL))
+            p.window-note { "Kept with the workflow when you press Save there." }
+        },
+        sections,
+        form: None,
+    })
 }
 
 /// The whole definition as text.

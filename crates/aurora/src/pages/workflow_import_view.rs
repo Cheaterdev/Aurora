@@ -317,8 +317,8 @@ fn endpoints(data: &ImportData, names: &[String], optional: bool) -> Markup {
             span.label { "Which webhook to send to" }
             @if data.webhooks.is_empty() {
                 p.hint {
-                    "This project has no webhook yet. The owner adds one on the "
-                    a href={ "/p/" (key) "/settings/webhooks" } { "Webhooks tab" } " of the project settings."
+                    "This project has no webhook yet. The owner adds one under "
+                    a href={ "/p/" (key) "/settings/webhooks" } { "Webhooks" } " in the project settings."
                 }
             }
             @for name in names {

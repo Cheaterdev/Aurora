@@ -1,26 +1,28 @@
+//! The contexts of a project in its settings window: the list with the shared
+//! paths, one context with the agents that use it, and a new one. The script
+//! sends the changes to the REST API.
+
 use aurora_store::agents;
-use aurora_store::auth::{self, Principal, Role, User};
-use aurora_store::ideas::{self, Approver};
+use aurora_store::auth::Principal;
 use aurora_store::project_contexts::{self, ContextAgent, LegacySource, ProjectContext, Provider};
-use aurora_store::{Store, now_millis, projects};
-use axum::extract::{Path, Query, RawQuery, State};
-use axum::response::Redirect;
-use axum::{Extension, Form};
+use aurora_store::projects;
+use aurora_store::rusqlite::Connection;
+use aurora_store::{Rejection, Store, StoreError};
+use axum::Extension;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 
-use super::contexts::{apply, fresh_request_id};
-use super::view::{Frame, layout};
-use super::{PageResult, listing, no_store, ok, shell};
-use crate::routes::ApiError;
-
-const ICON_PLUS: &str = "M12 5v14 M5 12h14";
-const ICON_AGENTS: &str = "M4 8h16v11H4z M12 4v4 M8 13h.01 M16 13h.01";
+use super::PageResult;
+use super::project_settings::{self, Save, Shown};
+use super::project_settings_view::{block, head, quiet, row_arrow, row_link, sub_head};
+use super::{listing, shell};
 
 #[derive(Deserialize)]
 pub(super) struct SetupQuery {
     setup: Option<i64>,
-    tab: Option<String>,
 }
 
 struct AgentOption {
@@ -30,434 +32,400 @@ struct AgentOption {
     enabled: bool,
 }
 
-/// Older addresses (`/p/{key}/contexts`, `/p/{key}/areas`) and the bare
-/// project settings lead to the page.
-pub(super) async fn moved(Path(key): Path<String>, RawQuery(query): RawQuery) -> Redirect {
-    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
-    Redirect::to(&format!("/p/{key}/settings/contexts{query}"))
+/// Which part of the contexts is asked for.
+enum Part {
+    List,
+    New,
+    One(i64),
 }
 
+/// `GET /p/{key}/settings/contexts`. `?setup=<id>` is how older links name one
+/// context.
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(actor): Extension<Principal>,
+    headers: HeaderMap,
     Path(key): Path<String>,
     Query(query): Query<SetupQuery>,
 ) -> PageResult {
-    let owner = project_contexts::can_manage(&actor);
-    let (user, project, contexts, agents, legacy, shared, approvers, people) = store
+    if let Some(id) = query.setup {
+        return Ok(Redirect::to(&address(&key, id)).into_response());
+    }
+    draw(store, actor, headers, key, Part::List).await
+}
+
+/// `GET /p/{key}/settings/contexts/{id}`.
+pub(super) async fn one(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    headers: HeaderMap,
+    Path((key, id)): Path<(String, i64)>,
+) -> PageResult {
+    draw(store, actor, headers, key, Part::One(id)).await
+}
+
+/// `GET /p/{key}/settings/contexts/new`.
+pub(super) async fn new(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> PageResult {
+    draw(store, actor, headers, key, Part::New).await
+}
+
+pub(super) fn address(key: &str, id: i64) -> String {
+    format!("/p/{key}/settings/contexts/{id}")
+}
+
+async fn draw(
+    store: Store,
+    actor: Principal,
+    headers: HeaderMap,
+    key: String,
+    part: Part,
+) -> Result<Response, super::PageError> {
+    let at = key.clone();
+    let window = store
         .read(move |conn| {
-            let user = auth::get_user(conn, actor.user_id)?;
-            let project = projects::get_project(conn, &key)?;
-            let contexts = project_contexts::list(conn, &key)?;
-            let agents = agents::list_agents(conn, &actor)?
-                .into_iter()
-                .filter(|agent| agent.projects.contains(&project.key))
-                .map(|agent| AgentOption {
-                    id: agent.id,
-                    name: agent.name,
-                    enabled: agent.enabled,
-                    provider: agent
-                        .private
-                        .as_ref()
-                        .and_then(|settings| project_contexts::provider(&settings.command)),
-                })
-                .collect::<Vec<_>>();
+            let shown = load(conn, &actor, &at, &part)?;
+            project_settings::window(conn, &actor, &at, &shown)
+        })
+        .await?;
+    Ok(project_settings::respond(&store, actor, key, &headers, StatusCode::OK, window).await?)
+}
+
+fn load(conn: &Connection, actor: &Principal, key: &str, part: &Part) -> Result<Shown, StoreError> {
+    let owner = project_contexts::can_manage(actor);
+    let project = projects::get_project(conn, key)?;
+    let missing = || StoreError::from(Rejection::NotFound("context".into()));
+    let base = format!("/p/{key}/settings/contexts");
+    let (address, body, save) = match part {
+        Part::List => {
+            let contexts = project_contexts::list(conn, key)?;
             let legacy = if owner {
-                project_contexts::legacy_sources(conn, &key, &actor)?
+                project_contexts::legacy_sources(conn, key, actor)?
             } else {
                 Vec::new()
             };
             let shared = aurora_store::write_limit::shared_paths(conn, project.id)?;
-            let approvers = ideas::list_approvers(conn, &key)?;
-            // Owners approve without an entry; agents never approve.
-            let people = if owner {
-                auth::list_users(conn)?
-                    .into_iter()
-                    .filter(|user| user.kind == "human" && user.role == Role::Member)
-                    .filter(|user| !approvers.iter().any(|a| a.user_id == user.id))
-                    .collect()
+            let body = list(key, &contexts, &legacy, &shared, owner);
+            (base, body, owner.then_some(Save::Changes))
+        }
+        Part::New => {
+            if !owner {
+                return Err(missing());
+            }
+            let body = html! {
+                (sub_head(&base, "Contexts", "New context", html! { "Instructions first; link agents after." }))
+                (context_form(None))
+            };
+            (
+                format!("{base}/new"),
+                body,
+                Some(Save::New("Create context")),
+            )
+        }
+        Part::One(id) => {
+            let context = project_contexts::list(conn, key)?
+                .into_iter()
+                .find(|context| context.id == *id)
+                .ok_or_else(missing)?;
+            let issues = projects::issue_counts(conn, project.id)?
+                .contexts
+                .get(id)
+                .copied()
+                .unwrap_or(0);
+            let agents = if owner {
+                agent_options(conn, actor, key)?
             } else {
                 Vec::new()
             };
-            Ok((
-                user, project, contexts, agents, legacy, shared, approvers, people,
-            ))
+            let body = context_body(&base, &context, issues, &agents, owner);
+            (address(key, *id), body, owner.then_some(Save::Changes))
+        }
+    };
+    Ok(Shown {
+        section: "contexts",
+        address,
+        body,
+        save,
+    })
+}
+
+/// The agents that work in this project.
+fn agent_options(
+    conn: &Connection,
+    actor: &Principal,
+    key: &str,
+) -> Result<Vec<AgentOption>, StoreError> {
+    Ok(agents::list_agents(conn, actor)?
+        .into_iter()
+        .filter(|agent| agent.projects.iter().any(|project| project == key))
+        .map(|agent| AgentOption {
+            id: agent.id,
+            name: agent.name,
+            enabled: agent.enabled,
+            provider: agent
+                .private
+                .as_ref()
+                .and_then(|settings| project_contexts::provider(&settings.command)),
         })
-        .await?;
-    let mut frame = Frame::new("Project contexts", "project-contexts");
-    frame.user = Some(&user);
-    frame.project = Some(&project);
-    Ok(no_store(ok(layout(
-        &frame,
+        .collect())
+}
+
+fn path_badges(paths: &[String]) -> Markup {
+    html! {
+        @for path in paths { span.badge.mono data-variant="outline" { (path) } }
+    }
+}
+
+fn list(
+    key: &str,
+    contexts: &[ProjectContext],
+    legacy: &[LegacySource],
+    shared: &[String],
+    owner: bool,
+) -> Markup {
+    let new = |size: &str| {
         html! {
-            section.page.projects-page.list-page.project-contexts-page {
-                (head(&project.key, html! {
-                    @if !legacy.is_empty() {
-                        (setup_button("context-import", "Import legacy contexts", None, false))
-                    }
-                    @if owner && !contexts.is_empty() {
-                        (setup_button("context-new", "New context", Some(ICON_PLUS), true))
-                    }
-                }))
-                (tabs(&project.key, "contexts", &user))
-                p.hint { "Instructions, agents and paths for recurring work. A task can name a context that has paths, as in @store." }
-                @if contexts.is_empty() {
-                    div.context-empty.surface-list {
-                        span.context-symbol { (shell::icon(listing::ICON_BRAIN)) }
-                        h3 { "No project contexts yet" }
-                        p.hint { "Create a context for work such as UI, rendering, or packaging." }
-                        @if owner { (setup_button("context-new", "New context", Some(ICON_PLUS), true)) }
-                    }
-                } @else {
-                    div.context-grid {
-                        @for context in &contexts { (context_card(context, owner)) }
-                    }
-                }
-                (shared_paths_form(&shared, owner))
-                (approvers_section(&project.key, &approvers, &people, owner))
-                @if owner { (context_setup(None, &agents, true, false, false)) }
-                @for context in &contexts {
-                    @let open = query.setup == Some(context.id);
-                    (context_setup(Some(context), &agents, owner, open, open && query.tab.as_deref() == Some("agents")))
-                }
-                @if !legacy.is_empty() { (import_setup(&project.key, &legacy)) }
-            }
-        },
-    ))))
-}
-
-/// The head every tab of the project's settings has.
-pub(super) fn head(key: &str, tools: Markup) -> Markup {
-    let summary = html! { "What belongs to " (key) " alone." };
-    listing::head("Project settings", Some(summary), tools)
-}
-
-/// The tab bar of the project's settings, one address per tab. Agents may not
-/// see webhooks, so they get no link to them.
-pub(super) fn tabs(key: &str, current: &str, user: &User) -> Markup {
-    let webhooks = user.role != Role::Agent;
-    html! {
-        nav.settings-tabs aria-label="Project settings sections" {
-            a href={ "/p/" (key) "/settings/contexts" } aria-current=[(current == "contexts").then_some("page")] {
-                "Contexts"
-            }
-            @if webhooks {
-                a href={ "/p/" (key) "/settings/webhooks" } aria-current=[(current == "webhooks").then_some("page")] {
-                    "Webhooks"
-                }
+            a.btn data-variant="primary" data-size=(size) href={ "/p/" (key) "/settings/contexts/new" } {
+                (shell::icon(listing::ICON_PLUS)) "New context"
             }
         }
-    }
-}
-
-fn shared_paths_form(shared: &[String], owner: bool) -> Markup {
+    };
     html! {
-        section.context-shared {
-            h2 { "Shared paths" }
-            p.hint { "Any context may change these, even while limited to its own paths." }
-            @if owner {
-                form.context-form data-form="shared-paths" {
-                    label.field { "Paths, one per line"
-                        textarea.textarea name="paths" rows="3" { (shared.join("\n")) }
-                    }
-                    p.field-msg role="alert" {}
-                    button.btn type="submit" data-variant="outline" { "Save shared paths" }
+        (head(key, "Contexts", "What an agent should know about one part of the project. A task can name one that has paths, as in @store.", html! {
+            div.window-tools {
+                @if !legacy.is_empty() {
+                    button.btn type="button" data-variant="outline" data-size="sm" data-action="open-dialog"
+                        data-dialog="context-import" { "Import" }
                 }
-            } @else if shared.is_empty() {
-                p.hint { "None." }
-            } @else {
-                p { (shared.join(", ")) }
+                @if owner && !contexts.is_empty() { (new("sm")) }
             }
-        }
-    }
-}
-
-/// Who may approve, drop and confirm the project's sketches besides owners.
-fn approvers_section(key: &str, approvers: &[Approver], people: &[User], owner: bool) -> Markup {
-    let action = format!("/p/{key}/settings/approvers");
-    html! {
-        section.context-shared #approvers aria-labelledby="approvers-heading" {
-            h2 #approvers-heading { "Approvers" }
-            p.hint { "They may approve, drop and confirm sketches. Owners always can." }
-            @if approvers.is_empty() {
-                p.hint { "No approvers besides the owners." }
-            } @else {
-                ul.links-list {
-                    @for approver in approvers {
-                        li {
-                            span { (approver.name) }
-                            @if owner {
-                                form method="post" action=(action) data-busy="Saving\u{2026}" {
-                                    input type="hidden" name="request_id" value=(fresh_request_id());
-                                    input type="hidden" name="user_id" value=(approver.user_id);
-                                    input type="hidden" name="allowed" value="false";
-                                    button.btn type="submit" data-variant="outline"
-                                        aria-label={ "Remove approver " (approver.name) } { "Remove" }
-                                }
+        }))
+        @if contexts.is_empty() {
+            (quiet(listing::ICON_BRAIN, "No contexts yet",
+                "A context holds instructions and folders for one kind of work. Give it to an issue and its agent gets them.",
+                html! { @if owner { (new("sm")) } }))
+        } @else {
+            ul.window-rows.rows-contexts {
+                @for context in contexts {
+                    li {
+                        (listing::tile(if context.archived { 6 } else { listing::hue(context.id) }, listing::ICON_BRAIN))
+                        div {
+                            span.row-name {
+                                (row_link(&address(key, context.id), &context.name))
+                                @if context.archived { " " span.badge data-variant="outline" { "Archived" } }
+                            }
+                            span.meta.row-line {
+                                @if context.instructions.trim().is_empty() { "No instructions yet" }
+                                @else { (context.instructions.trim()) }
                             }
                         }
+                        span.window-badges.wide-only { (path_badges(&context.paths)) }
+                        span.meta.wide-only { (listing::count(context.agents.len(), "agent", "agents")) }
+                        (row_arrow())
                     }
                 }
             }
-            @if owner && !people.is_empty() {
-                form.context-form method="post" action=(action) data-busy="Saving\u{2026}" {
-                    input type="hidden" name="request_id" value=(fresh_request_id());
-                    input type="hidden" name="allowed" value="true";
-                    label.field { "Person"
-                        select.select name="user_id" {
-                            @for person in people { option value=(person.id) { (person.name) } }
-                        }
-                    }
-                    button.btn type="submit" data-variant="outline" { "Add approver" }
-                }
+        }
+        @if owner {
+            form.window-form #window-form data-form="shared-paths" data-keep {
+                (block("Shared paths", "Any context may change these, even while limited to its own paths.", html! {
+                    textarea.textarea.mono #shared-paths name="paths" rows="3" spellcheck="false"
+                        aria-label="Shared paths, one per line" placeholder="One path per line" { (shared.join("\n")) }
+                }))
             }
+            @if !legacy.is_empty() { (import_dialog(key, legacy)) }
+        } @else {
+            (block("Shared paths", "Any context may change these, even while limited to its own paths.", html! {
+                @if shared.is_empty() { p.meta { "None." } }
+                @else { div.window-badges { (path_badges(shared)) } }
+            }))
         }
     }
 }
 
-#[derive(Deserialize)]
-pub(super) struct ApproverForm {
-    user_id: i64,
-    allowed: bool,
-    request_id: Option<String>,
-}
-
-/// `POST /p/{key}/settings/approvers`: the store keeps this to owners.
-pub(super) async fn save_approver(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-    Form(form): Form<ApproverForm>,
-) -> Result<Redirect, ApiError> {
-    let (user_id, allowed) = (form.user_id, form.allowed);
-    let fingerprint = serde_json::json!(["approver", key, user_id, allowed]).to_string();
-    let at = key.clone();
-    apply(
-        &store,
-        &principal,
-        form.request_id.as_deref(),
-        &[fingerprint.as_bytes()],
-        move |tx| {
-            ideas::set_approver(tx, now_millis(), &principal, &at, user_id, allowed).map(drop)
-        },
-    )
-    .await?;
-    Ok(Redirect::to(&format!(
-        "/p/{key}/settings/contexts#approvers"
-    )))
-}
-
-fn setup_button(id: &str, label: &str, icon: Option<&str>, primary: bool) -> Markup {
-    html! {
-        button.btn type="button" data-variant=(if primary { "primary" } else { "outline" })
-            data-action="open-dialog" data-dialog=(id) aria-haspopup="dialog" aria-controls=(id) {
-            @if let Some(icon) = icon { (shell::icon(icon)) }
-            (label)
-        }
-    }
-}
-
-fn context_card(context: &ProjectContext, owner: bool) -> Markup {
-    let dialog = format!("context-setup-{}", context.id);
-    html! {
-        article.context-tile.surface-card id={ "context-" (context.id) } {
-            header {
-                span.context-symbol { (shell::icon(listing::ICON_BRAIN)) }
-                div {
-                    h3 { (context.name) }
-                    @if context.archived { span.badge data-variant="outline" { "Archived" } }
-                }
-            }
-            @if context.instructions.trim().is_empty() {
-                p.hint { "No instructions yet" }
-            } @else {
-                p.context-excerpt { (context.instructions.trim()) }
-            }
-            @if !context.paths.is_empty() {
-                p.hint {
-                    @for path in &context.paths {
-                        span.badge data-variant="secondary" { code { (path) } }
-                        " "
-                    }
-                }
-            }
-            footer {
-                span.context-linked.meta {
-                    (shell::icon(ICON_AGENTS))
-                    (listing::count(context.agents.len(), "linked agent", "linked agents"))
-                }
-                (setup_button(&dialog, if owner { "Configure" } else { "Open" }, None, false))
-            }
-        }
-    }
-}
-
-fn context_setup(
-    context: Option<&ProjectContext>,
+fn context_body(
+    base: &str,
+    context: &ProjectContext,
+    issues: i64,
     agents: &[AgentOption],
     owner: bool,
-    open: bool,
-    show_agents: bool,
 ) -> Markup {
-    let id = context.map_or_else(
-        || "context-new".to_string(),
-        |context| format!("context-setup-{}", context.id),
-    );
-    let title = context.map_or("New context", |context| context.name.as_str());
-    listing::dialog(
-        &id,
-        open,
-        html! {
-            div.context-dialog {
-                (listing::dialog_parts(&id, title, if context.is_some() { "Set instructions and choose which agents use this context." } else { "Add instructions first, then link agents." }, html! {
-                    @if let Some(context) = context {
-                        div.tabs.context-tabs {
-                            nav role="tablist" aria-label="Context setup" aria-orientation="horizontal" {
-                                button type="button" role="tab" id={ (id) "-instructions-tab" } aria-controls={ (id) "-instructions" }
-                                aria-selected=((!show_agents).to_string()) tabindex=(if show_agents { -1 } else { 0 })
-                                autofocus[!show_agents] { "Instructions" }
-                                button type="button" role="tab" id={ (id) "-agents-tab" } aria-controls={ (id) "-agents" }
-                                aria-selected=(show_agents.to_string()) tabindex=(if show_agents { 0 } else { -1 })
-                                autofocus[show_agents] { "Linked agents" }
-                            }
-                            div role="tabpanel" id={ (id) "-instructions" } aria-labelledby={ (id) "-instructions-tab" } hidden[show_agents] {
-                                @if owner { (context_form(Some(context))) }
-                                @else {
-                                    section {
-                                        @if context.instructions.is_empty() { p.hint { "No instructions yet." } }
-                                        @else { pre.context-instructions { (context.instructions) } }
-                                        @if !context.paths.is_empty() { p.hint { "Paths: " (context.paths.join(", ")) } }
-                                    }
-                                }
-                            }
-                            div role="tabpanel" id={ (id) "-agents" } aria-labelledby={ (id) "-agents-tab" } hidden[!show_agents] {
-                                (linked_agents(context, agents, owner && !context.archived))
-                            }
+    let about = html! {
+        @if context.agents.is_empty() && issues == 0 {
+            "Not used yet."
+        } @else {
+            "Used by " (listing::count(context.agents.len(), "agent", "agents"))
+            " and " (issues) @if issues == 1 { " issue." } @else { " issues." }
+        }
+        @if context.archived { " Archived: no new issue can use it." }
+    };
+    html! {
+        (sub_head(base, "Contexts", &context.name, about))
+        @if owner {
+            (context_form(Some(context)))
+        } @else {
+            (block("Instructions", "What its agents are told.", html! {
+                @if context.instructions.trim().is_empty() { p.meta { "None yet." } }
+                @else { p.window-text { (context.instructions) } }
+            }))
+            (block("Paths", if context.limit_paths { "Its agents may change only these." } else { "The part of the project it is about." }, html! {
+                @if context.paths.is_empty() { p.meta { "None." } }
+                @else { div.window-badges { (path_badges(&context.paths)) } }
+            }))
+        }
+        (linked_agents(context, agents, owner && !context.archived))
+        @if owner {
+            (block(
+                if context.archived { "Restore" } else { "Archive" },
+                if context.archived { "Issues can use it again." } else { "No new issue can use it. Issues that have it keep it." },
+                html! {
+                    div {
+                        button.btn type="submit" form="window-form" data-variant="outline" data-size="sm"
+                            value=(if context.archived { "restore" } else { "archive" }) {
+                            @if context.archived { "Restore context" } @else { "Archive context" }
                         }
-                    } @else {
-                        (context_form(None))
                     }
-                }))
+                },
+            ))
+        }
+    }
+}
+
+fn context_form(context: Option<&ProjectContext>) -> Markup {
+    html! {
+        form.window-form #window-form data-form="project-context" data-keep
+            data-context-id=[context.map(|context| context.id)] data-archived[context.is_some_and(|c| c.archived)] {
+            div.field {
+                label.label for="context-name" { "Name" }
+                input.input #context-name name="name" required maxlength="100" placeholder="e.g. UI"
+                    autocomplete="off" value=[context.map(|context| &context.name)];
             }
-        },
-    )
+            div.field {
+                label.label for="context-instructions" { "Instructions" }
+                textarea.textarea #context-instructions name="instructions" rows="7" maxlength="20000"
+                    placeholder="What should agents know about this work?" {
+                    @if let Some(context) = context { (context.instructions) }
+                }
+            }
+            div.field {
+                label.label for="context-paths" { "Paths, one per line" }
+                textarea.textarea.mono #context-paths name="paths" rows="3" spellcheck="false"
+                    placeholder="Folders or files every task in this context touches" {
+                    @if let Some(context) = context { (context.paths.join("\n")) }
+                }
+            }
+            label.window-check {
+                input.input #context-limit type="checkbox" role="switch" name="limit_paths"
+                    checked[context.is_none_or(|context| context.limit_paths)];
+                "Agents may change only these paths"
+            }
+        }
+    }
 }
 
 fn linked_agents(context: &ProjectContext, agents: &[AgentOption], editable: bool) -> Markup {
-    let candidates: Vec<_> = agents
+    let free: Vec<_> = agents
         .iter()
         .filter(|agent| {
             agent.enabled && !context.agents.iter().any(|link| link.agent_id == agent.id)
         })
         .collect();
-    html! {
-        section.context-agent-panel {
-            @if context.archived { p.hint { "Restore this context to edit its agent links." } }
-            @if context.agents.is_empty() { p.hint { "No agents linked yet." } }
-            @for link in &context.agents {
-                @if editable {
-                    details.context-agent-row {
-                        summary { (shell::icon(ICON_AGENTS)) strong { (link.name) } (link_summary(link)) }
-                        @if let Some(agent) = agents.iter().find(|agent| agent.id == link.agent_id) {
-                            (link_form(context.id, agent, Some(link)))
-                        } @else {
-                            form.context-form data-form="project-context-link" data-context-id=(context.id) data-agent-id=(link.agent_id) {
-                                p.hint { "This agent no longer has access to the project." }
-                                p.field-msg role="alert" {}
-                                button.btn type="submit" data-variant="outline" value="unlink" { "Unlink" }
-                            }
-                        }
-                    }
-                } @else {
-                    p.context-agent-row { strong { (link.name) } (link_summary(link)) }
-                }
+    let body = html! {
+        @if context.agents.is_empty() {
+            p.meta { "No agents linked yet." }
+        } @else {
+            ul.window-rows.rows-agents {
+                @for link in &context.agents { (agent_row(context, link, agents, editable)) }
             }
-            @if editable && !candidates.is_empty() {
+        }
+        @if context.archived {
+            p.meta { "Restore the context to change its agents." }
+        } @else if editable && !free.is_empty() {
+            div {
+                button.btn type="button" data-variant="outline" data-size="sm" data-action="open-dialog"
+                    data-dialog="context-link-new" { (shell::icon(listing::ICON_PLUS)) "Link an agent" }
+            }
+            (link_dialog("context-link-new", "Link an agent", html! {
                 div.context-add-agent {
-                    label.field { "Add a linked agent"
-                        select.select data-context-agent-picker {
-                            option value="" { "Choose an agent" }
-                            @for agent in &candidates { option value=(agent.id) { (agent.name) } }
+                    div.field {
+                        label.label for="context-agent" { "Agent" }
+                        select.select #context-agent data-context-agent-picker {
+                            @for agent in &free { option value=(agent.id) { (agent.name) } }
                         }
                     }
-                    @for agent in &candidates {
-                        div data-context-agent-option=(agent.id) hidden { (link_form(context.id, agent, None)) }
+                    @for (n, agent) in free.iter().enumerate() {
+                        div data-context-agent-option=(agent.id) hidden[n > 0] { (link_form(context.id, agent, None)) }
                     }
                 }
+            }))
+        }
+    };
+    block(
+        "Agents",
+        "Their model and effort for this context; empty uses the agent's own.",
+        body,
+    )
+}
+
+fn agent_row(
+    context: &ProjectContext,
+    link: &ContextAgent,
+    agents: &[AgentOption],
+    editable: bool,
+) -> Markup {
+    let dialog = format!("context-link-{}", link.agent_id);
+    let agent = agents.iter().find(|agent| agent.id == link.agent_id);
+    let tunable = agent.filter(|agent| agent.provider.is_some());
+    html! {
+        li {
+            (listing::tile(listing::hue(link.agent_id), listing::ICON_BOT))
+            div {
+                span.row-name { (link.name) }
+                @if editable && agent.is_none() { span.meta { "No longer has access to the project" } }
+            }
+            span.meta.wide-only { (link.model.as_deref().unwrap_or("its own model")) }
+            span.meta.wide-only {
+                @if let Some(effort) = &link.effort { (effort) " effort" } @else { "its own effort" }
+            }
+            @if editable {
+                (listing::menu(&format!("agent-menu-{}", link.agent_id), &link.name, html! {
+                    @if tunable.is_some() {
+                        button type="button" role="menuitem" data-action="open-dialog" data-dialog=(dialog) {
+                            (shell::icon(listing::ICON_EDIT)) "Model and effort"
+                        }
+                        hr role="separator";
+                    }
+                    button type="button" role="menuitem" data-action="unlink-context-agent"
+                        data-context-id=(context.id) data-agent-id=(link.agent_id) {
+                        (shell::icon(listing::ICON_CLOSE)) "Unlink"
+                    }
+                }))
+            } @else {
+                span {}
+            }
+            @if let Some(agent) = tunable.filter(|_| editable) {
+                (link_dialog(&dialog, &link.name, link_form(context.id, agent, Some(link))))
             }
         }
     }
 }
 
-fn import_setup(key: &str, legacy: &[LegacySource]) -> Markup {
+fn link_dialog(id: &str, title: &str, body: Markup) -> Markup {
     listing::dialog(
-        "context-import",
+        id,
         false,
         html! {
-            div.context-dialog {
-                (listing::dialog_parts("context-import", "Import legacy contexts", "Copy approved instructions and review the suggested issue tags.", html! {
-                    section.context-agent-panel {
-                        @for source in legacy {
-                            details.context-agent-row {
-                                summary { strong { (source.name) } span.meta { (source.agent_name) } }
-                                form.context-form data-form="project-context-import" data-source-id=(source.id) {
-                                    label.field { "Project context name" input.input name="name" required maxlength="100" value=(source.name); }
-                                    @if !source.suggestions.is_empty() {
-                                        fieldset {
-                                            legend { "Suggested issue tags" }
-                                            @for suggestion in &source.suggestions {
-                                                label { input type="checkbox" name="issue" value=(suggestion.number);
-                                                    " " (key) "-" (suggestion.number) " " (suggestion.title) }
-                                            }
-                                        }
-                                    }
-                                    p.field-msg role="alert" {}
-                                    button.btn type="submit" data-variant="primary" { "Import context" }
-                                }
-                            }
-                        }
-                    }
+            div {
+                (listing::dialog_parts(id, title, "Empty uses the agent's own model and effort.", html! {
+                    section { (body) }
                 }))
             }
         },
     )
-}
-
-fn context_form(context: Option<&ProjectContext>) -> Markup {
-    html! {
-        form.context-form data-form="project-context" data-context-id=[context.map(|context| context.id)] {
-            section {
-                label.field { "Name" input.input name="name" required maxlength="100" placeholder="e.g. UI" value=[context.map(|context| &context.name)]; }
-                label.field { "Instructions" textarea.textarea name="instructions" rows="7" maxlength="20000"
-                    placeholder="What should linked agents know about this work?" {
-                    @if let Some(context) = context { (context.instructions) }
-                } }
-                label.field { "Paths, one per line" textarea.textarea name="paths" rows="3"
-                    placeholder="Folders or files every task in this context touches" {
-                    @if let Some(context) = context { (context.paths.join("\n")) }
-                } }
-                label.context-archive {
-                    input type="checkbox" name="limit_paths" checked[context.is_none_or(|context| context.limit_paths)];
-                    " Limit changes to these paths"
-                }
-                @if let Some(context) = context {
-                    label.context-archive { input type="checkbox" name="archived" checked[context.archived]; " Archive context" }
-                }
-                p.field-msg role="alert" {}
-            }
-            footer {
-                (listing::cancel())
-                button.btn type="submit" data-variant="primary" { @if context.is_some() { "Save instructions" } @else { "Create and continue" } }
-            }
-        }
-    }
-}
-
-fn link_summary(link: &ContextAgent) -> Markup {
-    html! {
-        @if let Some(model) = &link.model { span.badge data-variant="secondary" { (model) } }
-        @if let Some(effort) = &link.effort { span.badge data-variant="secondary" { (effort) " effort" } }
-    }
 }
 
 fn link_form(context: i64, agent: &AgentOption, existing: Option<&ContextAgent>) -> Markup {
@@ -466,25 +434,69 @@ fn link_form(context: i64, agent: &AgentOption, existing: Option<&ContextAgent>)
         Some(Provider::Codex) => &["minimal", "low", "medium", "high", "xhigh"],
         None => &[],
     };
+    let id = |field: &str| format!("link-{}-{field}", agent.id);
     html! {
-        form.context-form data-form="project-context-link" data-context-id=(context) data-agent-id=(agent.id) {
+        form.link-form data-form="project-context-link" data-context-id=(context) data-agent-id=(agent.id) {
             @if agent.provider.is_some() {
-                label.field { "Model" input.input name="model" maxlength=(agents::MAX_MODEL_CHARS) placeholder="Agent default"
-                    value=[existing.and_then(|link| link.model.as_deref())]; }
-                label.field { "Effort" select.select name="effort" {
-                    option value="" { "Agent default" }
-                    @for level in levels {
-                        option value=(level) selected[existing.and_then(|link| link.effort.as_deref()) == Some(*level)] { (level) }
+                div.field {
+                    label.label for=(id("model")) { "Model" }
+                    input.input #(id("model")) name="model" maxlength=(agents::MAX_MODEL_CHARS) placeholder="Agent default"
+                        value=[existing.and_then(|link| link.model.as_deref())];
+                }
+                div.field {
+                    label.label for=(id("effort")) { "Effort" }
+                    select.select #(id("effort")) name="effort" {
+                        option value="" { "Agent default" }
+                        @for level in levels {
+                            option value=(level) selected[existing.and_then(|link| link.effort.as_deref()) == Some(*level)] { (level) }
+                        }
                     }
-                } }
+                }
             }
             p.field-msg role="alert" {}
-            div.context-link-actions {
-                @if existing.is_some() {
-                    button.btn type="submit" data-variant="outline" value="unlink" { "Unlink" }
+            footer {
+                (listing::cancel())
+                button.btn type="submit" data-variant="primary" {
+                    @if existing.is_some() { "Save" } @else { "Link agent" }
                 }
-                button.btn type="submit" data-variant="primary" { @if existing.is_some() { "Save link" } @else { "Link agent" } }
             }
         }
     }
+}
+
+fn import_dialog(key: &str, legacy: &[LegacySource]) -> Markup {
+    listing::dialog(
+        "context-import",
+        false,
+        html! {
+            div {
+                (listing::dialog_parts("context-import", "Import from an agent", "Copies instructions an agent already has and suggests the issues they fit.", html! {
+                    section {
+                        @for source in legacy {
+                            details.context-source {
+                                summary { strong { (source.name) } " " span.meta { (source.agent_name) } }
+                                form.link-form data-form="project-context-import" data-source-id=(source.id) {
+                                    div.field {
+                                        label.label for={ "import-" (source.id) } { "Name" }
+                                        input.input id={ "import-" (source.id) } name="name" required maxlength="100" value=(source.name);
+                                    }
+                                    @if !source.suggestions.is_empty() {
+                                        fieldset {
+                                            legend { "Issues to give it to" }
+                                            @for suggestion in &source.suggestions {
+                                                label { input type="checkbox" name="issue" value=(suggestion.number);
+                                                    " " (key) "-" (suggestion.number) " " (suggestion.title) }
+                                            }
+                                        }
+                                    }
+                                    p.field-msg role="alert" {}
+                                    footer { button.btn type="submit" data-variant="primary" { "Import context" } }
+                                }
+                            }
+                        }
+                    }
+                }))
+            }
+        },
+    )
 }

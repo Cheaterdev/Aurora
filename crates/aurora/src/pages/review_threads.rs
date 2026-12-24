@@ -1,5 +1,5 @@
 //! The comment threads of the newest revision's review on the Changes tab:
-//! general threads above the diff, line threads under their line, a comment
+//! general threads below the diff, line threads under their line, a comment
 //! box under a line opened by its number (a plain link, so it works without
 //! script), and reply, edit, resolve and reopen as plain form posts drawn
 //! only for someone the store's rules let use them. A resolved thread is
@@ -270,7 +270,7 @@ fn earlier_part(data: &ChangesData) -> Markup {
 }
 
 /// The general threads, links to the line threads, and the box for a new
-/// general comment; drawn above the diff.
+/// general comment; drawn below the diff.
 pub fn comments_part(data: &ChangesData) -> Markup {
     let general: Vec<&Thread> = data.threads.iter().filter(|t| t.anchor.is_none()).collect();
     let lines: Vec<&Thread> = data.threads.iter().filter(|t| t.anchor.is_some()).collect();

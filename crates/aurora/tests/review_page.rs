@@ -921,7 +921,7 @@ async fn a_reviewer_comments_on_a_line_replies_and_resolves_from_the_page() {
     )
     .await;
 
-    // A general comment from the plain form, drawn above the diff; Mia, a
+    // A general comment from the plain form, drawn below the diff; Mia, a
     // requested reviewer, finds it in her inbox with a link to the tab.
     let tab = s.page(&s.cookie, &shown).await;
     assert!(tab.contains("id=\"change-comments\""), "{tab}");
@@ -950,7 +950,7 @@ async fn a_reviewer_comments_on_a_line_replies_and_resolves_from_the_page() {
     );
     let tab = s.page(&s.cookie, &shown).await;
     let said = tab.find("Looks close overall").unwrap();
-    assert!(said < tab.find("class=\"diff-layout\"").unwrap());
+    assert!(said > tab.find("class=\"diff-layout\"").unwrap());
     let inbox = s.page(&mia_cookie, "/notifications").await;
     assert!(
         inbox.contains("href=\"/p/AA/1/changes#change-comments\""),

@@ -702,19 +702,14 @@ async fn the_agent_approvals_setting_is_the_owners_and_is_on_the_settings_sheet(
         json!({"counts": false})
     );
 
-    let board = s.page(&s.owner, "/p/AA").await;
+    let settings = "/p/AA/settings/integration";
+    let shown = s.page(&s.owner, settings).await;
     assert!(
-        board.body.contains("Agent approvals count"),
+        shown.body.contains("data-setting=\"/agent-approvals\""),
         "{}",
-        board.body
+        shown.body
     );
-    assert!(
-        board
-            .body
-            .contains("data-form=\"agent-approvals-settings\"")
-    );
-    let board = s.page(&member, "/p/AA").await;
-    assert!(!board.body.contains("Agent approvals count"));
+    assert_eq!(s.page(&member, settings).await.status, 404);
 
     assert_eq!(
         s.ok("PUT", PATH, json!({"counts": true})).await,
@@ -735,19 +730,18 @@ fn request_id_of(page: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_changes_tab_integrates_with_a_plain_form_and_the_setting_is_on_the_settings_sheet() {
+async fn the_changes_tab_integrates_with_a_plain_form_and_the_setting_is_in_the_project_settings() {
     let (s, _dir, repo) = world(false).await;
     let before = main_tip(&repo);
     let member = s.user_key("member", "write").await;
     let reader = s.user_key("reader", "read").await;
 
-    // The setting is on the owner's settings sheet only.
-    let board = s.page(&s.owner, "/p/AA").await;
-    assert!(board.body.contains("Allow integration"), "{}", board.body);
-    assert!(board.body.contains("data-form=\"integration-settings\""));
-    let board = s.page(&member, "/p/AA").await;
-    assert_eq!(board.status, 200);
-    assert!(!board.body.contains("Allow integration"));
+    // The setting is in the owner's project settings only.
+    let settings = "/p/AA/settings/integration";
+    let shown = s.page(&s.owner, settings).await;
+    assert!(shown.body.contains("Allow integration"), "{}", shown.body);
+    assert!(shown.body.contains("data-setting=\"/integration\""));
+    assert_eq!(s.page(&member, settings).await.status, 404);
 
     // Off: no button, and the tab says why.
     let page = s.page(&s.owner, "/p/AA/1/changes").await;

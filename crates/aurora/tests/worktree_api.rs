@@ -240,8 +240,7 @@ impl Server {
     }
 
     async fn page(&self, path: &str, key: &str) -> Reply {
-        self.raw("GET", path, Some(key), "X-Requested-With: aurora\r\n", "")
-            .await
+        self.raw("GET", path, Some(key), "", "").await
     }
 
     /// Project AA with a type and `issues` issues; the repository is set when given.
@@ -1395,16 +1394,13 @@ async fn the_pages_show_the_working_copy_and_only_the_owner_sets_the_repository(
     let run = server.one_finished().await;
     let id = run["id"].as_i64().unwrap();
 
-    let board = server.page("/p/AA", &server.owner).await;
-    assert_eq!(board.status, 200);
-    assert!(board.body.contains("data-form=\"repo-settings\""));
-    assert!(board.body.contains("name=\"repo_path\""));
-    let member_board = server.page("/p/AA", MEMBER_KEY).await;
-    assert_eq!(member_board.status, 200);
-    assert!(
-        !member_board.body.contains("repo-settings") && !member_board.body.contains("repo_path"),
-        "only the owner gets the form"
-    );
+    let settings = "/p/AA/settings/repository";
+    let shown = server.page(settings, &server.owner).await;
+    assert_eq!(shown.status, 200);
+    assert!(shown.body.contains("data-form=\"repo-settings\""));
+    assert!(shown.body.contains("name=\"repo_path\""));
+    let member = server.page(settings, MEMBER_KEY).await;
+    assert_eq!(member.status, 404, "only the owner gets the form");
 
     let page = server
         .page(&format!("/p/AA/runs/{id}"), &server.owner)

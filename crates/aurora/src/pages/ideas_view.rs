@@ -562,51 +562,63 @@ pub(super) fn difference_notice(data: &IdeaData) -> Markup {
 }
 
 /// How the idea differs from the version its cards were planned from.
-fn difference_sheet(data: &IdeaData, diff: &Difference) -> Markup {
+fn difference_window(data: &IdeaData, diff: &Difference) -> Markup {
     let key = &data.key;
     let about = format!(
-        "From version {}, which was planned, to version {}",
+        "The cards were made from version {}. The initiative is at version {}.",
         diff.from_version, diff.to_version
     );
-    listing::sheet(
+    listing::glance(
         DIFFERENCE,
-        "What changed",
+        "What changed since the plan",
         &about,
-        false,
         html! {
             section.ini-report {
                 @if diff.text_changed { p { "The title or the text changed." } }
                 @if !diff.requirements.is_empty() {
-                    ul.ini-lines {
+                    ul.ini-changes {
                         @for change in &diff.requirements {
-                            li data-change=(change.requirement_id) {
-                                p { span.badge data-variant="outline" { (change_label(change.change)) } " " (kind_mark(change.kind)) }
-                                @if let (Some(kind), Some(text)) = (change.was_kind, &change.was_text) {
-                                    @if kind != change.kind { p { "Was " (kind_mark(kind)) } }
-                                    p.requirement-text { del { (text) } }
-                                    p.requirement-text { ins { (change.text) } }
-                                } @else if change.change == Change::Removed {
-                                    p.requirement-text { del { (change.text) } }
-                                } @else {
-                                    p.requirement-text { (change.text) }
+                            li data-change=(change.requirement_id) data-how=(change_label(change.change)) {
+                                span.ini-how { (change_label(change.change)) }
+                                div {
+                                    p {
+                                        (kind_mark(change.kind))
+                                        @if let Some(kind) = change.was_kind.filter(|kind| *kind != change.kind) {
+                                            " was " (kind_mark(kind))
+                                        }
+                                    }
+                                    @if let Some(text) = &change.was_text {
+                                        p.requirement-text { del { (text) } }
+                                        p.requirement-text { ins { (change.text) } }
+                                    } @else if change.change == Change::Removed {
+                                        p.requirement-text { del { (change.text) } }
+                                    } @else {
+                                        p.requirement-text { ins { (change.text) } }
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 @if !diff.affected.is_empty() {
-                    h3 { "Cards that cover a changed or removed requirement" }
-                    ul.ini-lines {
-                        @for card in &diff.affected {
-                            li data-affected=(card.issue) {
-                                (card_link(key, card.number)) " " (card.title) " \u{2013} " (task_state(card.state))
+                    div.ini-part {
+                        h3 { "Cards this touches" }
+                        ul.ini-touched {
+                            @for card in &diff.affected {
+                                li data-affected=(card.issue) {
+                                    span { (card.title) }
+                                    (card_link(key, card.number))
+                                    span.meta { (task_state(card.state)) }
+                                }
                             }
                         }
                     }
                 }
-                p.hint { "The planner answers this with a further plan, which then shows on the page." }
             }
-            footer { button.btn type="button" data-action="close-dialog" { "Done" } }
+            footer {
+                span.meta { "The planner answers with a further plan." }
+                button.btn type="button" data-action="close-dialog" { "Done" }
+            }
         },
     )
 }
@@ -616,16 +628,31 @@ fn difference_sheet(data: &IdeaData, diff: &Difference) -> Markup {
 fn text_list(list: &[String]) -> Markup {
     html! {
         @if list.is_empty() {
-            "None given"
+            p.meta { "None given" }
         } @else {
             ul { @for entry in list { li.requirement-text { (entry) } } }
         }
     }
 }
 
+/// The entries of a list that needs attention, each behind its mark.
+fn marked_list(list: &[String], hue: usize, icon: &str) -> Markup {
+    html! {
+        @if list.is_empty() {
+            p.meta { "None given" }
+        } @else {
+            ul.ini-marked {
+                @for entry in list {
+                    li { (listing::tile(hue, icon)) span.requirement-text { (entry) } }
+                }
+            }
+        }
+    }
+}
+
 /// The planner's discovery report: the one of the current version, else the
 /// newest, marked as written for an earlier version.
-fn report_sheet(data: &IdeaData) -> Markup {
+fn report_window(data: &IdeaData) -> Markup {
     let Some(found) = data.discovery.first() else {
         return html! {};
     };
@@ -639,27 +666,42 @@ fn report_sheet(data: &IdeaData) -> Markup {
     if found.idea_version != version {
         about.push_str(&format!("; version {version} has no report yet"));
     }
-    listing::sheet(
+    let parts = [
+        (
+            "Already there",
+            html! { p.requirement-text { (report.existing) } },
+        ),
+        (
+            "Open questions",
+            marked_list(&report.open_questions, 2, listing::ICON_QUESTION),
+        ),
+        ("Risks", marked_list(&report.risks, 3, listing::ICON_WARN)),
+        ("Depends on", text_list(&report.dependencies)),
+        ("Other ways", text_list(&report.alternatives)),
+    ];
+    listing::glance(
         REPORT,
         "What the planner found",
         &about,
-        false,
         html! {
             section.ini-report data-discovery-version=(found.idea_version) {
-                dl {
+                dl.ini-summary {
                     div { dt { "Rough size" } dd { (size_label(report.size)) } }
-                    div { dt { "Already there" } dd.requirement-text { (report.existing) } }
                     div { dt { "Can it be done" } dd.requirement-text { (report.feasibility) } }
-                    div { dt { "Depends on" } dd { (text_list(&report.dependencies)) } }
-                    div { dt { "Other ways" } dd { (text_list(&report.alternatives)) } }
-                    div { dt { "Risks" } dd { (text_list(&report.risks)) } }
-                    div { dt { "Open questions" } dd { (text_list(&report.open_questions)) } }
                 }
-                @if data.discovery.len() > 1 {
-                    p.hint { (data.discovery.len() - 1) " earlier report(s) are kept and can be read over the API." }
+                @for (title, body) in parts {
+                    div.ini-part { h3 { (title) } (body) }
                 }
             }
-            footer { button.btn type="button" data-action="close-dialog" { "Done" } }
+            footer {
+                @if data.discovery.len() > 1 {
+                    span.meta {
+                        (listing::count(data.discovery.len() - 1, "earlier report is", "earlier reports are"))
+                        " kept in the API."
+                    }
+                }
+                button.btn type="button" data-action="close-dialog" { "Done" }
+            }
         },
     )
 }
@@ -893,12 +935,12 @@ fn evaluate_dialog(data: &IdeaData) -> Markup {
     )
 }
 
-/// The dialogs and sheets that the stage of the idea offers the reader.
+/// The dialogs that the stage of the idea offers the reader.
 pub(super) fn dialogs(data: &IdeaData) -> Markup {
     let tracing = &data.idea.tracing;
     html! {
-        (report_sheet(data))
-        @if let Some(diff) = &tracing.difference { (difference_sheet(data, diff)) }
+        (report_window(data))
+        @if let Some(diff) = &tracing.difference { (difference_window(data, diff)) }
         @if may_drop(data) { (drop_dialog(data)) }
         @if data.may_approve {
             (refuse_dialog(data))

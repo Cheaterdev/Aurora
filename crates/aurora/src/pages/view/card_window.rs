@@ -1,0 +1,307 @@
+//! A card opened over the board: the window's frame, which is part of the
+//! board, and what the script fetches into it. The card's own page is
+//! [`super::issue_page`]; both are drawn from the same parts, with the same
+//! ids, so the live updates work in either.
+
+use aurora_store::agents::Agent;
+use aurora_store::comments::Comment;
+use aurora_store::runs::{Run, RunStatus};
+use maud::{Markup, html};
+
+use super::super::data::{IssueData, RunPageData};
+use super::super::project_settings_view::{ICON_BACK, head_text};
+use super::super::time::when_tag;
+use super::super::window::{self, Entry};
+use super::super::{blocks, listing, shell};
+use super::{
+    ICON_ARCHIVE, ICON_BOARD, ICON_LINK, ICON_PENCIL, Lookup, activity_list, avatar_face,
+    body_pieces, card_editor, card_words, comment_count, comments_list, elapsed, fields, folded,
+    original_section, output_panel, relations, run_fragment, run_mark, runs_list, started_by,
+    state_icon, triage_chip, workflow_confirmations, workflow_limits,
+};
+
+const TASK: &str = "task";
+
+const ICON_COMMENTS: &str = "M4 5h16v11H10l-5 4v-4H4z";
+
+/// The empty window on the board. It stays outside `#board`, which live
+/// updates replace as a whole.
+pub(super) fn frame() -> Markup {
+    html! {
+        dialog #card-panel.window data-sections data-size="large" aria-label="Card" {
+            div.window-box {
+                nav.window-nav aria-label="Sections" {}
+                div.window-main {
+                    div.window-body tabindex="-1" { p.meta { "Loading\u{2026}" } }
+                }
+                (window::close_button())
+            }
+            (window::leave_dialog("card-panel-leave", "card-leave"))
+        }
+    }
+}
+
+/// What the script puts in the frame.
+pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
+    let issue = &data.detail.issue;
+    let links = &data.detail.links;
+    let base = format!("/p/{}/{}", data.project.key, issue.number);
+    let related = usize::from(issue.parent.is_some())
+        + data.detail.children.len()
+        + links.blocks.len()
+        + links.blocked_by.len()
+        + links.related.len()
+        + links.duplicates.len()
+        + links.duplicated_by.len()
+        + data.detail.documents.len();
+    let artifacts = usize::try_from(data.artifact_count).unwrap_or(0);
+    let state = data.columns.iter().find(|c| c.id == issue.column_id);
+    let mark = html! {
+        span.card-state {
+            @if let Some(column) = state { (state_icon(column.state_type)) }
+        }
+    };
+    let lookup = Lookup::new(
+        &data.columns,
+        &data.types,
+        &data.labels,
+        &data.users,
+        &data.initiatives,
+    );
+    html! {
+        div.window-box data-issue-id=(issue.id) data-issue-number=(issue.number)
+            data-title=(issue.identifier) {
+            nav.window-nav aria-label="Sections" {
+                (window::about(mark, &issue.identifier, html! { (data.project.name) }))
+                (window::group("Card", &[
+                    Entry::new(TASK, "Task", listing::ICON_DOC),
+                    Entry::new("comments", "Comments", ICON_COMMENTS).counting(comment_count(&data.comments)),
+                    Entry::new("activity", "Activity", listing::ICON_LOG),
+                ], TASK))
+                (window::group("Work", &[
+                    Entry::new("changes", "Changes", listing::ICON_BRANCH).counting(data.revisions),
+                    Entry::new("artifacts", "Artifacts", ICON_ARCHIVE).counting(artifacts),
+                    Entry::new("runs", "Runs", listing::ICON_PLAY).counting(data.runs.len()),
+                ], TASK))
+                (window::group("Around it", &[
+                    Entry::new("links", "Links", ICON_LINK).counting(related),
+                ], TASK))
+                div.window-foot {
+                    a.btn data-variant="ghost" data-size="sm" href=(base) data-leave {
+                        (shell::icon(ICON_BOARD)) "Open as a page"
+                    }
+                    @if issue.archived {
+                        button.btn data-variant="ghost" data-size="sm" type="button" data-action="unarchive" {
+                            (shell::icon(listing::ICON_ROTATE)) "Restore"
+                        }
+                    } @else {
+                        button.btn data-variant="ghost" data-size="sm" type="button" data-action="archive" {
+                            (shell::icon(ICON_ARCHIVE)) "Archive"
+                        }
+                    }
+                }
+            }
+            div.window-main {
+                div.window-body tabindex="-1" {
+                    (part(TASK, "Task", &issue.identifier, task(data)))
+                    (part("comments", "Comments", &issue.identifier, html! {
+                        (head_text("Comments", html! {}, html! {}))
+                        (comments_list(&data.comments, &data.user))
+                    }))
+                    (part("activity", "Activity", &issue.identifier, html! {
+                        (head_text("Activity", html! { "Everything that happened to this card." }, html! {}))
+                        (activity_list(&data.activity, &lookup))
+                    }))
+                    (window::fetched("changes", "Changes", &issue.identifier, &format!("{base}/changes"), TASK))
+                    (window::fetched("artifacts", "Artifacts", &issue.identifier, &format!("{base}/artifacts"), TASK))
+                    (part("runs", "Runs", &issue.identifier, html! {
+                        div.window-section data-list {
+                            (head_text("Runs", html! { "What agents did on this card." }, start_run(data, agents)))
+                            (runs_list(&data.project.key, &data.runs, &data.usage))
+                        }
+                        div data-part hidden {}
+                    }))
+                    (part("links", "Links", &issue.identifier, html! {
+                        (head_text("Links", html! { "What this card belongs to, waits for and uses." }, html! {}))
+                        div.card-links { (relations(data, &data.project.key, &lookup)) }
+                    }))
+                }
+            }
+            (window::close_button())
+        }
+    }
+}
+
+/// An `article.issue`, as on the card's page, for the look of what is in it.
+fn part(name: &str, title: &str, list: &str, inner: Markup) -> Markup {
+    html! {
+        article.issue.window-section data-section=(name) aria-label=(title) hidden[name != TASK] {
+            (window::to_list(list))
+            (inner)
+        }
+    }
+}
+
+fn task(data: &IssueData) -> Markup {
+    let issue = &data.detail.issue;
+    html! {
+        div.window-head {
+            div {
+                h2 #card-title { (issue.title) }
+                p.card-badges {
+                    @if issue.archived { span.badge data-variant="destructive" { "archived" } }
+                    @if issue.blocked {
+                        button.badge type="button" data-variant="destructive" data-show="links" { "Blocked" }
+                    }
+                    (triage_chip(data.detail.readiness.as_ref().and_then(|r| r.status)))
+                    @if data.detail.removal.is_some() {
+                        span.badge data-variant="destructive" { "Removal requested" }
+                    }
+                }
+            }
+            button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
+                aria-controls="card-edit" title="Edit" {
+                (shell::icon(ICON_PENCIL))
+                span.sr-only { "Edit title and description" }
+            }
+        }
+        p.field-msg #page-msg role="alert" {}
+        div.card-split {
+            div.card-main {
+                (workflow_confirmations(data))
+                (workflow_limits(data))
+                (blocks::section(&data.blocks, &data.project.key))
+                div #card-read { (card_words(issue)) }
+                (card_editor(issue))
+                (original_section(data))
+                (now(&data.project.key, &data.runs))
+                (latest(&data.comments))
+            }
+            (fields(data, true))
+        }
+    }
+}
+
+/// Who is working on the card at the moment.
+fn now(key: &str, runs: &[Run]) -> Markup {
+    let run = runs.iter().find(|run| run.status.is_active());
+    html! {
+        div #card-now {
+            @if let Some(run) = run {
+                @let queued = run.status == RunStatus::Queued;
+                div.window-pinned {
+                    (run_mark(run))
+                    div {
+                        strong {
+                            (run.agent) @if queued { " is waiting to start" } @else { " is working on it" }
+                        }
+                        span.meta {
+                            "Run " (run.id) " \u{b7} "
+                            @if queued { "queued " (when_tag(run.queued_at.unwrap_or(run.created))) }
+                            @else { (elapsed(aurora_store::now_millis(), run.started.unwrap_or(run.created))) }
+                        }
+                    }
+                    a.btn data-variant="outline" data-size="sm" href={ "/p/" (key) "/runs/" (run.id) } {
+                        "Watch"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn latest(comments: &[Comment]) -> Markup {
+    let last = comments
+        .iter()
+        .flat_map(|comment| std::iter::once(comment).chain(&comment.replies))
+        .filter(|comment| comment.deleted.is_none())
+        .max_by_key(|comment| (comment.created, comment.id));
+    let count = comment_count(comments);
+    html! {
+        div #card-latest {
+            @if let Some(comment) = last {
+                @let agent = comment.author.kind != "human";
+                section.window-block {
+                    h3 { "Latest comment" }
+                    div.card-comment {
+                        span.avatar.avatar-agent[agent] aria-hidden="true" {
+                            (avatar_face(agent, &comment.author.name))
+                        }
+                        div {
+                            strong { (comment.author.name) } " " (when_tag(comment.created))
+                            p {
+                                @for (is_mention, piece) in body_pieces(comment) {
+                                    @if is_mention { span.mention { (piece) } } @else { (piece) }
+                                }
+                            }
+                        }
+                    }
+                    div {
+                        button.btn data-variant="ghost" data-size="sm" type="button" data-show="comments" {
+                            @if count == 1 { "Answer it" } @else { "All " (count) " comments" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Starting a run is for people, with an agent that may work in the project.
+fn start_run(data: &IssueData, agents: &[Agent]) -> Markup {
+    let issue = &data.detail.issue;
+    if data.user.kind != "human" || issue.archived || agents.is_empty() {
+        return html! {};
+    }
+    let form = html! {
+        form.surface-list data-form="card-run" {
+            div.field {
+                label.label for="card-run-agent" { "Agent" }
+                select.select #card-run-agent name="agent" {
+                    @for agent in agents {
+                        option value=(agent.id) selected[Some(agent.user_id) == issue.assignee_id] { (agent.name) }
+                    }
+                }
+            }
+            p.field-msg role="alert" {}
+            button.btn data-variant="primary" data-size="sm" type="submit" { "Start" }
+        }
+    };
+    html! { div.window-tools.card-start { (folded("Start a run", None, form)) } }
+}
+
+/// One run, shown in place of the list of runs.
+pub fn run_part(data: &RunPageData) -> Markup {
+    let run = &data.detail.run;
+    html! {
+        div.window-section data-part data-issue-number=(run.issue_number) {
+            button.window-back type="button" data-action="card-runs" {
+                (shell::icon(ICON_BACK)) "Runs"
+            }
+            div.run-page {
+                (started_by(run))
+                (run_fragment(data))
+                (output_panel("run-output", Some(run), &data.detail.output_tail))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_can_be_filled_and_closed() {
+        let frame = frame().into_string();
+        for wanted in [
+            r#"id="card-panel""#,
+            "data-sections",
+            r#"class="window-box""#,
+            r#"data-action="close-window""#,
+            r#"id="card-panel-leave""#,
+        ] {
+            assert!(frame.contains(wanted), "{wanted} is missing");
+        }
+    }
+}

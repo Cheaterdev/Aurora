@@ -97,7 +97,7 @@ the base, a worktree folder, git commands shown to a person).
 | `aurora-store/src/workers.rs`, `pages/workers.rs` | Per-project clone addresses; credentials must stay on the worker |
 | `aurora-store/src/invariants.rs` `runs.worktrees` | Start-up check that run rows and worktree state agree |
 | `aurora/src/housekeeping.rs` | Lists `<data>/worktrees/` against the run rows (no git, deletes nothing) |
-| `aurora/src/pages/view.rs` | Project settings say "git repository" and "base branch"; a kept run shows `git fetch` / `git switch` / `git merge --no-ff` and the cleanup page shows `git worktree remove` / `branch -D` / `worktree prune`, all as text a person runs |
+| `aurora/src/pages/project_settings_view.rs`, `view.rs` | Project settings say "git repository" and "base branch"; a kept run shows `git fetch` / `git switch` / `git merge --no-ff` and the cleanup page shows `git worktree remove` / `branch -D` / `worktree prune`, all as text a person runs |
 | `aurora/examples/fake_agent.rs` | The test agent's `--commit` runs `git add -A` and `git commit` in its working folder |
 
 ## Outside the product
@@ -410,7 +410,7 @@ Paths are under `/api/v1`; the details are in [api.md](api.md) and
 
 Pages: the task's Changes tab `/p/{key}/{number}/changes` (its Integrate
 button posts to `/p/{key}/{number}/changes/integrate`), and "Allow
-integration" on the Repository tab of the project's settings.
+integration" under Integration in the project settings.
 
 The Changes tab is also the review surface:
 
@@ -431,7 +431,7 @@ The Changes tab is also the review surface:
   than the page showed is refused. Decisions also show in the task's
   activity. The panel also counts the open comment threads.
 * **Comments.** The threads of the newest revision's review: general ones
-  above the diff with a plain form for a new one, line threads under their
+  below the diff with a plain form for a new one, line threads under their
   line, and a list of the line threads linking to them. A line's number is
   a plain link (`?path=&side=&line=`, keeping `from` and `to`) that opens
   the line's comment box under it. New-side lines take comments whenever

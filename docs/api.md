@@ -2900,7 +2900,7 @@ Every link between the project's ideas.
 
 The people who may approve besides the owner:
 `{user_id, name, created, created_by}`. Project settings
-(`/p/{key}/settings/contexts`) lists them too, where the owner adds and removes
+(`/p/{key}/settings/approvers`) lists them too, where the owner adds and removes
 them.
 
 ### `PUT /api/v1/projects/{key}/idea-approvers/{user}`

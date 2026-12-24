@@ -785,15 +785,26 @@ pub enum LineChange {
     Added,
 }
 
-/// Above this many line pairs the changed middle is shown as replaced whole.
+/// Above this many pairs the changed middle is shown as replaced whole.
 const MAX_COMPARED: usize = 1_000_000;
 
 /// The lines of `before` and `after` in reading order, each marked.
 pub fn line_changes<'a>(before: &'a str, after: &'a str) -> Vec<(LineChange, &'a str)> {
     let a: Vec<&str> = before.lines().collect();
     let b: Vec<&str> = after.lines().collect();
+    changes(&a, &b)
+}
+
+/// The words of two lines in reading order, each with the space after it.
+pub fn word_changes<'a>(before: &'a str, after: &'a str) -> Vec<(LineChange, &'a str)> {
+    let a: Vec<&str> = before.split_inclusive(' ').collect();
+    let b: Vec<&str> = after.split_inclusive(' ').collect();
+    changes(&a, &b)
+}
+
+fn changes<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(LineChange, &'a str)> {
     let (n, m) = (a.len(), b.len());
-    // common[i][j]: the longest common run of lines of a[i..] and b[j..].
+    // common[i][j]: the longest common run of a[i..] and b[j..].
     let width = m + 1;
     let compare = n.saturating_mul(m) <= MAX_COMPARED;
     let mut common = vec![0_u32; if compare { (n + 1) * width } else { 0 }];

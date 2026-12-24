@@ -567,6 +567,41 @@ pub fn project_overviews(
     Ok(out)
 }
 
+/// How many issues of a project use each of its things, by id. Archived ones
+/// count too: they also keep a column or a type from being deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueCounts {
+    pub columns: std::collections::HashMap<i64, i64>,
+    pub types: std::collections::HashMap<i64, i64>,
+    pub labels: std::collections::HashMap<i64, i64>,
+    pub contexts: std::collections::HashMap<i64, i64>,
+}
+
+pub fn issue_counts(conn: &Connection, project_id: i64) -> Result<IssueCounts, StoreError> {
+    let counted = |sql: &str| -> Result<std::collections::HashMap<i64, i64>, StoreError> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    Ok(IssueCounts {
+        columns: counted(
+            "SELECT column_id, count(*) FROM issue WHERE project_id = ?1 GROUP BY column_id",
+        )?,
+        types: counted(
+            "SELECT type_id, count(*) FROM issue WHERE project_id = ?1 GROUP BY type_id",
+        )?,
+        labels: counted(
+            "SELECT l.label_id, count(*) FROM issue_label l
+             JOIN issue i ON i.id = l.issue_id
+             WHERE i.project_id = ?1 GROUP BY l.label_id",
+        )?,
+        contexts: counted(
+            "SELECT context_id, count(*) FROM issue
+             WHERE project_id = ?1 AND context_id IS NOT NULL GROUP BY context_id",
+        )?,
+    })
+}
+
 /// Creates the project with `columns`, or the default columns when `None`.
 pub fn create_project(
     tx: &Transaction<'_>,

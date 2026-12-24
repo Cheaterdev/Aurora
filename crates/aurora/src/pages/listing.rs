@@ -173,17 +173,6 @@ pub(super) fn menu(id: &str, label: &str, items: Markup) -> Markup {
     }
 }
 
-/// The explanation of a page, as the library's alert.
-pub(super) fn about(heading: &str, text: Markup) -> Markup {
-    html! {
-        div.alert.page-about role="note" {
-            (shell::icon(ICON_INFO))
-            h2 { (heading) }
-            section { p { (text) } }
-        }
-    }
-}
-
 /// Shown by the script when the filter leaves nothing.
 pub(super) fn none_found(what: &str, hint: &str) -> Markup {
     html! {
@@ -215,7 +204,7 @@ pub(super) fn dialog(id: &str, open: bool, form: Markup) -> Markup {
     }
 }
 
-/// The header and the close button every dialog and sheet has, around `inner`.
+/// The header and the close button every dialog has, around `inner`.
 pub(super) fn dialog_parts(id: &str, title: &str, about: &str, inner: Markup) -> Markup {
     html! {
         header {
@@ -236,11 +225,11 @@ pub(super) fn cancel() -> Markup {
     }
 }
 
-/// The library's sheet from the right.
-pub(super) fn sheet(id: &str, title: &str, about: &str, open: bool, inner: Markup) -> Markup {
+/// A small window to look at something without leaving the page, which is
+/// blurred behind it.
+pub(super) fn glance(id: &str, title: &str, about: &str, inner: Markup) -> Markup {
     html! {
-        dialog.sheet id=(id) data-side="right" aria-labelledby={ (id) "-title" }
-            aria-describedby={ (id) "-about" } data-open-on-load[open] {
+        dialog.dialog.glance id=(id) aria-labelledby={ (id) "-title" } aria-describedby={ (id) "-about" } {
             div { (dialog_parts(id, title, about, inner)) }
         }
     }

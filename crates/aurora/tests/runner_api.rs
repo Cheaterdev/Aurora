@@ -1068,14 +1068,7 @@ async fn repeating_a_manual_start_with_the_same_request_id_starts_one_process() 
 
 impl Server {
     async fn page(&self, path: &str) -> Reply {
-        self.raw(
-            "GET",
-            path,
-            Some(&self.owner),
-            "X-Requested-With: aurora\r\n",
-            "",
-        )
-        .await
+        self.raw("GET", path, Some(&self.owner), "", "").await
     }
 }
 

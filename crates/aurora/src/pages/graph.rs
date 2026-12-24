@@ -3,7 +3,7 @@
 //! block. The data comes from `aurora_store::graph`; this module places the
 //! boxes and draws them as inline SVG on the canvas the workflow editor uses.
 //! `assets/app.js` zooms and pans it, keeps the names of the steps over their
-//! columns, lights up a box's chain and opens the sheet with its links.
+//! columns, lights up a box's chain and opens the window with its links.
 //!
 //! Titles are untrusted text and only ever reach the page through maud, which
 //! escapes them. The drawing carries no inline style or script, so it passes
@@ -38,6 +38,7 @@ const LINE_CHARS: usize = 23;
 /// Where the words of a box start, right of its icon.
 const WORDS_X: i64 = 64;
 const MAX_TEXT_CHARS: usize = 200;
+const ICON_NEXT: &str = "M5 12h14 M13 6l6 6-6 6";
 const ICON_TARGET: &str = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z";
 /// A circle filled on one side: half done.
 const ICON_HALF: &str = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16z M12 4v16 M14 5v14 M16 6v12 M18 8v8";
@@ -560,19 +561,29 @@ fn how_dialog() -> Markup {
     )
 }
 
-/// The sheet a box opens: the script fills it from the drawing.
-fn issue_sheet() -> Markup {
-    listing::sheet(
+/// The window a box opens: the issue between what it waits for and what it
+/// blocks. The script fills it from the drawing.
+fn issue_window() -> Markup {
+    listing::glance(
         "graph-issue",
         "Issue",
         "",
-        false,
         html! {
-            section.dg-sheet {
-                h3.dg-sub { "Waits for " span.badge data-variant="secondary" #graph-wait-n {} }
-                ul.dg-links #graph-wait {}
-                h3.dg-sub { "Blocks " span.badge data-variant="secondary" #graph-block-n {} }
-                ul.dg-links #graph-block {}
+            section.dg-around {
+                div {
+                    h3 { "Waits for" }
+                    ul.dg-links #graph-wait {}
+                }
+                (shell::icon(ICON_NEXT))
+                div {
+                    h3 { "This issue" }
+                    ul.dg-links #graph-this {}
+                }
+                (shell::icon(ICON_NEXT))
+                div {
+                    h3 { "Blocks" }
+                    ul.dg-links #graph-block {}
+                }
             }
             footer {
                 button.btn data-variant="outline" type="button" #graph-issue-focus {
@@ -664,7 +675,7 @@ pub(super) fn view(data: &GraphPage) -> Markup {
                     }
                 } @else {
                     (graph_card(data))
-                    @if !nothing { (issue_sheet()) }
+                    @if !nothing { (issue_window()) }
                 }
                 (how_dialog())
             }

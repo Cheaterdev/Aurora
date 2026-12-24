@@ -215,7 +215,7 @@ fn row(body: &str, id: i64) -> &str {
     &rest[..rest.find("</li>").unwrap()]
 }
 
-/// The markup of the dialog or sheet with this id.
+/// The markup of the dialog with this id.
 fn dialog<'a>(body: &'a str, id: &str) -> &'a str {
     let rest = body.split_once(&format!("id=\"{id}\"")).expect(id).1;
     &rest[..rest.find("</dialog>").unwrap()]
@@ -251,7 +251,8 @@ async fn online_offline_and_paused_workers() {
 
     let page = server.get("/settings/workers", &server.owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    let details = |id: i64| dialog(&page.body, &format!("worker-details-{id}"));
+    let details = |id: i64| dialog(&page.body, &format!("worker-window-{id}"));
+    let switch = "role=\"switch\" name=\"state\" value=\"enabled\"";
 
     let on = row(&page.body, online);
     assert!(on.contains("data-state=\"online\""));
@@ -262,8 +263,9 @@ async fn online_offline_and_paused_workers() {
     let on = details(online);
     assert!(on.contains("10.0.0.9"), "the last address: {on}");
     assert!(on.contains("C:\\tools\\claude.exe"));
-    assert!(on.contains("Runs now") && on.contains("None."));
+    assert!(on.contains("Runs now") && on.contains("0 of 1 place used"));
     assert!(on.contains("Paired, version 0.1.0"));
+    assert!(on.contains(&format!("{switch} checked")));
 
     let off = row(&page.body, offline);
     assert!(off.contains("data-state=\"offline\""));
@@ -272,12 +274,12 @@ async fn online_offline_and_paused_workers() {
     assert!(row(&page.body, paused).contains("data-state=\"paused\""));
     let stopped = details(paused);
     assert!(stopped.contains("Still connected"));
-    assert!(stopped.contains("Settings changed (version 2): enabled"));
+    let changed = stopped.find("Changed whether it takes runs").unwrap();
     // The history is newest first.
-    assert!(stopped.find("Settings changed").unwrap() < stopped.find("Paired, version").unwrap());
-    // The paused worker's form shows the paused choice ticked.
-    let settings = dialog(&page.body, &format!("settings-{paused}"));
-    assert!(settings.contains("name=\"state\" value=\"paused\" checked"));
+    assert!(changed < stopped.find("Paired, version").unwrap());
+    // The paused worker's switch is off, and "paused" is what the form sends.
+    assert!(stopped.contains(switch) && !stopped.contains(&format!("{switch} checked")));
+    assert!(stopped.contains("type=\"hidden\" name=\"state\" value=\"paused\""));
 }
 
 #[tokio::test]
@@ -366,8 +368,9 @@ async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
     let id = server.worker("OFFICE-PC").await;
     let path = format!("/workers/{id}/settings");
     let form = "request_id=form-set-0001&version=1&state=enabled&max_runs=3\
-                &tool_runs=claude+%3D+1&agents_scope=any&projects_scope=any&work_dir=D%3A%5Cw\
-                &tool_paths=&custom_tools=&lease_secs=600&clone_urls=";
+                &state=paused&tool_runs.name=claude&tool_runs.value=1&tool_runs.name=codex\
+                &tool_runs.value=&agents_scope=any&projects_scope=any&work_dir=D%3A%5Cw\
+                &custom_tools.name=make&custom_tools.value=make+--version&lease_secs=600";
     let saved = server.post(&path, &owner, form).await;
     assert_eq!(saved.status, 303, "{}", saved.body);
     assert!(saved.head.contains(&format!(
@@ -382,9 +385,11 @@ async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
         1
     );
     let page = server.get("/settings/workers?done=saved", &owner).await;
-    let mine = dialog(&page.body, &format!("settings-{id}"));
+    let mine = dialog(&page.body, &format!("worker-window-{id}"));
     assert!(mine.contains("value=\"3\""));
-    assert!(mine.contains("claude = 1"));
+    assert!(mine.contains("role=\"switch\" name=\"state\" value=\"enabled\" checked"));
+    assert!(mine.contains("aria-label=\"Runs at once with claude\" value=\"1\""));
+    assert!(mine.contains("value=\"make --version\""));
     assert!(mine.contains("D:\\w"));
 
     let bad = form
@@ -393,17 +398,8 @@ async fn settings_are_saved_once_and_refusals_keep_the_form_open() {
     let refused = server.post(&path, &owner, &bad).await;
     assert_eq!(refused.status, 422, "{}", refused.body);
     assert!(refused.body.contains("Runs at once must be a whole number"));
-    assert!(
-        refused
-            .body
-            .contains(&format!("id=\"settings-{id}\" data-side=\"right\""))
-    );
-    let sheet = refused
-        .body
-        .split_once(&format!("id=\"settings-{id}\""))
-        .unwrap()
-        .1;
-    assert!(sheet[..sheet.find('>').unwrap()].contains("data-open-on-load"));
+    let window = dialog(&refused.body, &format!("worker-window-{id}"));
+    assert!(window[..window.find('>').unwrap()].contains("data-open-on-load"));
 }
 
 #[tokio::test]

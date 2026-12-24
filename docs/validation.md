@@ -189,7 +189,7 @@ rule can turn a task `pending` with nothing queued. Start that run by hand.
 Validation blocks nothing by default. It never stops a card from moving; the
 [completion policy](api.md#completion-policy) does that separately.
 
-With **Validation required before integration** on (project settings, or
+With **Validation first** on (Integration in the project settings, or
 `PUT .../validation-requirement`; owner only), a change is integrated only while
 the task is `passed` or `not_required`. `task_completion` checks are queued only
 when the card is completed, so complete it first, or start those runs by hand.

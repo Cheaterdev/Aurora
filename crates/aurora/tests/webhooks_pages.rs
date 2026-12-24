@@ -265,13 +265,14 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     assert_eq!(empty.status, 200);
     assert!(empty.body.contains("New webhook"));
     assert!(!empty.body.contains("data-webhook-id"));
-    assert!(empty.body.contains("name=\"url\""));
     assert!(empty.body.contains("name=\"viewport\""));
     assert!(
         empty
             .body
             .contains("href=\"/p/WEB/settings/webhooks\" aria-current=\"page\"")
     );
+    let new = server.page("/p/WEB/settings/webhooks/new").await;
+    assert!(new.body.contains("name=\"url\""));
     assert!(empty.body.contains("href=\"/p/WEB/settings/contexts\""));
     assert!(
         !empty.body.contains("href=\"/p/WEB/webhooks\""),
@@ -423,7 +424,10 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
         )
         .await;
     assert_eq!(saved.status, 303);
-    assert_eq!(location(&saved), "/p/WEB/settings/webhooks?done=saved");
+    assert_eq!(
+        location(&saved),
+        format!("/p/WEB/settings/webhooks?hook={id}&done=saved")
+    );
     let listed = server.page("/p/WEB/settings/webhooks").await;
     assert!(listed.body.contains("releases"));
     assert!(listed.body.contains("https://hooks.example.com/b"));
@@ -457,7 +461,7 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
     let empty = server
         .page(&format!("/p/WEB/settings/webhooks?hook={id}"))
         .await;
-    assert!(empty.body.contains("Delivery log: log"));
+    assert!(empty.body.contains("Deliveries"));
     assert!(empty.body.contains("Nothing has been sent yet."));
 
     // Ping queues a delivery, which waits until it is tried.
@@ -605,7 +609,8 @@ async fn a_new_secret_is_shown_once_and_a_used_webhook_says_which_workflows_use_
     let again = server
         .post(&rotate, &[("request_id", "form-rotate-0001")])
         .await;
-    assert_eq!(location(&again), "/p/WEB/settings/webhooks?done=repeated");
+    let one = format!("/p/WEB/settings/webhooks?hook={id}");
+    assert_eq!(location(&again), format!("{one}&done=repeated"));
     assert_eq!(
         server
             .count("SELECT COUNT(*) FROM event WHERE kind = 'webhook.secret_rotated'")
@@ -613,9 +618,9 @@ async fn a_new_secret_is_shown_once_and_a_used_webhook_says_which_workflows_use_
         1
     );
 
-    let unused = server.page("/p/WEB/settings/webhooks").await;
-    assert!(!unused.body.contains("Used by"));
-    assert!(!unused.body.contains("data-used"));
+    let unused = server.page(&one).await;
+    assert!(unused.body.contains("No workflow sends to it."));
+    assert!(!unused.body.contains("These workflows send to it"));
     let (status, saved) = server
         .api(
             "POST",
@@ -627,10 +632,13 @@ async fn a_new_secret_is_shown_once_and_a_used_webhook_says_which_workflows_use_
         )
         .await;
     assert_eq!(status, 201, "{saved}");
-    let used = server.page("/p/WEB/settings/webhooks").await;
-    assert!(used.body.contains("Used by"));
+    let used = server.page(&one).await;
     assert!(used.body.contains("href=\"/p/WEB/workflows/tell%20them\""));
-    assert!(used.body.contains("data-used=\"tell them\""));
+    // The question before deleting names the workflow.
+    assert!(
+        used.body
+            .contains("These workflows send to it and will fail to: tell them")
+    );
 
     // Deleting it unasked is refused and names the workflow.
     let path = format!("/projects/WEB/webhooks/{id}");

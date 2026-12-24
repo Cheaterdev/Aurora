@@ -254,7 +254,7 @@ the worker's clone, or the agent pushes if its own instructions say so.
 ## The Workers page
 
 **Settings › Workers** (`/settings/workers`, owner only; `/workers` redirects
-there) lists each worker with:
+there) lists each worker. Its name opens a window, which has:
 
 * **Online**, **Offline** or **Paused**. Online means it polled in the last 30
   seconds.
@@ -263,7 +263,7 @@ there) lists each worker with:
 * **Runs now**, with links.
 * **Tools**: each tool found, with version, path, state (Found, Missing,
   Broken), signed in and when it was checked.
-* **History**: pairing, settings changes (with old and new values) and
+* **History**: pairing, settings changes (which settings, and by whom) and
   revocation.
 
 **Why runs wait** lists the queued runs of worker-placed agents with the reason
@@ -279,29 +279,29 @@ again with a new code.
 
 ### Settings
 
-**Settings** opens the worker's settings. They are kept on the server with a
-version number; the worker picks a change up with its next poll, and every
-change is in the history.
+**Settings** opens the worker's window at **Limits**. The settings are kept on the
+server with a version number; the worker picks a change up with its next poll,
+and every change is in the history.
 
 | Setting | Meaning | Default |
 |---|---|---|
-| State | **Takes runs**, or **Paused**: claims nothing new; its runs finish. | Takes runs |
-| Runs at once | Runs on the whole worker at the same time (1 to 32). | 1 |
-| Runs at once per tool | One per line, `claude = 1`. A tool not listed is limited by the number above. | none |
-| Agents it runs | Any agent placed on a worker, or only those ticked. | any |
-| Projects it runs for | Any project, or only those ticked. | any |
-| Working folder | Where the worker keeps run folders, clones, working copies and context folders. | the worker folder |
-| Tool paths | One per line, `claude = C:\tools\claude.exe`: the program to use instead of the one found. | none |
-| Custom tools | One per line, a name, `=` and the command that tests it, `mytool = mytool --version`. | none |
-| Lease, in seconds | How long a claimed run stays this worker's without a heartbeat (30 to 86400). | 300 |
-| Clone addresses | One per line, a project key, `=` and the address this worker clones it from. | none |
+| Takes new runs (Overview) | Off means paused: it claims nothing new; its runs finish. | on |
+| Runs at once (Limits) | Runs on the whole worker at the same time (1 to 32). | 1 |
+| Runs at once per tool (Limits) | A number beside each tool. A tool without one is limited by the number above. | none |
+| Lease (Limits) | How many seconds a claimed run stays this worker's without a heartbeat (30 to 86400). | 300 |
+| Agents (What it runs) | Any agent placed on a worker, or only those picked. | any |
+| Projects (What it runs) | Any project, or only those picked. | any |
+| Use another copy (Tools) | The program to use instead of the one found, such as `C:\tools\claude.exe`. | none |
+| Your own tools (Tools) | A name and the command that tests it, such as `mytool` and `mytool --version`. | none |
+| Working folder (Folders) | Where the worker keeps run folders, clones, working copies and context folders. | the worker folder |
+| Clone addresses (Folders) | The address this worker clones a project from, beside its key. | none |
 
 ## Tools and how a run finds a worker
 
 **Detection.** When it starts and then every 5 minutes (and at once after the
 tool settings change), the worker runs `<tool> --version` for `claude`,
 `codex` and `git`, and the test command of each custom tool. It looks for each
-program in the Tool paths setting, else on `PATH` (with `PATHEXT`), else in
+program where **Use another copy** says, else on `PATH` (with `PATHEXT`), else in
 the usual install folders: `%APPDATA%\npm`, `%USERPROFILE%\.local\bin`, and
 `%LOCALAPPDATA%\Programs` with its program folders. Each check has 10 seconds,
 no window and no standard input. A tool is **Found** (with the first line it
