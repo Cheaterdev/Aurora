@@ -21,6 +21,7 @@ use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
 use aurora_store::idea_evaluation::{self, EvaluationStatus};
 use aurora_store::ideas;
+use aurora_store::initiative_content;
 use aurora_store::initiatives::{self, InitiativeStatus};
 use aurora_store::intake::{self, MarkPatch};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
@@ -177,6 +178,29 @@ fn idea_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
     let mut all = vec!["project", "number"];
     all.extend_from_slice(required);
     object(properties, &all)
+}
+
+/// The schema of a tool that acts on one initiative.
+fn initiative_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
+    let mut properties = vec![
+        ("project", string("Project key, e.g. TRK")),
+        ("id", integer("Initiative id")),
+    ];
+    properties.extend(more);
+    let mut all = vec!["project", "id"];
+    all.extend_from_slice(required);
+    object(properties, &all)
+}
+
+fn initiative_props() -> Vec<(&'static str, Value)> {
+    vec![
+        ("description", string("The text: what it is for")),
+        (
+            "status",
+            json!({"type": "string", "enum": ["proposed", "planned", "active", "paused", "completed", "canceled"]}),
+        ),
+        ("target_date", string("YYYY-MM-DD")),
+    ]
 }
 
 fn requirement_props() -> Vec<(&'static str, Value)> {
@@ -1177,11 +1201,92 @@ fn build_specs() -> Vec<Spec> {
                     project(),
                     (
                         "status",
-                        json!({"type": "string", "enum": ["planned", "active", "paused", "completed", "canceled"], "description": "Only this status"}),
+                        json!({"type": "string", "enum": ["proposed", "planned", "active", "paused", "completed", "canceled"], "description": "Only this status; proposed is a sketch"}),
                     ),
                 ],
                 &["project"],
             ),
+        ),
+        read_spec(
+            "get_initiative",
+            "Read one initiative: its text, version, requirements and open questions, links to other initiatives, documents and issues.",
+            initiative_schema(vec![], &[]),
+        ),
+        write_spec(
+            "create_initiative",
+            "Create an initiative. With status proposed it is a sketch, which only the owner or an approver can approve; an agent never can.",
+            object(
+                with(
+                    vec![project(), ("name", string("Name, unique in the project"))],
+                    initiative_props(),
+                ),
+                &["project", "name"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_initiative",
+            "Change an initiative; only the arguments you pass change, and null clears description and target_date. An agent cannot move a sketch to another status, nor change an initiative whose sketch was approved.",
+            initiative_schema(
+                with(vec![("name", string("New name"))], initiative_props()),
+                &[],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "add_initiative_requirement",
+            "Add a requirement to an initiative; kind question is an open question.",
+            initiative_schema(requirement_props(), &["text", "kind"]),
+            false,
+            false,
+        ),
+        write_spec(
+            "update_initiative_requirement",
+            "Change the text, kind or status of an initiative's requirement.",
+            initiative_schema(
+                with(
+                    vec![("requirement_id", integer("Requirement id"))],
+                    requirement_props(),
+                ),
+                &["requirement_id"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
+            "remove_initiative_requirement",
+            "Remove a requirement from an initiative.",
+            initiative_schema(
+                vec![("requirement_id", integer("Requirement id"))],
+                &["requirement_id"],
+            ),
+            true,
+            true,
+        ),
+        write_spec(
+            "link_initiatives",
+            "Link an initiative to another of the same project, read as 'id depends on to'. Cycles of depends_on or part_of links are refused.",
+            initiative_schema(
+                vec![
+                    (
+                        "kind",
+                        json!({"type": "string", "enum": ["depends_on", "part_of", "conflicts_with", "refines"]}),
+                    ),
+                    ("to", integer("Id of the other initiative")),
+                ],
+                &["kind", "to"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
+            "unlink_initiatives",
+            "Remove a link between initiatives by its link id (shown by get_initiative).",
+            initiative_schema(vec![("link_id", integer("Link id"))], &["link_id"]),
+            true,
+            true,
         ),
         read_spec(
             "list_ideas",
@@ -2735,6 +2840,14 @@ async fn run(
         "create_document" => create_document(store, p, args, key).await,
         "update_document" => update_document(store, p, args, key).await,
         "list_initiatives" => list_initiatives(store, args).await,
+        "get_initiative" => get_initiative(store, args).await,
+        "create_initiative"
+        | "update_initiative"
+        | "add_initiative_requirement"
+        | "update_initiative_requirement"
+        | "remove_initiative_requirement"
+        | "link_initiatives"
+        | "unlink_initiatives" => change_initiative(store, p, name, args, key).await,
         "get_current_user" => get_current_user(store, p, args).await,
         "list_ideas" => list_ideas(store, args).await,
         "get_idea" => get_idea(store, args).await,
@@ -2992,7 +3105,10 @@ async fn list_initiatives(store: &Store, mut args: Args) -> Outcome {
         .opt_str("status")?
         .map(|text| {
             InitiativeStatus::parse(&text).ok_or_else(|| {
-                format!("unknown status {text}; use planned, active, paused, completed or canceled")
+                format!(
+                    "unknown status {text}; use proposed, planned, active, paused, completed or \
+                     canceled"
+                )
             })
         })
         .transpose()?;
@@ -3005,6 +3121,121 @@ async fn list_initiatives(store: &Store, mut args: Args) -> Outcome {
         format!("{} initiative(s)", list.len()),
         json!({ "initiatives": list.iter().map(compact_initiative).collect::<Vec<_>>() }),
     )
+}
+
+async fn get_initiative(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    let found = store
+        .read(move |c| {
+            let limit = Some(issues::MAX_LIMIT);
+            initiatives::get_initiative(c, now_millis(), &key, id, limit, None)
+        })
+        .await
+        .map_err(describe)?;
+    done(
+        format!(
+            "Initiative {id} [{}] version {}: {}",
+            found.view.initiative.status.as_str(),
+            found.view.initiative.version,
+            found.view.initiative.name
+        ),
+        js(&found),
+    )
+}
+
+async fn change_initiative(
+    store: &Store,
+    p: Principal,
+    name: &str,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let key = args.req_str("project")?;
+    if name == "create_initiative" {
+        let new: initiatives::NewInitiative = body_of(args)?;
+        return write_tool(store, request, move |tx| {
+            let view = initiatives::create_initiative(tx, now_millis(), &p, &key, new)?;
+            let said = format!("Created initiative {}", view.initiative.id);
+            Ok(made(said, js(&view)))
+        })
+        .await;
+    }
+    let id = args.req_i64("id")?;
+    let said = format!("Changed initiative {id}");
+    match name {
+        "update_initiative" => {
+            let patch: initiatives::InitiativePatch = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                let view = initiatives::update_initiative(tx, now, &p, &key, id, patch)?;
+                Ok(made(said, js(&view)))
+            })
+            .await
+        }
+        "add_initiative_requirement" => {
+            let new: ideas::NewRequirement = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                let added = initiative_content::add_requirement(tx, now, &p, &key, id, new)?;
+                Ok(made(said, js(&added)))
+            })
+            .await
+        }
+        "update_initiative_requirement" => {
+            let requirement = args.req_i64("requirement_id")?;
+            let patch: ideas::RequirementPatch = body_of(args)?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                let changed = initiative_content::update_requirement(
+                    tx,
+                    now,
+                    &p,
+                    &key,
+                    id,
+                    requirement,
+                    patch,
+                )?;
+                Ok(made(said, js(&changed)))
+            })
+            .await
+        }
+        "remove_initiative_requirement" => {
+            let requirement = args.req_i64("requirement_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                initiative_content::remove_requirement(tx, now, &p, &key, id, requirement)?;
+                Ok(made(said, json!({ "removed": requirement })))
+            })
+            .await
+        }
+        "link_initiatives" => {
+            let kind = args.req_str("kind")?;
+            let kind = ideas::LinkKind::parse(&kind).ok_or_else(|| {
+                expected("kind", "depends_on, part_of, conflicts_with or refines")
+            })?;
+            let to = args.req_i64("to")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                let link = initiative_content::add_link(tx, now, &p, &key, id, kind, to)?;
+                Ok(made(said, js(&link)))
+            })
+            .await
+        }
+        "unlink_initiatives" => {
+            let link = args.req_i64("link_id")?;
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                initiative_content::remove_link(tx, now_millis(), &p, &key, id, link)?;
+                Ok(made(said, json!({ "removed": link })))
+            })
+            .await
+        }
+        other => Err(format!("unknown tool {other}")),
+    }
 }
 
 async fn get_current_user(store: &Store, p: Principal, args: Args) -> Outcome {

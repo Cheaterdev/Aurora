@@ -36,6 +36,7 @@ use super::data::{
     RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, empty_box, error_summary, field_error, label_text};
+use super::initiative_content::{self, requirements_section, sketch_notice};
 use super::listing;
 use super::shell;
 use super::theme;
@@ -49,7 +50,8 @@ const PRIORITIES: [Priority; 4] = [
     Priority::Low,
 ];
 
-const STATUSES: [InitiativeStatus; 5] = [
+const STATUSES: [InitiativeStatus; 6] = [
+    InitiativeStatus::Proposed,
     InitiativeStatus::Planned,
     InitiativeStatus::Active,
     InitiativeStatus::Paused,
@@ -1860,7 +1862,7 @@ const INITIATIVE_ABOUT: &str = "A goal that groups issues, with a target date.";
 /// The status as the board draws a column's state, with a shape of its own for paused.
 fn status_icon(status: InitiativeStatus) -> Markup {
     let state = match status {
-        InitiativeStatus::Planned => "backlog",
+        InitiativeStatus::Proposed | InitiativeStatus::Planned => "backlog",
         InitiativeStatus::Active => "started",
         InitiativeStatus::Paused => "paused",
         InitiativeStatus::Completed => "completed",
@@ -1870,7 +1872,7 @@ fn status_icon(status: InitiativeStatus) -> Markup {
         svg.state-icon data-state=(state) viewBox="0 0 16 16" aria-hidden="true" focusable="false" {
             circle.ring cx="8" cy="8" r="6" {}
             @match status {
-                InitiativeStatus::Planned => {}
+                InitiativeStatus::Proposed | InitiativeStatus::Planned => {}
                 InitiativeStatus::Active => { path.fill d="M8 4.5a3.5 3.5 0 0 1 0 7z" {} }
                 InitiativeStatus::Paused => { path.bars d="M6.5 5.5v5M9.5 5.5v5" {} }
                 InitiativeStatus::Completed => { path.cut d="M5 8.2l2.1 2.1L11 6.2" {} }
@@ -1881,7 +1883,15 @@ fn status_icon(status: InitiativeStatus) -> Markup {
 }
 
 fn status_word(status: InitiativeStatus) -> Markup {
-    html! { span.state { (status_icon(status)) (capitalized(status.as_str())) } }
+    html! { span.state { (status_icon(status)) (capitalized(status_name(status))) } }
+}
+
+/// The stage `proposed` is called a sketch on the pages.
+fn status_name(status: InitiativeStatus) -> &'static str {
+    match status {
+        InitiativeStatus::Proposed => "sketch",
+        other => other.as_str(),
+    }
 }
 
 /// Health in words beside a dot, so it never relies on colour alone.
@@ -1925,7 +1935,7 @@ fn initiative_menu(initiative: &Initiative, key: &str) -> Markup {
                 @if status != initiative.status {
                     button role="menuitem" type="button" data-action="set-initiative-status"
                         data-initiative-id=(initiative.id) data-status=(status.as_str()) {
-                        (status_icon(status)) "Mark " (status.as_str())
+                        (status_icon(status)) "Mark " (status_name(status))
                     }
                 }
             }
@@ -2066,10 +2076,16 @@ fn initiatives_filter_menu() -> Markup {
 }
 
 fn new_initiative_dialog() -> Markup {
-    let statuses: Vec<(String, Markup)> = STATUSES[..3]
-        .iter()
-        .map(|s| (s.as_str().to_string(), status_word(*s)))
-        .collect();
+    // The first is preselected.
+    let statuses: Vec<(String, Markup)> = [
+        InitiativeStatus::Planned,
+        InitiativeStatus::Active,
+        InitiativeStatus::Paused,
+        InitiativeStatus::Proposed,
+    ]
+    .iter()
+    .map(|s| (s.as_str().to_string(), status_word(*s)))
+    .collect();
     listing::dialog(
         "new-initiative",
         false,
@@ -2211,6 +2227,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                     button.btn.danger data-variant="outline" type="button" data-action="delete-initiative" { "Delete" }
                 }
                 p.field-msg #page-msg role="alert" {}
+                (sketch_notice(data))
                 div.issue-grid {
                     div.issue-main {
                         div.initiative-details.surface-card {
@@ -2230,6 +2247,8 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                                 p.field-msg role="alert" {}
                             }
                         }
+                        (requirements_section(data))
+                        (initiative_content::links_section(data))
                         (initiative_progress_fragment(data))
                         (documents_section(&data.detail.documents, key))
                     }
@@ -2240,7 +2259,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                                 @for status in STATUSES {
                                     option value=(status.as_str())
                                         selected[status == initiative.status] {
-                                        (status.as_str())
+                                        (status_name(status))
                                     }
                                 }
                             }
@@ -5975,7 +5994,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                                     option value=(initiative.id)
                                         selected[Some(initiative.id) == issue.initiative_id] {
                                         (initiative.name)
-                                        " (" (initiative.status.as_str()) ")"
+                                        " (" (status_name(initiative.status)) ")"
                                     }
                                 }
                             }

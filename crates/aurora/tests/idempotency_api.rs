@@ -317,6 +317,7 @@ struct World {
     comment_delete: i64,
     init_patch: i64,
     init_delete: i64,
+    init_sketch: i64,
     docs: Vec<i64>,
     doc_link: i64,
     last_event: i64,
@@ -582,6 +583,29 @@ async fn build_world(s: &Server) -> World {
             .await;
         inits.push(id(&made));
     }
+    // A sketch with requirements 1 and 2 and the initiative link 1.
+    let made = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/initiatives",
+            Some(json!({"name": "Sketched", "status": "proposed"})),
+        )
+        .await;
+    let init_sketch = id(&made);
+    for text in ["first", "second"] {
+        s.ok(
+            "POST",
+            &format!("/api/v1/projects/TRK/initiatives/{init_sketch}/requirements"),
+            Some(json!({"text": text, "kind": "must"})),
+        )
+        .await;
+    }
+    s.ok(
+        "POST",
+        &format!("/api/v1/projects/TRK/initiatives/{init_sketch}/links"),
+        Some(json!({"kind": "depends_on", "to": inits[0]})),
+    )
+    .await;
     let mut docs = Vec::new();
     for n in 1..=7 {
         let made = s
@@ -1150,6 +1174,7 @@ async fn build_world(s: &Server) -> World {
         comment_delete: comments[1],
         init_patch: inits[0],
         init_delete: inits[1],
+        init_sketch,
         docs,
         doc_link: id(&doc_link),
         last_event,
@@ -2708,6 +2733,52 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample(
             "POST",
+            "/projects/{key}/initiatives/{id}/approve",
+            &format!("{p}/initiatives/{}/approve", w.init_sketch),
+            200,
+        )
+        .body(json!({}), json!({"version": 99})),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/requirements",
+            &format!("{p}/initiatives/{}/requirements", w.init_sketch),
+            201,
+        )
+        .body(
+            json!({"text": "third", "kind": "should"}),
+            json!({"text": "other", "kind": "should"}),
+        ),
+        sample(
+            "PATCH",
+            "/projects/{key}/initiatives/{id}/requirements/{requirement}",
+            &format!("{p}/initiatives/{}/requirements/1", w.init_sketch),
+            200,
+        )
+        .body(json!({"status": "covered"}), json!({"status": "answered"})),
+        sample(
+            "DELETE",
+            "/projects/{key}/initiatives/{id}/requirements/{requirement}",
+            &format!("{p}/initiatives/{}/requirements/2", w.init_sketch),
+            204,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/links",
+            &format!("{p}/initiatives/{}/links", w.init_sketch),
+            201,
+        )
+        .body(
+            json!({"kind": "refines", "to": w.init_patch}),
+            json!({"kind": "part_of", "to": w.init_patch}),
+        ),
+        sample(
+            "DELETE",
+            "/projects/{key}/initiatives/{id}/links/{link}",
+            &format!("{p}/initiatives/{}/links/1", w.init_sketch),
+            204,
+        ),
+        sample(
+            "POST",
             "/projects/{key}/documents",
             &format!("{p}/documents"),
             201,
@@ -3758,6 +3829,43 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "update_document",
             json!({"project": "TRK", "id": w.docs[0], "title": "MCP retitled"}),
             json!({"project": "TRK", "id": w.docs[0], "title": "MCP retitled, other"}),
+        ),
+        (
+            "create_initiative",
+            json!({"project": "TRK", "name": "MCP sketch", "status": "proposed"}),
+            json!({"project": "TRK", "name": "MCP sketch, other"}),
+        ),
+        (
+            "update_initiative",
+            json!({"project": "TRK", "id": w.init_sketch, "description": "MCP"}),
+            json!({"project": "TRK", "id": w.init_sketch, "description": "MCP, other"}),
+        ),
+        (
+            "add_initiative_requirement",
+            json!({"project": "TRK", "id": w.init_sketch, "text": "MCP", "kind": "question"}),
+            json!({"project": "TRK", "id": w.init_sketch, "text": "Other", "kind": "question"}),
+        ),
+        (
+            "update_initiative_requirement",
+            json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 1,
+                   "status": "answered"}),
+            json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 1,
+                   "status": "covered"}),
+        ),
+        (
+            "remove_initiative_requirement",
+            json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 2}),
+            json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 1}),
+        ),
+        (
+            "link_initiatives",
+            json!({"project": "TRK", "id": w.init_sketch, "kind": "refines", "to": w.init_patch}),
+            json!({"project": "TRK", "id": w.init_sketch, "kind": "part_of", "to": w.init_patch}),
+        ),
+        (
+            "unlink_initiatives",
+            json!({"project": "TRK", "id": w.init_sketch, "link_id": 1}),
+            json!({"project": "TRK", "id": w.init_sketch, "link_id": 2}),
         ),
     ];
     let covered: BTreeSet<String> = cases.iter().map(|(name, _, _)| name.to_string()).collect();

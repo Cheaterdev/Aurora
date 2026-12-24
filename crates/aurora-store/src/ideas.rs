@@ -127,7 +127,7 @@ impl LinkKind {
 }
 
 impl AuthorKind {
-    fn of(actor: &Principal) -> AuthorKind {
+    pub(crate) fn of(actor: &Principal) -> AuthorKind {
         if actor.role == Role::Agent {
             AuthorKind::Assistant
         } else {

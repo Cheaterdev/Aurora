@@ -1376,19 +1376,19 @@ async fn events_record_actor_project_and_only_real_changes() {
     );
     assert_eq!(
         log[1].payload,
-        json!({"changes": {"name": {"from": "Launch", "to": "Launch 2"}}})
+        json!({"changes": {"name": {"from": "Launch", "to": "Launch 2"}}, "version": 2})
     );
     assert_eq!(
         log[2].payload,
-        json!({"changes": {"status": {"from": "planned", "to": "active"}}})
+        json!({"changes": {"status": {"from": "planned", "to": "active"}}, "version": 2})
     );
     assert_eq!(
         log[3].payload,
-        json!({"changes": {"description": {"from": "", "to": "text"}}})
+        json!({"changes": {"description": {"from": "", "to": "text"}}, "version": 3})
     );
     assert_eq!(
         log[4].payload,
-        json!({"changes": {"target_date": {"from": "2030-05-06", "to": null}}})
+        json!({"changes": {"target_date": {"from": "2030-05-06", "to": null}}, "version": 3})
     );
     assert_eq!(
         log[5].payload,
@@ -1396,7 +1396,7 @@ async fn events_record_actor_project_and_only_real_changes() {
             "name": {"from": "Launch 2", "to": "Launch 3"},
             "status": {"from": "active", "to": "paused"},
             "target_date": {"from": null, "to": "2031-01-02"},
-        }})
+        }, "version": 4})
     );
     s.store.close().await;
 }

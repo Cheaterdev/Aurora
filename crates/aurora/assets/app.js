@@ -713,6 +713,14 @@
       issueAction(button, action);
     } else if (action === 'save-description') {
       saveField($('#f-description'));
+    } else if (action === 'approve-initiative') {
+      initiativeAction(button, 'POST', '/approve', { version: Number(button.dataset.version) });
+    } else if (action === 'mark-initiative-requirement') {
+      initiativeAction(button, 'PATCH', '/requirements/' + button.dataset.id, { status: button.dataset.status });
+    } else if (action === 'remove-initiative-requirement') {
+      initiativeAction(button, 'DELETE', '/requirements/' + button.dataset.id);
+    } else if (action === 'remove-initiative-link') {
+      initiativeAction(button, 'DELETE', '/links/' + button.dataset.id);
     } else if (action === 'edit-card') {
       editCard(true);
     } else if (action === 'close-card-edit') {
@@ -2207,6 +2215,14 @@
         location.href = '/p/' + encodeURIComponent(project) + '/initiatives/' + made.id;
       });
     },
+    'initiative-requirement': function (form) {
+      var payload = { text: form.elements.text.value, kind: form.elements.kind.value };
+      return api('POST', initiativePath() + '/requirements', payload).then(function () { location.reload(); });
+    },
+    'initiative-link': function (form) {
+      var payload = { kind: form.elements.kind.value, to: Number(form.elements.to.value) };
+      return api('POST', initiativePath() + '/links', payload).then(function () { location.reload(); });
+    },
     'new-document': function (form) {
       var payload = { title: form.elements.title.value.trim() };
       if (form.elements.parent.value) { payload.parent = Number(form.elements.parent.value); }
@@ -2390,6 +2406,15 @@
 
   function initiativePath() {
     return '/projects/' + encodeURIComponent(project) + '/initiatives/' + body.dataset.initiativeId;
+  }
+
+  function initiativeAction(button, method, path, payload) {
+    button.disabled = true;
+    message($('#page-msg'), '');
+    api(method, initiativePath() + path, payload).then(function () { location.reload(); }, function (err) {
+      button.disabled = false;
+      message($('#page-msg'), err.message, 'error');
+    });
   }
 
   function request(holder) {

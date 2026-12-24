@@ -57,6 +57,151 @@ fn numbers(detail: &Value) -> Vec<i64> {
 }
 
 #[tokio::test]
+async fn a_sketch_is_approved_by_a_person_and_never_by_an_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = Api {
+        addr: listener.local_addr().unwrap(),
+        key: common::owner_key(&store).await,
+    };
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(aurora::serve(
+        listener,
+        store.clone(),
+        async {
+            let _ = stopped.await;
+        },
+        aurora::ShutdownHooks::new(),
+    ));
+
+    api.call(
+        "POST",
+        "/projects",
+        Some(json!({"key": "TRK", "name": "T"})),
+    )
+    .await;
+    let (_, user) = api
+        .call("POST", "/users", Some(json!({"name": "bot"})))
+        .await;
+    let (_, key) = api
+        .call(
+            "POST",
+            "/keys",
+            Some(json!({"name": "bot", "scope": "write", "user_id": user["id"]})),
+        )
+        .await;
+    let agent = key["key"].as_str().unwrap().to_string();
+    let bot = Some(agent.as_str());
+
+    let base = "/projects/TRK/initiatives";
+    let (status, made) = api
+        .call_as(
+            bot,
+            "POST",
+            base,
+            Some(json!({"name": "Offline", "status": "proposed"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(made["status"], "proposed");
+    let one = format!("{base}/{}", made["id"]);
+    let (_, other) = api.call("POST", base, Some(json!({"name": "Sync"}))).await;
+
+    // An agent fills a sketch.
+    let (status, text) = api
+        .call_as(
+            bot,
+            "PATCH",
+            &one,
+            Some(json!({"description": "Work on a train"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{text}");
+    let (status, question) = api
+        .call_as(
+            bot,
+            "POST",
+            &format!("{one}/requirements"),
+            Some(json!({"text": "Which data?", "kind": "question"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{question}");
+    let (status, link) = api
+        .call_as(
+            bot,
+            "POST",
+            &format!("{one}/links"),
+            Some(json!({"kind": "depends_on", "to": other["id"]})),
+        )
+        .await;
+    assert_eq!(status, 201, "{link}");
+
+    // It can neither approve, leave the stage, drop nor delete it.
+    for (method, path, body) in [
+        ("POST", format!("{one}/approve"), Some(json!({}))),
+        ("PATCH", one.clone(), Some(json!({"status": "planned"}))),
+        ("PATCH", one.clone(), Some(json!({"status": "active"}))),
+        ("PATCH", one.clone(), Some(json!({"status": "canceled"}))),
+        ("DELETE", one.clone(), None),
+    ] {
+        let (status, refused) = api.call_as(bot, method, &path, body).await;
+        assert_eq!(status, 403, "{method} {path}: {refused}");
+    }
+
+    let (status, stale) = api
+        .call(
+            "POST",
+            &format!("{one}/approve"),
+            Some(json!({"version": 1})),
+        )
+        .await;
+    assert_eq!(status, 409, "{stale}");
+    let (status, approved) = api
+        .call(
+            "POST",
+            &format!("{one}/approve"),
+            Some(json!({"version": 3})),
+        )
+        .await;
+    assert_eq!(status, 200, "{approved}");
+    assert_eq!(approved["status"], "planned");
+    assert_eq!(approved["approved_version"], 3);
+
+    // What was approved is no longer the agent's to change.
+    for (method, path, body) in [
+        ("PATCH", one.clone(), Some(json!({"description": "Else"}))),
+        ("PATCH", one.clone(), Some(json!({"status": "proposed"}))),
+        (
+            "POST",
+            format!("{one}/requirements"),
+            Some(json!({"text": "More", "kind": "must"})),
+        ),
+        ("DELETE", format!("{one}/links/{}", link["id"]), None),
+    ] {
+        let (status, refused) = api.call_as(bot, method, &path, body).await;
+        assert_eq!(status, 403, "{method} {path}: {refused}");
+    }
+
+    // A person's edit leaves the approval behind until given again.
+    let (_, edited) = api
+        .call("PATCH", &one, Some(json!({"description": "On a plane"})))
+        .await;
+    assert_eq!(edited["version"], 4, "{edited}");
+    assert_eq!(edited["approved_version"], 3);
+    let (_, again) = api
+        .call("POST", &format!("{one}/approve"), Some(json!({})))
+        .await;
+    assert_eq!(again["approved_version"], 4, "{again}");
+    let (_, detail) = api.call("GET", &one, None).await;
+    assert_eq!(detail["requirements"][0]["kind"], "question");
+    assert_eq!(detail["links"][0]["to"], other["id"]);
+
+    let _ = stop.send(());
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn initiatives_over_http() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("test.db")).unwrap();
@@ -300,7 +445,7 @@ async fn initiatives_over_http() {
     for body in [
         json!({"name": ""}),
         json!({"name": "x".repeat(201)}),
-        json!({"description": "d".repeat(20_001)}),
+        json!({"description": "d".repeat(100_001)}),
         json!({"target_date": "2026-02-30"}),
         json!({"target_date": "31/12/2026"}),
         json!({"status": "done"}),

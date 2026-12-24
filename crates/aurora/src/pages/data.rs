@@ -281,6 +281,10 @@ pub struct InitiativeData {
     pub columns: Vec<Column>,
     /// As on the board.
     pub limit_stops: HashMap<i64, Vec<String>>,
+    /// Every initiative of the project, to name links and offer new ones.
+    pub others: Vec<Initiative>,
+    /// Whether the reader may approve a sketch.
+    pub may_approve: bool,
     pub last_event: i64,
 }
 
@@ -623,14 +627,17 @@ pub fn load_initiatives(
 
 pub fn load_initiative(
     conn: &Connection,
-    user_id: i64,
+    principal: &Principal,
     key: &str,
     id: i64,
 ) -> Result<InitiativeData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
+    let project = projects::get_project(conn, key)?;
     Ok(InitiativeData {
-        user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
+        user: auth::get_user(conn, principal.user_id)?,
+        may_approve: aurora_store::ideas::may_approve(conn, principal, project.id)?,
+        others: project_initiatives(conn, key)?,
+        project,
         detail: initiatives::get_initiative(
             conn,
             now_millis(),

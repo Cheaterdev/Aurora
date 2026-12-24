@@ -45,6 +45,7 @@ pub mod ideas;
 pub mod import;
 pub mod inbox;
 pub mod inbox_triage;
+pub mod initiative_content;
 pub mod initiatives;
 pub mod intake;
 pub mod integration;

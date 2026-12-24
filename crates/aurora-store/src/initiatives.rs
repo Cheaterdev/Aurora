@@ -6,6 +6,10 @@
 //! (`initiative`) and may only join an initiative of its own project. Every
 //! write appends its event in the same transaction.
 //!
+//! An initiative may start as a sketch (status `proposed`), which only the
+//! owner or an approver ends: see [`crate::initiative_content`] for that and
+//! for the requirements and links an initiative holds.
+//!
 //! Progress counts the non-archived issues of an initiative by the state type
 //! of their column: completed and canceled issues are done. Health compares
 //! progress with the time elapsed towards the target date, see [`health_of`].
@@ -19,18 +23,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StoreError;
-use crate::auth::Principal;
+use crate::auth::{Principal, Role};
 use crate::documents::{LinkedDocument, documents_of_initiative, unlink_initiative};
+use crate::initiative_content::{
+    self, InitiativeLink, InitiativeRequirement, check_approval, check_edit,
+};
 use crate::issues::{DEFAULT_LIMIT, MAX_LIMIT, present};
-use crate::projects::{StateType, emit, get_project, invalid, not_found, refusal};
+use crate::projects::{Rejection, StateType, emit, get_project, invalid, not_found, refusal};
 
 pub const MAX_NAME_CHARS: usize = 200;
-pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
+pub const MAX_DESCRIPTION_CHARS: usize = 100_000;
 const DAY_MILLIS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InitiativeStatus {
+    /// The sketch stage: not approved yet.
+    Proposed,
     Planned,
     Active,
     Paused,
@@ -41,6 +50,7 @@ pub enum InitiativeStatus {
 impl InitiativeStatus {
     pub fn as_str(self) -> &'static str {
         match self {
+            InitiativeStatus::Proposed => "proposed",
             InitiativeStatus::Planned => "planned",
             InitiativeStatus::Active => "active",
             InitiativeStatus::Paused => "paused",
@@ -51,6 +61,7 @@ impl InitiativeStatus {
 
     pub fn parse(text: &str) -> Option<InitiativeStatus> {
         Some(match text {
+            "proposed" => InitiativeStatus::Proposed,
             "planned" => InitiativeStatus::Planned,
             "active" => InitiativeStatus::Active,
             "paused" => InitiativeStatus::Paused,
@@ -96,6 +107,13 @@ pub struct Initiative {
     pub target_date: Option<String>,
     pub created: i64,
     pub updated: i64,
+    /// Rises with every change of the name, the text or a requirement.
+    pub version: i64,
+    /// The version that was approved, for an initiative that was a sketch.
+    pub approved_version: Option<i64>,
+    /// Not approved yet; still set on a dropped sketch.
+    #[serde(skip)]
+    pub sketch: bool,
 }
 
 /// Counts of the non-archived issues of an initiative.
@@ -161,6 +179,10 @@ pub struct InitiativeDetail {
     pub issues: Vec<InitiativeIssue>,
     /// The non-archived documents linked to this initiative.
     pub documents: Vec<LinkedDocument>,
+    /// Open questions are the ones of kind `question`.
+    pub requirements: Vec<InitiativeRequirement>,
+    /// Links from and to this initiative.
+    pub links: Vec<InitiativeLink>,
     /// All of them, ignoring `limit` and `offset`.
     pub total: i64,
     pub limit: i64,
@@ -192,7 +214,8 @@ pub struct InitiativePatch {
 }
 
 const SELECT: &str =
-    "SELECT id, project_id, name, description, status, target_date, created, updated
+    "SELECT id, project_id, name, description, stage, target_date, created, updated,
+            version, approved_version, sketch
      FROM initiative";
 
 fn initiative_row(row: &Row<'_>) -> rusqlite::Result<Initiative> {
@@ -205,10 +228,13 @@ fn initiative_row(row: &Row<'_>) -> rusqlite::Result<Initiative> {
         target_date: row.get(5)?,
         created: row.get(6)?,
         updated: row.get(7)?,
+        version: row.get(8)?,
+        approved_version: row.get(9)?,
+        sketch: row.get(10)?,
     })
 }
 
-fn find(conn: &Connection, project_id: i64, id: i64) -> Result<Initiative, StoreError> {
+pub(crate) fn find(conn: &Connection, project_id: i64, id: i64) -> Result<Initiative, StoreError> {
     conn.query_row(
         &format!("{SELECT} WHERE id = ?1 AND project_id = ?2"),
         [id, project_id],
@@ -357,7 +383,8 @@ fn no_progress() -> Progress {
 
 /// How an initiative is doing against its target date.
 ///
-/// - `none`: no (valid) target date; the status is `completed` or `canceled`;
+/// - `none`: no (valid) target date; the status is `proposed`, `completed` or
+///   `canceled`;
 ///   or the status is `planned` and no issue has been added yet.
 /// - `off_track`: the target day is over (`now` is at or past the next UTC
 ///   midnight) and not every issue is done.
@@ -378,7 +405,9 @@ pub fn health_of(
         return Health::None;
     };
     match status {
-        InitiativeStatus::Completed | InitiativeStatus::Canceled => return Health::None,
+        InitiativeStatus::Proposed | InitiativeStatus::Completed | InitiativeStatus::Canceled => {
+            return Health::None;
+        }
         InitiativeStatus::Planned if progress.total == 0 => return Health::None,
         _ => {}
     }
@@ -424,7 +453,7 @@ fn view(initiative: Initiative, progress: Progress, now: i64) -> InitiativeView 
     }
 }
 
-fn view_of(
+pub(crate) fn view_of(
     conn: &Connection,
     project_id: i64,
     id: i64,
@@ -504,6 +533,8 @@ pub fn get_initiative(
         view,
         issues,
         documents,
+        requirements: initiative_content::requirements(conn, id)?,
+        links: initiative_content::links(conn, id)?,
         limit,
         offset,
     })
@@ -524,10 +555,20 @@ pub fn create_initiative(
     let status = new.status.unwrap_or(InitiativeStatus::Planned);
     let target = new.target_date.as_deref().map(clean_target).transpose()?;
     let project = get_project(tx, project_key)?;
+    let sketch = status == InitiativeStatus::Proposed;
     tx.execute(
-        "INSERT INTO initiative (project_id, name, description, status, target_date, created, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![project.id, name, description, status, target, now],
+        "INSERT INTO initiative
+             (project_id, name, description, status, sketch, target_date, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            project.id,
+            name,
+            description,
+            stored_status(status),
+            sketch,
+            target,
+            now
+        ],
     )
     .map_err(|err| refusal(err, duplicate(&name)))?;
     let id = tx.last_insert_rowid();
@@ -548,7 +589,16 @@ fn changed(changes: &mut Map<String, Value>, field: &str, from: Value, to: Value
     changes.insert(field.to_string(), json!({ "from": from, "to": to }));
 }
 
-/// A patch that changes nothing writes nothing and emits no event.
+/// What the `status` column holds; `proposed` is kept in `sketch`.
+fn stored_status(status: InitiativeStatus) -> InitiativeStatus {
+    match status {
+        InitiativeStatus::Proposed => InitiativeStatus::Planned,
+        other => other,
+    }
+}
+
+/// A patch that changes nothing writes nothing and emits no event. Leaving the
+/// sketch stage, or dropping or reopening a sketch, needs an approver.
 pub fn update_initiative(
     tx: &Transaction<'_>,
     now: i64,
@@ -580,9 +630,29 @@ pub fn update_initiative(
             );
         }
     }
+    let edited = !changes.is_empty();
+    if edited {
+        check_edit(actor, &current)?;
+        next.version += 1;
+    }
+    let mut approved = false;
     if let Some(status) = patch.status
         && status != current.status
     {
+        if current.sketch {
+            check_approval(tx, actor, project.id)?;
+        } else if status == InitiativeStatus::Proposed && actor.role == Role::Agent {
+            return Err(Rejection::Forbidden(
+                "an agent cannot turn an initiative back into a sketch".to_string(),
+            )
+            .into());
+        }
+        next.sketch = status == InitiativeStatus::Proposed
+            || (status == InitiativeStatus::Canceled && current.sketch);
+        approved = current.sketch && !next.sketch;
+        if approved {
+            next.approved_version = Some(next.version);
+        }
         next.status = status;
         changed(&mut changes, "status", json!(current.status), json!(status));
     }
@@ -603,14 +673,17 @@ pub fn update_initiative(
     }
     tx.execute(
         "UPDATE initiative SET name = ?1, description = ?2, status = ?3, target_date = ?4,
-                               updated = ?5
-         WHERE id = ?6",
+                               updated = ?5, sketch = ?6, version = ?7, approved_version = ?8
+         WHERE id = ?9",
         params![
             next.name,
             next.description,
-            next.status,
+            stored_status(next.status),
             next.target_date,
             now,
+            next.sketch,
+            next.version,
+            next.approved_version,
             id
         ],
     )
@@ -623,8 +696,11 @@ pub fn update_initiative(
         "initiative",
         id,
         "initiative.updated",
-        &json!({ "changes": changes }),
+        &json!({ "changes": changes, "version": next.version }),
     )?;
+    if approved {
+        initiative_content::record_approval(tx, now, actor, project.id, id, next.version)?;
+    }
     view_of(tx, project.id, id, now)
 }
 
@@ -685,7 +761,7 @@ fn check_completion(
 ) -> Result<(), StoreError> {
     let found = conn
         .query_row(
-            "SELECT n.project_id, p.key, n.name, n.status, n.completion_reported
+            "SELECT n.project_id, p.key, n.name, n.stage, n.completion_reported
              FROM initiative n JOIN project p ON p.id = n.project_id WHERE n.id = ?1",
             [id],
             |row| {
@@ -718,8 +794,10 @@ fn check_completion(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let marked = status == InitiativeStatus::Completed;
-    let by_cards = status != InitiativeStatus::Canceled
-        && cards.iter().any(|c| c.2 == StateType::Completed)
+    let by_cards = !matches!(
+        status,
+        InitiativeStatus::Canceled | InitiativeStatus::Proposed
+    ) && cards.iter().any(|c| c.2 == StateType::Completed)
         && cards
             .iter()
             .all(|c| matches!(c.2, StateType::Completed | StateType::Canceled));
@@ -769,6 +847,10 @@ pub fn delete_initiative(
 ) -> Result<(), StoreError> {
     let project = get_project(tx, project_key)?;
     let initiative = find(tx, project.id, id)?;
+    // Deleting a sketch drops it.
+    if initiative.sketch {
+        check_approval(tx, actor, project.id)?;
+    }
     // Finished cards leave first: while open ones remain the initiative cannot
     // become complete, so unassigning never writes `initiative.completed`.
     let mut stmt = tx.prepare(

@@ -12,6 +12,8 @@ use aurora_store::comments::{self, NewComment};
 use aurora_store::documents::{self, DocumentMove, DocumentPatch, DocumentTarget, NewDocument};
 use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::graph::{self, GraphFilter};
+use aurora_store::ideas::{LinkKind as InitiativeLinkKind, NewRequirement, RequirementPatch};
+use aurora_store::initiative_content;
 use aurora_store::initiatives::{self, InitiativePatch, InitiativeStatus, NewInitiative};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
@@ -824,6 +826,31 @@ fn api_tables() -> (Table, Table) {
             get(get_initiative)
                 .patch(update_initiative)
                 .delete(delete_initiative),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/approve",
+            &["POST"],
+            post(approve_initiative),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/requirements",
+            &["POST"],
+            post(add_initiative_requirement),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/requirements/{requirement}",
+            &["PATCH", "DELETE"],
+            patch(update_initiative_requirement).delete(remove_initiative_requirement),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/links",
+            &["POST"],
+            post(add_initiative_link),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/links/{link}",
+            &["DELETE"],
+            delete(remove_initiative_link),
         )
         .route(
             "/projects/{key}/ideas",
@@ -2858,7 +2885,8 @@ async fn list_initiatives(
         .map(|text| {
             InitiativeStatus::parse(text).ok_or_else(|| {
                 invalid(format!(
-                    "unknown status {text}; use planned, active, paused, completed or canceled"
+                    "unknown status {text}; use proposed, planned, active, paused, completed or \
+                     canceled"
                 ))
             })
         })
@@ -2913,6 +2941,92 @@ async fn delete_initiative(
 ) -> ApiResult<Response> {
     idem::empty(&store, move |tx| {
         initiatives::delete_initiative(tx, now_millis(), &actor, &key, id)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitiativeApproval {
+    version: Option<i64>,
+}
+
+async fn approve_initiative(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<InitiativeApproval>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let now = now_millis();
+        initiative_content::approve_initiative(tx, now, &actor, &key, id, body.version)
+    })
+    .await
+}
+
+async fn add_initiative_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<NewRequirement>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        initiative_content::add_requirement(tx, now_millis(), &actor, &key, id, body)
+    })
+    .await
+}
+
+async fn update_initiative_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, requirement)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<RequirementPatch>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let now = now_millis();
+        initiative_content::update_requirement(tx, now, &actor, &key, id, requirement, body)
+    })
+    .await
+}
+
+async fn remove_initiative_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, requirement)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    idem::empty(&store, move |tx| {
+        initiative_content::remove_requirement(tx, now_millis(), &actor, &key, id, requirement)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewInitiativeLink {
+    kind: InitiativeLinkKind,
+    to: i64,
+}
+
+async fn add_initiative_link(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<NewInitiativeLink>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let now = now_millis();
+        initiative_content::add_link(tx, now, &actor, &key, id, body.kind, body.to)
+    })
+    .await
+}
+
+async fn remove_initiative_link(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, link)): Path<(String, i64, i64)>,
+) -> ApiResult<Response> {
+    idem::empty(&store, move |tx| {
+        initiative_content::remove_link(tx, now_millis(), &actor, &key, id, link)
     })
     .await
 }

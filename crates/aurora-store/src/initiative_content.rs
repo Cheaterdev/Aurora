@@ -1,0 +1,505 @@
+//! What an initiative holds besides its name and text: requirements (open
+//! questions are the requirements of kind `question`), links to other
+//! initiatives of the project, and the approval of a sketch.
+//!
+//! An agent may change these while the initiative is a sketch or was never one;
+//! after a sketch has been approved only people do. Documents are linked through
+//! [`crate::documents`].
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::StoreError;
+use crate::auth::{Principal, Role};
+use crate::ideas::{
+    AuthorKind, LinkKind, MAX_REQUIREMENT_CHARS, NewRequirement, RequirementKind, RequirementPatch,
+    RequirementStatus, may_approve,
+};
+use crate::initiatives::{
+    Initiative, InitiativePatch, InitiativeStatus, InitiativeView, find, update_initiative, view_of,
+};
+use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found, refusal};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InitiativeRequirement {
+    pub id: i64,
+    pub text: String,
+    pub kind: RequirementKind,
+    pub status: RequirementStatus,
+    pub author_id: i64,
+    pub author_kind: AuthorKind,
+    pub created: i64,
+    pub updated: i64,
+}
+
+/// A link as stored; `from` and `to` are initiative ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InitiativeLink {
+    pub id: i64,
+    pub kind: LinkKind,
+    pub from: i64,
+    pub to: i64,
+}
+
+const REQUIREMENT_SELECT: &str =
+    "SELECT id, text, kind, status, author_id, author_kind, created, updated
+     FROM initiative_requirement";
+
+fn requirement_row(row: &Row<'_>) -> rusqlite::Result<InitiativeRequirement> {
+    Ok(InitiativeRequirement {
+        id: row.get(0)?,
+        text: row.get(1)?,
+        kind: row.get(2)?,
+        status: row.get(3)?,
+        author_id: row.get(4)?,
+        author_kind: row.get(5)?,
+        created: row.get(6)?,
+        updated: row.get(7)?,
+    })
+}
+
+const LINK_SELECT: &str = "SELECT id, kind, from_initiative, to_initiative FROM initiative_link";
+
+fn link_row(row: &Row<'_>) -> rusqlite::Result<InitiativeLink> {
+    Ok(InitiativeLink {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        from: row.get(2)?,
+        to: row.get(3)?,
+    })
+}
+
+pub(crate) fn requirements(
+    conn: &Connection,
+    initiative_id: i64,
+) -> Result<Vec<InitiativeRequirement>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "{REQUIREMENT_SELECT} WHERE initiative_id = ?1 ORDER BY position, id"
+    ))?;
+    let found = stmt
+        .query_map([initiative_id], requirement_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(found)
+}
+
+/// Links from and to the initiative.
+pub(crate) fn links(
+    conn: &Connection,
+    initiative_id: i64,
+) -> Result<Vec<InitiativeLink>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "{LINK_SELECT} WHERE from_initiative = ?1 OR to_initiative = ?1 ORDER BY id"
+    ))?;
+    let found = stmt
+        .query_map([initiative_id], link_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(found)
+}
+
+fn forbidden(reason: &str) -> StoreError {
+    Rejection::Forbidden(reason.to_string()).into()
+}
+
+/// Only the owner or an approver of the project, never an agent.
+pub(crate) fn check_approval(
+    conn: &Connection,
+    actor: &Principal,
+    project_id: i64,
+) -> Result<(), StoreError> {
+    if actor.role == Role::Agent {
+        return Err(forbidden("an agent can never approve or drop a sketch"));
+    }
+    if may_approve(conn, actor, project_id)? {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "only the owner or an approver of this project can approve or drop a sketch",
+        ))
+    }
+}
+
+/// Refuses an agent that wants to change an initiative whose sketch was approved.
+pub(crate) fn check_edit(actor: &Principal, initiative: &Initiative) -> Result<(), StoreError> {
+    let approved =
+        initiative.approved_version.is_some() && initiative.status != InitiativeStatus::Proposed;
+    if actor.role == Role::Agent && approved {
+        Err(forbidden(
+            "an agent cannot change what was approved: this initiative is past its sketch",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Approves a sketch, which makes it `planned`. Approving an initiative that was
+/// approved and edited since records the new version. Refused when `version` is
+/// given and the initiative was edited since the caller read it, and for an
+/// initiative that never was a sketch.
+pub fn approve_initiative(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    version: Option<i64>,
+) -> Result<InitiativeView, StoreError> {
+    let project = get_project(tx, project_key)?;
+    let current = find(tx, project.id, id)?;
+    check_approval(tx, actor, project.id)?;
+    if let Some(version) = version
+        && version != current.version
+    {
+        return Err(conflict(format!(
+            "the initiative is at version {}, not {version}",
+            current.version
+        )));
+    }
+    match current.status {
+        InitiativeStatus::Proposed => {
+            let patch = InitiativePatch {
+                status: Some(InitiativeStatus::Planned),
+                ..InitiativePatch::default()
+            };
+            update_initiative(tx, now, actor, project_key, id, patch)
+        }
+        InitiativeStatus::Canceled => Err(conflict("a canceled initiative cannot be approved")),
+        _ if current.approved_version.is_none() => Err(conflict("the initiative is not a sketch")),
+        _ => {
+            if current.approved_version != Some(current.version) {
+                tx.execute(
+                    "UPDATE initiative SET approved_version = version, updated = ?1 WHERE id = ?2",
+                    [now, id],
+                )?;
+                record_approval(tx, now, actor, project.id, id, current.version)?;
+            }
+            view_of(tx, project.id, id, now)
+        }
+    }
+}
+
+pub(crate) fn record_approval(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    id: i64,
+    version: i64,
+) -> Result<(), StoreError> {
+    emit(
+        tx,
+        now,
+        actor,
+        project_id,
+        "initiative",
+        id,
+        "initiative.approved",
+        &json!({ "version": version }),
+    )
+}
+
+// ---- requirements ----
+
+fn check_text(text: &str) -> Result<(), StoreError> {
+    if !text.trim().is_empty() && text.chars().count() <= MAX_REQUIREMENT_CHARS {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "requirement text must be 1-{MAX_REQUIREMENT_CHARS} characters and not blank"
+        )))
+    }
+}
+
+fn find_requirement(
+    conn: &Connection,
+    initiative_id: i64,
+    id: i64,
+) -> Result<InitiativeRequirement, StoreError> {
+    conn.query_row(
+        &format!("{REQUIREMENT_SELECT} WHERE id = ?1 AND initiative_id = ?2"),
+        [id, initiative_id],
+        requirement_row,
+    )
+    .optional()?
+    .ok_or_else(|| not_found("requirement"))
+}
+
+fn bump(tx: &Transaction<'_>, now: i64, initiative_id: i64) -> Result<i64, StoreError> {
+    Ok(tx.query_row(
+        "UPDATE initiative SET version = version + 1, updated = ?1 WHERE id = ?2
+         RETURNING version",
+        [now, initiative_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn record(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    initiative: &Initiative,
+    kind: &str,
+    payload: &Value,
+) -> Result<(), StoreError> {
+    emit(
+        tx,
+        now,
+        actor,
+        initiative.project_id,
+        "initiative",
+        initiative.id,
+        kind,
+        payload,
+    )
+}
+
+fn editable(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+) -> Result<Initiative, StoreError> {
+    let project = get_project(conn, project_key)?;
+    let initiative = find(conn, project.id, id)?;
+    check_edit(actor, &initiative)?;
+    Ok(initiative)
+}
+
+pub fn add_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    new: NewRequirement,
+) -> Result<InitiativeRequirement, StoreError> {
+    check_text(&new.text)?;
+    let initiative = editable(tx, actor, project_key, id)?;
+    let status = new.status.unwrap_or(RequirementStatus::Open);
+    let author = AuthorKind::of(actor);
+    tx.execute(
+        "INSERT INTO initiative_requirement
+             (initiative_id, text, kind, status, author_id, author_kind, created, updated, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7,
+             (SELECT COALESCE(MAX(position), 0) + 1 FROM initiative_requirement
+              WHERE initiative_id = ?1))",
+        params![id, new.text, new.kind, status, actor.user_id, author, now],
+    )?;
+    let requirement_id = tx.last_insert_rowid();
+    let version = bump(tx, now, id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &initiative,
+        "initiative.requirement_added",
+        &json!({
+            "version": version,
+            "requirement_id": requirement_id,
+            "text": new.text,
+            "kind": new.kind,
+            "status": status,
+        }),
+    )?;
+    find_requirement(tx, id, requirement_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    requirement_id: i64,
+    patch: RequirementPatch,
+) -> Result<InitiativeRequirement, StoreError> {
+    let initiative = editable(tx, actor, project_key, id)?;
+    let current = find_requirement(tx, id, requirement_id)?;
+    let text = patch.text.unwrap_or_else(|| current.text.clone());
+    check_text(&text)?;
+    let kind = patch.kind.unwrap_or(current.kind);
+    let status = patch.status.unwrap_or(current.status);
+    let mut changes = Map::new();
+    if text != current.text {
+        changes.insert("text".into(), json!({ "from": current.text, "to": text }));
+    }
+    if kind != current.kind {
+        changes.insert("kind".into(), json!({ "from": current.kind, "to": kind }));
+    }
+    if status != current.status {
+        changes.insert(
+            "status".into(),
+            json!({ "from": current.status, "to": status }),
+        );
+    }
+    if changes.is_empty() {
+        return Ok(current);
+    }
+    tx.execute(
+        "UPDATE initiative_requirement SET text = ?1, kind = ?2, status = ?3, updated = ?4
+         WHERE id = ?5",
+        params![text, kind, status, now, requirement_id],
+    )?;
+    let version = bump(tx, now, id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &initiative,
+        "initiative.requirement_updated",
+        &json!({ "version": version, "requirement_id": requirement_id, "changes": changes }),
+    )?;
+    find_requirement(tx, id, requirement_id)
+}
+
+pub fn remove_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    requirement_id: i64,
+) -> Result<(), StoreError> {
+    let initiative = editable(tx, actor, project_key, id)?;
+    let current = find_requirement(tx, id, requirement_id)?;
+    tx.execute(
+        "DELETE FROM initiative_requirement WHERE id = ?1",
+        [requirement_id],
+    )?;
+    let version = bump(tx, now, id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &initiative,
+        "initiative.requirement_removed",
+        &json!({
+            "version": version,
+            "requirement_id": requirement_id,
+            "text": current.text,
+            "kind": current.kind,
+            "status": current.status,
+        }),
+    )
+}
+
+// ---- links ----
+
+/// Whether `from` leads to `to` over links of this kind.
+fn reaches(conn: &Connection, kind: LinkKind, from: i64, to: i64) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            "WITH RECURSIVE reached (id) AS (
+                 SELECT ?1
+                 UNION
+                 SELECT l.to_initiative FROM initiative_link l
+                 JOIN reached r ON l.from_initiative = r.id
+                 WHERE l.kind = ?2
+             )
+             SELECT 1 FROM reached WHERE id = ?3",
+            params![from, kind, to],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Links initiative `id` to `to` of the same project. Refused: a link to itself
+/// (invalid), one that exists already, and one that would close a cycle in a
+/// kind that forbids it (both conflicts).
+pub fn add_link(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    kind: LinkKind,
+    to: i64,
+) -> Result<InitiativeLink, StoreError> {
+    let project = get_project(tx, project_key)?;
+    let source = find(tx, project.id, id)?;
+    let target = find(tx, project.id, to).map_err(|err| match err {
+        StoreError::Rejected(_) => invalid(format!(
+            "initiative {to} not found in project {}",
+            project.key
+        )),
+        other => other,
+    })?;
+    if source.id == target.id {
+        return Err(invalid("an initiative cannot be linked to itself"));
+    }
+    // A link says something about both.
+    check_edit(actor, &source)?;
+    check_edit(actor, &target)?;
+    if kind.forbids_cycles() && reaches(tx, kind, to, id)? {
+        return Err(conflict(format!(
+            "initiative {to} already leads to initiative {id} by {} links, so this link would \
+             close a cycle",
+            kind.as_str()
+        )));
+    }
+    let (from, to) = if kind.is_symmetric() && id > to {
+        (to, id)
+    } else {
+        (id, to)
+    };
+    tx.execute(
+        "INSERT INTO initiative_link (kind, from_initiative, to_initiative, created, created_by)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![kind, from, to, now, actor.user_id],
+    )
+    .map_err(|err| {
+        refusal(err, || {
+            "the initiatives are already linked that way".to_string()
+        })
+    })?;
+    let link = InitiativeLink {
+        id: tx.last_insert_rowid(),
+        kind,
+        from,
+        to,
+    };
+    record(
+        tx,
+        now,
+        actor,
+        &source,
+        "initiative.link_added",
+        &json!(link),
+    )?;
+    Ok(link)
+}
+
+/// Removes a link from or to the initiative; any other link is not found.
+pub fn remove_link(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    link_id: i64,
+) -> Result<(), StoreError> {
+    let initiative = editable(tx, actor, project_key, id)?;
+    let link = tx
+        .query_row(
+            &format!(
+                "{LINK_SELECT} WHERE id = ?1 AND (from_initiative = ?2 OR to_initiative = ?2)"
+            ),
+            [link_id, id],
+            link_row,
+        )
+        .optional()?
+        .ok_or_else(|| not_found("link"))?;
+    let other = if link.from == id { link.to } else { link.from };
+    check_edit(actor, &find(tx, initiative.project_id, other)?)?;
+    tx.execute("DELETE FROM initiative_link WHERE id = ?1", [link_id])?;
+    record(
+        tx,
+        now,
+        actor,
+        &initiative,
+        "initiative.link_removed",
+        &json!(link),
+    )
+}

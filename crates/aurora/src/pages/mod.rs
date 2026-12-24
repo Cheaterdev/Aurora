@@ -37,6 +37,7 @@ mod ideas_view;
 mod image_size;
 mod inbox;
 mod inbox_actions;
+mod initiative_content;
 mod keys;
 mod keys_view;
 mod listing;
@@ -930,7 +931,7 @@ async fn load_initiative(
     id: i64,
 ) -> Result<data::InitiativeData, PageError> {
     Ok(store
-        .read(move |c| data::load_initiative(c, principal.user_id, &key, id))
+        .read(move |c| data::load_initiative(c, &principal, &key, id))
         .await?)
 }
 

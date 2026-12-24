@@ -383,7 +383,7 @@ fn initiatives(
     idea: &Idea,
 ) -> Result<Vec<Candidate>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT n.id, n.name, n.status FROM initiative n
+        "SELECT n.id, n.name, n.stage FROM initiative n
          WHERE n.project_id = ?1
            AND n.id NOT IN (SELECT initiative_id FROM idea_proposal
                             WHERE idea_id = ?2 AND initiative_id IS NOT NULL)

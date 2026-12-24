@@ -439,6 +439,12 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/initiatives/{id}` | Any | - |
 | PATCH | `/projects/{key}/initiatives/{id}` | Writer | - |
 | DELETE | `/projects/{key}/initiatives/{id}` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/approve` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/requirements` | Writer | - |
+| PATCH | `/projects/{key}/initiatives/{id}/requirements/{requirement}` | Writer | - |
+| DELETE | `/projects/{key}/initiatives/{id}/requirements/{requirement}` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/links` | Writer | - |
+| DELETE | `/projects/{key}/initiatives/{id}/links/{link}` | Writer | - |
 | GET | `/projects/{key}/ideas` | Any | - |
 | POST | `/projects/{key}/ideas` | Writer | - |
 | GET | `/projects/{key}/ideas/{number}` | Any | - |
@@ -2350,10 +2356,22 @@ lists a card whose newest revision waits for review as a review request. MCP:
 ## Initiatives
 
 An initiative is `{id, project_id, name, description, status, target_date,
-created, updated, progress, health}`; status is `planned`, `active`, `paused`,
-`completed` or `canceled`; `progress` is `{total, completed, canceled,
-started, open, done, done_ratio, percent}`; `health` is `on_track`,
-`at_risk`, `off_track` or `none`.
+created, updated, version, approved_version, progress, health}`; status is
+`proposed`, `planned`, `active`, `paused`, `completed` or `canceled`;
+`progress` is `{total, completed, canceled, started, open, done, done_ratio,
+percent}`; `health` is `on_track`, `at_risk`, `off_track` or `none`. The text
+(`description`) is at most 100000 characters.
+
+**Sketches.** `proposed` is the sketch stage (the pages call it "Sketch"). Only
+the owner, or an approver of the project (see [Ideas](#ideas)), moves a sketch
+to another status, drops it (`canceled`), reopens a dropped one or deletes it;
+an agent never does (`403`). Leaving the stage for any status but `canceled`
+is the approval: it records `approved_version` and writes
+`initiative.approved`. Anyone who may write edits a sketch; after its approval
+an agent can no longer change its name, text, requirements or links, while a
+person can, which leaves `approved_version` behind `version` until approved
+again. An agent cannot turn an initiative into a sketch after it was created.
+`version` rises with every change of the name, the text or a requirement.
 
 ### `GET /api/v1/projects/{key}/initiatives`
 
@@ -2366,8 +2384,36 @@ Body `{"name", "description"?, "status"?, "target_date"?}`. `201`.
 ### `GET /api/v1/projects/{key}/initiatives/{id}`
 
 Query `limit`, `offset` for the issue page. The initiative plus `issues`
-(`{number, identifier, title, column_id, state_type}`), `documents`, `total`,
-`limit`, `offset`.
+(`{number, identifier, title, column_id, state_type}`), `documents`,
+`requirements` (`{id, text, kind, status, author_id, author_kind, created,
+updated}`; an open question has kind `question`), `links` (`{id, kind, from,
+to}` with initiative ids, from and to this one), `total`, `limit`, `offset`.
+Documents are linked through the [document links](#documents).
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/approve`
+
+Body `{"version"?}`. Approves a sketch, which becomes `planned`, or the edits
+made to an approved one. `200`; `409` when `version` is not the current one, or
+the initiative is canceled or never was a sketch.
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/requirements`
+
+Body `{"text", "kind": "must"|"should"|"question", "status"?}`. `201`.
+
+### `PATCH` and `DELETE /api/v1/projects/{key}/initiatives/{id}/requirements/{requirement}`
+
+`PATCH` takes any of `text`, `kind`, `status` (`open`, `answered`, `covered`),
+`200`; `DELETE` is `204`.
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/links`
+
+Body `{"kind": "depends_on"|"part_of"|"conflicts_with"|"refines", "to": id}`,
+read as "`id` depends on `to`". `201`. A cycle of `depends_on` or `part_of`
+links and a repeated link are `409`.
+
+### `DELETE /api/v1/projects/{key}/initiatives/{id}/links/{link}`
+
+`204`.
 
 ### `PATCH /api/v1/projects/{key}/initiatives/{id}`
 

@@ -1054,7 +1054,15 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "review.thread_resolved"
         | "review.thread_reopened"
         // Follows from the cards and status, which are replayed.
-        | "initiative.completed" => {}
+        | "initiative.completed"
+        // The status an approval sets is in `initiative.updated`; requirements
+        // and links between initiatives are not modelled here.
+        | "initiative.approved"
+        | "initiative.requirement_added"
+        | "initiative.requirement_updated"
+        | "initiative.requirement_removed"
+        | "initiative.link_added"
+        | "initiative.link_removed" => {}
         // Ideas are not modelled here.
         "idea.created"
         | "idea.updated"
@@ -1166,7 +1174,7 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
     }
 
     let mut stmt =
-        conn.prepare("SELECT id, project_id, name, status, target_date FROM initiative")?;
+        conn.prepare("SELECT id, project_id, name, stage, target_date FROM initiative")?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
