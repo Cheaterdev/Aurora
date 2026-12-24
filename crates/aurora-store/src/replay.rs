@@ -7,10 +7,11 @@
 //!
 //! Projects (key, name), columns (names), issue types, labels, issues (project,
 //! number, title, type, column, assignee, parent, initiative, priority, labels,
-//! archived), initiatives (name, status, target date), links, comments (issue,
-//! parent, author, mentions, edited, deleted; only the ones a reader sees),
-//! documents (parent, title, archived, revision, body length), document links
-//! registered agents (name, user, triggers, limits, allowed projects, placement
+//! archived), initiatives (name, status, target date), their requirements
+//! (text, kind, status, order) and the links between them, links, comments
+//! (issue, parent, author, mentions, edited, deleted; only the ones a reader
+//! sees), documents (parent, title, archived, revision, body length), document
+//! links (to issues and initiatives), registered agents (name, user, triggers, limits, allowed projects, placement
 //! and tool),
 //! registered extensions (name, version, enabled, permissions),
 //! webhooks (project, name, enabled),
@@ -68,6 +69,13 @@ pub struct Snapshot {
     pub issues: BTreeMap<i64, IssueSnap>,
     /// initiative id -> initiative
     pub initiatives: BTreeMap<i64, InitiativeSnap>,
+    /// requirement id -> (initiative id, text, kind, status)
+    pub requirements: BTreeMap<i64, (i64, String, String, String)>,
+    /// initiative id -> its requirement ids in order; only initiatives that
+    /// have some
+    pub requirement_order: BTreeMap<i64, Vec<i64>>,
+    /// link id -> (kind, from initiative, to initiative)
+    pub initiative_links: BTreeMap<i64, (String, i64, i64)>,
     /// link id -> (kind, project id, from number, to number); a `relates` link
     /// has the lower number first
     pub links: BTreeMap<i64, (String, i64, i64, i64)>,
@@ -626,6 +634,69 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                 return Err("issues still point at the deleted initiative".into());
             }
             s.initiatives.remove(&e.entity_id);
+            // The database deletes its requirements and links with it.
+            s.requirements.retain(|_, r| r.0 != e.entity_id);
+            s.requirement_order.remove(&e.entity_id);
+            s.initiative_links
+                .retain(|_, (_, from, to)| *from != e.entity_id && *to != e.entity_id);
+        }
+        "initiative.requirement_added" => {
+            entry(&mut s.initiatives, e.entity_id, "initiative")?;
+            let id = int(&p["requirement_id"])?;
+            s.requirements.insert(
+                id,
+                (
+                    e.entity_id,
+                    text(&p["text"])?,
+                    text(&p["kind"])?,
+                    text(&p["status"])?,
+                ),
+            );
+            s.requirement_order.entry(e.entity_id).or_default().push(id);
+        }
+        "initiative.requirement_updated" => {
+            let id = int(&p["requirement_id"])?;
+            let requirement = entry(&mut s.requirements, id, "requirement")?;
+            for (field, change) in changes(p)? {
+                let to = text(&change["to"])?;
+                match field.as_str() {
+                    "text" => requirement.1 = to,
+                    "kind" => requirement.2 = to,
+                    "status" => requirement.3 = to,
+                    other => return Err(format!("unknown requirement field {other}")),
+                }
+            }
+        }
+        "initiative.requirement_moved" => {
+            let order = entry(&mut s.requirement_order, e.entity_id, "requirements of")?;
+            let (id, other) = (int(&p["requirement_id"])?, int(&p["swapped_with"])?);
+            let at = |wanted: i64| order.iter().position(|r| *r == wanted);
+            match (at(id), at(other)) {
+                (Some(a), Some(b)) if a.abs_diff(b) == 1 => order.swap(a, b),
+                _ => return Err("the moved requirements are not next to each other".into()),
+            }
+        }
+        "initiative.requirement_removed" => {
+            let id = int(&p["requirement_id"])?;
+            if s.requirements.remove(&id).is_none() {
+                return Err("no such requirement at this point of the log".into());
+            }
+            let order = entry(&mut s.requirement_order, e.entity_id, "requirements of")?;
+            order.retain(|r| *r != id);
+            if order.is_empty() {
+                s.requirement_order.remove(&e.entity_id);
+            }
+        }
+        "initiative.link_added" => {
+            s.initiative_links.insert(
+                int(&p["id"])?,
+                (text(&p["kind"])?, int(&p["from"])?, int(&p["to"])?),
+            );
+        }
+        "initiative.link_removed" => {
+            if s.initiative_links.remove(&int(&p["id"])?).is_none() {
+                return Err("no such initiative link at this point of the log".into());
+            }
         }
         "issue.updated" => {
             let issue = entry(&mut s.issues, e.entity_id, "issue")?;
@@ -1056,14 +1127,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "review.thread_reopened"
         // Follows from the cards and status, which are replayed.
         | "initiative.completed"
-        // The status an approval sets is in `initiative.updated`; requirements
-        // and links between initiatives are not modelled here.
-        | "initiative.approved"
-        | "initiative.requirement_added"
-        | "initiative.requirement_updated"
-        | "initiative.requirement_removed"
-        | "initiative.link_added"
-        | "initiative.link_removed" => {}
+        // The status an approval sets is in `initiative.updated`.
+        | "initiative.approved" => {}
         // Ideas are not modelled here.
         "idea.created"
         | "idea.updated"
@@ -1190,6 +1255,40 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
     for row in rows {
         let (id, initiative) = row?;
         s.initiatives.insert(id, initiative);
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, initiative_id, text, kind, status FROM initiative_requirement
+         ORDER BY initiative_id, position, id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            (
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ),
+        ))
+    })?;
+    for row in rows {
+        let (id, requirement) = row?;
+        s.requirement_order
+            .entry(requirement.0)
+            .or_default()
+            .push(id);
+        s.requirements.insert(id, requirement);
+    }
+
+    let mut stmt =
+        conn.prepare("SELECT id, kind, from_initiative, to_initiative FROM initiative_link")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+    })?;
+    for row in rows {
+        let (id, link) = row?;
+        s.initiative_links.insert(id, link);
     }
 
     let mut stmt = conn.prepare(
@@ -1558,6 +1657,24 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
         "initiative",
         &from_log.initiatives,
         &from_tables.initiatives,
+        &mut out,
+    );
+    diff_map(
+        "initiative requirement",
+        &from_log.requirements,
+        &from_tables.requirements,
+        &mut out,
+    );
+    diff_map(
+        "requirement order of initiative",
+        &from_log.requirement_order,
+        &from_tables.requirement_order,
+        &mut out,
+    );
+    diff_map(
+        "initiative link",
+        &from_log.initiative_links,
+        &from_tables.initiative_links,
         &mut out,
     );
     diff_map("link", &from_log.links, &from_tables.links, &mut out);

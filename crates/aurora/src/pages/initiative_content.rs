@@ -41,13 +41,23 @@ fn kind_name(kind: RequirementKind) -> &'static str {
     }
 }
 
+fn move_button(id: i64, text: &str, direction: &str, label: &str) -> Markup {
+    html! {
+        button.btn data-variant="outline" type="button"
+            data-action="move-initiative-requirement" data-id=(id) data-direction=(direction) {
+            (label)
+            span.sr-only { " " (text) }
+        }
+    }
+}
+
 pub(super) fn requirements_section(data: &InitiativeData) -> Markup {
     html! {
         section.surface-card aria-labelledby="requirements-heading" {
             h2 #requirements-heading { "Requirements and open questions" }
             @if !data.detail.requirements.is_empty() {
                 ul.links-list {
-                    @for item in &data.detail.requirements {
+                    @for (index, item) in data.detail.requirements.iter().enumerate() {
                         li {
                             span.badge data-variant="secondary" { (kind_name(item.kind)) }
                             " " (item.text) " "
@@ -65,6 +75,14 @@ pub(super) fn requirements_section(data: &InitiativeData) -> Markup {
                                     @if next == RequirementStatus::Open { "Reopen" } @else { "Mark answered" }
                                     span.sr-only { " " (item.text) }
                                 }
+                                " "
+                            }
+                            @if index > 0 {
+                                (move_button(item.id, &item.text, "up", "Move up"))
+                                " "
+                            }
+                            @if index + 1 < data.detail.requirements.len() {
+                                (move_button(item.id, &item.text, "down", "Move down"))
                                 " "
                             }
                             button.btn.danger data-variant="outline" type="button"

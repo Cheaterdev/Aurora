@@ -353,6 +353,57 @@ pub fn update_requirement(
     find_requirement(tx, id, requirement_id)
 }
 
+/// Swaps a requirement with the one above (`up`) or below it and returns the
+/// requirements in their order. At the end of the list nothing changes.
+pub fn move_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    requirement_id: i64,
+    up: bool,
+) -> Result<Vec<InitiativeRequirement>, StoreError> {
+    let initiative = editable(tx, actor, project_key, id)?;
+    let ordered = requirements(tx, id)?;
+    let Some(at) = ordered.iter().position(|r| r.id == requirement_id) else {
+        return Err(not_found("requirement"));
+    };
+    let beside = if up { at.checked_sub(1) } else { Some(at + 1) };
+    let Some(other) = beside.and_then(|index| ordered.get(index)) else {
+        return Ok(ordered);
+    };
+    let position = |row: i64| -> rusqlite::Result<i64> {
+        tx.query_row(
+            "SELECT position FROM initiative_requirement WHERE id = ?1",
+            [row],
+            |r| r.get(0),
+        )
+    };
+    let own = position(requirement_id)?;
+    let theirs = position(other.id)?;
+    for (row, to) in [(requirement_id, theirs), (other.id, own)] {
+        tx.execute(
+            "UPDATE initiative_requirement SET position = ?1, updated = ?2 WHERE id = ?3",
+            [to, now, row],
+        )?;
+    }
+    let version = bump(tx, now, id)?;
+    record(
+        tx,
+        now,
+        actor,
+        &initiative,
+        "initiative.requirement_moved",
+        &json!({
+            "version": version,
+            "requirement_id": requirement_id,
+            "swapped_with": other.id,
+        }),
+    )?;
+    requirements(tx, id)
+}
+
 pub fn remove_requirement(
     tx: &Transaction<'_>,
     now: i64,

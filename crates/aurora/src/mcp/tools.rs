@@ -1256,6 +1256,22 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         write_spec(
+            "move_initiative_requirement",
+            "Swap an initiative's requirement with the one above or below it; at the end of the list nothing changes.",
+            initiative_schema(
+                vec![
+                    ("requirement_id", integer("Requirement id")),
+                    (
+                        "direction",
+                        json!({"type": "string", "enum": ["up", "down"]}),
+                    ),
+                ],
+                &["requirement_id", "direction"],
+            ),
+            false,
+            false,
+        ),
+        write_spec(
             "remove_initiative_requirement",
             "Remove a requirement from an initiative.",
             initiative_schema(
@@ -2845,6 +2861,7 @@ async fn run(
         | "update_initiative"
         | "add_initiative_requirement"
         | "update_initiative_requirement"
+        | "move_initiative_requirement"
         | "remove_initiative_requirement"
         | "link_initiatives"
         | "unlink_initiatives" => change_initiative(store, p, name, args, key).await,
@@ -3198,6 +3215,22 @@ async fn change_initiative(
                     patch,
                 )?;
                 Ok(made(said, js(&changed)))
+            })
+            .await
+        }
+        "move_initiative_requirement" => {
+            let requirement = args.req_i64("requirement_id")?;
+            let up = match args.req_str("direction")?.as_str() {
+                "up" => true,
+                "down" => false,
+                _ => return Err(expected("direction", "up or down")),
+            };
+            args.finish()?;
+            write_tool(store, request, move |tx| {
+                let now = now_millis();
+                let ordered =
+                    initiative_content::move_requirement(tx, now, &p, &key, id, requirement, up)?;
+                Ok(made(said, js(&ordered)))
             })
             .await
         }

@@ -443,6 +443,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/initiatives/{id}/requirements` | Writer | - |
 | PATCH | `/projects/{key}/initiatives/{id}/requirements/{requirement}` | Writer | - |
 | DELETE | `/projects/{key}/initiatives/{id}/requirements/{requirement}` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/requirements/{requirement}/move` | Writer | - |
 | POST | `/projects/{key}/initiatives/{id}/links` | Writer | - |
 | DELETE | `/projects/{key}/initiatives/{id}/links/{link}` | Writer | - |
 | GET | `/projects/{key}/ideas` | Any | - |
@@ -2407,6 +2408,11 @@ Body, any of `text`, `kind`, `status` (`open`, `answered`, `covered`). `200`.
 ### `DELETE /api/v1/projects/{key}/initiatives/{id}/requirements/{requirement}`
 
 `204`.
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/requirements/{requirement}/move`
+
+Body `{"direction": "up"|"down"}`. Swaps the requirement with its neighbour; at
+the end of the list nothing changes. `200` with the requirements in their order.
 
 ### `POST /api/v1/projects/{key}/initiatives/{id}/links`
 

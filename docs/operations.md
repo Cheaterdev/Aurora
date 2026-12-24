@@ -63,8 +63,10 @@ still fails it.
 log with the tables: projects (key, name), columns (names), issue types,
 labels, issues (project, number, title, type, column, assignee, parent,
 initiative, priority, labels, archived), initiatives (name, status, target
-date), links, comments (issue, parent, author, mentions, edited, deleted),
-documents (parent, title, archived, revision, body length), document links and
+date), initiative requirements (text, kind, status, order) and links between
+initiatives, links, comments (issue, parent, author, mentions, edited, deleted),
+documents (parent, title, archived, revision, body length), document links (to
+issues and initiatives) and
 agents (name, user, triggers, limits, allowed projects), the length of each
 project's rules text and each agent's prompt template overrides (project,
 issue type, text length). An event kind the

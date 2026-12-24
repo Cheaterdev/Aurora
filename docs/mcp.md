@@ -228,6 +228,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `update_initiative` | **project**, **id**, name, description, status, target_date, request_id | no | - |
 | `add_initiative_requirement` | **project**, **id**, **text**, **kind**, status, request_id | no | - |
 | `update_initiative_requirement` | **project**, **id**, **requirement_id**, text, kind, status, request_id | no | - |
+| `move_initiative_requirement` | **project**, **id**, **requirement_id**, **direction**, request_id | no | - |
 | `remove_initiative_requirement` | **project**, **id**, **requirement_id**, request_id | no | - |
 | `link_initiatives` | **project**, **id**, **kind**, **to**, request_id | no | - |
 | `unlink_initiatives` | **project**, **id**, **link_id**, request_id | no | - |
@@ -767,6 +768,11 @@ issues. Who may change and approve what is the same as in "Initiatives" of
 ### `update_initiative_requirement`
 
 `project`, `id`, `requirement_id` and any of `text`, `kind`, `status`.
+
+### `move_initiative_requirement`
+
+`project`, `id`, `requirement_id`, `direction` (`up` or `down`). Returns the
+requirements in their order.
 
 ### `remove_initiative_requirement`
 

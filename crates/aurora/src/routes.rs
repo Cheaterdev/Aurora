@@ -843,6 +843,11 @@ fn api_tables() -> (Table, Table) {
             patch(update_initiative_requirement).delete(remove_initiative_requirement),
         )
         .route(
+            "/projects/{key}/initiatives/{id}/requirements/{requirement}/move",
+            &["POST"],
+            post(move_initiative_requirement),
+        )
+        .route(
             "/projects/{key}/initiatives/{id}/links",
             &["POST"],
             post(add_initiative_link),
@@ -2996,6 +3001,33 @@ async fn remove_initiative_requirement(
 ) -> ApiResult<Response> {
     idem::empty(&store, move |tx| {
         initiative_content::remove_requirement(tx, now_millis(), &actor, &key, id, requirement)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequirementMove {
+    direction: MoveDirection,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MoveDirection {
+    Up,
+    Down,
+}
+
+async fn move_initiative_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id, requirement)): Path<(String, i64, i64)>,
+    ApiJson(body): ApiJson<RequirementMove>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let now = now_millis();
+        let up = matches!(body.direction, MoveDirection::Up);
+        initiative_content::move_requirement(tx, now, &actor, &key, id, requirement, up)
     })
     .await
 }

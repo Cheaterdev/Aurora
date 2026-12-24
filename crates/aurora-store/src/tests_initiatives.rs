@@ -1789,3 +1789,149 @@ async fn a_history_of_sketches_requirements_and_links_passes_the_integrity_check
     }
     s.store.close().await;
 }
+
+/// What the tables hold is compared with the log: a requirement, a link between
+/// initiatives or a document link that is changed or missing is reported.
+#[tokio::test]
+async fn the_integrity_check_reports_a_changed_or_missing_requirement_link_or_document() {
+    use crate::documents::{DocumentTarget, NewDocument, create_document};
+    use crate::ideas::{LinkKind, NewRequirement, RequirementKind};
+    use crate::initiative_content::{add_link, add_requirement};
+    use crate::initiatives::create_initiative;
+
+    let s = setup().await;
+    s.store
+        .write(|tx| {
+            let owner = crate::tests_support::test_actor(tx);
+            let a = create_initiative(tx, 10, &owner, "TRK", named("A"))?
+                .initiative
+                .id;
+            let b = create_initiative(tx, 10, &owner, "TRK", named("B"))?
+                .initiative
+                .id;
+            for text in ["first", "second"] {
+                let new = NewRequirement {
+                    text: text.into(),
+                    kind: RequirementKind::Must,
+                    status: None,
+                };
+                add_requirement(tx, 11, &owner, "TRK", a, new)?;
+            }
+            add_link(tx, 12, &owner, "TRK", a, LinkKind::DependsOn, b)?;
+            let new = NewDocument {
+                title: "Plan".into(),
+                body: None,
+                parent: None,
+            };
+            let doc = create_document(tx, 13, &owner, "TRK", new)?.document.id;
+            let target = DocumentTarget::Initiative(a);
+            crate::documents::add_link(tx, 14, &owner, "TRK", doc, target)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let cases = [
+        (
+            "UPDATE initiative_requirement SET text = 'other' WHERE position = 1",
+            "initiative requirement",
+        ),
+        (
+            "DELETE FROM initiative_requirement WHERE position = 2",
+            "initiative requirement",
+        ),
+        (
+            "UPDATE initiative_requirement SET position = 3 - position",
+            "requirement order",
+        ),
+        (
+            "UPDATE initiative_link SET kind = 'refines'",
+            "initiative link",
+        ),
+        ("DELETE FROM initiative_link", "initiative link"),
+        ("DELETE FROM document_link", "document link"),
+    ];
+    for (damage, reported) in cases {
+        let found = s
+            .store
+            .write(move |tx| {
+                tx.execute_batch("SAVEPOINT damage")?;
+                tx.execute_batch(damage)?;
+                let report = crate::invariants::check(tx);
+                tx.execute_batch("ROLLBACK TO damage; RELEASE damage")?;
+                Ok(format!("{:?}", report.failed()))
+            })
+            .await
+            .unwrap();
+        assert!(found.contains(reported), "{damage}: {found}");
+    }
+    let report = s
+        .store
+        .read(|c| Ok(crate::invariants::check(c)))
+        .await
+        .unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+    s.store.close().await;
+}
+
+#[tokio::test]
+async fn requirements_move_up_and_down_and_stop_at_the_ends() {
+    use crate::ideas::{NewRequirement, RequirementKind};
+    use crate::initiative_content::{add_requirement, approve_initiative, move_requirement};
+    use crate::initiatives::create_initiative;
+
+    let s = setup().await;
+    s.store
+        .write(|tx| {
+            let owner = crate::tests_support::test_actor(tx);
+            let new = NewInitiative {
+                status: Some(InitiativeStatus::Proposed),
+                ..named("A")
+            };
+            let a = create_initiative(tx, 10, &owner, "TRK", new)?.initiative.id;
+            let mut ids = Vec::new();
+            for text in ["one", "two", "three"] {
+                let new = NewRequirement {
+                    text: text.into(),
+                    kind: RequirementKind::Must,
+                    status: None,
+                };
+                ids.push(add_requirement(tx, 11, &owner, "TRK", a, new)?.id);
+            }
+            let order = |list: Vec<crate::initiative_content::InitiativeRequirement>| {
+                list.into_iter().map(|r| r.id).collect::<Vec<_>>()
+            };
+            let moved = move_requirement(tx, 12, &ROBOT, "TRK", a, ids[2], true)?;
+            assert_eq!(order(moved), [ids[0], ids[2], ids[1]]);
+            let moved = move_requirement(tx, 13, &ROBOT, "TRK", a, ids[0], false)?;
+            assert_eq!(order(moved), [ids[2], ids[0], ids[1]]);
+            let version = |tx: &Transaction<'_>| {
+                tx.query_row("SELECT version FROM initiative WHERE id = ?1", [a], |r| {
+                    r.get::<_, i64>(0)
+                })
+            };
+            let before = version(tx)?;
+            let same = move_requirement(tx, 14, &ROBOT, "TRK", a, ids[2], true)?;
+            assert_eq!(order(same), [ids[2], ids[0], ids[1]]);
+            assert_eq!(version(tx)?, before);
+            assert!(is_not_found(
+                move_requirement(tx, 15, &ROBOT, "TRK", a, 999, true).unwrap_err()
+            ));
+            approve_initiative(tx, 16, &owner, "TRK", a, None)?;
+            assert!(matches!(
+                rejection(move_requirement(tx, 17, &ROBOT, "TRK", a, ids[0], true).unwrap_err()),
+                Rejection::Forbidden(_)
+            ));
+            move_requirement(tx, 18, &owner, "TRK", a, ids[0], true)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let report = s
+        .store
+        .read(|c| Ok(crate::invariants::check(c)))
+        .await
+        .unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
+    s.store.close().await;
+}

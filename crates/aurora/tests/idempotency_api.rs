@@ -2756,6 +2756,13 @@ fn samples(w: &World) -> Vec<Sample> {
         )
         .body(json!({"status": "covered"}), json!({"status": "answered"})),
         sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/requirements/{requirement}/move",
+            &format!("{p}/initiatives/{}/requirements/1/move", w.init_sketch),
+            200,
+        )
+        .body(json!({"direction": "down"}), json!({"direction": "up"})),
+        sample(
             "DELETE",
             "/projects/{key}/initiatives/{id}/requirements/{requirement}",
             &format!("{p}/initiatives/{}/requirements/2", w.init_sketch),
@@ -3851,6 +3858,13 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
                    "status": "answered"}),
             json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 1,
                    "status": "covered"}),
+        ),
+        (
+            "move_initiative_requirement",
+            json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 1,
+                   "direction": "down"}),
+            json!({"project": "TRK", "id": w.init_sketch, "requirement_id": 1,
+                   "direction": "up"}),
         ),
         (
             "remove_initiative_requirement",

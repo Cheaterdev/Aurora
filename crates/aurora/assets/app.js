@@ -717,6 +717,8 @@
       initiativeAction(button, 'POST', '/approve', { version: Number(button.dataset.version) });
     } else if (action === 'mark-initiative-requirement') {
       initiativeAction(button, 'PATCH', '/requirements/' + button.dataset.id, { status: button.dataset.status });
+    } else if (action === 'move-initiative-requirement') {
+      initiativeAction(button, 'POST', '/requirements/' + button.dataset.id + '/move', { direction: button.dataset.direction });
     } else if (action === 'remove-initiative-requirement') {
       initiativeAction(button, 'DELETE', '/requirements/' + button.dataset.id);
     } else if (action === 'remove-initiative-link') {
