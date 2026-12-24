@@ -8,8 +8,8 @@ use crate::tests_support::projects::{create_issue_type, create_label, create_pro
 use crate::{Store, StoreError};
 
 struct Setup {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     columns: Vec<i64>,
     type_id: i64,
 }

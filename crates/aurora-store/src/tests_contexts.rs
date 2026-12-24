@@ -65,8 +65,8 @@ fn named(name: &str) -> NewContext {
 /// `builder` (may manage contexts) and `coordinator` (may not). Returns the
 /// store and the two agents' ids and user ids.
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     builder: (i64, i64),
     coordinator: (i64, i64),
 }

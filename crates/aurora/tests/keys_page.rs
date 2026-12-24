@@ -47,6 +47,12 @@ struct Server {
     _dir: tempfile::TempDir,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.store.close_blocking();
+    }
+}
+
 impl Server {
     async fn start() -> Server {
         let dir = tempfile::tempdir().unwrap();

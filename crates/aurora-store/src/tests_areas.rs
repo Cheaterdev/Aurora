@@ -95,8 +95,8 @@ fn declared_areas_are_compared_with_the_files_that_changed() {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     builder: i64,
     coordinator: i64,
 }

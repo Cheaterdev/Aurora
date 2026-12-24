@@ -42,8 +42,8 @@ fn is_conflict(err: StoreError) -> bool {
 }
 
 struct S {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     clock: AtomicI64,
 }
 

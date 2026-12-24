@@ -17,6 +17,12 @@ struct Server {
     _stop: oneshot::Sender<()>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.store.close_blocking();
+    }
+}
+
 async fn start(dir: &Path) -> Server {
     let store = Store::open(dir.join("test.db")).unwrap();
     store

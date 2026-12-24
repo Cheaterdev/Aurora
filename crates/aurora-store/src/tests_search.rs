@@ -14,8 +14,8 @@ use crate::tests_support::{documents, issues, projects, test_actor};
 use crate::{Store, StoreError};
 
 struct T {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
 }
 
 /// Projects TRK and OTH, each with a Task type and no issues.

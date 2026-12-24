@@ -71,11 +71,13 @@ struct Server {
     cookie: String,
     owner: String,
     stop: Option<oneshot::Sender<()>>,
+    store: Store,
     _dir: tempfile::TempDir,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.store.close_blocking();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -116,6 +118,7 @@ impl Server {
             cookie,
             owner: String::new(),
             stop: Some(stop),
+            store,
             _dir: dir,
         };
         let resp = send(

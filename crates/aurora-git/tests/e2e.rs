@@ -218,7 +218,6 @@ fn log_file(dir: &Path, stem: &str) -> (PathBuf, std::fs::File) {
 }
 
 struct World {
-    dir: tempfile::TempDir,
     db: PathBuf,
     port: u16,
     owner: String,
@@ -226,6 +225,8 @@ struct World {
     ext_key: String,
     config: PathBuf,
     state: PathBuf,
+    // Last, so the server is dead before its folder is removed.
+    dir: tempfile::TempDir,
 }
 
 impl World {

@@ -48,8 +48,8 @@ fn rejection(err: StoreError) -> Rejection {
 }
 
 struct World {
-    dir: tempfile::TempDir,
     store: Store,
+    dir: tempfile::TempDir,
 }
 
 async fn world() -> World {

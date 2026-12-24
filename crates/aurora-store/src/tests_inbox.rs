@@ -42,8 +42,8 @@ fn target(column_id: i64) -> MoveTarget {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     owner: Principal,
     agent: Principal,
     agent_id: i64,

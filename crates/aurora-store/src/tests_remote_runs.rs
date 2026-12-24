@@ -30,8 +30,8 @@ fn owner(tx: &rusqlite::Transaction<'_>) -> Principal {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     agent: i64,
 }
 

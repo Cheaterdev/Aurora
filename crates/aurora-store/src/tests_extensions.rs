@@ -47,8 +47,8 @@ fn manifest(name: &str, permissions: &[&str]) -> Manifest {
 }
 
 struct World {
-    dir: tempfile::TempDir,
     store: Store,
+    dir: tempfile::TempDir,
 }
 
 async fn world() -> World {

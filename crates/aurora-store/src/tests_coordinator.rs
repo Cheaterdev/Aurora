@@ -16,8 +16,8 @@ use crate::{Store, StoreError};
 const NOW: i64 = 1_000_000;
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     /// Coordinator registered for TRK and OTH.
     coordinator: i64,
     /// Worker registered for TRK and OTH.

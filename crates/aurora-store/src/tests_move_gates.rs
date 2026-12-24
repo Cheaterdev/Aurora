@@ -16,8 +16,8 @@ use crate::{Store, StoreError};
 const READY_TEXT: &str = "Goal: a thing\nDone when: it works";
 
 struct Board {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     project_id: i64,
     owner: Principal,
     agent: Principal,

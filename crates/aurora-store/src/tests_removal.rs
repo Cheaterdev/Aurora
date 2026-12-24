@@ -12,8 +12,8 @@ use crate::runs::{self, NewRun, Outcome, RunReason, RunStatus};
 use crate::{Store, StoreError};
 
 struct Board {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     owner: Principal,
     agent: Principal,
     canceled: i64,

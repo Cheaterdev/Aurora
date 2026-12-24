@@ -24,8 +24,8 @@ const ANN: Principal = Principal {
 
 /// TRK-1 is completed, TRK-2 is open.
 struct Fixture {
-    dir: tempfile::TempDir,
     store: Store,
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {

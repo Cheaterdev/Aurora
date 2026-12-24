@@ -16,6 +16,12 @@ struct Server {
     _stop: oneshot::Sender<()>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.store.close_blocking();
+    }
+}
+
 impl Server {
     async fn start() -> Server {
         let dir = tempfile::tempdir().unwrap();

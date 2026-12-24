@@ -183,12 +183,14 @@ impl Api {
 
 struct Server {
     api: Api,
+    store: Store,
     _dir: tempfile::TempDir,
     stop: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.store.close_blocking();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -205,7 +207,7 @@ async fn start() -> Server {
     let (stop, stopped) = oneshot::channel::<()>();
     tokio::spawn(aurora::serve(
         listener,
-        store,
+        store.clone(),
         async {
             let _ = stopped.await;
         },
@@ -256,6 +258,7 @@ async fn start() -> Server {
     }
     Server {
         api,
+        store,
         _dir: dir,
         stop: Some(stop),
     }

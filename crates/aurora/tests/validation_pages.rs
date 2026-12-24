@@ -71,6 +71,12 @@ struct World {
     dir: tempfile::TempDir,
 }
 
+impl Drop for World {
+    fn drop(&mut self) {
+        self.store.close_blocking();
+    }
+}
+
 impl World {
     /// A server with project TRK and its task 1.
     async fn start() -> World {

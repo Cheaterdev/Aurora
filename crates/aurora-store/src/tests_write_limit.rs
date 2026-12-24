@@ -26,8 +26,8 @@ fn owner() -> Principal {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     agent: i64,
     agent_user: i64,
 }

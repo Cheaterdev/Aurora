@@ -42,8 +42,8 @@ fn message(err: StoreError) -> String {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     /// (backlog column, completed column, label "hold") per project.
     source: (i64, i64, i64),
     target: (i64, i64, i64),

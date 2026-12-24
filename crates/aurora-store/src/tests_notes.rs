@@ -35,8 +35,8 @@ fn rejection(err: StoreError) -> Rejection {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     /// Documents: `a`, `b` in TRK, `other` in OTH.
     a: i64,
     b: i64,

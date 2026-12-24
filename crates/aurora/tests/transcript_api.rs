@@ -48,6 +48,7 @@ struct Server {
     owner: String,
     db: PathBuf,
     data: PathBuf,
+    store: Store,
     _dir: tempfile::TempDir,
     stop: Option<oneshot::Sender<()>>,
     done: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
@@ -55,6 +56,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.store.close_blocking();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -105,7 +107,7 @@ impl Server {
         let (stop, stopped) = oneshot::channel::<()>();
         let done = tokio::spawn(aurora::serve_with(
             listener,
-            store,
+            store.clone(),
             async {
                 let _ = stopped.await;
             },
@@ -115,6 +117,7 @@ impl Server {
         Server {
             addr,
             owner,
+            store,
             data: dir.path().to_path_buf(),
             db,
             _dir: dir,

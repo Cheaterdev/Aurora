@@ -19,6 +19,7 @@ const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 struct Server {
     addr: std::net::SocketAddr,
     key: String,
+    store: Store,
     _dir: tempfile::TempDir,
     stop: Option<oneshot::Sender<()>>,
 }
@@ -33,7 +34,7 @@ impl Server {
         let (stop, stopped) = oneshot::channel::<()>();
         tokio::spawn(aurora::serve(
             listener,
-            store,
+            store.clone(),
             async {
                 let _ = stopped.await;
             },
@@ -42,6 +43,7 @@ impl Server {
         Server {
             addr,
             key,
+            store,
             _dir: dir,
             stop: Some(stop),
         }
@@ -78,6 +80,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.store.close_blocking();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }

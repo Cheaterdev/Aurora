@@ -493,9 +493,9 @@ const NOW: i64 = 1_767_225_600_000; // 2026-01-01T00:00:00Z
 const HOUR: i64 = 3_600_000;
 
 struct Fx {
-    _dir: tempfile::TempDir,
     path: PathBuf,
     store: Store,
+    _dir: tempfile::TempDir,
     /// The agent with no instructions (the built-in default applies).
     plain: i64,
     /// An agent with its own instructions.

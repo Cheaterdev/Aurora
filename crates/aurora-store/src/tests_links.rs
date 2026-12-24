@@ -14,8 +14,8 @@ use crate::tests_support::projects::{create_issue_type, create_project};
 use crate::{Store, StoreError};
 
 struct Setup {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     /// backlog, todo, in progress, done, canceled
     columns: Vec<i64>,
 }

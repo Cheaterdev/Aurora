@@ -109,6 +109,13 @@ struct Api {
     addr: String,
     key: String,
     folder: PathBuf,
+    store: Store,
+}
+
+impl Drop for Api {
+    fn drop(&mut self) {
+        self.store.close_blocking();
+    }
 }
 
 impl Api {
@@ -225,6 +232,7 @@ async fn start() -> (tempfile::TempDir, Api, oneshot::Sender<()>) {
         addr,
         key,
         folder: dir.path().join("artifacts"),
+        store,
     };
     for project in ["TRK", "OTH"] {
         api.json(

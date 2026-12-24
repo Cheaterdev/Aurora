@@ -50,6 +50,13 @@ pub struct Server {
     _stop: oneshot::Sender<()>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        // The server task still holds the store; the test's folder goes next.
+        self.store.close_blocking();
+    }
+}
+
 impl Server {
     pub async fn start(dir: &Path) -> Server {
         let data = dir.join("data");

@@ -64,6 +64,13 @@ struct Server {
     _dir: tempfile::TempDir,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        // The server task still holds the store; its folder goes next.
+        self.store.close_blocking();
+    }
+}
+
 impl Server {
     async fn start() -> Server {
         Server::start_with(None).await

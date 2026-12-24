@@ -39,8 +39,8 @@ fn abs(name: &str) -> String {
 }
 
 pub(crate) struct World {
-    _dir: tempfile::TempDir,
     pub(crate) store: Store,
+    _dir: tempfile::TempDir,
     agent: i64,
     /// The user of the agent that makes the runs.
     pub(crate) bot: i64,

@@ -19,6 +19,10 @@ cargo fmt --all
 
 A task is not finished until build, tests and clippy pass.
 
+Builders and batch runs never put a cargo target folder (`CARGO_TARGET_DIR`) in the system temp folder: it grows to tens of gigabytes and fills the system drive.
+
+A test run must leave the temp folder as it found it. Make folders with `tempfile` and let them drop after whatever holds files open in them.
+
 ## Working rules
 
 - **One task, one session.** Do what the task asks, nothing more. If the task is too big for one session or says too little to act on, say so in a comment on the task instead of guessing.

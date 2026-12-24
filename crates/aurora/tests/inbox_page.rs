@@ -24,6 +24,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.store.close_blocking();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }

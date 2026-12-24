@@ -54,8 +54,8 @@ fn rejection(err: StoreError) -> Rejection {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
 }
 
 /// Projects TRK (issues 1 to 3) and OTH (issue 4); agents `robot` and `helper`.

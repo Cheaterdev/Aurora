@@ -32,6 +32,12 @@ struct Server {
     _stop: oneshot::Sender<()>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.store.close_blocking();
+    }
+}
+
 fn owner() -> Principal {
     Principal {
         user_id: 1,

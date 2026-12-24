@@ -100,7 +100,7 @@ pub mod write_limit;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -286,6 +286,52 @@ struct Inner {
     sender: Mutex<Option<mpsc::Sender<WriteJob>>>,
     /// The writer returns whether its final checkpoint succeeded.
     writer: Mutex<Option<JoinHandle<bool>>>,
+    reads: Arc<Reads>,
+}
+
+/// Counts the reads that are queued or running, so closing can wait for them.
+#[derive(Default)]
+struct Reads {
+    open: Mutex<usize>,
+    done: Condvar,
+}
+
+impl Reads {
+    fn wait(&self) {
+        let open = lock(&self.open);
+        drop(self.done.wait_while(open, |open| *open > 0));
+    }
+}
+
+struct Reading(Arc<Reads>);
+
+impl Reading {
+    fn start(reads: &Arc<Reads>) -> Reading {
+        *lock(&reads.open) += 1;
+        Reading(reads.clone())
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        *lock(&self.0.open) -= 1;
+        self.0.done.notify_all();
+    }
+}
+
+impl Drop for Inner {
+    /// Waits for the writer, so the database files are closed once the last
+    /// handle is gone; Windows cannot remove their folder before that. The run
+    /// marker stays: only [`Store::close`] declares a clean stop.
+    fn drop(&mut self) {
+        drop(lock(&self.sender).take());
+        if let Some(writer) = lock(&self.writer).take()
+            // A queued job may own the last handle, and a thread cannot join itself.
+            && writer.thread().id() != std::thread::current().id()
+        {
+            let _ = writer.join();
+        }
+    }
 }
 
 /// Cheap to clone; all clones share one writer.
@@ -452,6 +498,7 @@ impl Store {
                 public_url,
                 sender: Mutex::new(Some(sender)),
                 writer: Mutex::new(Some(writer)),
+                reads: Arc::default(),
             }),
         })
     }
@@ -606,6 +653,9 @@ impl Store {
             let _ = reply.send(outcome);
         });
         sender.send(job).await.map_err(|_| StoreError::Closed)?;
+        // The writer stops once every sender is gone, and `close_blocking` may
+        // be waiting for that on the thread that would resume this task.
+        drop(sender);
         response.await.map_err(|_| StoreError::Closed)?
     }
 
@@ -639,6 +689,7 @@ impl Store {
             let _ = reply.send(outcome);
         });
         sender.send(job).await.map_err(|_| StoreError::Closed)?;
+        drop(sender);
         response.await.map_err(|_| StoreError::Closed)?
     }
 
@@ -649,7 +700,11 @@ impl Store {
         T: Send + 'static,
     {
         let path = self.inner.path.clone();
+        // Counted before the task is queued, or closing could miss it.
+        let reading = Reading::start(&self.inner.reads);
         tokio::task::spawn_blocking(move || {
+            // Declared before the connection, so released after it closes.
+            let _reading = reading;
             let conn = Connection::open_with_flags(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -666,12 +721,25 @@ impl Store {
     /// removes the run marker. The marker stays unless every step succeeded,
     /// so the next start runs the full integrity check.
     pub async fn close(&self) {
+        let store = self.clone();
+        if tokio::task::spawn_blocking(move || store.close_blocking())
+            .await
+            .is_err()
+        {
+            tracing::error!("closing the store failed; leaving the run marker in place");
+        }
+    }
+
+    /// [`Store::close`] on the calling thread, for code that cannot await,
+    /// such as a `Drop`. Closes the store for every clone, and returns once
+    /// reads already running have closed their connections.
+    pub fn close_blocking(&self) {
         drop(lock(&self.inner.sender).take());
         let writer = lock(&self.inner.writer).take();
         if let Some(writer) = writer {
-            let clean = match tokio::task::spawn_blocking(move || writer.join()).await {
-                Ok(Ok(checkpointed)) => checkpointed,
-                _ => {
+            let clean = match writer.join() {
+                Ok(checkpointed) => checkpointed,
+                Err(_) => {
                     tracing::error!("the writer thread died; leaving the run marker in place");
                     false
                 }
@@ -681,12 +749,11 @@ impl Store {
                     marker = %self.inner.marker.display(),
                     "store did not close cleanly; leaving the run marker so the next start runs the full check"
                 );
-                return;
-            }
-            if let Err(err) = std::fs::remove_file(&self.inner.marker) {
+            } else if let Err(err) = std::fs::remove_file(&self.inner.marker) {
                 tracing::warn!(%err, "could not remove the run marker; next start will run the full check");
             }
         }
+        self.inner.reads.wait();
     }
 }
 

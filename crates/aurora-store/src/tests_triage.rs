@@ -9,8 +9,8 @@ use crate::triage::{self, Triage};
 use crate::{Store, StoreError};
 
 struct Board {
-    _dir: tempfile::TempDir,
     store: Store,
+    _dir: tempfile::TempDir,
     owner: Principal,
     other: Principal,
     triage: Principal,

@@ -370,9 +370,9 @@ fn health_and_status_serialize_as_documented() {
 // ---- the store ----
 
 struct S {
-    _dir: tempfile::TempDir,
     path: PathBuf,
     store: Store,
+    _dir: tempfile::TempDir,
     /// Columns of TRK: Backlog, Todo, In Progress, Done, Canceled.
     cols: Vec<i64>,
 }
