@@ -2400,10 +2400,13 @@ the initiative is canceled or never was a sketch.
 
 Body `{"text", "kind": "must"|"should"|"question", "status"?}`. `201`.
 
-### `PATCH` and `DELETE /api/v1/projects/{key}/initiatives/{id}/requirements/{requirement}`
+### `PATCH /api/v1/projects/{key}/initiatives/{id}/requirements/{requirement}`
 
-`PATCH` takes any of `text`, `kind`, `status` (`open`, `answered`, `covered`),
-`200`; `DELETE` is `204`.
+Body, any of `text`, `kind`, `status` (`open`, `answered`, `covered`). `200`.
+
+### `DELETE /api/v1/projects/{key}/initiatives/{id}/requirements/{requirement}`
+
+`204`.
 
 ### `POST /api/v1/projects/{key}/initiatives/{id}/links`
 
