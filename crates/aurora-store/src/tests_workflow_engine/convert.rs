@@ -168,6 +168,67 @@ fn complete_initiative(tx: &Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Both changes are waiting when the rules or the engine look.
+fn retitle_twice(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    retitle_one(tx)?;
+    retitle_again(tx)
+}
+
+fn retitle_and_remark(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    retitle_one(tx)?;
+    remark(tx)
+}
+
+fn hit_limit(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let id: i64 = tx.query_row("SELECT MIN(id) FROM run", [], |r| r.get(0))?;
+    let mut outcome = Outcome::new(RunStatus::Canceled);
+    outcome.limit_hit = Some(runs::LimitHit { reset_at: None });
+    runs::finish_run(tx, 50, None, id, outcome)?;
+    Ok(())
+}
+
+fn ask_removal(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let (project, issue) = tx.query_row(
+        "SELECT project_id, id FROM issue WHERE number = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    crate::removal::ask(tx, 50, &owner(), project, issue, "not needed")
+}
+
+/// What the runner does with the events after `after`: starts the runs that
+/// assignments and mentions ask for.
+fn start_asked(tx: &Transaction<'_>, after: i64) -> Result<(), StoreError> {
+    for event in crate::events::read_events(tx, after, None, &Default::default())? {
+        for trigger in crate::agents::triggers_for_event(tx, &event)? {
+            let (_, number) = trigger.issue.rsplit_once('-').unwrap();
+            runs::create_run(
+                tx,
+                60,
+                trigger.actor,
+                runs::NewRun {
+                    agent_id: trigger.agent_id,
+                    project: trigger.project,
+                    number: number.parse().unwrap(),
+                    reason: runs::RunReason::Manual,
+                    trigger_event_id: Some(trigger.event_id),
+                    message: Some("go".into()),
+                    template_source: None,
+                    template_id: None,
+                    edited: false,
+                    boot_id: "boot".into(),
+                    failed: None,
+                    worktree_root: None,
+                    base_branch: None,
+                    comment_id: trigger.comment_id,
+                    limits: None,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// What is compared: everything a rule can change, and what its log says.
 const SEEN: &[&str] = &[
     "SELECT number || '|' || title || '|' || column_id || '|' || COALESCE(assignee_id, '-') || '|'
@@ -215,6 +276,7 @@ async fn play(rules: &[Value], ops: &[Op], limits: Limits, converted: bool) -> V
         .await
         .unwrap();
     for (at, op) in (1_i64..).zip(ops.iter().copied()) {
+        let before = store.read(crate::events::latest_event_id).await.unwrap();
         store.write(op).await.unwrap();
         let now = 100 + at;
         if converted {
@@ -236,6 +298,10 @@ async fn play(rules: &[Value], ops: &[Op], limits: Limits, converted: bool) -> V
                 .0
             {}
         }
+        store
+            .write(move |tx| start_asked(tx, before))
+            .await
+            .unwrap();
     }
     let log = if converted {
         "SELECT workflow_name || '|' || state FROM workflow_firing ORDER BY 1"
@@ -292,6 +358,10 @@ fn rule(name: &str, on: &str, condition: Value, actions: Value) -> Value {
 
 fn say(text: &str) -> Value {
     json!({"kind": "comment", "text": text})
+}
+
+fn say_only(text: &str) -> Value {
+    json!([say(text)])
 }
 
 fn start(agent: &str) -> Value {
@@ -515,6 +585,122 @@ async fn starting_agents_and_answering_their_runs_do_the_same() {
         &["also|fired", "go|fired", "next|fired", "next|refused"],
     )
     .await;
+}
+
+#[tokio::test]
+async fn with_events_waiting_each_is_judged_after_the_one_before_has_acted() {
+    let started = json!({"field": "state_type", "op": "eq", "value": "started"});
+    // The first firing makes the condition false for the second event.
+    same(
+        json!([rule(
+            "take",
+            "issue.updated",
+            json!({"all": [by_person(), {"not": started}]}),
+            json!([{"kind": "move", "column_id": "$started"}, say("taken")])
+        )]),
+        &[retitle_twice],
+        &["take|fired"],
+    )
+    .await;
+    // And here true.
+    let labelled = json!({"field": "labels", "op": "contains", "value": 1});
+    same(
+        json!([
+            rule(
+                "tag",
+                "issue.updated",
+                by_person(),
+                json!([{"kind": "add_label", "label_id": 1}])
+            ),
+            rule("note", "comment.created", labelled, say_only("tagged")),
+        ]),
+        &[retitle_and_remark],
+        // `note` also hears its own comment.
+        &["note|fired", "note|refused", "tag|fired"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_run_that_hit_its_limit_and_a_removal_request_set_off_the_same() {
+    same(
+        json!([
+            rule("go", "issue.updated", by_person(), json!([start("bot")])),
+            rule(
+                "limit",
+                "run.limit_hit",
+                json!({}),
+                say_only("out of quota")
+            ),
+        ]),
+        &[retitle_one, hit_limit],
+        &["go|fired", "limit|fired"],
+    )
+    .await;
+    same(
+        json!([rule(
+            "asked",
+            "issue.removal_requested",
+            by_person(),
+            json!([say("why?"), {"kind": "add_label", "label_id": 1}])
+        )]),
+        &[ask_removal],
+        &["asked|fired"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_agent_woken_by_assignment_or_mention_starts_the_same() {
+    let after = || {
+        let done = json!({"field": "run_outcome", "op": "eq", "value": "succeeded"});
+        rule("after", "run.finished", done, say_only("after"))
+    };
+    for wake in [
+        json!({"kind": "assign", "assignee_id": 3}),
+        say("@helper look"),
+    ] {
+        let rules = [
+            rule("wake", "issue.updated", by_person(), json!([wake])),
+            after(),
+        ];
+        let ops: [Op; 2] = [retitle_one, end_run];
+        let as_rules = play(&rules, &ops, Limits::default(), false).await;
+        let as_workflows = play(&rules, &ops, Limits::default(), true).await;
+        assert_eq!(as_rules, as_workflows);
+        assert_eq!(as_rules[3].len(), 1, "{:?}", as_rules[3]);
+        assert_eq!(as_rules[4], ["after|fired", "wake|fired"]);
+    }
+}
+
+#[tokio::test]
+async fn a_paused_workflow_holds_up_nothing() {
+    let (_dir, store) = world(0).await;
+    store
+        .write(|tx| {
+            workflows::set_enabled(tx, 20, &owner(), "TRK", "build", false)?;
+            for name in ["held", "free"] {
+                let new: NewRule = serde_json::from_value(rule(
+                    name,
+                    "issue.updated",
+                    by_person(),
+                    say_only(name),
+                ))?;
+                let made = automations::create_rule(tx, 22, &owner(), "TRK", new)?;
+                workflows::convert_rule(tx, 23, "TRK", made.id)?;
+            }
+            let why = serde_json::from_value(json!({"reason": "wait"}))?;
+            workflows::pause(tx, 24, &owner(), "TRK", "held", why)?;
+            retitle_twice(tx)
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 100).await;
+    let said = "SELECT COUNT(*) FROM comment WHERE body = 'free'";
+    assert_eq!(number(&store, said).await, 2);
+    let waiting = "SELECT COUNT(*) FROM workflow_firing
+                   WHERE workflow_name = 'held' AND state = 'pending'";
+    assert_eq!(number(&store, waiting).await, 1);
 }
 
 #[tokio::test]

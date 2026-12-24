@@ -230,13 +230,21 @@ async fn what_took_over_a_rule_keeps_its_rate_limit() {
         },
         ..Default::default()
     };
-    for (title, at) in [("two", 100), ("three", 200), ("four", 100_000)] {
+    for (title, at) in [
+        ("two", 100),
+        ("three", 200),
+        ("again", 300),
+        ("four", 100_000),
+    ] {
         retitle(&store, title).await;
         run_set(&store, at, settings).await;
     }
     let found = outcome(&store, "note").await;
     let states: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
-    assert_eq!(states, ["fired", "refused", "fired"]);
+    assert_eq!(states, ["fired", "refused", "refused", "fired"]);
+    // Two refusals within a minute are noted once.
+    let noted = "SELECT COUNT(*) FROM event WHERE kind = 'workflow.rate_limited'";
+    assert_eq!(number(&store, noted).await, 1);
     assert!(found[1].1.starts_with("rate limit"), "{}", found[1].1);
     // Refused as quietly as a rule: only the two blocks commented.
     assert_eq!(number(&store, COMMENTS).await, 2);

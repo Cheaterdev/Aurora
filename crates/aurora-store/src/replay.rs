@@ -956,6 +956,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "workflow.item_done"
         | "workflow.item_failed"
         | "workflow.refused"
+        | "workflow.rate_limited"
         | "workflow.skipped"
         | "workflow.waiting"
         | "workflow.confirmed"

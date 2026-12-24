@@ -4,7 +4,8 @@
 //! link does not act at once: it becomes a pending **firing** that is due after
 //! the link's settle time, and further events for the same link and card join
 //! it. The firing, the (link, event) pairs and the cursor move are one
-//! transaction. Once the engine has caught up with the log, a due firing looks
+//! transaction. Once the engine has caught up with the log (a workflow which
+//! acts as a rule does not wait for that), a due firing looks
 //! at the board **as it is then** and either acts or records why not; the run it
 //! starts, the run's workflow markers and the firing's new state are again one
 //! transaction. Events are hints, not commands.
@@ -868,13 +869,23 @@ pub fn step_with(
     settings: Settings,
     starter: &dyn NodeStarter,
 ) -> Result<Step, StoreError> {
+    // A rule judges an event only after what the one before it set off has
+    // acted, so what took over a rule fires before the next event is read.
+    if let Some(due) = next_due(tx, now, settings.agent_steps, true)? {
+        return fire(tx, now, settings, starter, due);
+    }
     if ingest(tx, now, settings.agent_steps)? || workflow_check::settle(tx, now)? {
         return Ok(Step {
             more: true,
             started: Vec::new(),
         });
     }
-    fire_due(tx, now, settings, starter)
+    // Every due firing first, so that a batch takes all that is there.
+    match next_due(tx, now, settings.agent_steps, false)? {
+        Some(due) => fire(tx, now, settings, starter, due),
+        None if settings.agent_steps => batch::start_due(tx, now, starter),
+        None => Ok(Step::default()),
+    }
 }
 
 /// A firing whose link is an action block, as [`Link::is_block`] has it.
@@ -1412,8 +1423,10 @@ enum No {
 
     /// The plan has to be checked first: the firing stays pending.
     Check(Box<workflow_check::Needed>),
-    /// A rule's chain or rate limit: refused without a comment, as for a rule.
+    /// A rule's chain limit: refused without a comment, as for a rule.
     Quiet(String),
+    /// A rule's limit per minute: as quiet, and noted in the event log.
+    RateLimited(i64),
 }
 
 /// What a firing wrote.
@@ -1462,18 +1475,22 @@ fn load_due(conn: &Connection, firing: i64) -> Result<Due, StoreError> {
     Ok(conn.query_row(&format!("{DUE} WHERE f.id = ?1"), [firing], due_row)?)
 }
 
-fn fire_due(
+/// The oldest due firing that may act now; with `rules_only`, among those of
+/// workflows which act as a rule.
+fn next_due(
     tx: &Transaction<'_>,
     now: i64,
-    settings: Settings,
-    starter: &dyn NodeStarter,
-) -> Result<Step, StoreError> {
+    agent_steps: bool,
+    rules_only: bool,
+) -> Result<Option<Due>, StoreError> {
     let mut found = None;
     {
         let mut stmt = tx.prepare(&format!(
             "{DUE}
                  WHERE f.state = 'pending' AND f.due <= ?1
                    AND (?2 OR {BLOCK_FIRING})
+                   AND (NOT ?3 OR EXISTS (SELECT 1 FROM workflow w
+                       WHERE w.id = f.workflow_id AND w.from_rule_version = w.version))
                    AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id AND w.validating_run IS NOT NULL)
@@ -1488,7 +1505,7 @@ fn fire_due(
                            AND r.status IN ('queued', 'starting', 'running')))
                  ORDER BY f.due, f.id"
         ))?;
-        let mut rows = stmt.query(params![now, settings.agent_steps])?;
+        let mut rows = stmt.query(params![now, agent_steps, rules_only])?;
         while let Some(row) = rows.next()? {
             let due = due_row(row)?;
             // The firings of a paused workflow wait.
@@ -1498,14 +1515,17 @@ fn fire_due(
             }
         }
     }
-    // Every due firing first, so that a batch takes all that is there.
-    let Some(due) = found else {
-        return if settings.agent_steps {
-            batch::start_due(tx, now, starter)
-        } else {
-            Ok(Step::default())
-        };
-    };
+    Ok(found)
+}
+
+/// Decides one due firing.
+fn fire(
+    tx: &Transaction<'_>,
+    now: i64,
+    settings: Settings,
+    starter: &dyn NodeStarter,
+    due: Due,
+) -> Result<Step, StoreError> {
     let before = events::latest_event_id(tx)?;
     tx.execute_batch("SAVEPOINT workflow_fire")?;
     let mut decision = if due.initiative.is_some() {
@@ -1554,6 +1574,7 @@ fn fire_due(
     let mut told = false;
     // What a gate said, to be written once the firing is decided.
     let mut gated = None;
+    let mut rate_limited = None;
     let mut gate_says = |decision: Box<Decision>| {
         let why = decision.reason().unwrap_or_default();
         gated = Some(decision);
@@ -1586,6 +1607,14 @@ fn fire_due(
         Ok(Err(No::Quiet(why))) => {
             told = true;
             ("refused", why)
+        }
+        Ok(Err(No::RateLimited(per_minute))) => {
+            told = true;
+            rate_limited = Some(per_minute);
+            (
+                "refused",
+                format!("rate limit: {per_minute} firings in the last minute"),
+            )
         }
         Ok(Err(No::Limit(decision))) => ("stopped_limit", gate_says(decision)),
         Ok(Err(No::Capped(decision))) => ("refused", gate_says(decision)),
@@ -1659,6 +1688,9 @@ fn fire_due(
     if let Some(decision) = &gated {
         gates::record(tx, now, None, decision, Some(due.event_id))?;
     }
+    if let Some(per_minute) = rate_limited {
+        warn_rate(tx, now, &due, per_minute)?;
+    }
     let kind = match state {
         "fired" => "workflow.fired",
         "skipped_stale" => "workflow.skipped",
@@ -1687,6 +1719,34 @@ fn fire_due(
         more: true,
         started: started.into_iter().collect(),
     })
+}
+
+/// Writes `workflow.rate_limited`, at most once a minute per workflow.
+fn warn_rate(tx: &Transaction<'_>, now: i64, due: &Due, per_minute: i64) -> Result<(), StoreError> {
+    let recently: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM event WHERE kind = 'workflow.rate_limited'
+                        AND entity_id = ?1 AND time > ?2)",
+        params![due.workflow_id, now.saturating_sub(MINUTE_MILLIS)],
+        |r| r.get(0),
+    )?;
+    if recently {
+        return Ok(());
+    }
+    let name: String = tx.query_row(
+        "SELECT workflow_name FROM workflow_firing WHERE id = ?1",
+        [due.id],
+        |r| r.get(0),
+    )?;
+    emit_as(
+        tx,
+        now,
+        None,
+        Some(due.project_id),
+        "workflow",
+        due.workflow_id,
+        "workflow.rate_limited",
+        &json!({ "name": name, "link": due.link_key, "per_minute": per_minute }),
+    )
 }
 
 /// [`Workflow::unbudgeted`] by id.
@@ -2230,10 +2290,7 @@ fn act_block(
             |r| r.get(0),
         )?;
         if recent >= rules.per_minute {
-            return Ok(Err(No::Quiet(format!(
-                "rate limit: {} firings in the last minute",
-                rules.per_minute
-            ))));
+            return Ok(Err(No::RateLimited(rules.per_minute)));
         }
     }
     let unbounded =

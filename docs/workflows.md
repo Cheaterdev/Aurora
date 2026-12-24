@@ -394,16 +394,17 @@ Until its definition is edited, such a workflow acts as the rule did:
 - a refused action leaves no comment or confirmation mark on the card;
 - a start of an agent that another block already made for the same event counts
   as done;
-- it also sees planning cards and plan check runs.
+- it also sees planning cards and plan check runs;
+- what one event set off acts before the next event is judged, so a condition
+  sees the changes of earlier firings, also when several events are waiting. A
+  paused workflow's firings wait and hold nothing up.
 
 An edit ends this: the definition then needs a budget and the rules of this
 page apply. The server's two rule limits ([Loops](automations.md#loops)) stay
 also after edits: a firing whose chain is already 5 deep, and a link's firing
-after 30 in a minute, are `refused`, without a comment on the card.
-
-It differs from the rule in two ways: no `automation.rate_limited` event is
-written, and the engine reads all new events before it acts, so a condition can
-be judged before an earlier firing's change rather than after it.
+after 30 in a minute, are `refused`, without a comment on the card. The second
+also writes a `workflow.rate_limited` event (`name`, `link`, `per_minute`), at
+most one a minute per workflow, in place of `automation.rate_limited`.
 
 ## Completed initiatives
 
