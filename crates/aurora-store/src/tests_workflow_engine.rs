@@ -39,6 +39,43 @@ fn owner() -> Principal {
     }
 }
 
+/// Writes a rule straight into the table, with its event, as the releases
+/// before workflows stored it. Returns its id.
+fn old_rule(tx: &Transaction<'_>, rule: serde_json::Value) -> Result<i64, StoreError> {
+    let actions: Vec<crate::automations::Action> = serde_json::from_value(rule["actions"].clone())?;
+    let condition = rule.get("condition").cloned().unwrap_or_else(|| json!({}));
+    let enabled = rule["enabled"].as_bool().unwrap_or(true);
+    let (name, trigger) = (rule["name"].as_str(), rule["trigger"].as_str());
+    let project: i64 =
+        tx.query_row("SELECT id FROM project WHERE key = 'TRK'", [], |r| r.get(0))?;
+    tx.execute(
+        "INSERT INTO automation (project_id, name, enabled, trigger_kind, condition_json,
+                                 actions_json, since_event, created_by, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(id), 0) FROM event), 1, 22, 22)",
+        rusqlite::params![
+            project,
+            name,
+            enabled,
+            trigger,
+            condition.to_string(),
+            serde_json::to_string(&actions)?
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    crate::projects::emit_as(
+        tx,
+        22,
+        Some(1),
+        Some(project),
+        "automation",
+        id,
+        "automation.created",
+        &json!({"name": name, "enabled": enabled, "trigger": trigger,
+                "condition": condition, "actions": actions}),
+    )?;
+    Ok(id)
+}
+
 struct Starter;
 
 impl NodeStarter for Starter {

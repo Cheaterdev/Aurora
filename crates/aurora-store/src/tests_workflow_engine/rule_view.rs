@@ -1,10 +1,10 @@
-//! Workflows read and written as rules answer and refuse as rules do, and give
+//! Workflows read and written as rules answer and refuse as rules did, and give
 //! nobody a right over a rule that managing rules would not.
 
 use serde_json::{Value, json};
 
 use super::*;
-use crate::automations::{self, NewRule, Rule, RulePatch, TestRequest};
+use crate::automations::{self, NewRule, RulePatch, TestRequest};
 use crate::projects::Rejection;
 use crate::workflows::rule_view;
 
@@ -61,56 +61,24 @@ fn said<T: serde::Serialize>(result: Result<T, StoreError>) -> String {
     }
 }
 
-/// The same operations on rules (`view` false) or on workflows seen as rules.
-/// Returns what each of them answered.
-async fn answers(view: bool) -> Vec<String> {
+/// What each of a series of rule operations answers.
+async fn answers() -> Vec<String> {
     let (_dir, store) = labelled_world().await;
     store
-        .write(move |tx| {
+        .write(|tx| {
             let mut out = Vec::new();
-            let create = |who: Principal, new: NewRule| {
-                if view {
-                    rule_view::create_rule(tx, 20, &who, "TRK", new)
-                } else {
-                    automations::create_rule(tx, 20, &who, "TRK", new)
-                }
-            };
+            let create =
+                |who: Principal, new: NewRule| rule_view::create_rule(tx, 20, &who, "TRK", new);
             let update = |who: Principal, id: i64, patch: Value| {
                 let patch: RulePatch = serde_json::from_value(patch).unwrap();
-                if view {
-                    rule_view::update_rule(tx, 21, &who, "TRK", id, patch)
-                } else {
-                    automations::update_rule(tx, 21, &who, "TRK", id, patch)
-                }
+                rule_view::update_rule(tx, 21, &who, "TRK", id, patch)
             };
             let switch = |who: Principal, id: i64, on: bool| {
-                if view {
-                    rule_view::set_enabled(tx, 22, &who, "TRK", id, on)
-                } else {
-                    automations::set_enabled(tx, 22, &who, "TRK", id, on)
-                }
+                rule_view::set_enabled(tx, 22, &who, "TRK", id, on)
             };
-            let remove = |who: Principal, id: i64| {
-                if view {
-                    rule_view::delete_rule(tx, 23, &who, "TRK", id)
-                } else {
-                    automations::delete_rule(tx, 23, &who, "TRK", id)
-                }
-            };
-            let get = |id: i64| {
-                if view {
-                    rule_view::get_rule(tx, "TRK", id)
-                } else {
-                    automations::get_rule(tx, "TRK", id)
-                }
-            };
-            let list = || -> Result<Vec<Rule>, StoreError> {
-                if view {
-                    rule_view::list_rules(tx, "TRK")
-                } else {
-                    automations::list_rules(tx, "TRK")
-                }
-            };
+            let remove = |who: Principal, id: i64| rule_view::delete_rule(tx, 23, &who, "TRK", id);
+            let get = |id: i64| rule_view::get_rule(tx, "TRK", id);
+            let list = || rule_view::list_rules(tx, "TRK");
             let twice = json!({"name": "a/b", "trigger": "issue.updated",
                 "condition": {"field": "actor_id", "op": "eq", "value": 1},
                 "actions": [{"kind": "start_agent", "agent": "bot"},
@@ -154,11 +122,7 @@ async fn answers(view: bool) -> Vec<String> {
                     event_id: None,
                     issue: Some(1),
                 };
-                out.push(said(if view {
-                    rule_view::test_rule(tx, "TRK", request)
-                } else {
-                    automations::test_rule(tx, "TRK", request)
-                }));
+                out.push(said(rule_view::test_rule(tx, "TRK", request)));
             }
             out.push(said(remove(as_agent(5), 1)));
             out.push(said(remove(as_agent(4), 1)));
@@ -173,13 +137,58 @@ async fn answers(view: bool) -> Vec<String> {
         .unwrap()
 }
 
+/// A rule as it is answered, made at 20 by operations on `issue.updated` with a
+/// condition on the person.
+fn shown(id: i64, name: &str, enabled: bool, actions: &str, by: i64, updated: i64) -> String {
+    format!(
+        r#"{{"id":{id},"project":"TRK","name":"{name}","enabled":{enabled},"trigger":{{"event":"issue.updated"}},"condition":{{"field":"actor_id","op":"eq","value":1}},"actions":[{actions}],"created_by":{by},"created":20,"updated":{updated},"last_firing":null}}"#
+    )
+}
+
 #[tokio::test]
-async fn rule_operations_answer_and_refuse_as_for_rules() {
-    let as_rules = answers(false).await;
-    let as_workflows = answers(true).await;
-    assert_eq!(as_rules.len(), as_workflows.len());
-    for (n, (rule, workflow)) in as_rules.iter().zip(&as_workflows).enumerate() {
-        assert_eq!(rule, workflow, "answer {n}");
+async fn rule_operations_answer_and_refuse_as_they_did_for_rules() {
+    const TAG: &str = r#"{"kind":"add_label","label_id":1}"#;
+    const TWICE: &str = r#"{"kind":"start_agent","agent":"bot"},{"kind":"comment","text":"{rule}"},{"kind":"start_agent","agent":"BOT"}"#;
+    let forbidden = r#"Forbidden("this agent may not manage automations: an owner must turn on manage_automations for it, and the project must be on its list")"#.to_string();
+    let no_rule = r#"NotFound("automation")"#.to_string();
+    let not_holding = r#"{"trigger_matches":true,"matches":false,"actions":[],"notes":["the condition does not hold for this event"]}"#.to_string();
+    let first = shown(1, "a/b", true, TWICE, 1, 20);
+    let second = |name: &str, enabled: bool, updated: i64| shown(2, name, enabled, TAG, 4, updated);
+    let again = shown(3, "again", true, TAG, 1, 20);
+    let want = [
+        first.clone(),
+        r#"Conflict("project TRK already has a rule named a/b")"#.into(),
+        second("build", false, 20),
+        r#"Invalid("cannot trigger on \"nothing\"; the events are issue.created, issue.updated, issue.moved, issue.archived, issue.unarchived, issue.removal_requested, comment.created, link.added, link.removed, run.finished, run.limit_hit, initiative.completed")"#.into(),
+        r#"Invalid("a rule has 1 to 5 actions, found 0")"#.into(),
+        r#"Invalid("action 1: column 999 is not a column of project TRK")"#.into(),
+        forbidden.clone(),
+        r#"Invalid("this rule would trigger itself: it reacts to every issue.updated and an action writes issue.updated; add a condition that stops it")"#.into(),
+        r#"Conflict("project TRK already has a rule named A/b")"#.into(),
+        forbidden.clone(),
+        second("c", false, 21),
+        no_rule.clone(),
+        forbidden.clone(),
+        second("c", true, 22),
+        second("c", true, 22),
+        forbidden.clone(),
+        second("c", false, 22),
+        second("c", false, 22),
+        no_rule.clone(),
+        format!("[{first},{}]", second("c", false, 22)),
+        not_holding.clone(),
+        not_holding,
+        forbidden,
+        "null".into(),
+        no_rule.clone(),
+        no_rule,
+        again.clone(),
+        format!("[{},{again}]", second("c", false, 22)),
+    ];
+    let got = answers().await;
+    assert_eq!(got.len(), want.len());
+    for (n, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert_eq!(got, want, "answer {n}");
     }
 }
 

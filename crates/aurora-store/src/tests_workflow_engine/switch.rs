@@ -1,10 +1,11 @@
 //! The upgrade which makes rules workflows: what waited is handled exactly
 //! once, as the rules would have handled it, and nothing else starts.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::*;
-use crate::automations::{self, Limits, NewRule};
+use crate::automations::{self, Limits};
+use crate::events::{self, Start};
 use crate::issues::IssuePatch;
 use crate::workflows::rule_view;
 
@@ -42,9 +43,42 @@ fn rename(tx: &Transaction<'_>, title: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn rule(tx: &Transaction<'_>, value: Value) -> Result<i64, StoreError> {
-    let new: NewRule = serde_json::from_value(value)?;
-    Ok(automations::create_rule(tx, 22, &owner(), "TRK", new)?.id)
+fn rule_cursor(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    events::register_consumer(tx, 21, automations::CONSUMER, Start::Latest)?;
+    Ok(())
+}
+
+/// Writes what the rules left once they had taken the event `taken`: what
+/// rules 1 and 2 did for it, as the automation user, the loop records and the
+/// log, and their cursor on it.
+fn took(tx: &Transaction<'_>, taken: i64) -> Result<(), StoreError> {
+    let actor = automations::actor_principal(tx, 100)?;
+    let card: i64 = tx.query_row("SELECT id FROM issue WHERE number = 1", [], |r| r.get(0))?;
+    let comment = json!({"kind": "comment", "text": "now {title}"});
+    let label = json!({"kind": "add_label", "label_id": 1});
+    for (rule_id, action) in [(1, comment), (2, label)] {
+        let before = events::latest_event_id(tx)?;
+        if rule_id == 1 {
+            let new = crate::comments::NewComment {
+                body: "now two".into(),
+                parent: None,
+            };
+            crate::comments::add_comment(tx, 100, &actor, "TRK", 1, new)?;
+        } else {
+            automations::set_label(tx, 100, &actor, "TRK", (card, 1), 1, true)?;
+        }
+        tx.execute(
+            "INSERT INTO automation_origin (event_id, source_event_id, depth, chain)
+             SELECT id, ?1, 1, ?2 FROM event WHERE id > ?3",
+            rusqlite::params![taken, format!("[{rule_id}]"), before],
+        )?;
+        let rule = automations::get_rule(tx, "TRK", rule_id)?;
+        let project: i64 = tx.query_row("SELECT id FROM project", [], |r| r.get(0))?;
+        let done = [serde_json::from_value(action)?];
+        automations::write_firing(tx, 100, project, &rule, taken, 1, "fired", "", &done)?;
+    }
+    events::ack_background(tx, 100, automations::CONSUMER, taken)?;
+    Ok(())
 }
 
 /// Rules 1 (comments), 2 (labels, and so triggers itself), 3 (off) and 4
@@ -61,60 +95,39 @@ async fn waiting() -> (tempfile::TempDir, Store) {
                  SELECT id, 'seen', '#000000' FROM project",
                 [],
             )?;
-            automations::register_consumer(tx, 21)?;
+            rule_cursor(tx)?;
             let person = json!({"field": "actor_id", "op": "eq", "value": 1});
-            rule(
+            old_rule(
                 tx,
                 json!({"name": "note", "trigger": "issue.updated", "condition": person,
                        "actions": [{"kind": "comment", "text": "now {title}"}]}),
             )?;
-            rule(
+            old_rule(
                 tx,
                 json!({"name": "tag", "trigger": "issue.updated",
                        "condition": {"field": "title", "op": "contains", "value": "t"},
                        "actions": [{"kind": "add_label", "label_id": 1}]}),
             )?;
-            rule(
+            old_rule(
                 tx,
                 json!({"name": "off", "trigger": "issue.updated", "condition": person,
                        "enabled": false,
                        "actions": [{"kind": "comment", "text": "never"}]}),
             )?;
-            let broken = rule(
+            old_rule(
                 tx,
                 json!({"name": "gone", "trigger": "issue.moved",
-                       "actions": [{"kind": "add_label", "label_id": 1}]}),
+                       "actions": [{"kind": "move", "column_id": 999}]}),
             )?;
-            tx.execute(
-                "UPDATE automation SET actions_json = ?1 WHERE id = ?2",
-                rusqlite::params![r#"[{"kind":"move","column_id":999}]"#, broken],
-            )?;
-            rename(tx, "two")
+            rename(tx, "two")?;
+            let renamed = events::latest_event_id(tx)?;
+            took(tx, renamed)
         })
         .await
         .unwrap();
-    while number(&store, "SELECT COUNT(*) FROM comment").await == 0 {
-        store
-            .write(|tx| automations::step_with(tx, 100, Limits::default(), &NoRuns))
-            .await
-            .unwrap();
-    }
     store.write(|tx| rename(tx, "three")).await.unwrap();
     run_engine(&store, 100).await;
     (dir, store)
-}
-
-struct NoRuns;
-
-impl automations::RunStarter for NoRuns {
-    fn start(
-        &self,
-        _tx: &Transaction<'_>,
-        _now: i64,
-        _request: &automations::StartAgent<'_>,
-    ) -> Result<runs::Created, StoreError> {
-        Err(crate::projects::conflict("no runs here"))
-    }
 }
 
 async fn run_switched(store: &Store, limits: Limits) {
@@ -130,32 +143,30 @@ async fn run_switched(store: &Store, limits: Limits) {
     {}
 }
 
-/// The same database finished by the rules, and switched over and finished by
-/// the engine.
-async fn both(limits: Limits) -> (Vec<Vec<String>>, Vec<Vec<String>>, Store, tempfile::TempDir) {
-    let (_dir, rules) = waiting().await;
-    while rules
-        .write(move |tx| automations::step_with(tx, 100, limits, &NoRuns))
-        .await
-        .unwrap()
-        .0
-    {}
+/// The database of [`waiting`], switched over and finished by the engine.
+async fn switched_over(limits: Limits) -> (Vec<Vec<String>>, Store, tempfile::TempDir) {
     let (dir, store) = waiting().await;
     store.write(crate::workflows::switch::run).await.unwrap();
     run_switched(&store, limits).await;
-    (seen(&rules).await, seen(&store).await, store, dir)
+    (seen(&store).await, store, dir)
 }
+
+/// The firing log's rows of [`SEEN`].
+const NOTED: &str = r#"1|issue.updated|1|fired||[{"kind":"comment","text":"now {title}"}]"#;
+const TAGGED: &str = r#"2|issue.updated|1|fired||[{"kind":"add_label","label_id":1}]"#;
+const LOOPED: &str = "2|issue.updated|2|refused|loop: this event was caused by this rule|[]";
 
 #[tokio::test]
 async fn what_waited_is_handled_once_as_the_rules_would_have() {
-    let (as_rules, switched, store, _dir) = both(Limits::default()).await;
-    assert_eq!(as_rules, switched);
-    assert_eq!(switched[2], ["now two", "now three"]);
-    // The label rule wrote an event which waited: it does not answer itself.
-    assert!(
-        switched[3].iter().any(|row| row.contains("loop:")),
-        "{switched:?}"
-    );
+    let (switched, store, _dir) = switched_over(Limits::default()).await;
+    let want: [&[&str]; 4] = [
+        &["1|three|1"],
+        &["label 1"],
+        &["now two", "now three"],
+        // The label rule wrote an event which waited: it does not answer itself.
+        &[NOTED, TAGGED, LOOPED, NOTED, TAGGED],
+    ];
+    assert_eq!(switched, want);
     assert_eq!(number(&store, RUNS).await, 0);
     assert_eq!(
         number(&store, "SELECT COUNT(*) FROM rule_handover").await,
@@ -218,19 +229,16 @@ async fn an_old_database_with_rules_upgrades_to_the_latest_schema() {
         )?;
         projects::create_project(tx, 1, "TRK", "Tracker", None)?;
         projects::create_issue_type(tx, 1, "TRK", "Task")?;
-        automations::register_consumer(tx, 2)?;
-        let say = json!([{"kind": "comment", "text": "seen"}]);
-        rule(
+        events::register_consumer(tx, 2, automations::CONSUMER, Start::Latest)?;
+        old_rule(
             tx,
-            json!({"name": "note", "trigger": "issue.created", "actions": say}),
+            json!({"name": "note", "trigger": "issue.created",
+                   "actions": [{"kind": "comment", "text": "seen"}]}),
         )?;
-        let broken = rule(
+        old_rule(
             tx,
-            json!({"name": "gone", "trigger": "issue.created", "actions": say}),
-        )?;
-        tx.execute(
-            "UPDATE automation SET actions_json = ?1 WHERE id = ?2",
-            rusqlite::params![r#"[{"kind":"move","column_id":999}]"#, broken],
+            json!({"name": "gone", "trigger": "issue.created",
+                   "actions": [{"kind": "move", "column_id": 999}]}),
         )?;
         Ok(())
     })
@@ -262,10 +270,16 @@ async fn the_rate_count_carries_over() {
         per_minute: 1,
         ..Limits::default()
     };
-    let (as_rules, switched, ..) = both(limits).await;
-    assert_eq!(as_rules, switched);
-    assert!(
-        switched[3].iter().any(|row| row.contains("rate limit")),
-        "{switched:?}"
-    );
+    let (switched, ..) = switched_over(limits).await;
+    let refused = |rule: i64| {
+        format!("{rule}|issue.updated|1|refused|rate limit: 1 firings in the last minute|[]")
+    };
+    let (note, tag) = (refused(1), refused(2));
+    let want: [&[&str]; 4] = [
+        &["1|three|1"],
+        &["label 1"],
+        &["now two"],
+        &[NOTED, TAGGED, LOOPED, &note, &tag],
+    ];
+    assert_eq!(switched, want);
 }

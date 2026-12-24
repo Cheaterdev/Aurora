@@ -788,14 +788,26 @@ fn kills_during_the_switch_to_workflows_handle_each_waiting_event_once() {
                     ..Default::default()
                 };
                 aurora_store::issues::create_issue(tx, 2, &owner, "TRK", issue)?;
-                aurora_store::automations::register_consumer(tx, 3)?;
-                let rule = serde_json::from_value(json!({
-                    "name": "note",
-                    "trigger": "issue.updated",
-                    "condition": {"field": "actor_id", "op": "eq", "value": 1},
-                    "actions": [{"kind": "comment", "text": "seen"}],
-                }))?;
-                aurora_store::automations::create_rule(tx, 4, &owner, "TRK", rule)?;
+                aurora_store::events::register_consumer(
+                    tx,
+                    3,
+                    aurora_store::automations::CONSUMER,
+                    aurora_store::events::Start::Latest,
+                )?;
+                // The rule and its event, as the old release wrote them.
+                tx.execute_batch(
+                    r#"INSERT INTO automation (id, project_id, name, enabled, trigger_kind,
+                            condition_json, actions_json, since_event, created_by, created, updated)
+                         SELECT 1, id, 'note', 1, 'issue.updated',
+                            '{"field":"actor_id","op":"eq","value":1}',
+                            '[{"kind":"comment","text":"seen"}]',
+                            (SELECT MAX(id) FROM event), 1, 4, 4
+                         FROM project;
+                     INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id, kind, payload_json)
+                         SELECT 4, 1, id, 'automation', 1, 'automation.created',
+                            '{"name":"note","enabled":true,"trigger":"issue.updated","condition":{"field":"actor_id","op":"eq","value":1},"actions":[{"kind":"comment","text":"seen"}]}'
+                         FROM project;"#,
+                )?;
                 for (now, title) in [(5, "two"), (6, "three")] {
                     let patch = aurora_store::issues::IssuePatch {
                         title: Some(title.into()),

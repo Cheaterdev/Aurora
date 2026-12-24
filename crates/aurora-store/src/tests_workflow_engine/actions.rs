@@ -4,9 +4,10 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::automations::{self, RunStarter, StartAgent};
+use crate::automations;
 use crate::completion::PolicyPatch;
 use crate::workflow_engine::created_by;
+use crate::workflows::rule_view;
 
 /// The first column of a state type.
 async fn column(store: &Store, state: &'static str) -> i64 {
@@ -182,50 +183,6 @@ async fn a_board_action_needs_the_nodes_right_at_the_event_and_when_it_is_due() 
     }
 }
 
-/// What the server's runner does for the `start_agent` of an automation.
-struct RuleStarter;
-
-impl RunStarter for RuleStarter {
-    fn start(
-        &self,
-        tx: &Transaction<'_>,
-        now: i64,
-        request: &StartAgent<'_>,
-    ) -> Result<runs::Created, StoreError> {
-        runs::create_run(
-            tx,
-            now,
-            Some(request.actor),
-            runs::NewRun {
-                agent_id: request.agent_id,
-                project: request.project.to_string(),
-                number: request.number,
-                reason: runs::RunReason::Manual,
-                trigger_event_id: Some(request.trigger_event_id),
-                message: Some("go".into()),
-                template_source: None,
-                template_id: None,
-                edited: false,
-                boot_id: "boot".into(),
-                failed: None,
-                worktree_root: None,
-                base_branch: None,
-                comment_id: None,
-                limits: Some(runs::Limits::default()),
-            },
-        )
-    }
-}
-
-async fn run_rules(store: &Store, now: i64) {
-    while store
-        .write(move |tx| automations::step_with(tx, now, Default::default(), &RuleStarter))
-        .await
-        .unwrap()
-        .0
-    {}
-}
-
 #[tokio::test]
 async fn a_refusal_comment_starts_no_automation_run_past_a_budget() {
     let (_dir, store) = world(0).await;
@@ -239,7 +196,6 @@ async fn a_refusal_comment_starts_no_automation_run_past_a_budget() {
     refused["from"] = json!("build");
     store
         .write(move |tx| {
-            automations::register_consumer(tx, 15)?;
             let rule = automations::NewRule {
                 name: "answer".into(),
                 trigger: automations::Trigger {
@@ -249,7 +205,7 @@ async fn a_refusal_comment_starts_no_automation_run_past_a_budget() {
                 actions: vec![json!({"kind": "start_agent", "agent": "bot"})],
                 enabled: None,
             };
-            automations::create_rule(tx, 15, &owner(), "TRK", rule)?;
+            rule_view::create_rule(tx, 15, &owner(), "TRK", rule)?;
             let current = workflows::enabled_workflows(tx, "TRK")?.remove(0);
             // The node may not move cards, and the one run uses up the budget.
             let definition = json!({
@@ -274,7 +230,7 @@ async fn a_refusal_comment_starts_no_automation_run_past_a_budget() {
     run_engine(&store, 200).await;
     assert_eq!(number(&store, REFUSED).await, 1);
     assert_eq!(number(&store, ALL_COMMENTS).await, 1);
-    run_rules(&store, 300).await;
+    run_engine(&store, 300).await;
     assert_eq!(number(&store, RUNS).await, 1);
     // The rule is live: it answers a person's comment.
     store
@@ -288,7 +244,7 @@ async fn a_refusal_comment_starts_no_automation_run_past_a_budget() {
         })
         .await
         .unwrap();
-    run_rules(&store, 500).await;
+    run_engine(&store, 500).await;
     assert_eq!(number(&store, RUNS).await, 2);
 }
 

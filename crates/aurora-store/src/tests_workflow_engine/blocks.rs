@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::automations::{self, RunStarter, StartAgent};
+use crate::automations;
+use crate::workflows::rule_view;
 
 /// Lets the engine read past what exists, then adds an enabled workflow of
 /// blocks only, next to the one of [`world`] (whose link is on card changes, so
@@ -143,81 +144,47 @@ async fn each_block_acts_once_as_the_automation_user() {
     }
 }
 
-/// The server's runner, for `start_agent`; automations only.
-struct RuleStarter;
-
-impl RunStarter for RuleStarter {
-    fn start(
-        &self,
-        _tx: &Transaction<'_>,
-        _now: i64,
-        _request: &StartAgent<'_>,
-    ) -> Result<runs::Created, StoreError> {
-        Err(crate::projects::conflict("no agents here"))
-    }
-}
-
-async fn run_rules(store: &Store, now: i64) {
-    while store
-        .write(move |tx| automations::step_with(tx, now, Default::default(), &RuleStarter))
-        .await
-        .unwrap()
-        .0
-    {}
-}
-
 #[tokio::test]
 async fn a_block_and_a_rule_that_undo_each_other_stop_at_the_round_limit() {
-    // The engine reads each change before the rules, or after them.
-    for rules_first in [false, true] {
-        let (_dir, store) = world(0).await;
-        let labelled = json!({"field": "labels", "op": "contains", "value": 1});
-        blocks(
-            &store,
-            json!([block(
-                "off",
-                "issue.updated",
-                labelled.clone(),
-                json!({"kind": "remove_label", "label_id": 1}),
-            )]),
-        )
-        .await;
-        store
-            .write(move |tx| {
-                automations::register_consumer(tx, 25)?;
-                let rule = automations::NewRule {
-                    name: "on".into(),
-                    trigger: automations::Trigger {
-                        event: "issue.updated".into(),
-                    },
-                    condition: Some(json!({ "not": labelled })),
-                    actions: vec![json!({"kind": "add_label", "label_id": 1})],
-                    enabled: None,
-                };
-                automations::create_rule(tx, 25, &owner(), "TRK", rule)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        retitle(&store, "two").await;
-        for turn in 1..=40 {
-            if rules_first {
-                run_rules(&store, turn * 100).await;
-                run_engine(&store, turn * 100).await;
-            } else {
-                run_engine(&store, turn * 100).await;
-                run_rules(&store, turn * 100).await;
-            }
-        }
-        let events = number(&store, "SELECT MAX(id) FROM event").await;
-        run_rules(&store, 10_000).await;
-        run_engine(&store, 10_000).await;
-        // Nothing goes on by itself.
-        assert_eq!(number(&store, "SELECT MAX(id) FROM event").await, events);
-        let stopped = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'";
-        assert!(number(&store, stopped).await >= 1, "{rules_first}");
-        assert!(number(&store, FIRINGS).await <= 2 * engine::DEFAULT_ROUNDS + 2);
+    let (_dir, store) = world(0).await;
+    let labelled = json!({"field": "labels", "op": "contains", "value": 1});
+    blocks(
+        &store,
+        json!([block(
+            "off",
+            "issue.updated",
+            labelled.clone(),
+            json!({"kind": "remove_label", "label_id": 1}),
+        )]),
+    )
+    .await;
+    store
+        .write(move |tx| {
+            let rule = automations::NewRule {
+                name: "on".into(),
+                trigger: automations::Trigger {
+                    event: "issue.updated".into(),
+                },
+                condition: Some(json!({ "not": labelled })),
+                actions: vec![json!({"kind": "add_label", "label_id": 1})],
+                enabled: None,
+            };
+            rule_view::create_rule(tx, 25, &owner(), "TRK", rule)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    retitle(&store, "two").await;
+    for turn in 1..=40 {
+        run_engine(&store, turn * 100).await;
     }
+    let events = number(&store, "SELECT MAX(id) FROM event").await;
+    run_engine(&store, 10_000).await;
+    // Nothing goes on by itself.
+    assert_eq!(number(&store, "SELECT MAX(id) FROM event").await, events);
+    let stopped = "SELECT COUNT(*) FROM workflow_firing WHERE state = 'stopped_limit'";
+    assert!(number(&store, stopped).await >= 1);
+    assert!(number(&store, FIRINGS).await <= 2 * engine::DEFAULT_ROUNDS + 2);
 }
 
 fn then(key: &str, after: &str, action: Value) -> Value {
