@@ -52,6 +52,10 @@ use crate::automations::{TRIGGERS, check_condition};
 use crate::idea_planner;
 use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
 
+mod convert;
+
+pub use convert::convert_rule;
+
 pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_DESCRIPTION_CHARS: usize = 1000;
 pub const MAX_NODES: usize = 30;
@@ -751,7 +755,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         } else if link.on == idea_planner::TRIGGER {
             check_planner_link(&mut p, &at, link, def);
         } else if link.on == crate::initiatives::COMPLETED_KIND {
-            check_completion_link(&mut p, &at, link);
+            check_completion_link(&mut p, &at, link, world.unbudgeted);
         } else if !TRIGGERS.contains(&link.on.as_str()) {
             p.add(
                 format!("{at}.on"),
@@ -827,7 +831,13 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                         "only a card made for a completed initiative can stay out of it",
                     );
                 }
-                p.text(format!("{at}.action.title"), title, 1, 200);
+                // A rule's card title may be as long as any card's.
+                let longest = if world.unbudgeted {
+                    crate::issues::MAX_TITLE_CHARS
+                } else {
+                    200
+                };
+                p.text(format!("{at}.action.title"), title, 1, longest);
                 p.text(
                     format!("{at}.action.description"),
                     description,
@@ -1152,7 +1162,7 @@ fn check_planner_link(p: &mut Problems, at: &str, link: &Link, def: &Definition)
 /// A completed initiative has no card, so a link on it makes one: no `from`
 /// (no node's work ended there), `create_card` as its only action, a `to`
 /// node for the card unless it is a block, and no condition on a card's fields.
-fn check_completion_link(p: &mut Problems, at: &str, link: &Link) {
+fn check_completion_link(p: &mut Problems, at: &str, link: &Link, as_rule: bool) {
     if link.from.is_some() {
         p.add(
             format!("{at}.from"),
@@ -1165,7 +1175,8 @@ fn check_completion_link(p: &mut Problems, at: &str, link: &Link) {
             "a link on a completed initiative has no card yet: its action is create_card",
         );
     }
-    if let Some(field) = crate::automations::card_field_in(&link.condition) {
+    // A rule may name one: the comparison is then false.
+    if !as_rule && let Some(field) = crate::automations::card_field_in(&link.condition) {
         p.add(
             format!("{at}.condition"),
             format!(
@@ -1788,7 +1799,10 @@ pub(crate) fn problems_now(
 
 impl Workflow {
     /// Whether it may run without a budget, as the rule it took over did: until
-    /// someone edits it.
+    /// someone edits it. While it may, its action blocks also act as the rule
+    /// did: on what matched whatever the board says by now, with the rule's
+    /// loop check in place of round limits, and without caps, pauses of its
+    /// own or comments about what was refused.
     pub(crate) fn unbudgeted(&self) -> bool {
         self.from_rule_version == Some(self.version)
     }

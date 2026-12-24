@@ -19,6 +19,7 @@ mod blocks;
 mod check;
 mod completed;
 mod confirm;
+mod convert;
 mod gates;
 mod held;
 mod limits;

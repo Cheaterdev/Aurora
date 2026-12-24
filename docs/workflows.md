@@ -373,16 +373,37 @@ a straight line.
 
 ### Blocks that took over a rule
 
-A workflow can be marked as having taken over an
-[automation rule](automations.md). Nothing in the API sets the mark. Such a
-workflow:
+A converter makes a workflow that does what an
+[automation rule](automations.md) does, and marks it as having taken over the
+rule. Nothing calls it yet: rules still run as rules, and nothing in the API
+converts one or sets the mark.
 
-- needs no `budget`, also when it starts or assigns an agent, until its
-  definition is edited; the edited definition needs one as any other does;
-- keeps, also after edits, the server's two rule limits
-  ([Loops](automations.md#loops)): a firing whose path is already 5 links deep,
-  and a link's firing after 30 in a minute, are `refused`, without a comment on
-  the card.
+The workflow is on or off as the rule is and has one action block per action,
+each after the one before. It has the rule's name, with `/` and `\` replaced by
+`-` and a number added when the name is taken (`{rule}` in its texts still says
+the rule's name). Two starts of the same agent become one.
+
+Until its definition is edited, such a workflow acts as the rule did:
+
+- it needs no `budget`, and has no round limits and no creation caps;
+- a due block acts on what matched, even when the card has since been moved,
+  reassigned, archived or closed, and is not paused by a burst of changes;
+- it does not follow its own link in a chain: the chain is the firings of such
+  workflows each writing the event of the next, the end of a run one of them
+  started, and the completion of an initiative one of them made a card in;
+- a refused action leaves no comment or confirmation mark on the card;
+- a start of an agent that another block already made for the same event counts
+  as done;
+- it also sees planning cards and plan check runs.
+
+An edit ends this: the definition then needs a budget and the rules of this
+page apply. The server's two rule limits ([Loops](automations.md#loops)) stay
+also after edits: a firing whose chain is already 5 deep, and a link's firing
+after 30 in a minute, are `refused`, without a comment on the card.
+
+It differs from the rule in two ways: no `automation.rate_limited` event is
+written, and the engine reads all new events before it acts, so a condition can
+be judged before an earlier firing's change rather than after it.
 
 ## Completed initiatives
 

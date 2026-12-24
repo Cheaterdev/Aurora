@@ -273,6 +273,8 @@ fn look(conn: &Connection, subject: &Subject) -> Result<Option<Looked>, StoreErr
     let workflow = workflows::enabled_workflows(conn, &project)?
         .into_iter()
         .find(|w| w.id == workflow_id);
+    // What acts as a rule has no round limit, budget or cap.
+    let workflow = workflow.filter(|w| !(w.unbudgeted() && body.link.is_block()));
     Ok(workflow.map(|workflow| Looked {
         id: firing_id,
         workflow,

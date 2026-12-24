@@ -173,6 +173,10 @@ struct Origin {
     /// [`step_key`]. It crosses workflows, so two cannot feed each other
     /// without end.
     path: Vec<String>,
+    /// The end of `path` made of firings which took over a rule, each writing
+    /// the event of the next itself: the chain a rule sees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    direct: Vec<String>,
 }
 
 fn step_key(workflow_id: i64, link_key: &str) -> String {
@@ -323,21 +327,30 @@ fn way_through(
     filter: &str,
     args: impl rusqlite::Params,
 ) -> Result<Option<Origin>, StoreError> {
-    let parent: Option<(i64, i64, String, String)> = conn
+    let parent: Option<(i64, i64, String, String, bool)> = conn
         .query_row(
             &format!(
-                "SELECT id, workflow_id, link_key, body_json FROM workflow_firing WHERE {filter}"
+                "SELECT id, workflow_id, link_key, body_json,
+                        EXISTS (SELECT 1 FROM workflow w WHERE w.id = workflow_firing.workflow_id
+                                AND w.from_rule_version IS NOT NULL)
+                 FROM workflow_firing WHERE {filter}"
             ),
             args,
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((id, workflow_id, link, body)) = parent else {
+    let Some((id, workflow_id, link, body, rule)) = parent else {
         return Ok(None);
     };
     let mut origin = serde_json::from_str::<Body>(&body)?.origin;
     origin.root.get_or_insert(id);
-    origin.path.push(step_key(workflow_id, &link));
+    let step = step_key(workflow_id, &link);
+    if rule {
+        origin.direct.push(step.clone());
+    } else {
+        origin.direct.clear();
+    }
+    origin.path.push(step);
     Ok(Some(origin))
 }
 
@@ -358,6 +371,14 @@ fn origin_of(
         return Ok(origin);
     }
     let mut ways = Vec::new();
+    // As for a rule, besides its own writes only the end of a run it started
+    // and the completion of an initiative it made a card in carry its chain.
+    let mut direct: Vec<String> = Vec::new();
+    if event.entity_kind == "run"
+        && let Some(way) = way_through(conn, "run_id = ?1", [event.entity_id])?
+    {
+        direct = way.direct;
+    }
     if let Some(issue_id) = issue_id {
         for run_id in causing_runs(conn, event, issue_id)? {
             ways.extend(way_to_run(conn, run_id)?);
@@ -409,15 +430,24 @@ fn origin_of(
             .query_map([event.entity_id], |r| r.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         for firing in firings {
-            ways.extend(way_through(conn, "id = ?1", [firing])?);
+            if let Some(way) = way_through(conn, "id = ?1", [firing])? {
+                for step in &way.direct {
+                    if !direct.contains(step) {
+                        direct.push(step.clone());
+                    }
+                }
+                ways.push(way);
+            }
         }
     }
     // The longest way, so that a missed cause cannot shorten a loop.
     ways.extend(by_write);
-    Ok(ways
+    let mut origin = ways
         .into_iter()
         .max_by_key(|o| o.path.len())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    origin.direct = direct;
+    Ok(origin)
 }
 
 /// The round of a run reached over `origin`: the links of the workflow followed
@@ -1073,7 +1103,9 @@ fn match_event(
     })?;
     // Before matching, so that the event which pauses a workflow is held too.
     for workflow in workflows::enabled_workflows(tx, &key)? {
-        if agent_steps || workflow.definition.links.iter().any(Link::is_block) {
+        if (agent_steps || workflow.definition.links.iter().any(Link::is_block))
+            && !workflow.unbudgeted()
+        {
             workflow_auto_pause::check(tx, now, &workflow, event)?;
         }
     }
@@ -1084,9 +1116,8 @@ fn match_event(
             idea_planner::run_ended(tx, now, event)?;
         }
     }
-    if is_check_run(tx, event)? {
-        return Ok(());
-    }
+    // Plan checks and planning cards set off only what acts as a rule.
+    let mut engine_only = is_check_run(tx, event)?;
     // A planner link starts an agent step.
     let planning = agent_steps && event.entity_kind == "idea" && idea_planner::is_due(&event.kind);
     let (on, issue_id) = if planning {
@@ -1105,10 +1136,10 @@ fn match_event(
         (idea_planner::TRIGGER, card)
     } else {
         let issue = issue_of(tx, event)?;
-        match issue {
-            Some(id) if idea_planner::is_planning_card(tx, id)? => return Ok(()),
-            _ => (event.kind.as_str(), issue),
+        if let Some(id) = issue {
+            engine_only |= idea_planner::is_planning_card(tx, id)?;
         }
+        (event.kind.as_str(), issue)
     };
     let Some(issue_id) = issue_id else {
         if event.kind == crate::initiatives::COMPLETED_KIND && event.entity_kind == "initiative" {
@@ -1125,7 +1156,10 @@ fn match_event(
             [workflow.id],
             |r| r.get(0),
         )?;
-        if event.id <= since || held(tx, issue_id, &workflow)? {
+        if event.id <= since
+            || (engine_only && !workflow.unbudgeted())
+            || held(tx, issue_id, &workflow)?
+        {
             continue;
         }
         for link in workflow
@@ -1610,7 +1644,8 @@ fn fire_due(
     // A firing on a completed initiative has no card to comment on: the
     // activity list and the marker tell.
     if due.initiative.is_none()
-        && (state == "stopped_limit" || (state == "refused" && board && !told))
+        && (state == "stopped_limit"
+            || (state == "refused" && board && !told && !acts_as_rule(tx, due.workflow_id)?))
     {
         report(tx, now, &due, state, &reason)?;
     }
@@ -1652,6 +1687,15 @@ fn fire_due(
         more: true,
         started: started.into_iter().collect(),
     })
+}
+
+/// [`Workflow::unbudgeted`] by id.
+fn acts_as_rule(conn: &Connection, workflow_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow WHERE id = ?1 AND from_rule_version = version)",
+        [workflow_id],
+        |r| r.get(0),
+    )?)
 }
 
 /// After a block's firing acted: records the firing of the first block after it
@@ -1729,11 +1773,22 @@ fn act(
     let Some(card) = card(tx, due.issue_id)? else {
         return stale("the card is gone");
     };
-    if card.archived {
-        return stale("the card was archived");
-    }
     if held(tx, due.issue_id, &workflow)? {
         return stale("the card is held");
+    }
+    // A rule acts on what matched, whatever the board says by now.
+    if workflow.unbudgeted() && body.link.is_block() {
+        let found = events::read_events(tx, due.event_id - 1, Some(1), &EventFilter::default())?;
+        let Some(event) = found.first().filter(|e| e.id == due.event_id) else {
+            return stale("the event is no longer kept");
+        };
+        let number = Some(card.number);
+        return act_block(
+            tx, now, starter, due, &workflow, &body, event, number, rules,
+        );
+    }
+    if card.archived {
+        return stale("the card was archived");
     }
     if card.column_id != due.column_id {
         return stale("the card was moved or closed");
@@ -1970,6 +2025,13 @@ fn act_completed(
     let Some(initiative) = due.initiative else {
         return refused("the firing names no initiative".into());
     };
+    if workflow.unbudgeted() && body.link.is_block() {
+        let found = events::read_events(tx, due.event_id - 1, Some(1), &EventFilter::default())?;
+        let Some(event) = found.first().filter(|e| e.id == due.event_id) else {
+            return stale("the event is no longer kept");
+        };
+        return act_block(tx, now, starter, due, &workflow, &body, event, None, rules);
+    }
     let complete: Option<bool> = tx
         .query_row(
             "SELECT completion_reported FROM initiative WHERE id = ?1",
@@ -2144,7 +2206,18 @@ fn act_block(
         return refused(&format!("{}: {}", problem.path, problem.message));
     }
     if workflow.from_rule_version.is_some() {
-        let depth = i64::try_from(body.origin.path.len()).unwrap_or(i64::MAX);
+        let chain = if workflow.unbudgeted() {
+            let this = step_key(workflow.id, &due.link_key);
+            if body.origin.direct.contains(&this) {
+                return Ok(Err(No::Quiet(
+                    "loop: this event was caused by this link".into(),
+                )));
+            }
+            &body.origin.direct
+        } else {
+            &body.origin.path
+        };
+        let depth = i64::try_from(chain.len()).unwrap_or(i64::MAX);
         if depth >= rules.max_depth {
             return Ok(Err(No::Quiet(format!(
                 "loop: the chain of links is already {depth} deep, the limit"
@@ -2301,12 +2374,14 @@ fn act_block(
                 },
             },
         )?;
-        if made.duplicate {
+        if !made.duplicate {
+            run = Some(Box::new(made));
+        } else if !workflow.unbudgeted() {
+            // To a rule, the run another one started for the event is its own.
             return refused(&format!(
                 "this event already started a run of agent {agent}"
             ));
         }
-        run = Some(Box::new(made));
     }
     Ok(Ok(Done::Board {
         created_issue: created,
@@ -2566,7 +2641,10 @@ fn board_action(
                 ..MoveTarget::default()
             };
             let (plan, _) = completion::plan_move(tx, actor, project, number, *column_id)?;
-            if let Plan::Refuse(refusal @ Refusal::Confirmation { .. }) = plan {
+            // A rule's refused move leaves no mark, so neither does its block.
+            if let Plan::Refuse(refusal @ Refusal::Confirmation { .. }) = plan
+                && !(block && workflow.unbudgeted())
+            {
                 let asked: bool = tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM issue_confirmation
                                     WHERE issue_id = ?1 AND state = 'ready')",
