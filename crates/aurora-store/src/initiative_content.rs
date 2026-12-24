@@ -5,6 +5,9 @@
 //! An agent may change these while the initiative is a sketch or was never one;
 //! after a sketch has been approved only people do. Documents are linked through
 //! [`crate::documents`].
+//!
+//! An initiative that is an idea is changed through [`crate::ideas`], under its
+//! rules: an agent only while it is a draft or proposed.
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -13,8 +16,8 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::ideas::{
-    AuthorKind, LinkKind, MAX_REQUIREMENT_CHARS, NewRequirement, RequirementKind, RequirementPatch,
-    RequirementStatus, may_approve,
+    self, AuthorKind, LinkKind, MAX_REQUIREMENT_CHARS, NewRequirement, RequirementKind,
+    RequirementPatch, RequirementStatus, Stage, may_approve,
 };
 use crate::initiatives::{
     Initiative, InitiativePatch, InitiativeStatus, InitiativeView, find, update_initiative, view_of,
@@ -155,6 +158,20 @@ pub fn approve_initiative(
             current.version
         )));
     }
+    // Past its approval an idea takes a new one only while it is `approved`,
+    // which `move_stage` decides.
+    if let Some(idea) = ideas::of_initiative(tx, id)?
+        && !matches!(idea.stage, Stage::Draft | Stage::Proposed | Stage::Dropped)
+    {
+        if idea.approved_version != Some(idea.version) {
+            let wanted = ideas::StageMove {
+                stage: Stage::Approved,
+                version,
+            };
+            ideas::move_stage(tx, now, actor, project_key, idea.number, wanted)?;
+        }
+        return view_of(tx, project.id, id, now);
+    }
     match current.status {
         InitiativeStatus::Proposed => {
             let patch = InitiativePatch {
@@ -253,6 +270,18 @@ fn record(
     )
 }
 
+/// Whether the actor may change the initiative: the idea's rule if it is one.
+fn check_change(
+    conn: &Connection,
+    actor: &Principal,
+    initiative: &Initiative,
+) -> Result<(), StoreError> {
+    match ideas::of_initiative(conn, initiative.id)? {
+        Some(idea) => ideas::check_edit(actor, &idea),
+        None => check_edit(actor, initiative),
+    }
+}
+
 fn editable(
     conn: &Connection,
     actor: &Principal,
@@ -261,8 +290,15 @@ fn editable(
 ) -> Result<Initiative, StoreError> {
     let project = get_project(conn, project_key)?;
     let initiative = find(conn, project.id, id)?;
-    check_edit(actor, &initiative)?;
+    check_change(conn, actor, &initiative)?;
     Ok(initiative)
+}
+
+/// The number of the idea the initiative of the project is, if it is one.
+fn idea_number(conn: &Connection, project_key: &str, id: i64) -> Result<Option<i64>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    find(conn, project.id, id)?;
+    Ok(ideas::of_initiative(conn, id)?.map(|idea| idea.number))
 }
 
 pub fn add_requirement(
@@ -274,6 +310,10 @@ pub fn add_requirement(
     new: NewRequirement,
 ) -> Result<InitiativeRequirement, StoreError> {
     check_text(&new.text)?;
+    if let Some(number) = idea_number(tx, project_key, id)? {
+        let added = ideas::add_requirement(tx, now, actor, project_key, number, new)?;
+        return find_requirement(tx, id, added.id);
+    }
     let initiative = editable(tx, actor, project_key, id)?;
     let status = new.status.unwrap_or(RequirementStatus::Open);
     let (requirement_id, _) =
@@ -338,6 +378,10 @@ pub fn update_requirement(
     requirement_id: i64,
     patch: RequirementPatch,
 ) -> Result<InitiativeRequirement, StoreError> {
+    if let Some(number) = idea_number(tx, project_key, id)? {
+        ideas::update_requirement(tx, now, actor, project_key, number, requirement_id, patch)?;
+        return find_requirement(tx, id, requirement_id);
+    }
     let initiative = editable(tx, actor, project_key, id)?;
     let current = find_requirement(tx, id, requirement_id)?;
     let text = patch.text.unwrap_or_else(|| current.text.clone());
@@ -410,6 +454,10 @@ pub fn move_requirement(
     requirement_id: i64,
     up: bool,
 ) -> Result<Vec<InitiativeRequirement>, StoreError> {
+    if let Some(number) = idea_number(tx, project_key, id)? {
+        ideas::move_requirement(tx, now, actor, project_key, number, requirement_id, up)?;
+        return requirements(tx, id);
+    }
     let initiative = editable(tx, actor, project_key, id)?;
     swap_requirement(tx, now, actor, &initiative, requirement_id, up)?;
     requirements(tx, id)
@@ -472,6 +520,9 @@ pub fn remove_requirement(
     id: i64,
     requirement_id: i64,
 ) -> Result<(), StoreError> {
+    if let Some(number) = idea_number(tx, project_key, id)? {
+        return ideas::remove_requirement(tx, now, actor, project_key, number, requirement_id);
+    }
     let initiative = editable(tx, actor, project_key, id)?;
     let current = find_requirement(tx, id, requirement_id)?;
     delete_requirement(
@@ -564,9 +615,24 @@ pub fn add_link(
     if source.id == target.id {
         return Err(invalid("an initiative cannot be linked to itself"));
     }
+    let ends = (ideas::of_initiative(tx, id)?, ideas::of_initiative(tx, to)?);
+    if let (Some(a), Some(b)) = ends {
+        let link = ideas::add_link(tx, now, actor, project_key, a.number, kind, b.number)?;
+        let (from, to) = if kind.is_symmetric() && id > to {
+            (to, id)
+        } else {
+            (id, to)
+        };
+        return Ok(InitiativeLink {
+            id: link.id,
+            kind,
+            from,
+            to,
+        });
+    }
     // A link says something about both.
-    check_edit(actor, &source)?;
-    check_edit(actor, &target)?;
+    check_change(tx, actor, &source)?;
+    check_change(tx, actor, &target)?;
     if kind.forbids_cycles() && reaches(tx, kind, to, id)? {
         return Err(conflict(format!(
             "initiative {to} already leads to initiative {id} by {} links, so this link would \
@@ -645,7 +711,12 @@ pub fn remove_link(
         .optional()?
         .ok_or_else(|| not_found("link"))?;
     let other = if link.from == id { link.to } else { link.from };
-    check_edit(actor, &find(tx, initiative.project_id, other)?)?;
+    if let Some(number) = idea_number(tx, project_key, id)?
+        && ideas::of_initiative(tx, other)?.is_some()
+    {
+        return ideas::remove_link(tx, now, actor, project_key, number, link_id);
+    }
+    check_change(tx, actor, &find(tx, initiative.project_id, other)?)?;
     delete_link(tx, now, actor, &initiative, link_id)
 }
 

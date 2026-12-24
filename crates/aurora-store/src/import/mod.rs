@@ -409,10 +409,15 @@ impl Run<'_, '_> {
                     continue;
                 }
                 Some(known) => {
+                    // The status of an idea follows its stage, not the source.
+                    let status = match crate::ideas::of_initiative(self.tx, known.id)? {
+                        Some(_) => None,
+                        None => Some(item.status.unwrap_or(InitiativeStatus::Planned)),
+                    };
                     let patch = InitiativePatch {
                         name: Some(item.name.clone()),
                         description: Some(item.description.clone()),
-                        status: Some(item.status.unwrap_or(InitiativeStatus::Planned)),
+                        status,
                         target_date: Some(item.target_date.clone()),
                     };
                     about(

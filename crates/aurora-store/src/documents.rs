@@ -29,6 +29,7 @@ use serde_json::{Map, Value, json};
 
 use crate::StoreError;
 use crate::auth::Principal;
+use crate::ideas;
 use crate::issues::present;
 use crate::projects::{Project, conflict, emit, get_project, invalid, not_found};
 
@@ -1202,6 +1203,13 @@ pub fn add_link(
     if exists {
         return Err(conflict("the document is already linked to that target"));
     }
+    let idea = match initiative_id {
+        Some(initiative) => ideas::of_initiative(tx, initiative)?,
+        None => None,
+    };
+    if let Some(idea) = &idea {
+        ideas::check_edit(actor, idea)?;
+    }
     tx.execute(
         "INSERT INTO document_link (document_id, issue_id, initiative_id, created, created_by)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1218,6 +1226,10 @@ pub fn add_link(
         "document.link_added",
         &json!({ "link_id": link_id, "target": target_json(target) }),
     )?;
+    if let Some(idea) = &idea {
+        let ids = (link_id, id);
+        ideas::record_document(tx, now, actor, idea, "idea.document_added", ids)?;
+    }
     link_row(tx, &project.key, id, link_id)
 }
 
@@ -1262,6 +1274,13 @@ pub fn remove_link(
         return Err(not_found("link"));
     }
     let target = stored_target(tx, link_id)?;
+    let idea = match target {
+        DocumentTarget::Initiative(initiative) => ideas::of_initiative(tx, initiative)?,
+        DocumentTarget::Issue(_) => None,
+    };
+    if let Some(idea) = &idea {
+        ideas::check_edit(actor, idea)?;
+    }
     tx.execute("DELETE FROM document_link WHERE id = ?1", [link_id])?;
     emit(
         tx,
@@ -1272,7 +1291,12 @@ pub fn remove_link(
         id,
         "document.link_removed",
         &json!({ "link_id": link_id, "target": target_json(target) }),
-    )
+    )?;
+    if let Some(idea) = &idea {
+        let ids = (link_id, id);
+        ideas::record_document(tx, now, actor, idea, "idea.document_removed", ids)?;
+    }
+    Ok(())
 }
 
 /// Removes the link from the document to `target`, whichever link id it has.

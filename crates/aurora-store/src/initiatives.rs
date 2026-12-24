@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::{Principal, Role};
 use crate::documents::{LinkedDocument, documents_of_initiative, unlink_initiative};
+use crate::ideas;
 use crate::initiative_content::{
     self, InitiativeLink, InitiativeRequirement, check_approval, check_edit,
 };
@@ -610,7 +611,29 @@ pub fn update_initiative(
     patch: InitiativePatch,
 ) -> Result<InitiativeView, StoreError> {
     let project = get_project(tx, project_key)?;
-    let current = find(tx, project.id, id)?;
+    let mut current = find(tx, project.id, id)?;
+    let mut patch = patch;
+    // An idea's name, text and status follow the idea's rules; only the target
+    // date is left for the code below.
+    if let Some(idea) = ideas::of_initiative(tx, id)? {
+        let name = patch.name.take().map(|n| clean_name(&n)).transpose()?;
+        let description = patch.description.take().map(Option::unwrap_or_default);
+        if let Some(text) = description.as_ref().filter(|t| **t != current.description) {
+            check_description(text)?;
+        }
+        ideas::change_from_initiative(
+            tx,
+            now,
+            actor,
+            &project.key,
+            &idea,
+            &current,
+            name,
+            description,
+            patch.status.take(),
+        )?;
+        current = find(tx, project.id, id)?;
+    }
     let mut next = current.clone();
     let mut changes = Map::new();
 

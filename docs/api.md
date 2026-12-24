@@ -2374,9 +2374,25 @@ person can, which leaves `approved_version` behind `version` until approved
 again. An agent cannot turn an initiative into a sketch after it was created.
 `version` rises with every change of the name, the text or a requirement.
 
-Every [idea](#ideas) is one of these initiatives, and is never deleted (`409`).
-Moving the idea between its stages sets the initiative's status; setting the
-status here does not move the idea.
+**Ideas.** Every [idea](#ideas) is one of these initiatives, and a change made
+here or to its document links follows the idea's rules, with the idea's events:
+
+* An agent changes the name, text, requirements, links and documents only while
+  the idea is `draft` or `proposed` (`403`), a dropped one included. Editing what
+  a delivered idea asks for reopens planning, and answering the last open
+  question resumes it.
+* A new `status` moves the stage as
+  [the stage route](#post-apiv1projectskeyideasnumberstage) does: `planned`
+  approves a sketch, `completed` confirms a delivered idea done, `canceled` drops
+  it, and `proposed` leaves a sketch as it is. Only the owner or an approver does
+  the first three, never an agent. A move the stages do not allow is `409`, as
+  are `active`, which planning sets, and `paused`, which ideas do not have. An
+  importer run again leaves an idea's status alone.
+* [Approve](#post-apiv1projectskeyinitiativesidapprove) approves a sketch, or
+  the edits of an idea in `approved`; edits made later in planning or delivery
+  are approved by accepting a proposal.
+* An idea is never deleted (`409`): drop it instead.
+* `target_date` is the initiative's alone.
 
 ### `GET /api/v1/projects/{key}/initiatives`
 
@@ -2468,9 +2484,9 @@ rises with every change of the title, the text or a requirement.
 
 An idea is an [initiative](#initiatives): the title is its name, the text its
 description, and the version, requirements, links between ideas and documents
-are the initiative's own, so a change on either side shows on both. The idea
-adds the number, the exact stage and the author. The initiative's status follows
-the stage:
+are the initiative's own, so a change on either side shows on both, under the
+[same rules](#initiatives). The idea adds the number, the exact stage and the
+author. The initiative's status follows the stage:
 
 | Idea stage | Initiative status |
 |---|---|

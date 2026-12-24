@@ -34,6 +34,9 @@ async fn old_database(path: &Path) {
         .write(|tx| {
             let actor = test_actor(tx);
             let me = actor.user_id;
+            // The writes below ask which initiatives are ideas, which this
+            // schema cannot say yet: none are.
+            tx.execute_batch("CREATE VIEW idea_record AS SELECT 0 AS id, 0 AS initiative_id")?;
             create_project(tx, 1, "TRK", "Tracker", None)?;
             let named = |name: &str| NewInitiative {
                 name: name.into(),
@@ -113,6 +116,7 @@ async fn old_database(path: &Path) {
                 "INSERT INTO idea_card_requirement (issue_id, requirement_id) VALUES (?1, 1)",
                 [card],
             )?;
+            tx.execute_batch("DROP VIEW idea_record")?;
             Ok(())
         })
         .await

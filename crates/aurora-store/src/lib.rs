@@ -1284,6 +1284,8 @@ mod tests_idea_conversion;
 #[cfg(test)]
 mod tests_idea_evaluation;
 #[cfg(test)]
+mod tests_idea_initiative;
+#[cfg(test)]
 mod tests_idea_planning;
 #[cfg(test)]
 mod tests_idea_replanning;

@@ -12,6 +12,9 @@
 //! write appends its event in the same transaction, and a write that changes
 //! nothing appends none.
 //!
+//! Writes made through the initiative (or a document's links) come here too, so
+//! the rules below hold from both sides.
+//!
 //! The version rises with every change of the title, the text or a requirement.
 //! Links and documents leave it alone.
 //!
@@ -35,7 +38,7 @@ use crate::documents::LinkedDocument;
 use crate::idea_planner::PlannerAttention;
 use crate::idea_tracing::{self, Tracing};
 use crate::initiative_content;
-use crate::initiatives::{self, Initiative};
+use crate::initiatives::{self, Initiative, InitiativeStatus};
 use crate::projects::{
     Project, Rejection, conflict, emit, get_project, invalid, not_found, refusal,
 };
@@ -591,7 +594,7 @@ pub fn may_edit(actor: &Principal, idea: &Idea) -> bool {
 }
 
 /// Refuses an agent that wants to change an idea which is past `proposed`.
-fn check_edit(actor: &Principal, idea: &Idea) -> Result<(), StoreError> {
+pub(crate) fn check_edit(actor: &Principal, idea: &Idea) -> Result<(), StoreError> {
     if actor.role != Role::Agent || matches!(idea.stage, Stage::Draft | Stage::Proposed) {
         Ok(())
     } else {
@@ -950,16 +953,50 @@ pub fn update_idea(
             Some(initiative.id),
         )?
     };
-    let version: i64 = tx.query_row(
-        "UPDATE initiative SET name = ?1, description = ?2, version = version + 1, updated = ?3
-         WHERE id = ?4 RETURNING version",
-        params![name, body, now, initiative.id],
-        |row| row.get(0),
+    write_text(
+        tx,
+        now,
+        actor,
+        &current,
+        &initiative,
+        (&title, &name, &body),
     )?;
+    detail(tx, find(tx, current.project_id, number)?)
+}
+
+/// Stores a new title, initiative name and text of an idea, already checked.
+fn write_text(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    current: &Idea,
+    initiative: &Initiative,
+    (title, name, body): (&str, &str, &str),
+) -> Result<(), StoreError> {
+    let mut changes = Map::new();
+    if title != current.title {
+        changed(&mut changes, "title", json!(current.title), json!(title));
+    }
+    if body != current.body {
+        changed(&mut changes, "body", json!(current.body), json!(body));
+    }
+    let version: i64 = tx
+        .query_row(
+            "UPDATE initiative SET name = ?1, description = ?2, version = version + 1,
+                    updated = ?3
+             WHERE id = ?4 RETURNING version",
+            params![name, body, now, initiative.id],
+            |row| row.get(0),
+        )
+        .map_err(|err| {
+            refusal(err, || {
+                format!("the project already has an initiative named {name}")
+            })
+        })?;
     // After the initiative: renaming it clears the kept title.
     tx.execute(
         "UPDATE idea_record SET title = ?1, updated = ?2 WHERE id = ?3",
-        params![(name != title).then_some(&title), now, current.id],
+        params![(name != title).then_some(title), now, current.id],
     )?;
     let mut held_changes = Map::new();
     if name != initiative.name {
@@ -987,19 +1024,114 @@ pub fn update_idea(
             "initiative",
             initiative.id,
             "initiative.updated",
-            &json!({ "changes": held_changes }),
+            &json!({ "changes": held_changes, "version": version }),
         )?;
     }
     record(
         tx,
         now,
         actor,
-        &current,
+        current,
         "idea.updated",
-        &json!({ "number": number, "version": version, "changes": changes }),
+        &json!({ "number": current.number, "version": version, "changes": changes }),
     )?;
-    crate::idea_replanning::reopen(tx, now, actor, current.project_id, number)?;
-    detail(tx, find(tx, current.project_id, number)?)
+    // Only the initiative's name differs when the idea already had that title.
+    if changes.is_empty() {
+        return Ok(());
+    }
+    crate::idea_replanning::reopen(tx, now, actor, current.project_id, current.number)
+}
+
+// ---- changes made through the initiative ----
+
+/// The idea an initiative is, if it is one.
+pub(crate) fn of_initiative(
+    conn: &Connection,
+    initiative_id: i64,
+) -> Result<Option<Idea>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "{SELECT} WHERE idea.id =
+                     (SELECT id FROM idea_record WHERE initiative_id = ?1)"
+            ),
+            [initiative_id],
+            idea_row,
+        )
+        .optional()?)
+}
+
+/// A change of name, text or status made through the initiative, under the
+/// rules of the idea. `name` and `body` are validated by the caller, and a
+/// status maps to the stage it stands for, as [`move_stage`] allows it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn change_from_initiative(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    idea: &Idea,
+    initiative: &Initiative,
+    name: Option<String>,
+    body: Option<String>,
+    status: Option<InitiativeStatus>,
+) -> Result<(), StoreError> {
+    let name = name.unwrap_or_else(|| initiative.name.clone());
+    let body = body.unwrap_or_else(|| idea.body.clone());
+    if name != initiative.name || body != idea.body {
+        check_edit(actor, idea)?;
+        let title = if name == initiative.name {
+            &idea.title
+        } else {
+            &name
+        };
+        write_text(tx, now, actor, idea, initiative, (title, &name, &body))?;
+    }
+    let Some(status) = status.filter(|s| *s != initiative.status) else {
+        return Ok(());
+    };
+    let stage = match status {
+        InitiativeStatus::Proposed => Stage::Proposed,
+        InitiativeStatus::Planned => Stage::Approved,
+        InitiativeStatus::Completed => Stage::Done,
+        InitiativeStatus::Canceled => Stage::Dropped,
+        InitiativeStatus::Active => {
+            return Err(conflict(
+                "this initiative is an idea: planning puts it in delivery, not a status",
+            ));
+        }
+        InitiativeStatus::Paused => {
+            return Err(conflict(
+                "this initiative is an idea, and an idea cannot be paused",
+            ));
+        }
+    };
+    let wanted = StageMove {
+        stage,
+        version: None,
+    };
+    move_stage(tx, now, actor, project_key, idea.number, wanted)?;
+    Ok(())
+}
+
+/// Records a document attached to or removed from the idea through the
+/// document's own links.
+pub(crate) fn record_document(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    idea: &Idea,
+    kind: &str,
+    (link_id, document_id): (i64, i64),
+) -> Result<(), StoreError> {
+    record(
+        tx,
+        now,
+        actor,
+        idea,
+        kind,
+        &json!({ "number": idea.number, "link_id": link_id, "document_id": document_id }),
+    )
 }
 
 // ---- requirements ----
