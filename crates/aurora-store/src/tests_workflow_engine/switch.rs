@@ -205,6 +205,57 @@ async fn what_waited_is_handled_once_as_the_rules_would_have() {
     );
 }
 
+/// The upgrade runs today's code on the schema of its own time, so it must
+/// keep working however later migrations change the tables.
+#[tokio::test]
+async fn an_old_database_with_rules_upgrades_to_the_latest_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let old = Store::open_at_version(&path, 104).unwrap();
+    old.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO user (id, name, kind, role) VALUES (1, 'owner', 'human', 'owner')",
+        )?;
+        projects::create_project(tx, 1, "TRK", "Tracker", None)?;
+        projects::create_issue_type(tx, 1, "TRK", "Task")?;
+        automations::register_consumer(tx, 2)?;
+        let say = json!([{"kind": "comment", "text": "seen"}]);
+        rule(
+            tx,
+            json!({"name": "note", "trigger": "issue.created", "actions": say}),
+        )?;
+        let broken = rule(
+            tx,
+            json!({"name": "gone", "trigger": "issue.created", "actions": say}),
+        )?;
+        tx.execute(
+            "UPDATE automation SET actions_json = ?1 WHERE id = ?2",
+            rusqlite::params![r#"[{"kind":"move","column_id":999}]"#, broken],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    old.close().await;
+
+    let store = Store::open(&path).unwrap();
+    let rules = store
+        .read(|c| rule_view::list_rules(c, "TRK"))
+        .await
+        .unwrap();
+    let states: Vec<(&str, bool)> = rules.iter().map(|r| (r.name.as_str(), r.enabled)).collect();
+    assert_eq!(states, [("note", true), ("gone", false)]);
+    let workflow = store
+        .read(|c| workflows::get_workflow(c, &owner(), "TRK", "gone"))
+        .await
+        .unwrap();
+    assert!(
+        workflow.off_reason.contains("could not act"),
+        "{}",
+        workflow.off_reason
+    );
+}
+
 #[tokio::test]
 async fn the_rate_count_carries_over() {
     let limits = Limits {
