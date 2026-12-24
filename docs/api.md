@@ -2470,18 +2470,44 @@ has a planner link gives it an idea number. From then on the idea's rules hold,
 so it cannot be deleted, and `active` and `paused` cannot be set by hand. The
 calls below are those of the idea, addressed by initiative id. They answer `409`
 for an initiative that is not planned, and each body, rule and status code is
-that of the idea call of the same name:
+that of the idea call of the same name.
 
-- `GET`, `POST /api/v1/projects/{key}/initiatives/{id}/proposal`. The `GET`
-  also returns `number`, `stage`, `version` and `planner_attention`.
-- `POST /api/v1/projects/{key}/initiatives/{id}/proposal/accept` and
-  `.../proposal/refuse`. Owner or approver, never an agent. The cards join this
-  initiative.
-- `POST /api/v1/projects/{key}/initiatives/{id}/questions`.
-- `GET`, `POST /api/v1/projects/{key}/initiatives/{id}/discovery`.
-- `POST /api/v1/projects/{key}/initiatives/{id}/plan-again`. Also takes an
-  approved sketch that is no idea yet (approved while the project had no
-  planner) and makes it one, so that it is planned.
+### `GET /api/v1/projects/{key}/initiatives/{id}/proposal`
+
+As [the idea's](#get-apiv1projectskeyideasnumberproposal), and also returns
+`number`, `stage`, `version` and `planner_attention`.
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/proposal`
+
+As [the idea's](#post-apiv1projectskeyideasnumberproposal).
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/proposal/accept`
+
+As [the idea's](#post-apiv1projectskeyideasnumberproposalaccept). Owner or
+approver, never an agent. The cards join this initiative.
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/proposal/refuse`
+
+As [the idea's](#post-apiv1projectskeyideasnumberproposalrefuse). Owner or
+approver, never an agent.
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/questions`
+
+As [the idea's](#post-apiv1projectskeyideasnumberquestions).
+
+### `GET /api/v1/projects/{key}/initiatives/{id}/discovery`
+
+As [the idea's](#get-apiv1projectskeyideasnumberdiscovery).
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/discovery`
+
+As [the idea's](#post-apiv1projectskeyideasnumberdiscovery).
+
+### `POST /api/v1/projects/{key}/initiatives/{id}/plan-again`
+
+As [the idea's](#post-apiv1projectskeyideasnumberplan-again). Also takes an
+approved sketch that is no idea yet (approved while the project had no planner)
+and makes it one, so that it is planned.
 
 ### `PATCH /api/v1/projects/{key}/initiatives/{id}`
 
