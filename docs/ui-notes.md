@@ -30,7 +30,7 @@ An audit of the web interface, read from the code and the stylesheet. Rows marke
 
 A sidebar of icons stands at the left: the logo (to `/`), the pages that belong
 to no project (Dashboard, Runs, Dashboards, Agents, Notifications with the unread
-count, Appearance) and, inside a project, Board, Initiatives, Documents, Ideas,
+count, Appearance) and, inside a project, Board, Initiatives, Documents,
 Graph, Areas, Automations, Workflows, Webhooks and All projects. The icons are
 Aurora's own, drawn by the server as inline SVG and hidden from screen readers.
 Each link holds its name as text; the stylesheet shows it beside the icon while
@@ -170,7 +170,7 @@ test here runs the script.
 The pages beside the board and the card page share one frame: the surface colour,
 a thin border and rounded corners around the dashboard's sections, widgets, rules,
 lists of runs, documents and agents, tables, groups of fields, the larger parts of
-an agent's and an idea's page, a document's text, and the sign-in, setup and
+an agent's page and a planned initiative's, a document's text, and the sign-in, setup and
 message pages; also around the search filters and results, the project list,
 initiatives, the forms that add something to a page, and a run's facts, changed
 files and output. Only a page's own heading is restyled, never a heading written

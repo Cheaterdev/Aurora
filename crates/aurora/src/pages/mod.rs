@@ -32,7 +32,6 @@ mod diff_view;
 mod forms;
 mod graph;
 mod ideas;
-mod ideas_graph;
 mod ideas_view;
 mod image_size;
 mod inbox;
@@ -147,9 +146,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/documents/{id}/history/{number}",
             get(revision_page),
         )
-        .route("/p/{key}/ideas", get(ideas::list_page))
-        .route("/p/{key}/ideas/graph", get(ideas_graph::page))
-        .route("/p/{key}/ideas/{number}", get(ideas::idea_page))
+        // The ideas pages became the initiatives; old addresses lead there.
+        .route("/p/{key}/ideas", get(to_initiatives))
+        .route("/p/{key}/ideas/graph", get(to_initiatives))
+        .route("/p/{key}/ideas/{number}", get(ideas::moved))
         .route("/p/{key}/graph", get(graph::page))
         .route("/p/{key}/settings", get(project_contexts::moved))
         .route("/p/{key}/settings/contexts", get(project_contexts::page))
@@ -233,7 +233,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/{number}/changes/comments/{comment}",
             post(thread_submit),
         )
-        .route("/p/{key}/ideas", post(ideas::create))
+        .route(
+            "/p/{key}/settings/approvers",
+            post(project_contexts::save_approver),
+        )
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
         .route(
@@ -280,11 +283,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/p/{key}/ideas/{number}/evaluation/confirm",
             post(ideas::confirm_evaluation),
-        )
-        .route("/p/{key}/ideas/{number}/links", post(ideas::add_link))
-        .route(
-            "/p/{key}/ideas/{number}/links/{id}/remove",
-            post(ideas::remove_link),
         )
         .route("/p/{key}/workflow-new", post(workflow_editor::create))
         .route("/p/{key}/workflow-import", post(workflow_editor::import))
@@ -897,8 +895,12 @@ async fn load_initiatives(
     key: String,
 ) -> Result<data::InitiativesData, PageError> {
     Ok(store
-        .read(move |c| data::load_initiatives(c, principal.user_id, &key))
+        .read(move |c| data::load_initiatives(c, &principal, &key))
         .await?)
+}
+
+async fn to_initiatives(Path(key): Path<String>) -> Redirect {
+    Redirect::to(&format!("/p/{key}/initiatives"))
 }
 
 async fn initiatives_page(
@@ -930,13 +932,21 @@ async fn load_initiative(
         .await?)
 }
 
+#[derive(Deserialize)]
+struct InitiativePageQuery {
+    done: Option<String>,
+}
+
 async fn initiative_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, id)): Path<(String, i64)>,
+    Query(query): Query<InitiativePageQuery>,
 ) -> PageResult {
-    let data = load_initiative(&store, principal, key, id).await?;
-    Ok(ok(view::initiative_page(&data)))
+    let data = store
+        .read(move |c| ideas::load_page(c, &principal, &key, id, query.done.as_deref()))
+        .await?;
+    Ok(no_store(ok(view::initiative_page(&data))))
 }
 
 async fn initiative_progress_fragment(

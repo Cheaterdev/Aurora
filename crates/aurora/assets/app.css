@@ -653,6 +653,20 @@ main pre {
   }
 }
 
+/* A collapsed section: its heading is the control. */
+.surface-card > details > summary {
+  min-height: var(--target);
+  padding: var(--space-2) 0;
+  cursor: pointer;
+}
+
+.surface-card > details > summary > h2 {
+  display: inline;
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
 .idea-page h3 {
   font-size: var(--text-small);
   font-weight: 600;
@@ -3764,128 +3778,6 @@ ul.wf-problems {
   margin: 0 0 var(--gap);
 }
 
-/* Dependency graph. State colours reinforce the word in each box; they are not the only cue. */
-.graph-page {
-  --g-todo: #ebedf0;
-  --g-started: #fff1c2;
-  --g-done: #d3f0dc;
-  --g-canceled: #ecebe7;
-  --g-line: #6b7480;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .graph-page {
-    --g-todo: #202126;
-    --g-started: #2a2208;
-    --g-done: #12281a;
-    --g-canceled: #1c1d20;
-    --g-line: #98a1ac;
-  }
-}
-
-:root[data-theme="dark"] .graph-page,
-:root[data-theme="aurora"] .graph-page,
-:root[data-theme="graphite"] .graph-page {
-  --g-todo: #202126;
-  --g-started: #2a2208;
-  --g-done: #12281a;
-  --g-canceled: #1c1d20;
-  --g-line: #98a1ac;
-}
-
-.graph-summary {
-  margin: 0 0 var(--space-2);
-}
-
-.graph-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  list-style: none;
-  padding: 0;
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-small);
-}
-
-.graph-legend .swatch {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--control-border);
-  border-radius: 3px;
-  vertical-align: -2px;
-}
-
-.swatch.gs-todo { background: var(--g-todo); }
-.swatch.gs-started { background: var(--g-started); }
-.swatch.gs-done { background: var(--g-done); }
-.swatch.gs-canceled { background: var(--g-canceled); }
-.swatch.is-ready { border: 2px solid var(--success); }
-
-.graph-tools {
-  margin-bottom: var(--space-2);
-}
-
-.graph-scroll {
-  overflow: auto;
-  max-width: 100%;
-  max-height: 75vh;
-  -webkit-overflow-scrolling: touch;
-}
-
-.depgraph {
-  display: block;
-  font-family: var(--font);
-}
-
-.gedge {
-  fill: none;
-  stroke: var(--g-line);
-  stroke-width: 1.5;
-}
-
-.garrow { fill: var(--g-line); }
-.gedge-conflict { stroke-dasharray: 5 3; }
-
-/* The outline keeps the word readable where a line runs under it. */
-.gedge-label {
-  fill: var(--text);
-  font-size: 12px;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 4;
-}
-
-.gedge-cycle { stroke: var(--danger); stroke-dasharray: 5 3; }
-.garrow-cycle { fill: var(--danger); }
-
-.gnode rect {
-  fill: var(--g-todo);
-  stroke: var(--control-border);
-  stroke-width: 1;
-}
-
-.gnode.gs-started rect { fill: var(--g-started); }
-.gnode.gs-done rect { fill: var(--g-done); }
-.gnode.gs-canceled rect { fill: var(--g-canceled); }
-.gnode.is-ready rect { stroke: var(--success); stroke-width: 3; }
-.gnode.is-cycle rect { stroke: var(--danger); stroke-width: 3; stroke-dasharray: 5 3; }
-.gnode:hover rect,
-.gnode:focus rect { stroke: var(--primary); stroke-width: 3; }
-.gnode:focus { outline: none; }
-.gnode:focus-visible rect { stroke: var(--focus); stroke-width: 4; }
-
-.gnode text {
-  fill: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.gnode .gid { font-weight: 700; font-family: var(--font-mono); font-size: 12px; }
-.gnode .gword { fill: var(--muted-foreground); font-size: 12px; }
-.gnode.gs-done .gtitle,
-.gnode.gs-canceled .gtitle { fill: var(--muted-foreground); }
-
 /* ---- framed pages ---- */
 
 /* One look for the pages beside the board and the card page: quiet headings,
@@ -5568,13 +5460,6 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
 .doc-row h2 .badge .icon {
   width: 12px;
   height: 12px;
-}
-
-/* Ideas */
-.idea-row .ident {
-  font-family: var(--font-mono);
-  font-weight: 500;
-  color: var(--muted-foreground);
 }
 
 .json-box {

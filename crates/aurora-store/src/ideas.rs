@@ -27,6 +27,8 @@
 //! drops or confirms done; an agent never does. The planning stages are not
 //! set by request: see [`crate::idea_planning`].
 
+use std::collections::HashMap;
+
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -1106,11 +1108,29 @@ fn write_text(
 
 // ---- changes made through the initiative ----
 
-/// The idea an initiative is, if it is one.
-pub(crate) fn of_initiative(
+/// The initiative that idea `number` of the project is.
+pub fn initiative_for(
     conn: &Connection,
-    initiative_id: i64,
-) -> Result<Option<Idea>, StoreError> {
+    project_key: &str,
+    number: i64,
+) -> Result<i64, StoreError> {
+    let (_, idea) = resolve(conn, project_key, number)?;
+    initiative_of(conn, idea.id)
+}
+
+/// The project's ideas by the initiative each one is.
+pub fn by_initiative(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<HashMap<i64, Idea>, StoreError> {
+    list_ideas(conn, project_key)?
+        .into_iter()
+        .map(|idea| Ok((initiative_of(conn, idea.id)?, idea)))
+        .collect()
+}
+
+/// The idea an initiative is, if it is one.
+pub fn of_initiative(conn: &Connection, initiative_id: i64) -> Result<Option<Idea>, StoreError> {
     Ok(conn
         .query_row(
             &format!(

@@ -2217,7 +2217,7 @@
     },
     'initiative-requirement': function (form) {
       var payload = { text: form.elements.text.value, kind: form.elements.kind.value };
-      return api('POST', initiativePath() + '/requirements', payload).then(function () { location.reload(); });
+      return api('POST', initiativePath() + '/requirements', payload).then(function () { reloadAt('requirements'); });
     },
     'initiative-link': function (form) {
       var payload = { kind: form.elements.kind.value, to: Number(form.elements.to.value) };
@@ -2408,10 +2408,27 @@
     return '/projects/' + encodeURIComponent(project) + '/initiatives/' + body.dataset.initiativeId;
   }
 
+  // Reloads with the section the person was working in named in the address.
+  function reloadAt(id) {
+    if (id) { history.replaceState(history.state, '', '#' + id); }
+    location.reload();
+  }
+
+  // A collapsed section that holds what the address points at opens.
+  function openTargetSection() {
+    var target = location.hash && document.getElementById(location.hash.slice(1));
+    if (!target) { return; }
+    var inner = target.querySelector(':scope > details');
+    if (inner) { inner.open = true; }
+    for (var at = target.closest('details'); at; at = at.parentElement.closest('details')) { at.open = true; }
+    target.scrollIntoView();
+  }
+
   function initiativeAction(button, method, path, payload) {
     button.disabled = true;
     message($('#page-msg'), '');
-    api(method, initiativePath() + path, payload).then(function () { location.reload(); }, function (err) {
+    var section = path.indexOf('/requirements') === 0 ? 'requirements' : '';
+    api(method, initiativePath() + path, payload).then(function () { reloadAt(section); }, function (err) {
       button.disabled = false;
       message($('#page-msg'), err.message, 'error');
     });
@@ -3837,62 +3854,6 @@
     });
   }
 
-  // ---- idea graph ----
-
-  // The drawing is server-made SVG at its natural size; zooming only changes
-  // the width and height it is shown at. Without the script it just scrolls.
-  function startGraph() {
-    var view = $('[data-graph-view]');
-    var svg = view && $('svg.depgraph', view);
-    var scroll = view && $('.graph-scroll', view);
-    if (!svg || !scroll) { return; }
-    var natural = { w: Number(svg.dataset.width) || 1, h: Number(svg.dataset.height) || 1 };
-    var scale = 1;
-    var level = $('.dg-level', view);
-
-    function apply(next, anchorX, anchorY) {
-      var before = scale;
-      scale = Math.max(0.2, Math.min(3, next));
-      svg.setAttribute('width', String(Math.round(natural.w * scale)));
-      svg.setAttribute('height', String(Math.round(natural.h * scale)));
-      if (level) { level.textContent = Math.round(scale * 100) + '%'; }
-      if (anchorX !== undefined) {
-        scroll.scrollLeft = (scroll.scrollLeft + anchorX) * (scale / before) - anchorX;
-        scroll.scrollTop = (scroll.scrollTop + anchorY) * (scale / before) - anchorY;
-      }
-    }
-
-    function fit() { apply(Math.min(1, scroll.clientWidth / natural.w)); scroll.scrollLeft = 0; }
-
-    view.addEventListener('click', function (event) {
-      var button = event.target.closest ? event.target.closest('[data-graph-zoom]') : null;
-      if (!button) { return; }
-      var how = button.dataset.graphZoom;
-      var middle = [scroll.clientWidth / 2, scroll.clientHeight / 2];
-      if (how === 'in') { apply(scale * 1.25, middle[0], middle[1]); }
-      else if (how === 'out') { apply(scale / 1.25, middle[0], middle[1]); }
-      else if (how === 'fit') { fit(); }
-      else { apply(1); }
-    });
-
-    scroll.addEventListener('wheel', function (event) {
-      if (!event.ctrlKey) { return; }
-      event.preventDefault();
-      var box = scroll.getBoundingClientRect();
-      apply(scale * (event.deltaY < 0 ? 1.1 : 1 / 1.1), event.clientX - box.left, event.clientY - box.top);
-    }, { passive: false });
-
-    scroll.addEventListener('keydown', function (event) {
-      if (event.target !== scroll) { return; }
-      if (event.key === '+' || event.key === '=') { apply(scale * 1.25); event.preventDefault(); }
-      else if (event.key === '-') { apply(scale / 1.25); event.preventDefault(); }
-      else if (event.key === '0') { apply(1); event.preventDefault(); }
-    });
-
-    // A narrow screen starts with the whole width in view.
-    if (scroll.clientWidth && natural.w > scroll.clientWidth && scroll.clientWidth < 700) { fit(); }
-  }
-
   // ---- canvases: the workflow editor and the dependency graph ----
 
   // The part of an SVG drawing in view: fitted, zoomed and moved through its
@@ -5022,7 +4983,8 @@
   startAppearance();
   startMcpSetup();
   showSaved();
-  startGraph();
+  openTargetSection();
+  window.addEventListener('hashchange', openTargetSection);
   startDependencies();
   startWorkflowEditor();
   startWorkflowSetup();

@@ -1,5 +1,6 @@
-//! The ideas pages: the list and one idea, their forms, what an assistant
-//! added, escaping of typed text, and refusals.
+//! Ideas on the initiatives pages: the list with its stages, the page of a
+//! planned initiative and its forms, what an assistant added, escaping of typed
+//! text, refusals, and the old idea addresses.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -161,8 +162,24 @@ impl Server {
         serde_json::from_str(&resp.body).unwrap()
     }
 
+    /// A page as its reader gets it: an old idea address is followed to the
+    /// initiative it leads to, keeping the query.
     async fn page(&self, path: &str) -> Resp {
-        send(self.addr, "GET", path, &[("Cookie", &self.cookie)], "").await
+        let cookie = [("Cookie", self.cookie.as_str())];
+        let resp = send(self.addr, "GET", path, &cookie, "").await;
+        match resp.header("location") {
+            Some(to) if to.starts_with("/p/WEB/initiatives/") => {
+                let query = path.find('?').map_or("", |at| &path[at..]);
+                send(self.addr, "GET", &format!("{to}{query}"), &cookie, "").await
+            }
+            _ => resp,
+        }
+    }
+
+    /// An idea made over the API. In these tests idea N is initiative N.
+    async fn idea(&self, title: &str) {
+        self.api("/projects/WEB/ideas", json!({"title": title}))
+            .await;
     }
 
     async fn post(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
@@ -284,62 +301,176 @@ fn order(page: &str, first: &str, second: &str) -> bool {
 }
 
 #[tokio::test]
-async fn ideas_are_created_and_listed_with_stage_next_actor_and_progress() {
+async fn a_sketch_is_approved_planned_and_its_proposal_accepted() {
     let server = Server::start().await;
-    let empty = server.page("/p/WEB/ideas").await;
-    assert_eq!(empty.status, 200);
-    assert!(empty.body.contains("No ideas yet"));
-    assert!(empty.body.contains("href=\"/p/WEB/ideas\""));
-    assert!(empty.body.contains("name=\"viewport\""));
-    assert_eq!(server.page("/p/NOPE/ideas").await.status, 404);
-    assert_eq!(server.page("/p/WEB/ideas/1").await.status, 404);
+    let list = "/p/WEB/initiatives";
+    let at = "/p/WEB/initiatives/1";
+    let empty = server.page(list).await.body;
+    assert!(empty.contains("No initiatives yet"), "{empty}");
+    assert!(empty.contains("name=\"viewport\""));
+    assert!(!empty.contains("/p/WEB/ideas"));
 
-    // Sending the same form twice makes one idea and leads to it both times.
-    let new = [
-        ("title", HOSTILE),
-        ("body", HOSTILE),
-        ("request_id", "form-new-1"),
-    ];
-    for _ in 0..2 {
-        let to = server.done("/p/WEB/ideas", &new).await;
-        assert_eq!(to, "/p/WEB/ideas/1?done=created");
-    }
-    assert_eq!(server.count("SELECT COUNT(*) FROM idea").await, 1);
-
-    // A refused form keeps what was typed and says why.
-    let blank = server
-        .post("/p/WEB/ideas", &[("title", " "), ("body", "kept words")])
+    // A title and a few lines make a sketch.
+    server
+        .api(
+            "/projects/WEB/initiatives",
+            json!({"name": HOSTILE, "description": HOSTILE, "status": "proposed"}),
+        )
         .await;
-    assert_eq!(blank.status, 422);
-    assert!(blank.body.contains("idea title must be"));
-    assert!(blank.body.contains("kept words"));
-
-    for path in ["/p/WEB/ideas", "/p/WEB/ideas/1"] {
+    for path in [list, at] {
         let page = server.page(path).await;
         assert_eq!(page.status, 200);
         assert!(page.body.contains(ESCAPED), "{path}");
         assert!(!page.body.contains("<script>"), "{path}");
-        assert!(page.body.contains("Draft"), "{path}");
-        assert!(page.body.contains("keep shaping the idea"), "{path}");
-        assert!(page.body.contains("Not planned yet"), "{path}");
+        assert!(page.body.contains("sketch") || page.body.contains("Sketch"));
     }
+    server
+        .api(
+            "/projects/WEB/initiatives/1/requirements",
+            json!({"text": "Writes a CSV file", "kind": "must"}),
+        )
+        .await;
+    server
+        .api(
+            "/projects/WEB/initiatives/1/requirements",
+            json!({"text": "Which separator?", "kind": "question"}),
+        )
+        .await;
+    let page = server.page(at).await.body;
+    assert!(page.contains("Open questions (1)"), "{page}");
+    assert!(page.contains("data-action=\"approve-initiative\""));
+    assert!(!page.contains("id=\"proposal\""));
 
-    // Another site cannot send the form.
+    // With a planner on, the approved sketch is planned as an idea.
+    server
+        .api("/projects/WEB/issue-types", json!({"name": "Task"}))
+        .await;
+    server
+        .api(
+            "/agents",
+            json!({"name": "planner", "command": "no-such-planner", "projects": ["WEB"]}),
+        )
+        .await;
+    server
+        .api(
+            "/projects/WEB/workflows",
+            json!({"definition": {
+                "name": "plan",
+                "budget": {"max_runs_per_day": 5},
+                "nodes": [{"key": "plan", "role": "Planner", "agent": "planner",
+                           "message": "Plan the idea below.",
+                           "rights": ["read", "plan_ideas"]}],
+                "links": [{"key": "approved", "on": "initiative.approved", "settle_seconds": 600,
+                           "action": {"kind": "start_node"}, "to": "plan"}],
+            }}),
+        )
+        .await;
+    server
+        .api("/projects/WEB/workflows/plan/enable", json!({}))
+        .await;
+    let version = api_get(&server, "/projects/WEB/initiatives/1").await["version"]
+        .as_i64()
+        .expect("a version");
+    server
+        .api(
+            "/projects/WEB/initiatives/1/approve",
+            json!({"version": version}),
+        )
+        .await;
+    let (_, version, _) = server.state(1).await;
+    server
+        .api(
+            "/projects/WEB/initiatives/1/proposal",
+            json!({
+                "version": version,
+                "tasks": [{"key": "csv", "title": "Write the file", "goal": "A file is written",
+                           "done_when": "A CSV opens", "size": "small"}],
+                "coverage": [{"requirement_id": 1, "tasks": ["csv"]}]
+            }),
+        )
+        .await;
+    let page = server.page(at).await.body;
+    assert!(page.contains("Proposed breakdown"), "{page}");
+    assert!(page.contains("Write the file"));
+    // The requirements are collapsed until the person works in them.
+    assert!(page.contains("id=\"requirements\""));
+    assert!(!page.contains("<details open"), "{page}");
+    // The stage follows planning, so the page offers no control to set it.
+    assert!(!page.contains("data-action=\"delete-initiative\""));
+    assert!(!page.contains("data-field=\"status\""));
+
+    let proposal = api_get(&server, "/projects/WEB/initiatives/1/proposal").await;
+    let id = proposal["proposal"]["id"]
+        .as_i64()
+        .expect("an id")
+        .to_string();
+    let to = server
+        .done("/p/WEB/ideas/1/proposal/accept", &[("proposal_id", &id)])
+        .await;
+    assert_eq!(to, "/p/WEB/initiatives/1?done=accepted");
+    assert_eq!(server.state(1).await.0, "in_delivery");
+    let page = server.page(&to).await.body;
+    assert!(page.contains("The proposal was accepted"), "{page}");
+    assert!(page.contains("Covering tasks:"));
+    let listed = server.page(list).await.body;
+    assert!(listed.contains("In progress"), "{listed}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn old_idea_addresses_lead_to_the_initiative() {
+    let server = Server::start().await;
+    server
+        .api("/projects/WEB/initiatives", json!({"name": "Unrelated"}))
+        .await;
+    server.idea("Export").await;
+    let cookie = [("Cookie", server.cookie.as_str())];
+    for (from, to) in [
+        ("/p/WEB/ideas", "/p/WEB/initiatives"),
+        ("/p/WEB/ideas/graph", "/p/WEB/initiatives"),
+        ("/p/WEB/ideas/1", "/p/WEB/initiatives/2"),
+    ] {
+        let resp = send(server.addr, "GET", from, &cookie, "").await;
+        assert_eq!(resp.status, 303, "{from}: {}", resp.body);
+        assert_eq!(resp.header("location"), Some(to), "{from}");
+        let signed_out = send(server.addr, "GET", from, &[], "").await;
+        assert_eq!(signed_out.status, 303);
+        assert!(
+            !signed_out
+                .header("location")
+                .unwrap()
+                .contains("initiatives")
+        );
+    }
+    assert_eq!(server.page("/p/WEB/ideas/9").await.status, 404);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_planned_initiative_shows_stage_next_actor_and_progress() {
+    let server = Server::start().await;
+    server.idea(HOSTILE).await;
+    let page = server.page("/p/WEB/ideas/1").await.body;
+    assert!(page.contains(ESCAPED));
+    assert!(!page.contains("<script>"));
+    assert!(page.contains("Draft"), "{page}");
+    assert!(page.contains("keep shaping the idea"));
+    assert!(page.contains("Not planned yet"));
+
+    // Another site cannot send a form.
     let foreign = send(
         server.addr,
         "POST",
-        "/p/WEB/ideas",
+        "/p/WEB/ideas/1/save",
         &[
             ("Cookie", &server.cookie),
             ("Origin", "http://elsewhere.example"),
             FORM,
         ],
-        &encode(&new),
+        &encode(&[("title", "Taken"), ("body", "")]),
     )
     .await;
     assert_eq!(foreign.status, 403);
-    let signed_out = send(server.addr, "GET", "/p/WEB/ideas", &[], "").await;
-    assert_eq!(signed_out.status, 303);
 
     // Once planned, progress counts the covered requirements, not questions.
     for (text, kind, status) in [
@@ -362,25 +493,20 @@ async fn ideas_are_created_and_listed_with_stage_next_actor_and_progress() {
         })
         .await
         .unwrap();
-    let list = server.page("/p/WEB/ideas").await.body;
+    let idea = server.page("/p/WEB/ideas/1").await.body;
     let progress = "0 of 1 must requirements covered by finished tasks \u{00b7} \
                     0 of 2 requirements have a task";
-    assert!(list.contains(progress), "{list}");
-    assert!(list.contains("1 open question<"));
-    assert!(list.contains("finish the tasks"));
-    let idea = server.page("/p/WEB/ideas/1").await.body;
+    assert!(idea.contains(progress), "{idea}");
+    assert!(idea.contains("Open questions (1)"));
+    assert!(idea.contains("finish the tasks"));
     assert_eq!(idea.matches("Covering tasks: none linked.").count(), 2);
     server.shutdown().await;
 }
 
 #[tokio::test]
-async fn the_idea_page_edits_requirements_and_links() {
+async fn the_page_edits_the_text_and_requirements() {
     let server = Server::start().await;
-    for title in ["Offline mode", "Sync"] {
-        server
-            .done("/p/WEB/ideas", &[("title", title), ("body", "")])
-            .await;
-    }
+    server.idea("Offline mode").await;
     let at = "/p/WEB/ideas/1";
     let edit = [
         ("title", "Offline work"),
@@ -410,7 +536,9 @@ async fn the_idea_page_edits_requirements_and_links() {
         .await;
     let changed = [("text", HOSTILE), ("kind", "should"), ("status", "open")];
     let to = server.done(&format!("{add}/1/save"), &changed).await;
-    assert_eq!(to, "/p/WEB/ideas/1?done=requirement#req-1");
+    assert_eq!(to, "/p/WEB/initiatives/1?done=requirement#req-1");
+    // The section the form was in stays open.
+    assert!(server.page(&to).await.body.contains("<details open"));
     let page = server.page(at).await.body;
     assert!(order(&page, "id=\"req-2\"", "id=\"req-1\""));
     assert!(page.contains("Open questions (0)"));
@@ -427,33 +555,13 @@ async fn the_idea_page_edits_requirements_and_links() {
         server.count("SELECT COUNT(*) FROM idea_requirement").await,
         1
     );
-
-    let links = format!("{at}/links");
-    let depends = [("kind", "depends_on"), ("to", "2")];
-    server.done(&links, &depends).await;
-    assert!(server.page(at).await.body.contains("Depends on"));
-    let other = server.page("/p/WEB/ideas/2").await.body;
-    assert!(other.contains("Is needed by"));
-    assert!(other.contains("#1 Offline work"));
-    let cycle = server
-        .post(
-            "/p/WEB/ideas/2/links",
-            &[("kind", "depends_on"), ("to", "1")],
-        )
-        .await;
-    assert_eq!(cycle.status, 409);
-    assert!(cycle.body.contains("would close a cycle"));
-    server.done(&format!("{links}/1/remove"), &[]).await;
-    assert!(server.page(at).await.body.contains("No links yet"));
     server.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
     let server = Server::start().await;
-    server
-        .done("/p/WEB/ideas", &[("title", "Export"), ("body", "")])
-        .await;
+    server.idea("Export").await;
     let at = "/p/WEB/ideas/1";
     let add = format!("{at}/requirements");
     server
@@ -487,15 +595,14 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
     ];
     for _ in 0..2 {
         let to = server.done(&decide, &approve).await;
-        assert_eq!(to, "/p/WEB/ideas/1?done=approved");
+        assert_eq!(to, "/p/WEB/initiatives/1?done=approved");
     }
     assert_eq!(server.state(1).await, ("approved".into(), 3, Some(3)));
     let page = server.page(&format!("{at}?done=approved")).await.body;
     assert!(page.contains("The idea was approved."));
     assert!(page.contains("Approved version 3"));
     assert!(!page.contains("Approve version"));
-    let list = server.page("/p/WEB/ideas").await.body;
-    assert!(list.contains("plan the approved version"));
+    assert!(page.contains("plan the approved version"));
 
     let edit = [("title", "Export all"), ("body", "")];
     server.done(&format!("{at}/save"), &edit).await;
@@ -531,9 +638,8 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
         })
         .await
         .unwrap();
-    let list = server.page("/p/WEB/ideas").await.body;
-    assert!(list.contains("confirm that the idea is done"), "{list}");
     let page = server.page(at).await.body;
+    assert!(page.contains("confirm that the idea is done"), "{page}");
     assert!(page.contains("Offered as done"));
     assert!(page.contains("Confirm done</button>"));
     server.done(&decide, &confirm).await;
@@ -542,16 +648,14 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
     let drop = [("stage", "dropped"), ("version", "4")];
     assert_eq!(server.post(&decide, &drop).await.status, 409);
 
-    server
-        .done("/p/WEB/ideas", &[("title", "Import"), ("body", "")])
-        .await;
+    server.idea("Import").await;
     let to = server
         .done(
             "/p/WEB/ideas/2/decide",
             &[("stage", "dropped"), ("version", "1")],
         )
         .await;
-    assert_eq!(to, "/p/WEB/ideas/2?done=dropped");
+    assert_eq!(to, "/p/WEB/initiatives/2?done=dropped");
     assert_eq!(server.state(2).await, ("dropped".into(), 1, None));
     let page = server.page("/p/WEB/ideas/2").await.body;
     assert!(!page.contains("/decide"));
@@ -561,11 +665,9 @@ async fn a_decision_names_its_version_and_a_stale_one_is_refused() {
 #[tokio::test]
 async fn only_the_owner_or_an_approver_decides() {
     let server = Server::start().await;
-    server
-        .done("/p/WEB/ideas", &[("title", "Export"), ("body", "")])
-        .await;
-    let at = "/p/WEB/ideas/1";
-    let decide = format!("{at}/decide");
+    server.idea("Export").await;
+    let at = "/p/WEB/initiatives/1";
+    let decide = "/p/WEB/ideas/1/decide".to_string();
     let (mia, cookie) = server.member("mia").await;
     let as_mia = [
         ("Cookie", cookie.as_str()),
@@ -618,69 +720,49 @@ async fn only_the_owner_or_an_approver_decides() {
 }
 
 #[tokio::test]
-async fn the_idea_graph_shows_links_and_filters_by_stage() {
+async fn project_settings_hold_the_approver_list() {
     let server = Server::start().await;
-    let graph = "/p/WEB/ideas/graph";
-    let empty = server.page(graph).await;
-    assert_eq!(empty.status, 200);
-    assert!(empty.body.contains("This project has no ideas yet."));
-    assert_eq!(server.page("/p/NOPE/ideas/graph").await.status, 404);
-    assert_eq!(send(server.addr, "GET", graph, &[], "").await.status, 303);
+    let settings = "/p/WEB/settings/contexts";
+    let save = "/p/WEB/settings/approvers";
+    let (mia, cookie) = server.member("mia").await;
+    let id = mia.to_string();
+    let page = server.page(settings).await.body;
+    assert!(page.contains("No approvers besides the owners."), "{page}");
+    assert!(page.contains("Add approver"));
 
-    for title in [HOSTILE, "Sync", "Search"] {
-        server
-            .done("/p/WEB/ideas", &[("title", title), ("body", "")])
-            .await;
-    }
-    server
-        .done(
-            "/p/WEB/ideas/1/links",
-            &[("kind", "depends_on"), ("to", "2")],
-        )
-        .await;
-    server
-        .done(
-            "/p/WEB/ideas/3/links",
-            &[("kind", "conflicts_with"), ("to", "2")],
-        )
-        .await;
-    server
-        .done(
-            "/p/WEB/ideas/2/decide",
-            &[("stage", "approved"), ("version", "1")],
-        )
-        .await;
+    let add = [("user_id", id.as_str()), ("allowed", "true")];
+    let to = server.done(save, &add).await;
+    assert_eq!(to, "/p/WEB/settings/contexts#approvers");
+    let page = server.page(settings).await.body;
+    assert!(
+        page.contains("aria-label=\"Remove approver mia\""),
+        "{page}"
+    );
 
-    for path in [graph.to_string(), format!("{graph}?stage=")] {
-        let page = server.page(&path).await.body;
-        assert!(page.contains("Ideas: 3, links: 2."), "{page}");
-        assert!(page.contains(ESCAPED));
-        assert!(!page.contains("<script>"));
-        assert!(page.contains("depends on"));
-        assert!(page.contains("conflicts with"));
-        assert!(page.contains("gedge-conflict"));
-        assert!(page.contains("href=\"/p/WEB/ideas/3\""));
-    }
+    // Only the owner changes the list.
+    let as_mia = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", "http://localhost"),
+        FORM,
+    ];
+    let own = send(server.addr, "GET", settings, &as_mia[..1], "").await;
+    assert!(own.body.contains("mia"));
+    assert!(!own.body.contains("Remove approver"), "{}", own.body);
+    let body = encode(&[("user_id", &id), ("allowed", "false")]);
+    let refused = send(server.addr, "POST", save, &as_mia, &body).await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
 
-    let approved = server.page(&format!("{graph}?stage=approved")).await.body;
-    assert!(approved.contains("Ideas: 1, links: 0."), "{approved}");
-    assert!(approved.contains("Links to ideas the filter hides: 2."));
-    assert!(approved.contains("#2 Sync"));
-    assert!(!approved.contains("#3 Search"));
-    let draft = server.page(&format!("{graph}?stage=draft")).await.body;
-    assert!(draft.contains("Ideas: 2, links: 0."), "{draft}");
-    assert!(!draft.contains("#2 Sync"));
-    let done = server.page(&format!("{graph}?stage=done")).await.body;
-    assert!(done.contains("No ideas are in this stage."));
+    server
+        .done(save, &[("user_id", &id), ("allowed", "false")])
+        .await;
+    assert_eq!(server.count("SELECT COUNT(*) FROM idea_approver").await, 0);
     server.shutdown().await;
 }
 
 #[tokio::test]
 async fn an_assistants_additions_show_their_author() {
     let server = Server::start().await;
-    server
-        .done("/p/WEB/ideas", &[("title", "Search"), ("body", "")])
-        .await;
+    server.idea("Search").await;
     let user = server.api("/users", json!({"name": "helper-bot"})).await;
     let key = server
         .api(
@@ -711,9 +793,7 @@ async fn an_assistants_additions_show_their_author() {
 /// Idea 1 with the must requirement 1, approved at version 2, and the project
 /// type "Task" that its cards get.
 async fn approved(server: &Server) {
-    server
-        .done("/p/WEB/ideas", &[("title", "Export"), ("body", "")])
-        .await;
+    server.idea("Export").await;
     server
         .done(
             "/p/WEB/ideas/1/requirements",
@@ -790,7 +870,7 @@ async fn a_proposal_shows_its_tasks_and_is_accepted_from_the_page() {
     ];
     for _ in 0..2 {
         let to = server.done(&accept, &form).await;
-        assert_eq!(to, "/p/WEB/ideas/1?done=accepted");
+        assert_eq!(to, "/p/WEB/initiatives/1?done=accepted");
     }
     // The same result as the API: accepted, two cards, the idea in delivery.
     let planned = api_get(&server, "/projects/WEB/ideas/1/proposal").await;
@@ -828,7 +908,7 @@ async fn a_proposal_is_refused_with_a_reason_from_the_page() {
         ("reason", "One task is enough"),
     ];
     let to = server.done(refuse, &reason).await;
-    assert_eq!(to, "/p/WEB/ideas/1?done=refused");
+    assert_eq!(to, "/p/WEB/initiatives/1?done=refused");
     assert_eq!(server.state(1).await.0, "planning");
     let planned = api_get(&server, "/projects/WEB/ideas/1/proposal").await;
     assert_eq!(
@@ -866,7 +946,7 @@ async fn open_questions_are_answered_from_the_page() {
             &[("answer", "A semicolon")],
         )
         .await;
-    assert_eq!(to, "/p/WEB/ideas/1?done=answered#open-questions");
+    assert_eq!(to, "/p/WEB/initiatives/1?done=answered#open-questions");
     let idea = api_get(&server, "/projects/WEB/ideas/1").await;
     assert_eq!(idea["requirements"][1]["status"], "answered");
     assert_eq!(
@@ -972,7 +1052,7 @@ async fn a_dropped_ideas_open_cards_are_decided_from_the_page() {
     let to = server
         .done(&decide, &[("tasks", &first), ("choice", "keep")])
         .await;
-    assert_eq!(to, "/p/WEB/ideas/1?done=open-tasks");
+    assert_eq!(to, "/p/WEB/initiatives/1?done=open-tasks");
     let open = api_get(&server, "/projects/WEB/ideas/1").await["open_tasks"].clone();
     assert_eq!(open.as_array().unwrap().len(), 1);
     assert_ne!(open[0]["number"].as_i64().unwrap().to_string(), first);
@@ -1027,7 +1107,14 @@ async fn agents_and_members_cannot_accept_refuse_or_decide_from_the_page() {
             ("Origin", "http://localhost"),
             FORM,
         ];
-        let page = send(server.addr, "GET", at, &headers[..1], "").await;
+        let page = send(
+            server.addr,
+            "GET",
+            "/p/WEB/initiatives/1",
+            &headers[..1],
+            "",
+        )
+        .await;
         assert_eq!(page.status, 200, "{}", page.body);
         assert!(
             page.body
@@ -1178,7 +1265,7 @@ async fn a_delivered_idea_is_evaluated_and_a_proposed_evaluation_confirmed_from_
     ];
     for _ in 0..2 {
         let to = server.done(&format!("{at}/evaluation"), &form).await;
-        assert_eq!(to, "/p/WEB/ideas/1?done=evaluated#evaluation");
+        assert_eq!(to, "/p/WEB/initiatives/1?done=evaluated#evaluation");
     }
     assert_eq!(
         server.count("SELECT COUNT(*) FROM idea_evaluation").await,
@@ -1220,7 +1307,10 @@ async fn a_delivered_idea_is_evaluated_and_a_proposed_evaluation_confirmed_from_
             &[("evaluation_id", &proposed)],
         )
         .await;
-    assert_eq!(to, "/p/WEB/ideas/1?done=evaluation-confirmed#evaluation");
+    assert_eq!(
+        to,
+        "/p/WEB/initiatives/1?done=evaluation-confirmed#evaluation"
+    );
     let listed = api_get(&server, "/projects/WEB/ideas/1/evaluation").await;
     assert_eq!(listed[0]["status"], "confirmed");
     assert_eq!(listed[0]["confirmed_by"], 1);

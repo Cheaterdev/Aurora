@@ -271,6 +271,10 @@ pub struct InitiativesData {
     pub user: User,
     pub project: Project,
     pub initiatives: Vec<InitiativeView>,
+    /// The planned initiatives that are ideas, by initiative id.
+    pub ideas: HashMap<i64, aurora_store::ideas::Idea>,
+    /// Whether the reader may approve, drop and delete sketches.
+    pub may_approve: bool,
     pub last_event: i64,
 }
 
@@ -285,6 +289,8 @@ pub struct InitiativeData {
     pub others: Vec<Initiative>,
     /// Whether the reader may approve a sketch.
     pub may_approve: bool,
+    /// What the initiative holds as an idea, once it is planned as one.
+    pub idea: Option<super::ideas::IdeaData>,
     pub last_event: i64,
 }
 
@@ -613,14 +619,17 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
 
 pub fn load_initiatives(
     conn: &Connection,
-    user_id: i64,
+    principal: &Principal,
     key: &str,
 ) -> Result<InitiativesData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
+    let project = projects::get_project(conn, key)?;
     Ok(InitiativesData {
-        user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
+        user: auth::get_user(conn, principal.user_id)?,
+        may_approve: aurora_store::ideas::may_approve(conn, principal, project.id)?,
+        project,
         initiatives: initiatives::list_initiatives(conn, now_millis(), key, None)?,
+        ideas: aurora_store::ideas::by_initiative(conn, key)?,
         last_event,
     })
 }
@@ -648,6 +657,7 @@ pub fn load_initiative(
         )?,
         columns: projects::list_columns(conn, key)?,
         limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
+        idea: None,
         last_event,
     })
 }

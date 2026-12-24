@@ -1,22 +1,18 @@
-//! Markup of the ideas pages (see `ideas.rs`). Every value is escaped by maud;
-//! the free text of an idea goes through the Markdown renderer.
+//! The sections of a planned initiative's page (see `ideas.rs`). Every value is
+//! escaped by maud; the free text goes through the Markdown renderer.
 
 use aurora_store::idea_discovery::{Duplicate, DuplicateKind, Match};
 use aurora_store::idea_evaluation::{AfterDelivery, EvaluationStatus, Verdict};
 use aurora_store::idea_planning::{Proposal, Size};
 use aurora_store::idea_replanning::{Change, Difference};
 use aurora_store::idea_tracing::{Progress, TaskState};
-use aurora_store::ideas::{
-    AuthorKind, Idea, IdeaLink, LinkKind, Requirement, RequirementKind, RequirementStatus, Stage,
-};
+use aurora_store::ideas::{AuthorKind, Requirement, RequirementKind, RequirementStatus, Stage};
 use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
-use super::forms::{flash, label_text};
-use super::ideas::{Draft, IdeaData, ListData, is_planned, next_actor, open_questions, progress};
+use super::forms::label_text;
+use super::ideas::{Draft, IdeaData, is_planned, next_actor, open_questions, progress};
 use super::listing;
-use super::shell;
-use super::view::{Frame, layout};
 use crate::markdown;
 
 const KINDS: [RequirementKind; 3] = [
@@ -29,13 +25,6 @@ const STATUSES: [RequirementStatus; 3] = [
     RequirementStatus::Open,
     RequirementStatus::Answered,
     RequirementStatus::Covered,
-];
-
-const LINK_KINDS: [LinkKind; 4] = [
-    LinkKind::DependsOn,
-    LinkKind::PartOf,
-    LinkKind::ConflictsWith,
-    LinkKind::Refines,
 ];
 
 pub(super) fn stage_label(stage: Stage) -> &'static str {
@@ -68,19 +57,6 @@ fn status_label(status: RequirementStatus) -> &'static str {
     }
 }
 
-/// How the link reads from the idea at its start (`outward`) or at its end.
-pub(super) fn link_label(kind: LinkKind, outward: bool) -> &'static str {
-    match (kind, outward) {
-        (LinkKind::DependsOn, true) => "Depends on",
-        (LinkKind::DependsOn, false) => "Is needed by",
-        (LinkKind::PartOf, true) => "Is part of",
-        (LinkKind::PartOf, false) => "Contains",
-        (LinkKind::ConflictsWith, _) => "Conflicts with",
-        (LinkKind::Refines, true) => "Refines",
-        (LinkKind::Refines, false) => "Is refined by",
-    }
-}
-
 fn author(name: &str, kind: AuthorKind) -> Markup {
     html! {
         "by " (name)
@@ -103,7 +79,7 @@ fn progress_text(progress: Option<Progress>) -> String {
 
 /// The cards that cover a requirement, each with where it stands.
 fn covering_tasks(data: &IdeaData, requirement_id: i64) -> Markup {
-    let key = &data.project.key;
+    let key = &data.key;
     let tasks = data
         .idea
         .tracing
@@ -148,18 +124,6 @@ fn idea_fields(title: &str, body: &str) -> Markup {
     }
 }
 
-const STAGES: [Stage; 9] = [
-    Stage::Draft,
-    Stage::Proposed,
-    Stage::Approved,
-    Stage::Planning,
-    Stage::NeedsAnswers,
-    Stage::BreakdownProposed,
-    Stage::InDelivery,
-    Stage::Done,
-    Stage::Dropped,
-];
-
 /// The colour of a stage: grey before and after, blue while it is shaped,
 /// amber while it waits for answers, violet in delivery, green when done.
 fn stage_hue(stage: Stage) -> usize {
@@ -172,7 +136,8 @@ fn stage_hue(stage: Stage) -> usize {
     }
 }
 
-fn stage_badge(stage: Stage) -> Markup {
+/// The stage in words beside its dot, so it never relies on colour alone.
+pub(super) fn stage_badge(stage: Stage) -> Markup {
     html! {
         span.badge data-variant="outline" {
             span.dot data-hue=(stage_hue(stage)) aria-hidden="true" {}
@@ -181,224 +146,48 @@ fn stage_badge(stage: Stage) -> Markup {
     }
 }
 
-const IDEA_ABOUT: &str =
-    "Write it down as it is; the assistant helps turn it into requirements and tasks.";
-
-fn idea_row(key: &str, row: &super::ideas::Row) -> Markup {
-    let idea = &row.idea;
-    let (who, what) = next_actor(idea, row.offered_done, row.after_delivery);
-    html! {
-        article.item.idea-row data-variant="outline" role="listitem" data-idea=(idea.number)
-            data-filter=(format!("#{} {}", idea.number, idea.title).to_lowercase())
-            data-stage=(idea.stage.as_str()) data-next=(who.to_lowercase()) {
-            figure { (listing::tile(stage_hue(idea.stage), listing::ICON_IDEA)) }
-            section {
-                h2 {
-                    a href={ "/p/" (key) "/ideas/" (idea.number) } {
-                        span.ident { "#" (idea.number) } " " (idea.title)
-                    }
-                    (stage_badge(idea.stage))
-                }
-                p.meta {
-                    span { "Next: " strong { (who) } " \u{2013} " (what) }
-                    span { (author(&row.author, idea.author_kind)) }
-                }
-            }
-            aside {
-                @if idea.planner_attention.is_some() {
-                    span.badge data-variant="destructive" { "Planner needs attention" }
-                }
-                @if let Some(after) = row.after_delivery {
-                    span.badge data-variant=(if after == AfterDelivery::Evaluated { "secondary" } else { "outline" }) {
-                        (after_delivery_label(after))
-                    }
-                }
-                @if row.open_questions > 0 {
-                    span.badge data-variant=(if idea.stage == Stage::NeedsAnswers { "destructive" } else { "secondary" }) {
-                        (listing::count(row.open_questions, "open question", "open questions"))
-                    }
-                }
-                @match row.progress {
-                    Some(p) if p.must > 0 => {
-                        span.meta title=(progress_text(row.progress)) {
-                            (p.must_finished) " of " (listing::count(p.must, "must", "musts"))
-                        }
-                        div.progress role="progressbar" aria-label="Must requirements finished"
-                            aria-valuemin="0" aria-valuemax="100"
-                            aria-valuenow=(p.must_finished * 100 / p.must)
-                            data-value=(p.must_finished * 100 / p.must) { span {} }
-                    }
-                    Some(_) => { span.meta { "No must requirements" } }
-                    None => { span.meta { "Not planned yet" } }
-                }
-            }
-        }
-    }
-}
-
-fn ideas_filter(data: &ListData) -> Markup {
-    let mut waiting: Vec<&str> = Vec::new();
-    for row in &data.rows {
-        let who = next_actor(&row.idea, row.offered_done, row.after_delivery).0;
-        if !waiting.contains(&who) {
-            waiting.push(who);
-        }
-    }
-    let waiting = waiting
-        .into_iter()
-        .map(|who| ("next", who.to_lowercase(), html! { (who) }))
-        .collect();
-    let stages = STAGES
-        .iter()
-        .filter(|stage| data.rows.iter().any(|row| row.idea.stage == **stage))
-        .map(|stage| {
-            (
-                "stage",
-                stage.as_str().to_string(),
-                html! { span.dot data-hue=(stage_hue(*stage)) aria-hidden="true" {} (stage_label(*stage)) },
-            )
-        })
-        .collect();
-    listing::rules_menu(
-        "idea-filter",
-        "Stage",
-        &[("Waiting for", waiting), ("Stage", stages)],
-    )
-}
-
-fn new_idea_dialog(data: &ListData) -> Markup {
-    let key = &data.project.key;
-    let draft = match &data.draft {
-        Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
-        _ => None,
-    };
-    let (title, body) = draft.unwrap_or_default();
-    listing::dialog(
-        "new-idea",
-        draft.is_some() || data.error.is_some(),
-        html! {
-            form method="post" action={ "/p/" (key) "/ideas" } data-busy="Saving\u{2026}" {
-                (listing::dialog_parts("new-idea", "New idea",
-                    "Write it down as it is; requirements and questions come later.", html! {
-                    section {
-                        (flash(None, data.error.as_deref()))
-                        (request_field())
-                        div.field {
-                            label for="idea-title" { (label_text("Title", true)) }
-                            input.input #idea-title type="text" name="title" value=(title) required
-                                maxlength="200" placeholder="Offline mode" autocomplete="off";
-                        }
-                        div.field {
-                            label for="idea-body" { (label_text("Text", false)) }
-                            textarea.textarea #idea-body name="body" rows="6" maxlength="100000"
-                                placeholder="What and why. Markdown works." { "\n" (body) }
-                        }
-                    }
-                    footer {
-                        (listing::cancel())
-                        button.btn data-variant="primary" type="submit" { "Create idea" }
-                    }
-                }))
-            }
-        },
-    )
-}
-
-pub fn list_page(data: &ListData) -> Markup {
-    let key = &data.project.key;
-    let mut frame = Frame::new("Ideas", "ideas");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    let count = data.rows.len();
-    let questions: usize = data.rows.iter().map(|row| row.open_questions).sum();
-    let summary = Some(html! {
-        @if count == 0 {
-            "No ideas yet."
-        } @else {
-            (listing::count(count, "idea", "ideas"))
-            @if questions > 0 { " · " (listing::count(questions, "open question", "open questions")) }
-        }
-    });
-    layout(
-        &frame,
-        html! {
-            section.page.projects-page.list-page.ideas-page #list-page {
-                (listing::head("Ideas", summary, html! {
-                    @if count > 0 {
-                        (listing::filter("Filter ideas", "Filter ideas by title or number"))
-                        (ideas_filter(data))
-                    }
-                    a.btn data-variant="outline" href={ "/p/" (key) "/ideas/graph" } {
-                        (shell::icon(listing::ICON_GRAPH)) "Idea graph"
-                    }
-                }))
-                div.item-group.idea-list role="list" {
-                    @for row in &data.rows { (idea_row(key, row)) }
-                    (listing::new_row("new-idea", "New idea", IDEA_ABOUT))
-                }
-                (listing::none_found("idea", "Filter by title or number, or clear the ticks."))
-                (new_idea_dialog(data))
-            }
-        },
-    )
-}
-
-pub fn idea_page(data: &IdeaData) -> Markup {
-    let key = &data.project.key;
+/// The idea's part of its initiative's page. Requirements, the discovery report
+/// and the evaluation are collapsed.
+pub(super) fn sections(data: &IdeaData) -> Markup {
     let idea = &data.idea.idea;
-    let title = format!("Idea #{} {}", idea.number, idea.title);
-    let mut frame = Frame::new(&title, "idea");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
     let tracing = &data.idea.tracing;
     let (who, what) = next_actor(idea, tracing.offered_done, tracing.after_delivery);
     let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
-    layout(
-        &frame,
-        html! {
-            section.page.idea-page {
-                p {
-                    a href={ "/p/" (key) "/ideas" } { "All ideas" }
-                    " \u{00b7} "
-                    a href={ "/p/" (key) "/ideas/graph" } { "Idea graph" }
-                }
-                h1 { "#" (idea.number) " " (idea.title) }
-                (flash(data.notice, data.error.as_deref()))
-                p {
-                    span.chip.idea-stage { (stage_label(idea.stage)) }
-                    @if let Some(after) = tracing.after_delivery {
-                        " " span.chip.idea-evaluation data-after-delivery=(after_delivery_word(after)) {
-                            (after_delivery_label(after))
-                        }
-                    }
-                    " Version " (idea.version)
-                    @if let Some(approved) = idea.approved_version {
-                        " \u{00b7} Approved version " (approved)
+    html! {
+        div.idea-page {
+            p {
+                span.chip.idea-stage { (stage_label(idea.stage)) }
+                @if let Some(after) = tracing.after_delivery {
+                    " " span.chip.idea-evaluation data-after-delivery=(after_delivery_word(after)) {
+                        (after_delivery_label(after))
                     }
                 }
-                p { "Next: " strong { (who) } " \u{2013} " (what) }
-                p.rule-meta { (author(name(idea.author_id), idea.author_kind)) }
-                p.rule-meta { "Progress: " (progress_text(progress(&data.idea))) }
-                @if data.idea.tracing.offered_done {
-                    p.notice {
-                        "Offered as done: finished tasks cover what this idea requires. "
-                        "It stays open until a person confirms it."
-                    }
+                " Idea #" (idea.number) " \u{00b7} Version " (idea.version)
+                @if let Some(approved) = idea.approved_version {
+                    " \u{00b7} Approved version " (approved)
                 }
-                (attention_section(data))
-                (text_section(data))
-                (question_section(data))
-                (discovery_section(data))
-                (proposal_section(data))
-                (difference_section(data))
-                (open_tasks_section(data))
-                (evaluation_section(data))
-                (requirement_section(data))
-                (link_section(data))
-                (decision_section(data))
             }
-        },
-    )
+            p { "Next: " strong { (who) } " \u{2013} " (what) }
+            p.rule-meta { (author(name(idea.author_id), idea.author_kind)) }
+            p.rule-meta { "Progress: " (progress_text(progress(&data.idea))) }
+            @if tracing.offered_done {
+                p.notice {
+                    "Offered as done: finished tasks cover what this idea requires. "
+                    "It stays open until a person confirms it."
+                }
+            }
+            (attention_section(data))
+            (text_section(data))
+            (question_section(data))
+            (proposal_section(data))
+            (difference_section(data))
+            (open_tasks_section(data))
+            (decision_section(data))
+            (requirement_section(data))
+            (discovery_section(data))
+            (evaluation_section(data))
+        }
+    }
 }
 
 fn attention_label(outcome: &str) -> &'static str {
@@ -416,7 +205,7 @@ fn attention_section(data: &IdeaData) -> Markup {
     let Some(attention) = &data.idea.idea.planner_attention else {
         return html! {};
     };
-    let key = &data.project.key;
+    let key = &data.key;
     let number = data.idea.idea.number;
     html! {
         section.surface-card #planner-attention aria-labelledby="planner-attention-h" {
@@ -447,7 +236,7 @@ fn decision_form(data: &IdeaData, stage: &str, label: &str, variant: &str) -> Ma
     let idea = &data.idea.idea;
     html! {
         form.agent-form method="post"
-            action={ "/p/" (data.project.key) "/ideas/" (idea.number) "/decide" }
+            action={ "/p/" (data.key) "/ideas/" (idea.number) "/decide" }
             data-busy="Working\u{2026}" {
             (request_field())
             input type="hidden" name="stage" value=(stage);
@@ -521,7 +310,7 @@ fn decision_section(data: &IdeaData) -> Markup {
 }
 
 fn text_section(data: &IdeaData) -> Markup {
-    let key = &data.project.key;
+    let key = &data.key;
     let idea = &data.idea.idea;
     let draft = match &data.draft {
         Some(Draft::Idea { title, body }) => Some((title.as_str(), body.as_str())),
@@ -553,7 +342,7 @@ fn text_section(data: &IdeaData) -> Markup {
 }
 
 fn question_section(data: &IdeaData) -> Markup {
-    let key = &data.project.key;
+    let key = &data.key;
     let number = data.idea.idea.number;
     let questions: Vec<&Requirement> = open_questions(&data.idea).collect();
     html! {
@@ -627,7 +416,8 @@ fn discovery_section(data: &IdeaData) -> Markup {
     let writer = data.names.get(&found.created_by).map_or("", String::as_str);
     html! {
         section.surface-card #discovery aria-labelledby="discovery-h" data-discovery-version=(found.idea_version) {
-            h2 #discovery-h { "Discovery report" }
+            details {
+            summary { h2 #discovery-h { "Discovery report" } }
             p.rule-meta {
                 "For version " (found.idea_version) " by " (writer)
                 @if found.idea_version != idea.version {
@@ -646,12 +436,13 @@ fn discovery_section(data: &IdeaData) -> Markup {
             @if data.discovery.len() > 1 {
                 p.hint { (data.discovery.len() - 1) " earlier report(s) are kept and can be read over the API." }
             }
+            }
         }
     }
 }
 
 fn duplicate_line(data: &IdeaData, proposal: &Proposal, duplicate: &Duplicate) -> Markup {
-    let key = &data.project.key;
+    let key = &data.key;
     let what = match &duplicate.task {
         Some(task) => proposal
             .breakdown
@@ -706,7 +497,7 @@ fn proposal_section(data: &IdeaData) -> Markup {
         return html! {};
     };
     let idea = &data.idea.idea;
-    let key = &data.project.key;
+    let key = &data.key;
     let waiting = idea.stage == Stage::BreakdownProposed;
     let breakdown = &proposal.breakdown;
     let proposer = data
@@ -830,10 +621,7 @@ fn proposal_section(data: &IdeaData) -> Markup {
 }
 
 fn proposal_decision(data: &IdeaData, proposal: &Proposal) -> Markup {
-    let base = format!(
-        "/p/{}/ideas/{}/proposal",
-        data.project.key, data.idea.idea.number
-    );
+    let base = format!("/p/{}/ideas/{}/proposal", data.key, data.idea.idea.number);
     let new = proposal.breakdown.tasks.len();
     let reason = match &data.draft {
         Some(Draft::Refusal { reason }) => Some(reason.as_str()),
@@ -845,7 +633,7 @@ fn proposal_decision(data: &IdeaData, proposal: &Proposal) -> Markup {
         } @else {
             p {
                 "Accepting makes " (listing::count(new, "card", "cards"))
-                " under one initiative named after the idea and approves version "
+                " under this initiative and approves version "
                 (proposal.idea_version) "."
             }
             form.agent-form method="post" action={ (base) "/accept" } data-busy="Working\u{2026}" {
@@ -893,7 +681,7 @@ fn difference_section(data: &IdeaData) -> Markup {
     let Some(diff): Option<&Difference> = data.idea.tracing.difference.as_ref() else {
         return html! {};
     };
-    let key = &data.project.key;
+    let key = &data.key;
     html! {
         section.surface-card #difference aria-labelledby="difference-h" {
             h2 #difference-h { "Changed since the planned version" }
@@ -944,7 +732,7 @@ fn open_tasks_section(data: &IdeaData) -> Markup {
     if data.idea.idea.stage != Stage::Dropped || open.is_empty() {
         return html! {};
     }
-    let key = &data.project.key;
+    let key = &data.key;
     let number = data.idea.idea.number;
     html! {
         section.surface-card #open-tasks aria-labelledby="open-tasks-h" {
@@ -1015,13 +803,16 @@ fn evaluation_section(data: &IdeaData) -> Markup {
         return html! {};
     };
     let name = |id: i64| data.names.get(&id).map_or("", String::as_str);
-    let base = format!(
-        "/p/{}/ideas/{}/evaluation",
-        data.project.key, data.idea.idea.number
-    );
+    let base = format!("/p/{}/ideas/{}/evaluation", data.key, data.idea.idea.number);
+    let open = matches!(data.draft, Some(Draft::Evaluation { .. }))
+        || matches!(
+            data.done.as_deref(),
+            Some("evaluated" | "evaluation-confirmed")
+        );
     html! {
         section.surface-card #evaluation aria-labelledby="evaluation-h" data-after-delivery=(after_delivery_word(after)) {
-            h2 #evaluation-h { "Evaluation" }
+            details open[open] {
+            summary { h2 #evaluation-h { "Evaluation" } }
             @match after {
                 AfterDelivery::AwaitingEvaluation => p.notice {
                     "This idea is delivered. Nobody has compared the outcome with the "
@@ -1073,6 +864,7 @@ fn evaluation_section(data: &IdeaData) -> Markup {
                 (evaluation_form(data, &base, after == AfterDelivery::AwaitingEvaluation))
             } @else {
                 p.hint { "Only the owner or an approver of this project can write or confirm the evaluation." }
+            }
             }
         }
     }
@@ -1152,10 +944,7 @@ fn button_form(action: &str, field: Option<(&str, &str)>, label: &str, variant: 
 fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) -> Markup {
     let idea = &data.idea.idea;
     let id = requirement.id;
-    let base = format!(
-        "/p/{}/ideas/{}/requirements/{id}",
-        data.project.key, idea.number
-    );
+    let base = format!("/p/{}/ideas/{}/requirements/{id}", data.key, idea.number);
     let draft = match &data.draft {
         Some(Draft::Requirement {
             id: Some(of),
@@ -1236,7 +1025,7 @@ fn requirement_card(data: &IdeaData, index: usize, requirement: &Requirement) ->
 }
 
 fn requirement_section(data: &IdeaData) -> Markup {
-    let key = &data.project.key;
+    let key = &data.key;
     let idea = &data.idea.idea;
     let draft = match &data.draft {
         Some(Draft::Requirement {
@@ -1248,9 +1037,17 @@ fn requirement_section(data: &IdeaData) -> Markup {
         _ => None,
     };
     let (text, kind) = draft.unwrap_or(("", RequirementKind::Must));
+    // Collapsed, except while the person is working in it.
+    let open = matches!(data.draft, Some(Draft::Requirement { .. }))
+        || matches!(
+            data.done.as_deref(),
+            Some("added" | "requirement" | "moved" | "removed")
+        );
+    let count = data.idea.requirements.len();
     html! {
-        section.surface-card aria-labelledby="requirements-h" {
-            h2 #requirements-h { "Requirements" }
+        section.surface-card #requirements aria-labelledby="requirements-h" {
+            details open[open] {
+            summary { h2 #requirements-h { "Requirements (" (count) ")" } }
             @if !is_planned(&data.idea) {
                 p.hint { "The tasks that cover each requirement show here once the idea is planned." }
             }
@@ -1278,72 +1075,6 @@ fn requirement_section(data: &IdeaData) -> Markup {
                     div.row { button.btn data-variant="primary" type="submit" { "Add requirement" } }
                 }
             }
-        }
-    }
-}
-
-fn link_row(data: &IdeaData, link: &IdeaLink) -> Markup {
-    let key = &data.project.key;
-    let number = data.idea.idea.number;
-    let outward = link.from == number;
-    let other = if outward { link.to } else { link.from };
-    let found: Option<&Idea> = data.all.iter().find(|idea| idea.number == other);
-    html! {
-        li.rule-card.surface-list data-link=(link.id) {
-            p {
-                (link_label(link.kind, outward)) " "
-                a href={ "/p/" (key) "/ideas/" (other) } {
-                    "#" (other)
-                    @if let Some(idea) = found { " " (idea.title) }
-                }
-                @if let Some(idea) = found {
-                    " " span.chip.idea-stage { (stage_label(idea.stage)) }
-                }
-            }
-            @if data.may_edit {
-                (button_form(&format!("/p/{key}/ideas/{number}/links/{}/remove", link.id), None,
-                    "Remove link", "outline"))
-            }
-        }
-    }
-}
-
-fn link_section(data: &IdeaData) -> Markup {
-    let key = &data.project.key;
-    let number = data.idea.idea.number;
-    let others: Vec<&Idea> = data.all.iter().filter(|i| i.number != number).collect();
-    html! {
-        section.surface-card #links aria-labelledby="links-h" {
-            h2 #links-h { "Links to other ideas" }
-            @if data.idea.links.is_empty() {
-                p.empty { "No links yet." }
-            } @else {
-                ul.rule-list {
-                    @for link in &data.idea.links { (link_row(data, link)) }
-                }
-            }
-            @if data.may_edit && !others.is_empty() {
-                form.agent-form method="post" action={ "/p/" (key) "/ideas/" (number) "/links" }
-                    data-busy="Saving\u{2026}" {
-                    (request_field())
-                    div.field {
-                        label for="link-kind" { "This idea" }
-                        select #link-kind name="kind" {
-                            @for kind in LINK_KINDS {
-                                option value=(kind.as_str()) { (link_label(kind, true)) }
-                            }
-                        }
-                    }
-                    div.field {
-                        label for="link-to" { "Other idea" }
-                        select #link-to name="to" {
-                            @for other in &others {
-                                option value=(other.number) { "#" (other.number) " " (other.title) }
-                            }
-                        }
-                    }
-                    div.row { button.btn data-variant="primary" type="submit" { "Link ideas" } }
-                }
             }
         }
     }

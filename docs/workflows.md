@@ -517,7 +517,8 @@ since, `planned` and without cards. For one with cards, use **Plan again**.
   `record_idea_discovery`: related functionality that already exists,
   feasibility, dependencies, alternatives, risks, open questions and a rough
   size. One per version of the idea, never changed; a new version needs a new
-  one. Every reader of the project sees it on the idea page and over the API.
+  one. Every reader of the project sees it on the initiative's page and over the
+  API.
 - The run asks with `ask_idea_questions` or proposes with
   `propose_idea_breakdown` ([MCP](mcp.md)), or with the
   [initiative's API calls](api.md#planning-an-initiative). Other agents cannot,
@@ -533,8 +534,8 @@ since, `planned` and without cards. For one with cards, use **Plan again**.
 - A run the link started that fails, is interrupted or canceled, or ends without
   asking or proposing while the idea still waits is recorded on the idea as
   `planner_attention` (the run, what happened, the run's reason) with an
-  `idea.planner_needs_attention` event, and shown on the idea page and in the
-  list. It is not started again by itself. The owner or an approver uses
+  `idea.planner_needs_attention` event, and shown on the initiative's page and
+  in the initiatives list. It is not started again by itself. The owner or an approver uses
   **Plan again** on the page or [over the API](api.md#ideas), which the link
   follows like an approval. A run that proposed is not recorded, also when its
   proposal failed the check: that sends the idea back and the link follows on
@@ -546,7 +547,7 @@ since, `planned` and without cards. For one with cards, use **Plan again**.
   its requirements ([API](api.md#post-apiv1projectskeyideasnumberevaluation)).
   A run whose node has `plan_ideas` may propose one with `evaluate_idea`; it
   counts once the owner or an approver confirms it. The owner or an approver may
-  also write one on the idea page, which is confirmed at once.
+  also write one on the initiative's page, which is confirmed at once.
 
 ## The plan
 
@@ -1042,7 +1043,7 @@ Agent steps are off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
 
 **Idea planning**
 
-- The idea page shows the proposal with accept and refuse, the difference after
+- The initiative's page shows the proposal with accept and refuse, the difference after
   an edit, the open questions with an answer form and the question about a
   dropped idea's open cards (see [Ideas](api.md#ideas)). Proposing and asking
   have no form there; they are in the API and MCP only.

@@ -1,7 +1,5 @@
-//! The ideas pages of a project: the list (`/p/{key}/ideas`) and one idea
-//! (`/p/{key}/ideas/{number}`) with its text, open questions, the planner's
-//! proposal, what changed since the planned version, requirements, links, the
-//! question about a dropped idea's open cards and the evaluation after delivery.
+//! What the page of a planned initiative (an idea) adds to it, and its forms.
+//! The old idea addresses lead to that page.
 //!
 //! The forms are plain HTML posts that go through the same store functions as
 //! the REST API (so the same permission checks and events) and answer with a
@@ -11,33 +9,33 @@
 
 use std::collections::HashMap;
 
-use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::auth::{self as store_auth, Principal};
 use aurora_store::idea_discovery::{self, Discovery};
 use aurora_store::idea_evaluation::{self, AfterDelivery, NewEvaluation, Outcome, Verdict};
 use aurora_store::idea_planning::{self, Proposal};
 use aurora_store::idea_replanning::{self, OpenChoice, OpenTasks};
 use aurora_store::idea_tracing::Progress;
 use aurora_store::ideas::{
-    self, Idea, IdeaDetail, IdeaPatch, LinkKind, NewIdea, NewRequirement, Requirement,
-    RequirementKind, RequirementPatch, RequirementStatus, Stage, StageMove,
+    self, Idea, IdeaDetail, IdeaPatch, NewRequirement, Requirement, RequirementKind,
+    RequirementPatch, RequirementStatus, Stage, StageMove,
 };
-use aurora_store::projects::{self, Project, Rejection};
-use aurora_store::request_log::{self, Reply, RequestKey, Run};
+use aurora_store::projects::Rejection;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::{Store, StoreError, idea_delivery, idea_planner, now_millis};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
 
 use super::contexts::{apply, normalize};
-use super::{PageResult, html_response, no_store, ok};
+use super::data::{self, InitiativeData};
+use super::{PageResult, html_response};
 use crate::routes::ApiError;
 
 /// Text a person typed that is shown again after a refusal, in the form it was
 /// meant for.
 pub enum Draft {
-    /// The new idea form of the list, or the edit form of an idea.
+    /// The edit form of an idea.
     Idea { title: String, body: String },
     /// `id` is `None` for the form that adds a requirement.
     Requirement {
@@ -54,38 +52,20 @@ pub enum Draft {
     Evaluation { note: String },
 }
 
-pub struct Row {
-    pub idea: Idea,
-    pub author: String,
-    pub open_questions: usize,
-    pub progress: Option<Progress>,
-    pub offered_done: bool,
-    pub after_delivery: Option<AfterDelivery>,
-}
-
-pub struct ListData {
-    pub user: User,
-    pub project: Project,
-    pub rows: Vec<Row>,
-    pub error: Option<String>,
-    pub draft: Option<Draft>,
-}
-
 pub struct IdeaData {
-    pub user: User,
-    pub project: Project,
+    pub key: String,
     pub idea: IdeaDetail,
     /// The newest proposal of the planner, accepted or not.
     pub proposal: Option<Proposal>,
     /// The discovery reports of the idea, the newest version first.
     pub discovery: Vec<Discovery>,
-    /// Every idea of the project, for the titles of links and the link form.
-    pub all: Vec<Idea>,
     /// User names by id.
     pub names: HashMap<i64, String>,
     pub may_edit: bool,
     /// Whether the person may approve, drop and confirm done.
     pub may_approve: bool,
+    /// What the last form did, as its redirect named it.
+    pub done: Option<String>,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
     pub draft: Option<Draft>,
@@ -142,14 +122,11 @@ pub fn next_actor(
 
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
-        "created" => "The idea was created.",
         "saved" => "The idea was saved.",
         "added" => "The requirement was added.",
         "requirement" => "The requirement was saved.",
         "moved" => "The requirement was moved.",
         "removed" => "The requirement was removed.",
-        "linked" => "The ideas were linked.",
-        "unlinked" => "The link was removed.",
         "approved" => "The idea was approved.",
         "dropped" => "The idea was dropped.",
         "confirmed" => "The idea was confirmed done.",
@@ -173,30 +150,19 @@ fn names(conn: &Connection) -> Result<HashMap<i64, String>, StoreError> {
         .collect())
 }
 
-fn load_list(conn: &Connection, principal: &Principal, key: &str) -> Result<ListData, StoreError> {
-    let project = projects::get_project(conn, key)?;
-    let names = names(conn)?;
-    let rows = ideas::list_ideas(conn, key)?
-        .into_iter()
-        .map(|idea| {
-            let detail = ideas::get_idea(conn, key, idea.number)?;
-            Ok(Row {
-                author: names.get(&idea.author_id).cloned().unwrap_or_default(),
-                open_questions: open_questions(&detail).count(),
-                progress: progress(&detail),
-                offered_done: detail.tracing.offered_done,
-                after_delivery: detail.tracing.after_delivery,
-                idea,
-            })
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(ListData {
-        user: store_auth::get_user(conn, principal.user_id)?,
-        project,
-        rows,
-        error: None,
-        draft: None,
-    })
+/// The page of initiative `id`, with what it holds as an idea if it is one.
+pub(super) fn load_page(
+    conn: &Connection,
+    principal: &Principal,
+    key: &str,
+    id: i64,
+    done: Option<&str>,
+) -> Result<InitiativeData, StoreError> {
+    let mut data = data::load_initiative(conn, principal, key, id)?;
+    if let Some(idea) = ideas::of_initiative(conn, id)? {
+        data.idea = Some(load_idea(conn, principal, key, idea.number, done)?);
+    }
+    Ok(data)
 }
 
 fn load_idea(
@@ -208,114 +174,37 @@ fn load_idea(
 ) -> Result<IdeaData, StoreError> {
     let idea = ideas::get_idea(conn, key, number)?;
     Ok(IdeaData {
-        user: store_auth::get_user(conn, principal.user_id)?,
-        project: projects::get_project(conn, key)?,
+        key: key.to_string(),
         may_edit: ideas::may_edit(principal, &idea.idea),
         may_approve: ideas::may_approve(conn, principal, idea.idea.project_id)?,
-        all: ideas::list_ideas(conn, key)?,
         names: names(conn)?,
         proposal: idea_planning::current_proposal(conn, key, number)?,
         discovery: idea_discovery::list(conn, key, number)?,
         idea,
+        done: done.map(str::to_string),
         notice: notice_text(done),
         error: None,
         draft: None,
     })
 }
 
-pub(super) async fn list_page(
+/// `/p/{key}/ideas/{number}`: the idea is the initiative it leads to.
+pub(super) async fn moved(
     State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-) -> PageResult {
-    let data = store.read(move |c| load_list(c, &principal, &key)).await?;
-    Ok(no_store(ok(super::ideas_view::list_page(&data))))
-}
-
-#[derive(Deserialize)]
-pub(super) struct PageQuery {
-    done: Option<String>,
-}
-
-pub(super) async fn idea_page(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
-    Query(query): Query<PageQuery>,
 ) -> PageResult {
-    let data = store
-        .read(move |c| load_idea(c, &principal, &key, number, query.done.as_deref()))
+    let at = key.clone();
+    let id = store
+        .read(move |c| ideas::initiative_for(c, &at, number))
         .await?;
-    Ok(no_store(ok(super::ideas_view::idea_page(&data))))
+    Ok(Redirect::to(&format!("/p/{key}/initiatives/{id}")).into_response())
 }
 
 // ---- forms ----
 
-#[derive(Deserialize)]
-pub(super) struct NewForm {
-    title: String,
-    body: String,
-    request_id: Option<String>,
-}
-
-pub(super) async fn create(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-    Form(form): Form<NewForm>,
-) -> Result<Response, ApiError> {
-    let body = normalize(&form.body);
-    let fingerprint = serde_json::json!(["create-idea", key, form.title, body]).to_string();
-    let request = match form.request_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(id) => Some(
-            RequestKey::new(principal.user_id, id, &[fingerprint.as_bytes()])
-                .map_err(|rejection| ApiError::from(StoreError::from(rejection)))?,
-        ),
-        None => None,
-    };
-    let new = NewIdea {
-        title: form.title.clone(),
-        body: Some(body.clone()),
-    };
-    let by = principal;
-    let at = key.clone();
-    let now = now_millis();
-    let retention = store.request_retention();
-    let result = store
-        .write(move |tx| {
-            request_log::run(tx, request.as_ref(), now, retention, || {
-                let made = ideas::create_idea(tx, now, &by, &at, new)?;
-                Ok(Reply::new(200, made.idea.number.to_string()))
-            })
-        })
-        .await;
-    // A repeat leads to the idea the first answer made.
-    let made = result.map(|run| match run {
-        Run::Fresh(reply) => reply.body,
-        Run::Replayed(reply) => reply.body.unwrap_or_default(),
-    });
-    match made {
-        Ok(number) => {
-            Ok(Redirect::to(&format!("/p/{key}/ideas/{number}?done=created")).into_response())
-        }
-        Err(err) => {
-            let err = ApiError::from(err);
-            let mut data = store.read(move |c| load_list(c, &principal, &key)).await?;
-            data.error = Some(err.message().to_string());
-            data.draft = Some(Draft::Idea {
-                title: form.title,
-                body,
-            });
-            Ok(html_response(
-                err.status(),
-                super::ideas_view::list_page(&data),
-            ))
-        }
-    }
-}
-
-/// One change of one idea: applied once per request id, then back to the page,
-/// at `anchor`; a refusal shows the page with the reason and the draft.
+/// One change of one idea: applied once per request id, then back to its
+/// initiative's page at `anchor`; a refusal shows the page with the reason and
+/// the draft.
 struct Change {
     store: Store,
     principal: Principal,
@@ -353,20 +242,26 @@ impl Change {
             move |tx| change(tx, &by, &at, number),
         )
         .await;
+        let at = key.clone();
+        let id = store
+            .read(move |c| ideas::initiative_for(c, &at, number))
+            .await?;
         match result {
             Ok(()) => Ok(
-                Redirect::to(&format!("/p/{key}/ideas/{number}?done={done}{anchor}"))
+                Redirect::to(&format!("/p/{key}/initiatives/{id}?done={done}{anchor}"))
                     .into_response(),
             ),
             Err(err) => {
                 let mut data = store
-                    .read(move |c| load_idea(c, &principal, &key, number, None))
+                    .read(move |c| load_page(c, &principal, &key, id, None))
                     .await?;
-                data.error = Some(err.message().to_string());
-                data.draft = draft;
+                if let Some(idea) = data.idea.as_mut() {
+                    idea.error = Some(err.message().to_string());
+                    idea.draft = draft;
+                }
                 Ok(html_response(
                     err.status(),
-                    super::ideas_view::idea_page(&data),
+                    super::view::initiative_page(&data),
                 ))
             }
         }
@@ -663,64 +558,6 @@ pub(super) async fn decide(
         .run(fingerprint, done, "", None, move |tx, by, key, number| {
             ideas::move_stage(tx, now_millis(), by, key, number, wanted).map(|_| ())
         })
-        .await
-}
-
-#[derive(Deserialize)]
-pub(super) struct LinkForm {
-    kind: LinkKind,
-    to: i64,
-    request_id: Option<String>,
-}
-
-pub(super) async fn add_link(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path((key, number)): Path<(String, i64)>,
-    Form(form): Form<LinkForm>,
-) -> Result<Response, ApiError> {
-    let (kind, to) = (form.kind, form.to);
-    let change = Change {
-        store,
-        principal,
-        key,
-        number,
-        request_id: form.request_id,
-    };
-    change
-        .run(
-            serde_json::json!(["link", kind, to]),
-            "linked",
-            "#links",
-            None,
-            move |tx, by, key, number| {
-                ideas::add_link(tx, now_millis(), by, key, number, kind, to).map(|_| ())
-            },
-        )
-        .await
-}
-
-pub(super) async fn remove_link(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path((key, number, id)): Path<(String, i64, i64)>,
-    Form(form): Form<PlainForm>,
-) -> Result<Response, ApiError> {
-    let change = Change {
-        store,
-        principal,
-        key,
-        number,
-        request_id: form.request_id,
-    };
-    change
-        .run(
-            serde_json::json!(["unlink", id]),
-            "unlinked",
-            "#links",
-            None,
-            move |tx, by, key, number| ideas::remove_link(tx, now_millis(), by, key, number, id),
-        )
         .await
 }
 

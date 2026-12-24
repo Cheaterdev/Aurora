@@ -1,15 +1,18 @@
 use aurora_store::agents;
-use aurora_store::auth::{self, Principal};
+use aurora_store::auth::{self, Principal, Role, User};
+use aurora_store::ideas::{self, Approver};
 use aurora_store::project_contexts::{self, ContextAgent, LegacySource, ProjectContext, Provider};
-use aurora_store::{Store, projects};
-use axum::Extension;
+use aurora_store::{Store, now_millis, projects};
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::response::Redirect;
+use axum::{Extension, Form};
 use maud::{Markup, html};
 use serde::Deserialize;
 
+use super::contexts::{apply, fresh_request_id};
 use super::view::{Frame, layout};
 use super::{PageResult, listing, no_store, ok, shell};
+use crate::routes::ApiError;
 
 const ICON_PLUS: &str = "M12 5v14 M5 12h14";
 const ICON_AGENTS: &str = "M4 8h16v11H4z M12 4v4 M8 13h.01 M16 13h.01";
@@ -41,7 +44,7 @@ pub(super) async fn page(
     Query(query): Query<SetupQuery>,
 ) -> PageResult {
     let owner = project_contexts::can_manage(&actor);
-    let (user, project, contexts, agents, legacy, shared) = store
+    let (user, project, contexts, agents, legacy, shared, approvers, people) = store
         .read(move |conn| {
             let user = auth::get_user(conn, actor.user_id)?;
             let project = projects::get_project(conn, &key)?;
@@ -65,7 +68,20 @@ pub(super) async fn page(
                 Vec::new()
             };
             let shared = aurora_store::write_limit::shared_paths(conn, project.id)?;
-            Ok((user, project, contexts, agents, legacy, shared))
+            let approvers = ideas::list_approvers(conn, &key)?;
+            // Owners approve without an entry; agents never approve.
+            let people = if owner {
+                auth::list_users(conn)?
+                    .into_iter()
+                    .filter(|user| user.kind == "human" && user.role == Role::Member)
+                    .filter(|user| !approvers.iter().any(|a| a.user_id == user.id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Ok((
+                user, project, contexts, agents, legacy, shared, approvers, people,
+            ))
         })
         .await?;
     let mut frame = Frame::new("Project contexts", "project-contexts");
@@ -96,6 +112,7 @@ pub(super) async fn page(
                     }
                 }
                 (shared_paths_form(&shared, owner))
+                (approvers_section(&project.key, &approvers, &people, owner))
                 @if owner { (context_setup(None, &agents, true, false, false)) }
                 @for context in &contexts {
                     @let open = query.setup == Some(context.id);
@@ -127,6 +144,81 @@ fn shared_paths_form(shared: &[String], owner: bool) -> Markup {
             }
         }
     }
+}
+
+/// Who may approve, drop and confirm the project's sketches besides owners.
+fn approvers_section(key: &str, approvers: &[Approver], people: &[User], owner: bool) -> Markup {
+    let action = format!("/p/{key}/settings/approvers");
+    html! {
+        section.context-shared #approvers aria-labelledby="approvers-heading" {
+            h2 #approvers-heading { "Approvers" }
+            p.hint { "They may approve, drop and confirm sketches. Owners always can." }
+            @if approvers.is_empty() {
+                p.hint { "No approvers besides the owners." }
+            } @else {
+                ul.links-list {
+                    @for approver in approvers {
+                        li {
+                            span { (approver.name) }
+                            @if owner {
+                                form method="post" action=(action) data-busy="Saving\u{2026}" {
+                                    input type="hidden" name="request_id" value=(fresh_request_id());
+                                    input type="hidden" name="user_id" value=(approver.user_id);
+                                    input type="hidden" name="allowed" value="false";
+                                    button.btn type="submit" data-variant="outline"
+                                        aria-label={ "Remove approver " (approver.name) } { "Remove" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            @if owner && !people.is_empty() {
+                form.context-form method="post" action=(action) data-busy="Saving\u{2026}" {
+                    input type="hidden" name="request_id" value=(fresh_request_id());
+                    input type="hidden" name="allowed" value="true";
+                    label.field { "Person"
+                        select.select name="user_id" {
+                            @for person in people { option value=(person.id) { (person.name) } }
+                        }
+                    }
+                    button.btn type="submit" data-variant="outline" { "Add approver" }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ApproverForm {
+    user_id: i64,
+    allowed: bool,
+    request_id: Option<String>,
+}
+
+/// `POST /p/{key}/settings/approvers`: the store keeps this to owners.
+pub(super) async fn save_approver(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(key): Path<String>,
+    Form(form): Form<ApproverForm>,
+) -> Result<Redirect, ApiError> {
+    let (user_id, allowed) = (form.user_id, form.allowed);
+    let fingerprint = serde_json::json!(["approver", key, user_id, allowed]).to_string();
+    let at = key.clone();
+    apply(
+        &store,
+        &principal,
+        form.request_id.as_deref(),
+        &[fingerprint.as_bytes()],
+        move |tx| {
+            ideas::set_approver(tx, now_millis(), &principal, &at, user_id, allowed).map(drop)
+        },
+    )
+    .await?;
+    Ok(Redirect::to(&format!(
+        "/p/{key}/settings/contexts#approvers"
+    )))
 }
 
 fn setup_button(id: &str, label: &str, icon: Option<&str>, primary: bool) -> Markup {

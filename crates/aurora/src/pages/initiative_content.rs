@@ -24,9 +24,13 @@ pub(super) fn sketch_notice(data: &InitiativeData) -> Markup {
                         ", approved " (initiative.approved_version.unwrap_or_default()) "."
                     }
                 }
-                @if data.may_approve && initiative.status != InitiativeStatus::Canceled {
-                    button.btn data-variant="primary" type="button" data-action="approve-initiative"
-                        data-version=(initiative.version) { "Approve" }
+                @if initiative.status != InitiativeStatus::Canceled {
+                    @if data.may_approve {
+                        button.btn data-variant="primary" type="button" data-action="approve-initiative"
+                            data-version=(initiative.version) { "Approve" }
+                    } @else {
+                        p.hint { "Only the owner or an approver of this project can approve it." }
+                    }
                 }
             }
         }
@@ -53,8 +57,9 @@ fn move_button(id: i64, text: &str, direction: &str, label: &str) -> Markup {
 
 pub(super) fn requirements_section(data: &InitiativeData) -> Markup {
     html! {
-        section.surface-card aria-labelledby="requirements-heading" {
-            h2 #requirements-heading { "Requirements and open questions" }
+        section.surface-card #requirements aria-labelledby="requirements-heading" {
+            details {
+            summary { h2 #requirements-heading { "Requirements and open questions (" (data.detail.requirements.len()) ")" } }
             @if !data.detail.requirements.is_empty() {
                 ul.links-list {
                     @for (index, item) in data.detail.requirements.iter().enumerate() {
@@ -108,6 +113,7 @@ pub(super) fn requirements_section(data: &InitiativeData) -> Markup {
                     button.btn data-variant="outline" type="submit" { "Add" }
                 }
                 p.field-msg role="alert" {}
+            }
             }
         }
     }

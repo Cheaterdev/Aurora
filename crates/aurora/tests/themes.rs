@@ -627,7 +627,7 @@ fn preview_script() -> &'static str {
     let (_, rest) = SCRIPT
         .split_once("// ---- appearance: the preview ----")
         .unwrap();
-    rest.split_once("// ---- idea graph ----").unwrap().0
+    rest.split_once("// ---- canvases:").unwrap().0
 }
 
 #[test]

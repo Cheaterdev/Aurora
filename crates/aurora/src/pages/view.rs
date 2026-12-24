@@ -14,7 +14,7 @@ use aurora_store::comments::{Comment, mention_ranges};
 use aurora_store::documents::{Document, DocumentDetail, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
 use aurora_store::idea_tracing::Served;
-use aurora_store::ideas::RequirementKind;
+use aurora_store::ideas::{Idea, RequirementKind, RequirementStatus, Stage};
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView, Progress};
 use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
@@ -36,6 +36,7 @@ use super::data::{
     RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, empty_box, error_summary, field_error, label_text};
+use super::ideas_view::{self, stage_badge};
 use super::initiative_content::{self, requirements_section, sketch_notice};
 use super::listing;
 use super::shell;
@@ -581,7 +582,6 @@ fn project_menu(project: &Project) -> Markup {
                     a role="menuitem" href=(base) { (shell::icon(ICON_BOARD)) "Open board" }
                     a role="menuitem" href={ (base) "/initiatives" } { (shell::icon(ICON_FLAG)) "Initiatives" }
                     a role="menuitem" href={ (base) "/documents" } { (shell::icon(ICON_DOC)) "Documents" }
-                    a role="menuitem" href={ (base) "/ideas" } { (shell::icon(ICON_IDEA)) "Ideas" }
                     hr role="separator";
                     button role="menuitem" type="button" data-action="copy-key" data-key=(project.key) {
                         (shell::icon(ICON_COPY)) "Copy key"
@@ -1857,7 +1857,7 @@ fn progress_bar(name: &str, progress: &Progress, health: Health) -> Markup {
     }
 }
 
-const INITIATIVE_ABOUT: &str = "A goal that groups issues, with a target date.";
+const INITIATIVE_ABOUT: &str = "A sketch of an idea, or a goal that groups issues.";
 
 /// The status as the board draws a column's state, with a shape of its own for paused.
 fn status_icon(status: InitiativeStatus) -> Markup {
@@ -1886,11 +1886,27 @@ fn status_word(status: InitiativeStatus) -> Markup {
     html! { span.state { (status_icon(status)) (capitalized(status_name(status))) } }
 }
 
-/// The stage `proposed` is called a sketch on the pages.
+/// The stage a status is called on the pages.
 fn status_name(status: InitiativeStatus) -> &'static str {
     match status {
         InitiativeStatus::Proposed => "sketch",
+        InitiativeStatus::Active => "in progress",
+        InitiativeStatus::Completed => "done",
         other => other.as_str(),
+    }
+}
+
+/// An idea's own stage, where it says more than the initiative's.
+fn idea_stage(idea: Option<&Idea>) -> Markup {
+    html! {
+        @if let Some(idea) = idea {
+            @if !matches!(idea.stage, Stage::InDelivery | Stage::Done | Stage::Dropped) {
+                (stage_badge(idea.stage))
+            }
+            @if idea.planner_attention.is_some() {
+                span.badge data-variant="destructive" { "Planner needs attention" }
+            }
+        }
     }
 }
 
@@ -1923,26 +1939,34 @@ fn initiative_when(initiative: &Initiative) -> Markup {
     }
 }
 
-fn initiative_menu(initiative: &Initiative, key: &str) -> Markup {
+/// Whether the reader may change the status or delete: an idea's stage moves on
+/// its page only, and a sketch only for an approver.
+fn may_change(initiative: &Initiative, is_idea: bool, may_approve: bool) -> bool {
+    !is_idea && (may_approve || !initiative.sketch)
+}
+
+fn initiative_menu(initiative: &Initiative, key: &str, changeable: bool) -> Markup {
     let id = format!("initiative-menu-{}", initiative.id);
     html! {
         (listing::menu(&id, &initiative.name, html! {
             a role="menuitem" href={ "/p/" (key) "/initiatives/" (initiative.id) } {
                 (shell::icon(listing::ICON_EDIT)) "Open and edit"
             }
-            hr role="separator";
-            @for status in STATUSES {
-                @if status != initiative.status {
-                    button role="menuitem" type="button" data-action="set-initiative-status"
-                        data-initiative-id=(initiative.id) data-status=(status.as_str()) {
-                        (status_icon(status)) "Mark " (status_name(status))
+            @if changeable {
+                hr role="separator";
+                @for status in STATUSES {
+                    @if status != initiative.status {
+                        button role="menuitem" type="button" data-action="set-initiative-status"
+                            data-initiative-id=(initiative.id) data-status=(status.as_str()) {
+                            (status_icon(status)) "Mark " (status_name(status))
+                        }
                     }
                 }
-            }
-            hr role="separator";
-            button.danger-item role="menuitem" type="button" data-action="delete-initiative-row"
-                data-initiative-id=(initiative.id) data-name=(initiative.name) {
-                (shell::icon(listing::ICON_TRASH)) "Delete"
+                hr role="separator";
+                button.danger-item role="menuitem" type="button" data-action="delete-initiative-row"
+                    data-initiative-id=(initiative.id) data-name=(initiative.name) {
+                    (shell::icon(listing::ICON_TRASH)) "Delete"
+                }
             }
         }))
     }
@@ -1953,8 +1977,10 @@ fn initiative_filter_text(initiative: &Initiative) -> String {
 }
 
 /// A card that opens the initiative; the name's link covers the whole card.
-fn initiative_card(view: &InitiativeView, key: &str) -> Markup {
+fn initiative_card(data: &InitiativesData, view: &InitiativeView) -> Markup {
+    let key = data.project.key.as_str();
     let initiative = &view.initiative;
+    let idea = data.ideas.get(&initiative.id);
     let progress = &view.progress;
     html! {
         article.card.project.initiative data-filter=(initiative_filter_text(initiative))
@@ -1963,9 +1989,13 @@ fn initiative_card(view: &InitiativeView, key: &str) -> Markup {
                 (listing::tile(listing::hue(initiative.id), listing::ICON_FLAG))
                 div.project-name {
                     h2 { a href={ "/p/" (key) "/initiatives/" (initiative.id) } { (initiative.name) } }
-                    p.meta { (status_word(initiative.status)) span { (initiative_when(initiative)) } }
+                    p.meta {
+                        (status_word(initiative.status))
+                        (idea_stage(idea))
+                        span { (initiative_when(initiative)) }
+                    }
                 }
-                (initiative_menu(initiative, key))
+                (initiative_menu(initiative, key, may_change(initiative, idea.is_some(), data.may_approve)))
             }
             section {
                 @if initiative.description.trim().is_empty() {
@@ -1989,7 +2019,8 @@ fn initiative_card(view: &InitiativeView, key: &str) -> Markup {
     }
 }
 
-fn initiative_row(view: &InitiativeView, key: &str) -> Markup {
+fn initiative_row(data: &InitiativesData, view: &InitiativeView) -> Markup {
+    let key = data.project.key.as_str();
     let initiative = &view.initiative;
     let progress = &view.progress;
     html! {
@@ -2001,6 +2032,7 @@ fn initiative_row(view: &InitiativeView, key: &str) -> Markup {
                 h2 { a href={ "/p/" (key) "/initiatives/" (initiative.id) } { (initiative.name) } }
                 p.meta {
                     (status_word(initiative.status))
+                    (idea_stage(data.ideas.get(&initiative.id)))
                     span { (initiative_when(initiative)) }
                     (health_line(view.health))
                 }
@@ -2014,15 +2046,14 @@ fn initiative_row(view: &InitiativeView, key: &str) -> Markup {
 }
 
 fn initiative_list(data: &InitiativesData) -> Markup {
-    let key = data.project.key.as_str();
     html! {
         section #initiative-list aria-label="Initiatives" {
             div.project-grid {
-                @for view in &data.initiatives { (initiative_card(view, key)) }
+                @for view in &data.initiatives { (initiative_card(data, view)) }
                 (listing::new_card("new-initiative", "New initiative", INITIATIVE_ABOUT))
             }
             div.item-group.project-rows role="list" {
-                @for view in &data.initiatives { (initiative_row(view, key)) }
+                @for view in &data.initiatives { (initiative_row(data, view)) }
                 (listing::new_row("new-initiative", "New initiative", INITIATIVE_ABOUT))
             }
         }
@@ -2049,7 +2080,7 @@ fn initiatives_summary(data: &InitiativesData) -> Option<Markup> {
         .count();
     Some(html! {
         (listing::count(all.len(), "initiative", "initiatives"))
-        @if active > 0 { " · " (active) " active" }
+        @if active > 0 { " · " (active) " in progress" }
         @if risk > 0 { " · " (risk) " at risk or off track" }
     })
 }
@@ -2070,18 +2101,18 @@ fn initiatives_filter_menu() -> Markup {
     .collect();
     listing::rules_menu(
         "initiative-filter",
-        "Status",
-        &[("Status", statuses), ("Health", health)],
+        "Stage",
+        &[("Stage", statuses), ("Health", health)],
     )
 }
 
 fn new_initiative_dialog() -> Markup {
     // The first is preselected.
     let statuses: Vec<(String, Markup)> = [
+        InitiativeStatus::Proposed,
         InitiativeStatus::Planned,
         InitiativeStatus::Active,
         InitiativeStatus::Paused,
-        InitiativeStatus::Proposed,
     ]
     .iter()
     .map(|s| (s.as_str().to_string(), status_word(*s)))
@@ -2092,21 +2123,21 @@ fn new_initiative_dialog() -> Markup {
         html! {
             form data-form="new-initiative" {
                 (listing::dialog_parts("new-initiative", "New initiative",
-                    "A goal that groups issues. Issues join it from their own page or the New issue dialog.",
+                    "A title and a few lines are enough for a sketch; it is planned once approved.",
                     html! {
                     section {
                         div.field {
-                            label for="initiative-name" { "Name" }
+                            label for="initiative-name" { "Title" }
                             input.input #initiative-name name="name" required maxlength="200"
-                                placeholder="Launch" autocomplete="off";
+                                placeholder="Offline mode" autocomplete="off";
                         }
                         div.field {
-                            label for="initiative-description" { "Description " span.meta { "(optional)" } }
+                            label for="initiative-description" { "A few lines " span.meta { "(optional)" } }
                             textarea.textarea #initiative-description name="description" rows="3"
-                                placeholder="What it is for and when it is done." {}
+                                placeholder="What and why. Markdown works." {}
                         }
                         div.issue-props {
-                            (picker_field("initiative-status", "status", "Status", &statuses))
+                            (picker_field("initiative-status", "status", "Stage", &statuses))
                             div.field {
                                 label for="initiative-target" { "Target date " span.meta { "(optional)" } }
                                 input.input #initiative-target name="target_date" type="date";
@@ -2209,6 +2240,14 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
     frame.project = Some(&data.project);
     frame.last_event = Some(data.last_event);
     frame.initiative_id = Some(initiative.id);
+    let idea = data.idea.as_ref();
+    let changeable = may_change(initiative, idea.is_some(), data.may_approve);
+    let open: Vec<_> = data
+        .detail
+        .requirements
+        .iter()
+        .filter(|r| r.kind == RequirementKind::Question && r.status == RequirementStatus::Open)
+        .collect();
     layout(
         &frame,
         html! {
@@ -2224,46 +2263,77 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
                 }
                 div.issue-head {
                     h1 #initiative-title { (initiative.name) }
-                    button.btn.danger data-variant="outline" type="button" data-action="delete-initiative" { "Delete" }
+                    @if changeable {
+                        button.btn.danger data-variant="outline" type="button" data-action="delete-initiative" { "Delete" }
+                    }
                 }
                 p.field-msg #page-msg role="alert" {}
-                (sketch_notice(data))
+                @if let Some(idea) = idea {
+                    (forms::flash(idea.notice, idea.error.as_deref()))
+                } @else {
+                    (sketch_notice(data))
+                }
                 div.issue-grid {
                     div.issue-main {
-                        div.initiative-details.surface-card {
-                            div.field {
-                                label.label for="f-name" { "Name" }
-                                input.input #f-name data-field="name" value=(initiative.name) maxlength="200";
-                                p.field-msg role="alert" {}
-                            }
-                            div.field {
-                                label.label for="f-description" { "Description" }
-                                textarea.textarea #f-description data-field="description" rows="8" {
-                                    "\n" (initiative.description)
+                        @if let Some(idea) = idea {
+                            (ideas_view::sections(idea))
+                        } @else {
+                            div.initiative-details.surface-card {
+                                div.field {
+                                    label.label for="f-name" { "Name" }
+                                    input.input #f-name data-field="name" value=(initiative.name) maxlength="200";
+                                    p.field-msg role="alert" {}
                                 }
-                                div.row {
-                                    button.btn data-variant="outline" type="button" data-action="save-description" { "Save description" }
+                                div.field {
+                                    label.label for="f-description" { "Description" }
+                                    textarea.textarea #f-description data-field="description" rows="8" {
+                                        "\n" (initiative.description)
+                                    }
+                                    div.row {
+                                        button.btn data-variant="outline" type="button" data-action="save-description" { "Save description" }
+                                    }
+                                    p.field-msg role="alert" {}
                                 }
-                                p.field-msg role="alert" {}
                             }
+                            @if !open.is_empty() {
+                                section.surface-card #open-questions aria-labelledby="questions-heading" {
+                                    h2 #questions-heading { "Open questions (" (open.len()) ")" }
+                                    ul.links-list {
+                                        @for question in &open { li.requirement-text { (question.text) } }
+                                    }
+                                    p.hint { "Mark them answered under Requirements." }
+                                }
+                            }
+                            (requirements_section(data))
                         }
-                        (requirements_section(data))
                         (initiative_content::links_section(data))
                         (initiative_progress_fragment(data))
                         (documents_section(&data.detail.documents, key))
                     }
                     aside.issue-side.surface-card aria-label="Fields" {
-                        div.field {
-                            label.label for="f-status" { "Status" }
-                            select.select #f-status data-field="status" {
-                                @for status in STATUSES {
-                                    option value=(status.as_str())
-                                        selected[status == initiative.status] {
-                                        (status_name(status))
+                        @if changeable {
+                            div.field {
+                                label.label for="f-status" { "Stage" }
+                                select.select #f-status data-field="status" {
+                                    @for status in STATUSES {
+                                        option value=(status.as_str())
+                                            selected[status == initiative.status] {
+                                            (status_name(status))
+                                        }
                                     }
                                 }
+                                p.field-msg role="alert" {}
                             }
-                            p.field-msg role="alert" {}
+                        } @else {
+                            p { "Stage: " (status_word(initiative.status)) }
+                            p.hint {
+                                @if idea.is_some() {
+                                    "The stage follows planning and the decisions on this page. "
+                                    "It cannot be deleted; drop it instead."
+                                } @else {
+                                    "Only the owner or an approver of this project can change the stage of a sketch or delete it."
+                                }
+                            }
                         }
                         div.field {
                             label.label for="f-target" { "Target date" }
@@ -5777,7 +5847,6 @@ const ICON_BRANCH: &str = "M6 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 16a2 2 0 1 0 0 4
 const ICON_BOARD: &str = "M4 4h16v16H4z M9 8v8 M12 8v4 M15 8v6";
 const ICON_FLAG: &str = "M6 21V4 M6 4h12l-3 4 3 4H6";
 const ICON_DOC: &str = "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6";
-const ICON_IDEA: &str = "M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8z M10 21h4";
 const ICON_COPY: &str = "M8 8h12v12H8z M16 8V4H4v12h4";
 const ICON_RUN_WAITING: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z";
 const ICON_RUN_OK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8.5 12.5l2.5 2.5 4.5-5";

@@ -435,7 +435,6 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
     b.approve(id);
     wait_for(&b.db, PROPOSALS, 1);
     wait_for(&b.db, ENDED, 1);
-    let number = b.number(id);
 
     let first = text(&b.db, "SELECT message FROM run WHERE id = 1");
     assert!(first.contains("record_idea_discovery"), "{first}");
@@ -466,7 +465,7 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
     assert_eq!(duplicates[0]["target"], "AA-1");
     assert_eq!(duplicates[0]["match"], "same_title");
 
-    let page = b.page(&format!("/p/AA/ideas/{number}"));
+    let page = b.page(&format!("/p/AA/initiatives/{id}"));
     for part in [
         "Discovery report",
         "Card search on the board",
@@ -595,7 +594,7 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
     let listed = b.ok("GET", IDEAS, None);
     assert_eq!(listed[0]["planner_attention"]["outcome"], "empty");
 
-    let page = b.page(&format!("/p/AA/ideas/{number}"));
+    let page = b.page(&format!("/p/AA/initiatives/{id}"));
     for part in [
         "Planner needs attention",
         "href=\"/p/AA/runs/1\"",
@@ -604,7 +603,10 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
     ] {
         assert!(page.contains(part), "{part}: {page}");
     }
-    assert!(b.page("/p/AA/ideas").contains("Planner needs attention"));
+    assert!(
+        b.page("/p/AA/initiatives")
+            .contains("Planner needs attention")
+    );
 
     // The planning card is AA-2.
     b.script(2, json!([covering(id, b.version(id), ids, &[])]));
@@ -628,7 +630,7 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
     assert_eq!(count(&b.db, ATTENTION), 0);
     assert_eq!(count(&b.db, RUNS), 2);
     assert!(
-        !b.page(&format!("/p/AA/ideas/{number}"))
+        !b.page(&format!("/p/AA/initiatives/{id}"))
             .contains("Planner needs attention")
     );
     // An idea that does not wait for its planner cannot be planned again.

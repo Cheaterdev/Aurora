@@ -362,33 +362,6 @@ fn status_colours_the_mark_and_error_backgrounds_meet_contrast() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The words in the dependency graph's boxes sit on the state colours.
-#[test]
-fn graph_words_meet_contrast_on_every_state_colour() {
-    let light_boxes = block(
-        &CSS,
-        "/* Dependency graph. State colours reinforce the word in each box; they are not the only cue. */\n.graph-page {",
-    );
-    let dark_boxes = block(
-        &CSS,
-        ":root[data-theme=\"dark\"] .graph-page,\n:root[data-theme=\"aurora\"] .graph-page,\n:root[data-theme=\"graphite\"] .graph-page {",
-    );
-    for (set, boxes) in [(light(), light_boxes), (dark(), dark_boxes)] {
-        for fill in ["g-todo", "g-started", "g-done", "g-canceled"] {
-            for word in ["foreground", "muted-foreground"] {
-                let got = ratio(set.get(word), &colour(&value(boxes, fill)));
-                assert!(got >= 4.5, "{}: {word} on {fill} is {got:.2}", set.name);
-            }
-        }
-    }
-    // The system's dark copy has the same boxes.
-    let system = block(&CSS, "  :root:not([data-theme=\"light\"]) .graph-page {");
-    assert_eq!(
-        ["g-todo", "g-started", "g-done", "g-canceled", "g-line"].map(|n| value(system, n)),
-        ["g-todo", "g-started", "g-done", "g-canceled", "g-line"].map(|n| value(dark_boxes, n))
-    );
-}
-
 /// The aurora line edges the top bar (3:1 against the dark page colours), at
 /// both ends of each step of the gradient and in between. No text sits on it.
 #[test]

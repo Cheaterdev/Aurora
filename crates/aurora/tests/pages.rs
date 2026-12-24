@@ -1799,7 +1799,7 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
         body.contains(r#"<option value="paused" selected>paused</option>"#),
         "{body}"
     );
-    assert!(body.contains(r#"<option value="active">active</option>"#));
+    assert!(body.contains(r#"<option value="active">in progress</option>"#));
     assert!(body.contains(r#"data-action="delete-initiative""#));
     assert!(body.contains(r#"data-action="save-description""#));
 
@@ -2808,8 +2808,6 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/p/WEB",
         "/p/WEB/initiatives",
         "/p/WEB/documents",
-        "/p/WEB/ideas",
-        "/p/WEB/ideas/graph",
         "/p/WEB/graph",
         "/p/WEB/settings/contexts",
         "/p/WEB/workflows",
@@ -2879,7 +2877,6 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB",
         "/p/WEB/initiatives",
         "/p/WEB/documents",
-        "/p/WEB/ideas",
         "/p/WEB/graph",
         "/p/WEB/workflows",
         "/p/WEB/validation",

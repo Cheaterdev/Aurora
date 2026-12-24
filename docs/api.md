@@ -2371,6 +2371,16 @@ created, updated, version, approved_version, progress, health}`; status is
 percent}`; `health` is `on_track`, `at_risk`, `off_track` or `none`. The text
 (`description`) is at most 100000 characters.
 
+**Pages.** Ideas have no pages of their own. The Initiatives page
+(`/p/{key}/initiatives`) shows each initiative's stage (Sketch, Planned, In
+progress, Paused, Done, Canceled), with an idea's own stage beside it, and
+filters by stage; a title and a few lines add a sketch. The initiative's page
+shows the text, the open questions and, for an idea, the proposal; its
+requirements, discovery report and evaluation are collapsed sections. The old
+addresses lead there: `/p/{key}/ideas/{number}` to the idea's initiative,
+`/p/{key}/ideas` and `/p/{key}/ideas/graph` to the list. Links between ideas are
+read and changed over the API only.
+
 **Sketches.** `proposed` is the sketch stage (the pages call it "Sketch"). Only
 the owner, or an approver of the project (see [Ideas](#ideas)), moves a sketch
 to another status, drops it (`canceled`), reopens a dropped one or deletes it;
@@ -2631,7 +2641,7 @@ that gets a link only when its links were reviewed before. The cards enter like 
 when accepted automatically), so the intake gate routes and holds them as usual.
 The idea moves to `in_delivery`.
 
-The idea's page (`/p/{key}/ideas/{number}`) does the same through forms that call
+The page of the idea's initiative (`/p/{key}/initiatives/{id}`) does the same through forms that call
 the same store functions, with the same permissions: it shows the newest proposal
 that is not accepted (its tasks with goal, done-when, dependencies and the
 requirements they cover, its changes and removals of existing cards, and its
@@ -2639,7 +2649,7 @@ problems) with accept and refuse for the owner and approvers; the `difference`;
 each open question with an answer field; for a dropped idea, its
 `open_tasks` with a choice of `keep`, `park` or `remove` for the ticked cards;
 and, while `planner_attention` is set, what happened with a link to the run and
-a Plan again button for the owner and approvers. The list of ideas marks such
+a Plan again button for the owner and approvers. The initiatives list marks such
 ideas "Planner needs attention".
 Answering a question adds `Answer: ` and the answer below its text and marks it
 `answered` in one change, as one `PATCH` of the requirement with `text` and
@@ -2862,7 +2872,9 @@ Every link between the project's ideas.
 ### `GET /api/v1/projects/{key}/idea-approvers`
 
 The people who may approve besides the owner:
-`{user_id, name, created, created_by}`.
+`{user_id, name, created, created_by}`. Project settings
+(`/p/{key}/settings/contexts`) lists them too, where the owner adds and removes
+them.
 
 ### `PUT /api/v1/projects/{key}/idea-approvers/{user}`
 

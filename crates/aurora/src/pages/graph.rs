@@ -26,9 +26,6 @@ use super::workflow_canvas::{dots, glyph};
 use super::workflow_editor_view::view_tools;
 use super::{PageResult, listing, no_store, ok, shell};
 
-/// The box size of the idea graph, which keeps the older, smaller boxes.
-pub(super) const NODE_W: i64 = 216;
-pub(super) const NODE_H: i64 = 52;
 const BOX_W: i64 = 236;
 const BOX_H: i64 = 84;
 const GAP_X: i64 = 62;
@@ -36,8 +33,6 @@ const GAP_Y: i64 = 24;
 const PAD: i64 = 24;
 /// How far an arrow that does not go left to right swings out to the right.
 const LOOP: i64 = 56;
-/// Longest title the idea graph draws in a box; the whole title is the tooltip.
-const TITLE_CHARS: usize = 26;
 /// Longest line of a title in a dependency graph box, two lines at most.
 const LINE_CHARS: usize = 23;
 /// Where the words of a box start, right of its icon.
@@ -233,17 +228,6 @@ fn edge_path(from: Placed, from_layer: usize, to: Placed, to_layer: usize) -> St
 }
 
 // ---- view ----
-
-/// A title cut to [`TITLE_CHARS`], for the idea graph's one-line boxes.
-pub(super) fn shorten(title: &str) -> String {
-    if title.chars().count() <= TITLE_CHARS {
-        title.to_string()
-    } else {
-        let mut short: String = title.chars().take(TITLE_CHARS - 1).collect();
-        short.push('\u{2026}');
-        short
-    }
-}
 
 /// A title on at most two lines, broken between words; what does not fit ends
 /// in an ellipsis.
@@ -764,14 +748,6 @@ mod tests {
         let layout = place(&graph(Vec::new(), &[]));
         assert!(layout.places.is_empty());
         assert!(layout.width > 0 && layout.height > 0);
-    }
-
-    #[test]
-    fn long_titles_are_cut_with_an_ellipsis() {
-        assert_eq!(shorten("short"), "short");
-        let cut = shorten(&"x".repeat(60));
-        assert_eq!(cut.chars().count(), TITLE_CHARS);
-        assert!(cut.ends_with('\u{2026}'));
     }
 
     #[test]
