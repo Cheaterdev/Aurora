@@ -641,7 +641,6 @@ pub fn load_initiative(
 
 /// The task's Changes tab: the task, its change and the project's repository.
 pub struct ChangesData {
-    pub artifact_count: i64,
     pub user: User,
     pub project: Project,
     pub issue: Issue,
@@ -798,7 +797,6 @@ pub fn load_changes(
         integration: latest,
         notice: None,
         review_notice: None,
-        artifact_count: aurora_store::artifacts::count_artifacts(conn, key, number)?,
     })
 }
 
@@ -806,7 +804,6 @@ pub fn load_changes(
 pub const TEXT_VIEW_BYTES: usize = 256 * 1024;
 
 pub struct ArtifactsData {
-    pub user: User,
     pub project: Project,
     pub issue: Issue,
     pub artifacts: Vec<aurora_store::artifacts::Artifact>,
@@ -840,7 +837,6 @@ pub struct ArtifactsData {
 
 pub fn load_artifacts(
     conn: &Connection,
-    user_id: i64,
     may_write: bool,
     key: &str,
     number: i64,
@@ -879,7 +875,6 @@ pub fn load_artifacts(
     };
     let project = projects::get_project(conn, key)?;
     Ok(ArtifactsData {
-        user: auth::get_user(conn, user_id)?,
         issue: issues::get_issue(conn, key, number)?.issue,
         artifacts,
         picked: artifact.is_some() && artifact == chosen,

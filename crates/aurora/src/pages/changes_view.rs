@@ -17,29 +17,8 @@ use super::review_threads::{self, Notes};
 use super::review_view::review_part;
 use super::runs_view::diffstat;
 use super::time::when_tag;
-use super::view::{Frame, layout};
 use super::{listing, shell};
 use crate::gitwork::diff::{BASE, ChangeDiff, DiffError};
-
-/// The tabs of a task: its page and its Changes tab, one address each.
-pub(super) fn issue_tabs(key: &str, number: i64, current: &str, artifacts: i64) -> Markup {
-    html! {
-        nav.issue-tabs aria-label="Task sections" {
-            a href={ "/p/" (key) "/" (number) } aria-current=[(current == "task").then_some("page")] {
-                "Task"
-            }
-            a href={ "/p/" (key) "/" (number) "/changes" }
-                aria-current=[(current == "changes").then_some("page")] {
-                "Changes"
-            }
-            a href={ "/p/" (key) "/" (number) "/artifacts" }
-                aria-current=[(current == "artifacts").then_some("page")] {
-                "Artifacts"
-                span.tab-count { " (" (artifacts) ")" }
-            }
-        }
-    }
-}
 
 /// The first characters of a revision id, enough to tell revisions apart.
 fn short(revision: &str) -> &str {
@@ -417,40 +396,9 @@ fn since_review(data: &ChangesData, change: &Change, from: &str, to: &str) -> Ma
     }
 }
 
+/// What the tab holds, on the card's page and in its window on the board.
 /// `diff` is `None` when the task has no change or no revision yet.
-pub fn changes_page(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
-    let key = data.project.key.as_str();
-    let issue = &data.issue;
-    let title = format!("{} Changes", issue.identifier);
-    let mut frame = Frame::new(&title, "changes");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    layout(
-        &frame,
-        html! {
-            article.issue.changes-page {
-                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
-                    ol {
-                        li { a href={ "/p/" (key) } { (data.project.name) } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { a href={ "/p/" (key) "/" (issue.number) } { (issue.identifier) } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { span aria-current="page" { "Changes" } }
-                    }
-                }
-                div.issue-head {
-                    h1 { span.ident { (issue.identifier) } " " (issue.title) }
-                }
-                (issue_tabs(key, issue.number, "changes", data.artifact_count))
-                (part(data, diff))
-            }
-        },
-    )
-}
-
-/// What the tab holds. The card's window on the board takes this out of the
-/// page and shows it as its Changes section.
-fn part(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
+pub fn part(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
     let key = data.project.key.as_str();
     let shown = diff.and_then(|d| d.as_ref().ok());
     let (Some(change), Some(diff)) = (&data.change, diff) else {

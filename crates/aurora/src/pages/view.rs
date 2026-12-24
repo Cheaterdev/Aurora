@@ -5390,15 +5390,12 @@ fn card_words(issue: &Issue) -> Markup {
     }
 }
 
-/// The title and description as text, and the form the Edit button shows in
-/// their place.
+/// The description as text, and the form the Edit button shows in its place,
+/// which changes the title in the head too.
 fn card_text(issue: &Issue) -> Markup {
     html! {
         div.card-read #card-read {
-            div {
-                h2.card-title #card-title { (issue.title) }
-                (card_words(issue))
-            }
+            (card_words(issue))
             button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
                 aria-controls="card-edit" title="Edit" {
                 (shell::icon(ICON_PENCIL))
@@ -5432,9 +5429,51 @@ fn card_editor(issue: &Issue) -> Markup {
     }
 }
 
+/// The tabs of a card's page, one address each.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CardTab {
+    Task,
+    Changes,
+    Artifacts,
+}
+
+impl CardTab {
+    const ALL: [Self; 3] = [Self::Task, Self::Changes, Self::Artifacts];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Changes => "changes",
+            Self::Artifacts => "artifacts",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Task => "Task",
+            Self::Changes => "Changes",
+            Self::Artifacts => "Artifacts",
+        }
+    }
+
+    fn title(self, issue: &Issue) -> String {
+        match self {
+            Self::Task => format!("{} {}", issue.identifier, issue.title),
+            _ => format!("{} {}", issue.identifier, self.name()),
+        }
+    }
+}
+
 pub fn issue_page(data: &IssueData) -> Markup {
+    card_page(data, CardTab::Task, html! {})
+}
+
+/// A card's page with `tab` selected. The task is always in it; `panel` is
+/// what the selected other tab holds, and the script fetches the rest.
+pub fn card_page(data: &IssueData, tab: CardTab, panel: Markup) -> Markup {
     let issue = &data.detail.issue;
     let key = data.project.key.as_str();
+    let base = format!("/p/{key}/{}", issue.number);
     let lookup = Lookup::new(
         &data.columns,
         &data.types,
@@ -5442,7 +5481,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
         &data.users,
         &data.initiatives,
     );
-    let title = format!("{} {}", issue.identifier, issue.title);
+    let title = tab.title(issue);
     let mut frame = Frame::new(&title, "issue");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
@@ -5453,18 +5492,11 @@ pub fn issue_page(data: &IssueData) -> Markup {
         &frame,
         html! {
             article.issue {
-                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
-                    ol {
-                        li { a href={ "/p/" (key) } { (data.project.name) } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { span aria-current="page" { (issue.identifier) } }
-                    }
-                }
                 div.issue-head {
                     @if let Some(column) = data.columns.iter().find(|c| c.id == issue.column_id) {
                         (state_icon(column.state_type))
                     }
-                    h1 { span.ident { (issue.identifier) } }
+                    h1 { span.ident { (issue.identifier) } " " span #card-title { (issue.title) } }
                     @if issue.archived { span.badge data-variant="destructive" { "archived" } }
                     @if issue.blocked { span.badge data-variant="destructive" { "Blocked" } }
                     (triage_chip(data.detail.readiness.as_ref().and_then(|r| r.status)))
@@ -5472,7 +5504,7 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         span.badge data-variant="destructive" { "Removal requested" }
                     }
                     @if !data.limit_markers.is_empty() {
-                        a.badge data-variant="destructive" href="#workflow-limits" { "Waiting for a person" }
+                        a.badge data-variant="destructive" href={ (base) "#workflow-limits" } { "Waiting for a person" }
                     }
                     @if issue.archived {
                         // An archived card is restored from the head, not from a menu.
@@ -5481,25 +5513,60 @@ pub fn issue_page(data: &IssueData) -> Markup {
                         (issue_menu())
                     }
                 }
-                (super::changes_view::issue_tabs(key, issue.number, "task", data.artifact_count))
-                p.field-msg #page-msg role="alert" {}
-                (workflow_confirmations(data))
-                (workflow_limits(data))
-                (super::blocks::section(&data.blocks, key))
-                div.issue-grid {
-                    div.issue-main {
-                        (card_text(issue))
-                        (original_section(data))
-                        (relations(data, key, &lookup))
-                        (runs_list(key, &data.runs, &data.usage))
-                        (output_panel("issue-output", None, ""))
-                        (conversation(data, &lookup))
+                // Marked as initialized so the library leaves it alone: these
+                // tabs are links that fetch their panel and change the address.
+                div.tabs.card-tabs data-card-tabs data-tabs-initialized="true" {
+                    (card_tabs(&base, tab, issue, data.artifact_count))
+                    p.field-msg #page-msg role="alert" {}
+                    div role="tabpanel" #card-view-task aria-labelledby="card-tab-task"
+                        tabindex="-1" hidden[tab != CardTab::Task] {
+                        (workflow_confirmations(data))
+                        (workflow_limits(data))
+                        (super::blocks::section(&data.blocks, key))
+                        div.issue-grid {
+                            div.issue-main {
+                                (card_text(issue))
+                                (original_section(data))
+                                (relations(data, key, &lookup))
+                                (runs_list(key, &data.runs, &data.usage))
+                                (output_panel("issue-output", None, ""))
+                                (conversation(data, &lookup))
+                            }
+                            (fields(data, false))
+                        }
                     }
-                    (fields(data, false))
+                    div.changes-page role="tabpanel" #card-view-changes
+                        aria-labelledby="card-tab-changes" tabindex="-1"
+                        hidden[tab != CardTab::Changes] {
+                        @if tab == CardTab::Changes { (panel) }
+                    }
+                    div.artifacts-page role="tabpanel" #card-view-artifacts
+                        aria-labelledby="card-tab-artifacts" tabindex="-1"
+                        hidden[tab != CardTab::Artifacts] {
+                        @if tab == CardTab::Artifacts { (panel) }
+                    }
                 }
             }
         },
     )
+}
+
+fn card_tabs(base: &str, current: CardTab, issue: &Issue, artifacts: i64) -> Markup {
+    html! {
+        nav role="tablist" aria-orientation="horizontal" data-variant="line" aria-label="Card sections" {
+            @for tab in CardTab::ALL {
+                a role="tab" id={ "card-tab-" (tab.id()) } aria-controls={ "card-view-" (tab.id()) }
+                    href={ (base) @if tab != CardTab::Task { "/" (tab.id()) } }
+                    aria-selected=((tab == current).to_string())
+                    data-title=(tab.title(issue)) {
+                    (tab.name())
+                    @if tab == CardTab::Artifacts {
+                        span.badge data-variant="secondary" { (artifacts) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The card's properties, each saved as it is changed. In the window

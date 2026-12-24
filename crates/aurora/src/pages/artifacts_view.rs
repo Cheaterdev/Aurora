@@ -11,12 +11,10 @@ use aurora_store::reviews::ActorKind;
 use maud::{Markup, html};
 
 use super::artifact_images::{self, Comparison, ImageView};
-use super::changes_view::issue_tabs;
 use super::contexts::fresh_request_id;
 use super::data::{ArtifactsData, TEXT_VIEW_BYTES};
 use super::project_settings_view::{ICON_BACK, head_text, row_arrow};
 use super::time::when_tag;
-use super::view::{Frame, layout};
 use super::{listing, shell};
 
 const REMOVED: &str = "File removed by retention";
@@ -357,58 +355,36 @@ fn review_part(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -
     }
 }
 
-pub fn artifacts_page(data: &ArtifactsData) -> Markup {
+/// What the tab holds, on the card's page and in its window on the board:
+/// either the list or the one picked in it (`data-one`, in the window).
+pub fn part(data: &ArtifactsData) -> Markup {
     let key = data.project.key.as_str();
     let issue = &data.issue;
-    let title = format!("{} Artifacts", issue.identifier);
-    let mut frame = Frame::new(&title, "artifacts");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
     let shown = data.selected.as_ref().and_then(|a| {
         a.revisions
             .iter()
             .find(|r| r.number == data.shown)
             .map(|r| (a, r))
     });
-    layout(
-        &frame,
-        html! {
-            article.issue.artifacts-page {
-                nav.breadcrumb.crumbs aria-label="Breadcrumb" {
-                    ol {
-                        li { a href={ "/p/" (key) } { (data.project.name) } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { a href={ "/p/" (key) "/" (issue.number) } { (issue.identifier) } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { span aria-current="page" { "Artifacts" } }
-                    }
-                }
-                div.issue-head {
-                    h1 { span.ident { (issue.identifier) } " " (issue.title) }
-                }
-                (issue_tabs(key, issue.number, "artifacts", data.artifacts.len() as i64))
-                // The card's window on the board takes this out of the page. It
-                // shows either the list or the one picked in it (`data-one`).
-                div.window-section.artifacts-part data-part data-one[data.picked] {
-                    @if data.artifacts.is_empty() {
-                        (head_text("Artifacts", html! {
-                            "No artifacts yet. Files a run or a person attaches to this task show here."
-                        }, html! {}))
-                    } @else {
-                        (list_part(data))
-                        @if let Some((artifact, revision)) = shown {
-                            div.window-section.artifact-one {
-                                a.window-back href={ "/p/" (key) "/" (issue.number) "/artifacts" } {
-                                    (shell::icon(ICON_BACK)) "Artifacts"
-                                }
-                                (viewer(data, artifact, revision))
-                                (review_part(data, artifact, revision))
-                                (history_part(data, artifact))
-                            }
+    html! {
+        div.window-section.artifacts-part data-part data-one[data.picked] {
+            @if data.artifacts.is_empty() {
+                (head_text("Artifacts", html! {
+                    "No artifacts yet. Files a run or a person attaches to this task show here."
+                }, html! {}))
+            } @else {
+                (list_part(data))
+                @if let Some((artifact, revision)) = shown {
+                    div.window-section.artifact-one {
+                        a.window-back href={ "/p/" (key) "/" (issue.number) "/artifacts" } {
+                            (shell::icon(ICON_BACK)) "Artifacts"
                         }
+                        (viewer(data, artifact, revision))
+                        (review_part(data, artifact, revision))
+                        (history_part(data, artifact))
                     }
                 }
             }
-        },
-    )
+        }
+    }
 }

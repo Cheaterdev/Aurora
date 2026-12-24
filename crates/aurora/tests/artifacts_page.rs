@@ -217,9 +217,72 @@ async fn empty_state_and_count() {
     let page = s.page("/p/AA/1/artifacts").await;
     assert!(page.contains("No artifacts yet"), "{page}");
     assert!(page.contains("Artifacts"));
-    assert!(page.contains("(0)"));
+    assert!(page.contains(r#"data-variant="secondary">0</span>"#));
     let task = s.page("/p/AA/1").await;
     assert!(task.contains("/p/AA/1/artifacts"), "{task}");
+}
+
+/// The three addresses are one page with one tab selected; the script's
+/// request gets only what that tab holds.
+#[tokio::test]
+async fn one_card_page_and_the_fragments_of_its_tabs() {
+    let s = world().await;
+    let tabs = [
+        ("/p/AA/1", "task"),
+        ("/p/AA/1/changes", "changes"),
+        ("/p/AA/1/artifacts", "artifacts"),
+    ];
+    for (path, selected) in tabs {
+        let page = s.page(path).await;
+        assert!(
+            page.contains(
+                r#"<h1><span class="ident">AA-1</span> <span id="card-title">One</span></h1>"#
+            ),
+            "{page}"
+        );
+        assert!(!page.contains("Breadcrumb"), "{path}");
+        assert!(page.contains(r#"data-variant="line" aria-label="Card sections""#));
+        for (_, tab) in tabs {
+            let on = tab == selected;
+            let link = page
+                .split(&format!(r#"id="card-tab-{tab}""#))
+                .nth(1)
+                .and_then(|rest| rest.split('>').next())
+                .unwrap_or_else(|| panic!("no {tab} tab on {path}"));
+            assert!(
+                link.contains(&format!(r#"aria-selected="{on}""#)),
+                "{path}: {link}"
+            );
+            let panel = page
+                .split(&format!(r#"id="card-view-{tab}""#))
+                .nth(1)
+                .and_then(|rest| rest.split('>').next())
+                .unwrap_or_else(|| panic!("no {tab} panel on {path}"));
+            assert_eq!(!panel.contains("hidden"), on, "{path}: {panel}");
+        }
+    }
+
+    for (path, heading) in [
+        ("/p/AA/1/changes", "No change yet"),
+        ("/p/AA/1/artifacts", "No artifacts yet"),
+    ] {
+        let resp = send(
+            s.addr,
+            "GET",
+            path,
+            &[("Cookie", &s.cookie), ("X-Requested-With", "aurora")],
+            "",
+        )
+        .await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        assert!(
+            resp.body.starts_with("<div class=\"window-section"),
+            "{}",
+            resp.body
+        );
+        assert!(resp.body.contains("data-part") && resp.body.contains(heading));
+        assert!(!resp.body.contains("<html") && !resp.body.contains("card-tab-"));
+    }
 }
 
 #[tokio::test]
@@ -258,7 +321,10 @@ line two",
     .await;
 
     let list = s.page("/p/AA/1/artifacts").await;
-    assert!(list.contains("(4)"), "{list}");
+    assert!(
+        list.contains(r#"data-variant="secondary">4</span>"#),
+        "{list}"
+    );
     for name in ["notes.txt", "shot.png", "build.zip", "plan.md"] {
         assert!(list.contains(name), "{name}");
     }

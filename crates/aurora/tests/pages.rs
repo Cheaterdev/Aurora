@@ -1123,7 +1123,7 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
     .body;
 
     // Text first; the form is there but hidden until Edit.
-    assert!(page.contains(r#"<h2 class="card-title" id="card-title">Read &lt;me&gt;</h2>"#));
+    assert!(page.contains(r#"<span id="card-title">Read &lt;me&gt;</span></h1>"#));
     assert!(page.contains("<strong>bold</strong>"), "{page}");
     assert!(!page.contains("<script>x()"));
     assert!(page.contains(r#"data-action="edit-card""#));
@@ -1412,7 +1412,10 @@ async fn board_panel_and_two_column_card_page() {
     assert!(at(&page, r#"class="issue-side surface-card""#) < at(&page, r#"id="f-column""#));
     assert!(at(&page, r#"id="f-column""#) < at(&page, r#"id="touches""#));
     // Nobody but a person has acted on the card.
-    assert!(!page.contains(r#"class="badge""#), "{page}");
+    assert!(
+        !page.contains(r#"data-variant="outline">agent</span>"#),
+        "{page}"
+    );
 
     // An agent's comment and its activity line carry the badge and the mark.
     let (status, agent) = server

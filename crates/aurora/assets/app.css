@@ -4016,9 +4016,17 @@ article.issue .issue-head {
 }
 
 article.issue .issue-head h1 {
+  flex: 1 1 16rem;
+  min-width: 0;
   margin: 0;
-  font-size: inherit;
-  line-height: 1;
+  font-size: 1.375rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+article.issue .issue-head h1 .ident {
+  margin-right: var(--space-2);
+  font-size: 0.875rem;
 }
 
 /* Short lines break evenly rather than leaving one word alone. */
@@ -8896,9 +8904,8 @@ dialog.glance > div > section.dg-around {
 /* ---- settings ---- */
 
 /* The tabs are links, one address each; at 390px they scroll sideways
-   rather than wrap into a second row. A task's tabs look the same. */
-.settings-tabs,
-.issue-tabs {
+   rather than wrap into a second row. */
+.settings-tabs {
   display: flex;
   gap: var(--space-1);
   overflow-x: auto;
@@ -8910,8 +8917,7 @@ dialog.glance > div > section.dg-around {
   scrollbar-width: thin;
 }
 
-.settings-tabs a,
-.issue-tabs a {
+.settings-tabs a {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -8925,13 +8931,11 @@ dialog.glance > div > section.dg-around {
   white-space: nowrap;
 }
 
-.settings-tabs a:hover,
-.issue-tabs a:hover {
+.settings-tabs a:hover {
   color: var(--foreground);
 }
 
-.settings-tabs a[aria-current="page"],
-.issue-tabs a[aria-current="page"] {
+.settings-tabs a[aria-current="page"] {
   color: var(--foreground);
   border-bottom-color: var(--primary);
 }
@@ -12737,6 +12741,34 @@ fieldset[data-compact][data-all] .check-list {
   dialog.window:not([open]) {
     pointer-events: none;
   }
+}
+
+/* ---- card page tabs ---- */
+
+/* The page does not shift sideways when a short panel loses the scrollbar. */
+html:has(article.issue) {
+  scrollbar-gutter: stable;
+}
+
+.card-tabs > [role="tabpanel"] {
+  min-width: 0;
+}
+
+article.issue .card-tabs > [role="tablist"] {
+  width: 100%;
+  border-bottom: 1px solid var(--border);
+}
+
+article.issue .card-tabs > [role="tablist"] > [role="tab"] {
+  flex: none;
+  min-height: var(--target);
+  color: var(--muted-foreground);
+  text-decoration: none;
+}
+
+article.issue .card-tabs > [role="tablist"] > [role="tab"][aria-selected="true"],
+article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
+  color: var(--foreground);
 }
 
 } /* @layer app-overrides */

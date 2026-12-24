@@ -2536,8 +2536,10 @@
         var fresh = doc.getElementById(id);
         if (!current || !fresh) { return; }
         fresh = document.importNode(fresh, true);
-        current.replaceWith(fresh);
-        localizeTimes(fresh);
+        // Only the inside: the copy comes from the card's window, whose
+        // elements differ from the page's.
+        current.replaceChildren.apply(current, Array.prototype.slice.call(fresh.childNodes));
+        localizeTimes(current);
       });
       $$('.window-nav [data-count-of]', doc).forEach(function (count) { showCount(count.dataset.countOf, count.textContent); });
     });
@@ -5810,8 +5812,8 @@
     $$('.diff-file').forEach(function (file) { file.open = open; });
   });
 
-  function startChangesPage() {
-    if (page !== 'changes') { return; }
+  function startCardDiffs() {
+    if (page !== 'issue') { return; }
     showDiffTools(document);
     function openTarget() {
       if (location.hash.length < 2) { return; }
@@ -5825,6 +5827,186 @@
     }
     window.addEventListener('hashchange', openTarget);
     openTarget();
+  }
+
+  // ---- the card page's tabs ----
+
+  // Task, Changes and Artifacts are one page. The task is always in it; what
+  // the other two hold is fetched into their panels, which remember the
+  // address they show in `data-src`.
+  function startCardTabs() {
+    var tabs = $('[data-card-tabs]');
+    if (!tabs) { return; }
+    var list = $(':scope > [role="tablist"]', tabs);
+    var links = $$(':scope > [role="tab"]', list);
+    var task = links[0];
+
+    function panelOf(link) { return document.getElementById(link.getAttribute('aria-controls')); }
+
+    // The tab an address of this card belongs to; null for another page. A
+    // refused form leaves its own address under its tab's.
+    function tabFor(pathname) {
+      return links.filter(function (link) {
+        var own = link.getAttribute('href');
+        return pathname === own || (link !== task && pathname.indexOf(own + '/') === 0);
+      })[0] || null;
+    }
+
+    function select(link) {
+      links.forEach(function (other) {
+        var on = other === link;
+        other.setAttribute('aria-selected', String(on));
+        other.tabIndex = on ? 0 : -1;
+        panelOf(other).hidden = !on;
+      });
+      document.title = link.dataset.title + ' – Aurora';
+    }
+
+    function scrollToAnchor(hash) {
+      var target = hash && document.getElementById(hash.slice(1));
+      if (!target) { return; }
+      for (var at = target.closest('details'); at; at = at.parentElement.closest('details')) { at.open = true; }
+      target.scrollIntoView({ block: 'start' });
+    }
+
+    function place(panel, part) {
+      panel.replaceChildren(part);
+      colorize(part);
+      localizeTimes(part);
+      showDiffTools(part);
+      // A script that came with a part does not run until it is added anew.
+      $$('script[src]', part).forEach(function (old) {
+        var script = document.createElement('script');
+        script.src = old.getAttribute('src');
+        old.replaceWith(script);
+      });
+    }
+
+    function load(panel, address, hash) {
+      var ticket = String(Number(panel.dataset.ticket || 0) + 1);
+      panel.dataset.ticket = ticket;
+      panel.dataset.src = address;
+      if (!panel.firstElementChild) {
+        var waiting = document.createElement('p');
+        waiting.className = 'meta';
+        waiting.textContent = 'Loading…';
+        panel.appendChild(waiting);
+      }
+      fetchFragment(address).then(function (html) {
+        if (panel.dataset.ticket !== ticket) { return; }
+        var part = html && partOf(html);
+        // The full page says what is wrong.
+        if (!part) { location.href = address + hash; return; }
+        place(panel, part);
+        scrollToAnchor(hash);
+      });
+    }
+
+    // Shows what an address of this card holds; `push` adds it to the history.
+    function go(url, push) {
+      var link = tabFor(url.pathname);
+      var there = url.pathname + url.search + url.hash;
+      if (push && there !== location.pathname + location.search + location.hash) {
+        history.pushState(null, '', there);
+      }
+      select(link);
+      if (link === task) { scrollToAnchor(url.hash); return; }
+      load(panelOf(link), url.pathname + url.search, url.hash);
+    }
+
+    // A tab keeps what was typed in it; otherwise it is fetched again.
+    function open(link) {
+      var panel = panelOf(link);
+      if (link !== task && panel.dataset.src && panelDraft(panel)) {
+        history.pushState(null, '', panel.dataset.src);
+        select(link);
+        return;
+      }
+      go(new URL(link.href), true);
+    }
+
+    tabs.closest('article').addEventListener('click', function (event) {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.altKey) { return; }
+      var link = event.target.closest('a[href]');
+      if (!link || link.target || link.hasAttribute('download') ||
+          link.getAttribute('href').charAt(0) === '#') { return; }
+      var url = new URL(link.href);
+      if (url.origin !== location.origin || !tabFor(url.pathname)) { return; }
+      event.preventDefault();
+      if (link.getAttribute('role') === 'tab') { open(link); } else { go(url, true); }
+    });
+
+    list.addEventListener('keydown', function (event) {
+      var at = links.indexOf(event.target);
+      if (at < 0) { return; }
+      var next = null;
+      if (event.key === 'ArrowRight') { next = links[(at + 1) % links.length]; }
+      else if (event.key === 'ArrowLeft') { next = links[(at + links.length - 1) % links.length]; }
+      else if (event.key === 'Home') { next = links[0]; }
+      else if (event.key === 'End') { next = links[links.length - 1]; }
+      else if (event.key === ' ') { next = links[at]; }
+      if (!next) { return; }
+      event.preventDefault();
+      next.focus();
+      open(next);
+    });
+
+    // The forms of the fetched panels are sent from here, so that the answer
+    // lands in the panel and the page stays.
+    tabs.addEventListener('submit', function (event) {
+      var form = event.target;
+      var link = links.filter(function (other) { return other !== task && panelOf(other).contains(form); })[0];
+      if (event.defaultPrevented || !link) { return; }
+      event.preventDefault();
+      var panel = panelOf(link);
+      var address = form.getAttribute('action') || panel.dataset.src;
+      var values = new URLSearchParams(new FormData(form, event.submitter));
+      if (form.getAttribute('method') !== 'post') {
+        var url = new URL(address, location.href);
+        url.search = values.toString();
+        go(url, true);
+        return;
+      }
+      var ticket = String(Number(panel.dataset.ticket || 0) + 1);
+      panel.dataset.ticket = ticket;
+      fetch(address, {
+        method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'aurora' }, body: values
+      }).then(function (res) {
+        if (res.status === 401) { goSignIn(); return; }
+        return res.text().then(function (html) {
+          if (panel.dataset.ticket !== ticket) { return; }
+          var part = partOf(html);
+          if (!part) { throw new Error('no answer to show'); }
+          var top = window.scrollY;
+          place(panel, part);
+          window.scrollTo(window.scrollX, top);
+          if (res.redirected) {
+            var there = new URL(res.url);
+            panel.dataset.src = there.pathname + there.search;
+            if (!panel.hidden) { history.replaceState(null, '', panel.dataset.src); }
+          }
+          var problem = $('[role="alert"]:not(:empty), .alert[data-variant="destructive"]', part);
+          if (problem) { problem.scrollIntoView({ block: 'nearest' }); }
+        });
+      }).catch(function () {
+        toast('That could not be saved.', 'error');
+        load(panel, panel.dataset.src, '');
+      });
+    });
+
+    window.addEventListener('popstate', function () {
+      var link = tabFor(location.pathname);
+      if (!link) { return; }
+      select(link);
+      var panel = panelOf(link);
+      var address = link.getAttribute('href') + location.search;
+      if (link !== task && panel.dataset.src !== address) { load(panel, address, location.hash); }
+    });
+
+    var current = links.filter(function (link) { return link.getAttribute('aria-selected') === 'true'; })[0];
+    if (current !== task) { panelOf(current).dataset.src = current.getAttribute('href') + location.search; }
+    links.forEach(function (link) { link.tabIndex = link === current ? 0 : -1; });
   }
 
   // ---- start ----
@@ -5858,7 +6040,8 @@
   startWindows();
   startProjectSettings();
   startDocumentPage();
-  startChangesPage();
+  startCardDiffs();
+  startCardTabs();
   initOutput($('#run-output'));
   syncIssueOutput();
   if (page === 'run' || $('#card-panel')) { pollRun(); }

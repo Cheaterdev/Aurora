@@ -1095,12 +1095,34 @@ struct ArtifactsQuery {
     to: Option<i64>,
 }
 
+/// The card's page with `tab` selected, holding `panel`.
+async fn card_with_tab(
+    store: &Store,
+    user_id: i64,
+    key: String,
+    number: i64,
+    tab: view::CardTab,
+    panel: maud::Markup,
+    status: StatusCode,
+) -> PageResult {
+    let data = store
+        .read(move |c| data::load_issue(c, user_id, &key, number))
+        .await?;
+    Ok(html_response(status, view::card_page(&data, tab, panel)))
+}
+
+/// The script gets what the tab holds; a browser gets the card's page.
 async fn artifacts_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
+    headers: HeaderMap,
     Query(query): Query<ArtifactsQuery>,
 ) -> PageResult {
+    if project_settings::scripted(&headers) {
+        let data = artifacts_data(&store, principal, key, number, query).await?;
+        return Ok(ok(artifacts_view::part(&data)));
+    }
     artifacts_response(&store, principal, key, number, query, None).await
 }
 
@@ -1114,12 +1136,36 @@ async fn artifacts_response(
     query: ArtifactsQuery,
     notice: Option<(StatusCode, String)>,
 ) -> PageResult {
+    let mut data = artifacts_data(store, principal, key.clone(), number, query).await?;
+    let mut status = StatusCode::OK;
+    if let Some((refused, text)) = notice {
+        data.notice = Some(text);
+        status = refused;
+    }
+    card_with_tab(
+        store,
+        principal.user_id,
+        key,
+        number,
+        view::CardTab::Artifacts,
+        artifacts_view::part(&data),
+        status,
+    )
+    .await
+}
+
+async fn artifacts_data(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    query: ArtifactsQuery,
+) -> Result<data::ArtifactsData, PageError> {
     let db = store.path().to_path_buf();
     let (mut data, folder) = store
         .read(move |c| {
             let data = data::load_artifacts(
                 c,
-                principal.user_id,
                 principal.scope.allows_writes(),
                 &key,
                 number,
@@ -1156,13 +1202,7 @@ async fn artifacts_response(
             .and_then(|bytes| image_size::dimensions(&bytes))
             .is_some_and(|(width, height)| width == height);
     }
-    match notice {
-        Some((status, text)) => {
-            data.notice = Some(text);
-            Ok(html_response(status, artifacts_view::artifacts_page(&data)))
-        }
-        None => Ok(ok(artifacts_view::artifacts_page(&data))),
-    }
+    Ok(data)
 }
 
 #[derive(Deserialize)]
@@ -1371,7 +1411,12 @@ async fn changes_page(
         .or_else(|| theme::cookie_value(&headers, DIFF_LAYOUT_COOKIE).and_then(Layout::parse))
         .unwrap_or_default();
     query.layout = Some(layout.as_str().to_string());
-    let mut response = changes_response(&store, principal, key, number, query, None).await?;
+    let mut response = if project_settings::scripted(&headers) {
+        let (data, diff) = changes_data(&store, principal, key, number, query).await?;
+        ok(changes_view::part(&data, diff.as_ref()))
+    } else {
+        changes_response(&store, principal, key, number, query, None).await?
+    };
     if let Some(asked) = asked {
         let cookie = format!(
             "{DIFF_LAYOUT_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly",
@@ -1438,9 +1483,7 @@ async fn changes_response(
     query: ChangesQuery,
     notice: Option<(StatusCode, Notice)>,
 ) -> PageResult {
-    let mut data = store
-        .read(move |c| data::load_changes(c, &principal, &key, number))
-        .await?;
+    let (mut data, diff) = changes_data(store, principal, key.clone(), number, query).await?;
     let status = notice
         .as_ref()
         .map_or(StatusCode::OK, |(status, _)| *status);
@@ -1450,6 +1493,30 @@ async fn changes_response(
         Some((_, Notice::Comment(text))) => data.comment_notice = Some(text),
         None => {}
     }
+    card_with_tab(
+        store,
+        principal.user_id,
+        key,
+        number,
+        view::CardTab::Changes,
+        changes_view::part(&data, diff.as_ref()),
+        status,
+    )
+    .await
+}
+
+type CardDiff = Option<Result<crate::gitwork::diff::ChangeDiff, crate::gitwork::diff::DiffError>>;
+
+async fn changes_data(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    query: ChangesQuery,
+) -> Result<(data::ChangesData, CardDiff), PageError> {
+    let mut data = store
+        .read(move |c| data::load_changes(c, &principal, &key, number))
+        .await?;
     data.layout = query
         .layout
         .as_deref()
@@ -1480,10 +1547,7 @@ async fn changes_response(
     } else {
         None
     };
-    Ok(html_response(
-        status,
-        changes_view::changes_page(&data, diff.as_ref()),
-    ))
+    Ok((data, diff))
 }
 
 #[derive(Deserialize)]
