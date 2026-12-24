@@ -19,6 +19,10 @@ lists the workflows with their on/off switch and pause. **New workflow** offers
 the shipped templates, an empty canvas and a file to import. A template then
 opens a page that asks which agent does each role.
 
+Below the list, **Rule firing log** holds what the project's
+[automation rules](automations.md#the-firing-log) did; it is there once a rule
+has fired.
+
 A workflow's own page shows the on/off switch, who paused it and why, a link
 that downloads it as a [template](#templates), the canvas of its nodes and
 links, the fields of the workflow, of each node and of each link, and, folded
@@ -241,6 +245,24 @@ thing, and no node is needed for it.
   [round limit](#limits).
 - The [canvas](#changing-nodes-and-links) adds, edits and connects blocks, and
   [templates](#templates) carry them.
+
+### Dry run
+
+**What would this do** tries the action blocks and changes nothing: no firing,
+no event, no run, no delivery. A saved workflow with a block has a **Dry run**
+button, which opens `/p/{key}/workflows/{name}/test`: give an issue number (the
+issue as it is now, taken as if each block's event had just happened to it) or
+an event number. `POST /projects/{key}/workflow-dry-run`
+([API](api.md#post-apiv1projectskeyworkflow-dry-run)) does the same, also for a
+definition that is not saved.
+
+For each block with a trigger it says whether the event is of that kind, whether
+the condition holds, whether the card carries the hold label, and what the block
+and those after it would do, with comment text and new titles as they would be
+written. What is only decided when a firing is due is not tried: pause, round
+limits, budgets, creation caps, the completion policy, the plan check, the limits
+of a [taken over rule](#blocks-that-took-over-a-rule) and whether a webhook is
+switched on. The agent steps of the workflow are not tried at all.
 
 ### Starting an agent
 

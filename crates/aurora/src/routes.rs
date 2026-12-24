@@ -422,6 +422,11 @@ fn api_tables() -> (Table, Table) {
             post(workflows::validate),
         )
         .route(
+            "/projects/{key}/workflow-dry-run",
+            &["POST"],
+            post(workflows::dry_run),
+        )
+        .route(
             "/projects/{key}/workflows/{name}",
             &["GET", "PUT", "DELETE"],
             get(workflows::get)

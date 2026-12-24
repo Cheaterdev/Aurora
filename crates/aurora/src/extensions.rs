@@ -112,6 +112,7 @@ pub(crate) fn rest_verdict(method: &Method, path: &str) -> Verdict {
 
         ["projects", _, "workflows"] if get || post => Verdict::Needs("workflows.manage"),
         ["projects", _, "workflows", "validate"] if post => Verdict::Needs("workflows.manage"),
+        ["projects", _, "workflow-dry-run"] if post => Verdict::Needs("workflows.manage"),
         ["projects", _, "workflows", _, "activity" | "template"] if get => {
             Verdict::Needs("workflows.manage")
         }

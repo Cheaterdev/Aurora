@@ -82,6 +82,7 @@ pub fn excluded(method: &Method, path: &str) -> bool {
             | ["projects", _, "documents", "preview"]
             | ["projects", _, "automations", "test"]
             | ["projects", _, "workflows", "validate"]
+            | ["projects", _, "workflow-dry-run"]
             | ["dashboards", "validate"]
             | ["agents", _, "prompt-preview"]
             | ["extensions", "self", "ack"]

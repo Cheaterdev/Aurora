@@ -116,6 +116,19 @@ pub(crate) async fn validate(
     Ok(Json(report).into_response())
 }
 
+/// What the action blocks would do; changes nothing, so it needs no request id.
+pub(crate) async fn dry_run(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(request): ApiJson<workflow_engine::DryRunRequest>,
+) -> ApiResult<Response> {
+    let result = store
+        .read(move |c| workflow_engine::dry_run(c, &principal, &key, request))
+        .await?;
+    Ok(Json(result).into_response())
+}
+
 pub(crate) async fn create(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -292,13 +305,13 @@ mod tests {
                 "{method} {rest}"
             );
         }
-        assert_eq!(
-            rest_verdict(
-                &Method::POST,
-                "/api/v1/projects/TRK/workflow-templates/import"
-            ),
-            Verdict::Needs("workflows.manage")
-        );
+        for rest in ["workflow-templates/import", "workflow-dry-run"] {
+            assert_eq!(
+                rest_verdict(&Method::POST, &format!("/api/v1/projects/TRK/{rest}")),
+                Verdict::Needs("workflows.manage"),
+                "{rest}"
+            );
+        }
         for rest in [
             "/build/enable",
             "/build/pause",

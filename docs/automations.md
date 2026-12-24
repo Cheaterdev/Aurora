@@ -164,7 +164,8 @@ Every time a rule's condition holds, a firing is logged with the outcome, a
 reason, the event that triggered it, the actions applied and the chain depth.
 `GET /projects/{key}/automation-firings` lists them. The log is audit history:
 it survives deleting the rule, is never pruned by retention, and is part of
-backups. A condition that does not hold logs nothing. `automation.fired` and
+backups. The project's [Workflows](workflows.md#the-pages) page shows the same log.
+A condition that does not hold logs nothing. `automation.fired` and
 `automation.refused` events are written with each entry.
 
 ## Events

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use aurora_store::auth::{self as store_auth, Principal, Role, User};
+use aurora_store::automations::Firing;
 use aurora_store::projects::{self, Project};
 use aurora_store::workflow_layout::{self, BLOCK, Layout};
 use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME, Template};
@@ -55,6 +56,12 @@ pub struct ListData {
     pub workflows: Vec<Workflow>,
     /// How many problems each workflow has now, in the same order.
     pub problems: Vec<usize>,
+    /// The firing log of the automation rules, one page of it.
+    pub rule_log: Vec<Firing>,
+    pub older: Option<i64>,
+    /// This is an older page of the log.
+    pub paged: bool,
+    pub now: i64,
 }
 
 pub struct EditorData {
@@ -214,6 +221,8 @@ fn check(
 #[derive(Deserialize)]
 pub(super) struct PageQuery {
     done: Option<String>,
+    /// Only older entries of the rule firing log.
+    before: Option<i64>,
 }
 
 fn load_list(
@@ -221,6 +230,7 @@ fn load_list(
     principal: &Principal,
     key: &str,
     done: Option<&str>,
+    before: Option<i64>,
 ) -> Result<ListData, StoreError> {
     let workflows = workflows::list_workflows(c, principal, key)?;
     // Agents and columns may have changed since a workflow was saved.
@@ -231,7 +241,12 @@ fn load_list(
             Ok(check(c, principal, key, &definition)?.len())
         })
         .collect::<Result<_, StoreError>>()?;
+    let (rule_log, older) = super::automations::log_page(c, key, before)?;
     Ok(ListData {
+        rule_log,
+        older,
+        paged: before.is_some(),
+        now: now_millis(),
         workflows,
         problems,
         shell: shell(c, principal, key, done)?,
@@ -245,7 +260,7 @@ pub(super) async fn list(
     Query(query): Query<PageQuery>,
 ) -> PageResult {
     let data = store
-        .read(move |c| load_list(c, &principal, &key, query.done.as_deref()))
+        .read(move |c| load_list(c, &principal, &key, query.done.as_deref(), query.before))
         .await?;
     Ok(no_store(ok(workflow_editor_view::list(&data))))
 }
@@ -491,7 +506,7 @@ pub(super) async fn toggle(
         Ok(()) => Ok(to_editor(&key, &name, done)),
         Err(err) if form.from_list => {
             let mut data = store
-                .read(move |c| load_list(c, &principal, &key, None))
+                .read(move |c| load_list(c, &principal, &key, None, None))
                 .await?;
             data.shell.error = Some(err.message().to_string());
             Ok(html_response(

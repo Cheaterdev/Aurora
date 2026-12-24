@@ -12,6 +12,7 @@ use aurora_store::workflows::{Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
 use serde_json::{Value, json};
 
+use super::automations_view::firing_table;
 use super::encode_component;
 use super::forms::{flash, label_text};
 use super::listing;
@@ -156,6 +157,26 @@ fn card(data: &ListData, workflow: &Workflow, problems: usize) -> Markup {
     }
 }
 
+/// What the automation rules of the project did; absent when they never did.
+fn rule_log(data: &ListData) -> Markup {
+    let key = &data.shell.project.key;
+    html! {
+        @if !data.rule_log.is_empty() || data.paged {
+            details.wf-rule-log #rule-log open[data.paged] {
+                summary { "Rule firing log" }
+                p.hint {
+                    "What the "
+                    a href={ "/p/" (key) "/automations" } { "automation rules" }
+                    " did, newest first."
+                }
+                (firing_table(data.now, &data.rule_log, data.older.map(|before| {
+                    format!("/p/{key}/workflows?before={before}#rule-log")
+                })))
+            }
+        }
+    }
+}
+
 pub fn list(data: &ListData) -> Markup {
     let key = &data.shell.project.key;
     let mut frame = Frame::new("Workflows", "workflows");
@@ -202,6 +223,7 @@ pub fn list(data: &ListData) -> Markup {
                     }
                     (new_dialog(key))
                 }
+                (rule_log(data))
                 (how_dialog())
             }
         },
@@ -863,6 +885,11 @@ fn head(data: &EditorData, title: &str) -> Markup {
             div.page-tools {
                 @if let Some(workflow) = &data.saved {
                     (switch(&data.shell, workflow, false))
+                    @if workflow.definition.links.iter().any(|l| l.is_block()) {
+                        a.btn data-variant="outline" href={ (address(workflow)) "/test" } {
+                            "Dry run"
+                        }
+                    }
                 }
                 button.btn data-variant="outline" type="button" data-action="open-dialog"
                     data-dialog="wf-settings" aria-controls="wf-settings" {

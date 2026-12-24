@@ -62,6 +62,7 @@ mod webhooks_view;
 mod workers;
 mod workers_view;
 mod workflow_canvas;
+mod workflow_dry_run;
 mod workflow_editor;
 mod workflow_editor_view;
 mod workflow_fields;
@@ -159,6 +160,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/validation/runs/{id}", get(validation::run_page))
         .route("/p/{key}/workflows", get(workflow_editor::list))
         .route("/p/{key}/workflows/{name}", get(workflow_editor::edit_page))
+        .route(
+            "/p/{key}/workflows/{name}/test",
+            get(workflow_dry_run::page),
+        )
         .route("/p/{key}/workflow-new", get(workflow_editor::new_page))
         .route(
             "/p/{key}/workflow-import",

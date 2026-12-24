@@ -68,6 +68,7 @@ struct Server {
     cookie: String,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<anyhow::Result<()>>>,
+    store: Store,
     _dir: tempfile::TempDir,
 }
 
@@ -81,7 +82,7 @@ impl Server {
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(aurora::serve(
             listener,
-            store,
+            store.clone(),
             async {
                 let _ = stopped.await;
             },
@@ -108,6 +109,7 @@ impl Server {
             cookie,
             stop: Some(stop),
             task: Some(task),
+            store,
             _dir: dir,
         };
         for key in ["WEB", "OTH"] {
@@ -807,4 +809,163 @@ async fn a_trigger_on_a_completed_initiative_is_a_card_maker_with_no_from() {
     assert!(body.contains("To correct before it can be saved"));
     assert!(!body.contains(" onclick="), "{body}");
     server.shutdown().await;
+}
+
+fn blocks(name: &str) -> Value {
+    json!({
+        "name": name,
+        "links": [
+            { "key": "note", "on": "issue.created",
+              "condition": { "field": "title", "op": "contains", "value": "bug" },
+              "action": { "kind": "comment", "text": "{issue} {title} <{rule}>" } },
+            { "key": "free", "after": "note",
+              "action": { "kind": "assign", "assignee_id": null } },
+            { "key": "late", "after": "free", "requires_confirmation": true,
+              "action": { "kind": "comment", "text": "later" } }
+        ]
+    })
+}
+
+async fn count(server: &Server, path: &str) -> usize {
+    let (status, body) = server.api("GET", path, Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    body.as_array()
+        .or_else(|| body["events"].as_array())
+        .unwrap_or_else(|| panic!("a list: {body}"))
+        .len()
+}
+
+#[tokio::test]
+async fn a_dry_run_says_what_the_blocks_would_do_and_changes_nothing() {
+    let server = Server::start().await;
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/workflows",
+            json!({"definition": blocks("rules")}),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+    for title in ["a bug", "a wish"] {
+        new_issue(&server, title).await;
+    }
+    let events = count(&server, "/events?limit=200").await;
+    let try_it = async |body: Value| {
+        server
+            .api("POST", "/projects/WEB/workflow-dry-run", body)
+            .await
+    };
+
+    let (status, run) = try_it(json!({"workflow": "rules", "issue": 1})).await;
+    assert_eq!(status, 200, "{run}");
+    let link = &run["links"][0];
+    assert_eq!(link["matches"], true, "{run}");
+    assert_eq!(link["actions"][0]["rendered"], "WEB-1 a bug <rules>");
+    assert_eq!(link["actions"][1]["action"]["kind"], "assign");
+    assert_eq!(link["actions"][2]["requires_confirmation"], true);
+    assert!(run["notes"][0].as_str().unwrap().contains("off"), "{run}");
+
+    let (_, run) = try_it(json!({"definition": blocks("draft"), "issue": 2})).await;
+    assert_eq!(run["links"][0]["matches"], false, "{run}");
+    assert_eq!(run["links"][0]["actions"], json!([]));
+
+    let (_, list) = server.api("GET", "/events?limit=200", Value::Null).await;
+    let created = list
+        .as_array()
+        .or_else(|| list["events"].as_array())
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "issue.created")
+        .unwrap()["id"]
+        .clone();
+    let (status, run) = try_it(json!({"workflow": "rules", "event_id": created})).await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["links"][0]["matches"], true, "{run}");
+
+    for (body, want) in [
+        (json!({"workflow": "rules"}), 422),
+        (json!({"workflow": "rules", "issue": 99}), 404),
+        (json!({"workflow": "none", "issue": 1}), 404),
+        (
+            json!({"workflow": "rules", "link": "free", "issue": 1}),
+            422,
+        ),
+        (
+            json!({"definition": {"name": "x", "links": []}, "issue": 1}),
+            422,
+        ),
+    ] {
+        let (status, answer) = try_it(body.clone()).await;
+        assert_eq!(status, want, "{body} {answer}");
+    }
+
+    let editor = server.page("/p/WEB/workflows/rules").await;
+    assert!(editor.body.contains("href=\"/p/WEB/workflows/rules/test\""));
+    let empty = server.page("/p/WEB/workflows/rules/test").await;
+    assert_eq!(empty.status, 200);
+    let page = server
+        .page("/p/WEB/workflows/rules/test?issue=1&event=")
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("would act"), "{}", page.body);
+    assert!(page.body.contains("WEB-1 a bug &lt;rules&gt;"));
+    let missing = server
+        .page("/p/WEB/workflows/rules/test?issue=99&event=")
+        .await;
+    assert_eq!(missing.status, 404);
+
+    assert_eq!(count(&server, "/events?limit=200").await, events);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_rule_firing_log_is_readable_on_the_workflows_page() {
+    let server = Server::start().await;
+    let none = server.page("/p/WEB/workflows").await;
+    assert!(!none.body.contains("Rule firing log"));
+    // This server runs without the consumers.
+    server
+        .store
+        .write(|tx| aurora_store::automations::register_consumer(tx, aurora_store::now_millis()))
+        .await
+        .unwrap();
+    let rule = json!({"name": "greet <all>", "trigger": "issue.created",
+                      "actions": [{"kind": "comment", "text": "hello"}]});
+    let (status, body) = server.api("POST", "/projects/WEB/automations", rule).await;
+    assert_eq!(status, 201, "{body}");
+    new_issue(&server, "one").await;
+    server
+        .store
+        .write(|tx| {
+            let limits = aurora_store::automations::Limits::default();
+            while aurora_store::automations::step(tx, aurora_store::now_millis(), limits)? {}
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(count(&server, "/projects/WEB/automation-firings").await, 1);
+    let list = server.page("/p/WEB/workflows").await;
+    assert_eq!(list.status, 200);
+    assert!(list.body.contains("Rule firing log"), "{}", list.body);
+    assert!(list.body.contains("greet &lt;all&gt;"));
+    let older = server.page("/p/WEB/workflows?before=1").await;
+    assert_eq!(older.status, 200);
+    assert!(!older.body.contains("greet &lt;all&gt;"));
+    server.shutdown().await;
+}
+
+async fn new_issue(server: &Server, title: &str) {
+    let (_, mut types) = server
+        .api("GET", "/projects/WEB/issue-types", Value::Null)
+        .await;
+    if types == json!([]) {
+        let (status, made) = server
+            .api("POST", "/projects/WEB/issue-types", json!({"name": "Task"}))
+            .await;
+        assert_eq!(status, 201, "{made}");
+        types = json!([made]);
+    }
+    let issue = json!({"title": title, "type_id": types[0]["id"]});
+    let (status, body) = server.api("POST", "/projects/WEB/issues", issue).await;
+    assert_eq!(status, 201, "{body}");
 }

@@ -582,6 +582,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/workflows` | Person; an agent with `manage_workflows` | workflows.manage |
 | POST | `/projects/{key}/workflows` | Person; an agent with `manage_workflows` | workflows.manage |
 | POST | `/projects/{key}/workflows/validate` | Person; an agent with `manage_workflows` | workflows.manage |
+| POST | `/projects/{key}/workflow-dry-run` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/workflows/{name}` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/workflows/{name}/activity` | Person; an agent with `manage_workflows` | workflows.manage |
 | GET | `/projects/{key}/workflows/{name}/template` | Person; an agent with `manage_workflows` | workflows.manage |
@@ -3485,6 +3486,19 @@ already used in the project.
 Body `{definition}`. Saves nothing and takes no request id. `200` with `{valid,
 problems: [{path, message}], definition}`; `definition` has the defaults filled
 in, and is `null` when it could not be read.
+
+### `POST /api/v1/projects/{key}/workflow-dry-run`
+
+Read scope. What the [action blocks](workflows.md#dry-run) would do; changes
+nothing and takes no request id. Body: exactly one of `workflow` (a saved name)
+and `definition` (checked in full), exactly one of `event_id` (an event of this
+project) and `issue` (a number), and optionally `link` (one block that has a
+trigger). `200` with `{links: [{link, trigger_matches, matches, actions,
+notes}], notes}`; each of `actions` is `{block, action, words, rendered?,
+settle_seconds, requires_confirmation}`. `422` for a definition that would not
+be saved, a `link` that is not such a block, or a body with neither or both of a
+pair; `404` for an unknown workflow, link, event or issue. Who may call it is as
+for `validate`; an extension needs `workflows.manage`.
 
 ### `GET /api/v1/projects/{key}/workflows/{name}`
 

@@ -61,6 +61,23 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
     })
 }
 
+/// One page of the firing log, newest first, and the id to pass as `before`
+/// for the next older one.
+pub(super) fn log_page(
+    conn: &aurora_store::rusqlite::Connection,
+    key: &str,
+    before: Option<i64>,
+) -> Result<(Vec<Firing>, Option<i64>), StoreError> {
+    let mut firings = automations::list_firings(conn, key, None, before, Some(LOG_PAGE + 1))?;
+    let older = if i64::try_from(firings.len()).unwrap_or(0) > LOG_PAGE {
+        firings.truncate(usize::try_from(LOG_PAGE).unwrap_or(50));
+        firings.last().map(|f| f.id)
+    } else {
+        None
+    };
+    Ok((firings, older))
+}
+
 fn load(
     store_conn: &aurora_store::rusqlite::Connection,
     principal: &Principal,
@@ -70,13 +87,7 @@ fn load(
 ) -> Result<PageData, StoreError> {
     let project = projects::get_project(store_conn, key)?;
     let rules = automations::list_rules(store_conn, key)?;
-    let mut firings = automations::list_firings(store_conn, key, None, before, Some(LOG_PAGE + 1))?;
-    let older = if i64::try_from(firings.len()).unwrap_or(0) > LOG_PAGE {
-        firings.truncate(usize::try_from(LOG_PAGE).unwrap_or(50));
-        firings.last().map(|f| f.id)
-    } else {
-        None
-    };
+    let (firings, older) = log_page(store_conn, key, before)?;
     Ok(PageData {
         user: store_auth::get_user(store_conn, principal.user_id)?,
         project,

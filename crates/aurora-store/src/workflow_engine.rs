@@ -65,8 +65,10 @@ use crate::workflow_plan;
 use crate::workflows::{self, Link, LinkAction, Node, Workflow};
 
 mod batch;
+mod dry_run;
 mod gate;
 
+pub use dry_run::{BlockRun, DryRun, Planned, Request as DryRunRequest, dry_run};
 pub use gate::{CAPS_GATE, CreationCap, LIMITS_GATE, PAUSE_GATE, WorkflowLimit, WorkflowPause};
 
 /// The name of the engine's cursor.
@@ -1022,6 +1024,38 @@ fn comes_from(
     Ok(latest.is_some_and(|(key, user)| key == node.key && event.actor == Some(user)))
 }
 
+/// Events that set no link off whatever it says.
+fn ignored(conn: &Connection, project_id: i64, event: &Event) -> Result<bool, StoreError> {
+    if event.kind.starts_with("workflow.") || crate::projects::is_imported(&event.payload) {
+        return Ok(true);
+    }
+    // The engine's own notes about limits, refusals and plan checks must not
+    // set links off.
+    if is_own_note(conn, project_id, event)? {
+        return Ok(true);
+    }
+    let Some(comment) = event.payload["comment_id"].as_i64() else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_plan_comment WHERE comment_id = ?1)",
+        [comment],
+        |r| r.get(0),
+    )?)
+}
+
+/// A plan check is the engine's own business: its run sets no link off.
+fn is_check_run(conn: &Connection, event: &Event) -> Result<bool, StoreError> {
+    if event.entity_kind != "run" {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE id = ?1 AND workflow_link IS ?2)",
+        params![event.entity_id, workflow_check::CHECK_LINK],
+        |r| r.get(0),
+    )?)
+}
+
 fn match_event(
     tx: &Transaction<'_>,
     now: i64,
@@ -1031,23 +1065,8 @@ fn match_event(
     let Some(project_id) = event.project_id else {
         return Ok(());
     };
-    if event.kind.starts_with("workflow.") || crate::projects::is_imported(&event.payload) {
+    if ignored(tx, project_id, event)? {
         return Ok(());
-    }
-    // The engine's own notes about limits, refusals and plan checks must not
-    // set links off.
-    if is_own_note(tx, project_id, event)? {
-        return Ok(());
-    }
-    if let Some(comment) = event.payload["comment_id"].as_i64() {
-        let check: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM workflow_plan_comment WHERE comment_id = ?1)",
-            [comment],
-            |r| r.get(0),
-        )?;
-        if check {
-            return Ok(());
-        }
     }
     let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
         r.get(0)
@@ -1065,16 +1084,8 @@ fn match_event(
             idea_planner::run_ended(tx, now, event)?;
         }
     }
-    // A plan check is the engine's own business: its run sets no link off.
-    if event.entity_kind == "run" {
-        let check: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM run WHERE id = ?1 AND workflow_link IS ?2)",
-            params![event.entity_id, workflow_check::CHECK_LINK],
-            |r| r.get(0),
-        )?;
-        if check {
-            return Ok(());
-        }
+    if is_check_run(tx, event)? {
+        return Ok(());
     }
     // A planner link starts an agent step.
     let planning = agent_steps && event.entity_kind == "idea" && idea_planner::is_due(&event.kind);

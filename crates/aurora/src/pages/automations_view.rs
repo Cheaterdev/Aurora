@@ -167,10 +167,41 @@ fn tab(id: &str, name: Markup, first: bool) -> Markup {
     }
 }
 
-fn firing_row(data: &PageData, firing: &Firing) -> Markup {
+/// The firing log as a table, with a link to the older entries if `older`.
+pub(super) fn firing_table(now: i64, firings: &[Firing], older: Option<String>) -> Markup {
+    html! {
+        div.table-container {
+            table.table {
+                caption.sr-only { "What the rules did, newest first" }
+                thead {
+                    tr {
+                        th scope="col" { "When" }
+                        th scope="col" { "Rule" }
+                        th scope="col" { "Outcome" }
+                        th scope="col" { "Reason" }
+                        th scope="col" { "Triggered by" }
+                        th scope="col" { "Chain depth" }
+                    }
+                }
+                tbody {
+                    @for firing in firings {
+                        (firing_row(now, firing))
+                    }
+                }
+            }
+        }
+        @if let Some(href) = older {
+            p.older {
+                a.btn data-variant="outline" data-size="sm" href=(href) { "Older firings" }
+            }
+        }
+    }
+}
+
+fn firing_row(now: i64, firing: &Firing) -> Markup {
     html! {
         tr data-firing-id=(firing.id) data-outcome=(firing.outcome) {
-            td { (when(data.now, firing.time)) }
+            td { (when(now, firing.time)) }
             th scope="row" { (firing.rule_name) }
             td { (outcome_chip(&firing.outcome)) }
             td { (firing.reason) }
@@ -241,32 +272,9 @@ pub fn page(data: &PageData) -> Markup {
                             }
                         }
                     } @else {
-                        div.table-container {
-                            table.table {
-                                caption.sr-only { "What the rules did, newest first" }
-                                thead {
-                                    tr {
-                                        th scope="col" { "When" }
-                                        th scope="col" { "Rule" }
-                                        th scope="col" { "Outcome" }
-                                        th scope="col" { "Reason" }
-                                        th scope="col" { "Triggered by" }
-                                        th scope="col" { "Chain depth" }
-                                    }
-                                }
-                                tbody {
-                                    @for firing in &data.firings {
-                                        (firing_row(data, firing))
-                                    }
-                                }
-                            }
-                        }
-                        @if let Some(before) = data.older {
-                            p.older {
-                                a.btn data-variant="outline" data-size="sm"
-                                    href={ "/p/" (key) "/automations?before=" (before) "#log" } { "Older firings" }
-                            }
-                        }
+                        (firing_table(data.now, &data.firings, data.older.map(|before| {
+                            format!("/p/{key}/automations?before={before}#log")
+                        })))
                     }
                     }
                 }
