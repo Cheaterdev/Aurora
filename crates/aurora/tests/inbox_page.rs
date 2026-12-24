@@ -216,17 +216,23 @@ impl Server {
         )
         .await;
         self.sql(
-            "INSERT INTO idea (id, project_id, number, title, stage, author_id, author_kind,
-                               created, updated)
-             VALUES (1, 1, 1, 'A faster board', 'needs_answers', 1, 'person', ?1, ?1),
-                    (2, 1, 2, 'Dark exports', 'breakdown_proposed', 1, 'person', ?1, ?1)",
+            "INSERT INTO initiative (id, project_id, name, created, updated)
+             VALUES (101, 1, 'A faster board', ?1, ?1), (102, 1, 'Dark exports', ?1, ?1)",
             vec![now - 4 * DAY],
         )
         .await;
         self.sql(
-            "INSERT INTO idea_requirement (idea_id, text, kind, author_id, author_kind,
-                                           created, updated)
-             VALUES (1, 'Which boards?', 'question', 1, 'assistant', ?1, ?1)",
+            "INSERT INTO idea_record (id, project_id, number, initiative_id, stage, author_id,
+                                      author_kind, created, updated)
+             VALUES (1, 1, 1, 101, 'needs_answers', 1, 'person', ?1, ?1),
+                    (2, 1, 2, 102, 'breakdown_proposed', 1, 'person', ?1, ?1)",
+            vec![now - 4 * DAY],
+        )
+        .await;
+        self.sql(
+            "INSERT INTO initiative_requirement (initiative_id, text, kind, position, author_id,
+                                                 author_kind, created, updated)
+             VALUES (101, 'Which boards?', 'question', 1, 1, 'assistant', ?1, ?1)",
             vec![now - 4 * DAY],
         )
         .await;

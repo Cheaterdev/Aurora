@@ -375,8 +375,8 @@ fn cards(conn: &Connection, project: &Project, idea: &Idea) -> Result<Vec<Candid
     Ok(found)
 }
 
-/// The initiatives of the project, except the one earlier proposals of the
-/// idea made, which a later one adds to.
+/// The initiatives of the project that could be doing the work already: those
+/// that are no idea, and those of other ideas that have been delivered.
 fn initiatives(
     conn: &Connection,
     project: &Project,
@@ -385,8 +385,10 @@ fn initiatives(
     let mut stmt = conn.prepare(
         "SELECT n.id, n.name, n.stage FROM initiative n
          WHERE n.project_id = ?1
-           AND n.id NOT IN (SELECT initiative_id FROM idea_proposal
-                            WHERE idea_id = ?2 AND initiative_id IS NOT NULL)
+           AND n.id NOT IN (SELECT initiative_id FROM idea_record r
+                            WHERE r.id = ?2 OR NOT EXISTS (
+                                SELECT 1 FROM idea_proposal p
+                                WHERE p.idea_id = r.id AND p.initiative_id IS NOT NULL))
          ORDER BY n.id",
     )?;
     let found = stmt

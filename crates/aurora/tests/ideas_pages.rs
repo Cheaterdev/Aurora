@@ -357,7 +357,7 @@ async fn ideas_are_created_and_listed_with_stage_next_actor_and_progress() {
     server
         .store
         .write(|tx| {
-            tx.execute("UPDATE idea SET stage = 'in_delivery'", [])?;
+            tx.execute("UPDATE idea_record SET stage = 'in_delivery'", [])?;
             Ok(())
         })
         .await

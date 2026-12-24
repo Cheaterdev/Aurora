@@ -251,7 +251,7 @@ async fn stages_follow_the_rules_and_approval_records_the_version() {
 
     // Delivery without a finished task offers nothing to confirm.
     write(&store, |tx| {
-        tx.execute("UPDATE idea SET stage = 'in_delivery'", [])?;
+        tx.execute("UPDATE idea_record SET stage = 'in_delivery'", [])?;
         Ok(())
     })
     .await

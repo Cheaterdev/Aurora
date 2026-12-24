@@ -1,6 +1,12 @@
 //! Ideas: free-form items of one project, kept apart from issues, each with its
 //! own requirements, links to other ideas and attached documents.
 //!
+//! An idea is an initiative: its text, requirements, links, documents and
+//! version are the initiative's, and `idea_record` holds only what an idea
+//! adds to it (the number, the exact stage, the author). `idea`,
+//! `idea_requirement`, `idea_link` and `idea_document` are views for reading.
+//! A write changes the initiative and appends both events.
+//!
 //! Plain functions over a transaction (writes) or a connection (reads), like
 //! [`crate::issues`]. An idea is addressed by project key and number. Every
 //! write appends its event in the same transaction, and a write that changes
@@ -28,6 +34,8 @@ use crate::auth::{Principal, Role};
 use crate::documents::LinkedDocument;
 use crate::idea_planner::PlannerAttention;
 use crate::idea_tracing::{self, Tracing};
+use crate::initiative_content;
+use crate::initiatives::{self, Initiative};
 use crate::projects::{
     Project, Rejection, conflict, emit, get_project, invalid, not_found, refusal,
 };
@@ -342,13 +350,132 @@ fn changed(changes: &mut Map<String, Value>, field: &str, from: Value, to: Value
     changes.insert(field.to_string(), json!({ "from": from, "to": to }));
 }
 
-/// Raises the version of an edited idea and returns the new one.
-fn bump(tx: &Transaction<'_>, now: i64, idea_id: i64) -> Result<i64, StoreError> {
-    Ok(tx.query_row(
-        "UPDATE idea SET version = version + 1, updated = ?1 WHERE id = ?2 RETURNING version",
-        [now, idea_id],
+// ---- the initiative an idea is ----
+
+/// What the initiative's `status` and `sketch` columns hold for an idea stage.
+/// `approved` says whether a version was ever approved.
+pub(crate) fn initiative_state(stage: Stage, approved: bool) -> (&'static str, bool) {
+    match stage {
+        Stage::Draft | Stage::Proposed => ("planned", true),
+        Stage::Approved | Stage::Planning | Stage::NeedsAnswers | Stage::BreakdownProposed => {
+            ("planned", false)
+        }
+        Stage::InDelivery => ("active", false),
+        Stage::Done => ("completed", false),
+        Stage::Dropped => ("canceled", !approved),
+    }
+}
+
+/// The initiative status those columns read as.
+pub(crate) fn shown_status(status: &str, sketch: bool) -> &str {
+    if sketch && status != "canceled" {
+        "proposed"
+    } else {
+        status
+    }
+}
+
+/// The title as an initiative name nothing else in the project has (`own`
+/// apart): the idea number is added to one that is taken.
+pub(crate) fn free_name(
+    conn: &Connection,
+    project_id: i64,
+    title: &str,
+    number: i64,
+    own: Option<i64>,
+) -> Result<String, StoreError> {
+    let title = title.trim();
+    let mut name = title.to_string();
+    let mut attempt = 1;
+    while conn
+        .query_row(
+            "SELECT 1 FROM initiative
+             WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE AND id IS NOT ?3",
+            params![project_id, name, own],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some()
+    {
+        let suffix = if attempt == 1 {
+            format!(" (idea {number})")
+        } else {
+            format!(" (idea {number}, {attempt})")
+        };
+        let kept = MAX_TITLE_CHARS - suffix.chars().count();
+        let start: String = title.chars().take(kept).collect();
+        name = format!("{}{suffix}", start.trim_end());
+        attempt += 1;
+    }
+    Ok(name)
+}
+
+/// The initiative that holds the idea's name, text, requirements, links and
+/// documents.
+pub(crate) fn initiative_of(conn: &Connection, idea_id: i64) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT initiative_id FROM idea_record WHERE id = ?1",
+        [idea_id],
         |row| row.get(0),
     )?)
+}
+
+fn held(conn: &Connection, idea: &Idea) -> Result<Initiative, StoreError> {
+    initiatives::find(conn, idea.project_id, initiative_of(conn, idea.id)?)
+}
+
+fn touch(tx: &Transaction<'_>, now: i64, idea_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE idea_record SET updated = ?1 WHERE id = ?2",
+        [now, idea_id],
+    )?;
+    Ok(())
+}
+
+/// Stores a stage, and the version it approves if it does, and moves the
+/// initiative's status along.
+fn write_stage(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    idea: &Idea,
+    to: Stage,
+    approves: Option<i64>,
+) -> Result<(), StoreError> {
+    let initiative = initiative_of(tx, idea.id)?;
+    tx.execute(
+        "UPDATE idea_record SET stage = ?1, updated = ?2 WHERE id = ?3",
+        params![to, now, idea.id],
+    )?;
+    let (before, approved): (String, Option<i64>) = tx.query_row(
+        "SELECT stage, approved_version FROM initiative WHERE id = ?1",
+        [initiative],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let approved = approves.or(approved);
+    let (status, sketch) = initiative_state(to, approved.is_some());
+    tx.execute(
+        "UPDATE initiative SET status = ?1, sketch = ?2, approved_version = ?3, updated = ?4
+         WHERE id = ?5",
+        params![status, sketch, approved, now, initiative],
+    )?;
+    let after = shown_status(status, sketch);
+    if after != before {
+        emit(
+            tx,
+            now,
+            actor,
+            idea.project_id,
+            "initiative",
+            initiative,
+            "initiative.updated",
+            &json!({ "changes": { "status": { "from": before, "to": after } } }),
+        )?;
+    }
+    if let Some(version) = approves {
+        initiative_content::record_approval(tx, now, actor, idea.project_id, initiative, version)?;
+    }
+    Ok(())
 }
 
 fn record(
@@ -676,10 +803,8 @@ pub fn move_stage(
     } else {
         idea.approved_version
     };
-    tx.execute(
-        "UPDATE idea SET stage = ?1, approved_version = ?2, updated = ?3 WHERE id = ?4",
-        params![to, approved_version, now, idea.id],
-    )?;
+    let approves = (to == Stage::Approved).then_some(idea.version);
+    write_stage(tx, now, actor, &idea, to, approves)?;
     record(
         tx,
         now,
@@ -708,10 +833,7 @@ pub(crate) fn set_planning_stage(
     kind: &str,
     mut extra: Value,
 ) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE idea SET stage = ?1, updated = ?2 WHERE id = ?3",
-        params![to, now, idea.id],
-    )?;
+    write_stage(tx, now, actor, idea, to, None)?;
     extra["number"] = json!(idea.number);
     extra["from"] = json!(idea.stage);
     extra["to"] = json!(to);
@@ -733,15 +855,42 @@ pub fn create_idea(
     check_body(&body)?;
     let project = get_project(tx, project_key)?;
     let number: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(number), 0) + 1 FROM idea WHERE project_id = ?1",
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM idea_record WHERE project_id = ?1",
         [project.id],
         |row| row.get(0),
     )?;
     let author = AuthorKind::of(actor);
+    let name = free_name(tx, project.id, &title, number, None)?;
+    let (status, sketch) = initiative_state(Stage::Draft, false);
     tx.execute(
-        "INSERT INTO idea (project_id, number, title, body, author_id, author_kind, created, updated)
+        "INSERT INTO initiative (project_id, name, description, status, sketch, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![project.id, name, body, status, sketch, now],
+    )?;
+    let initiative = tx.last_insert_rowid();
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "initiative",
+        initiative,
+        "initiative.created",
+        &json!({ "name": name, "status": shown_status(status, sketch), "target_date": null }),
+    )?;
+    tx.execute(
+        "INSERT INTO idea_record
+             (project_id, number, initiative_id, title, author_id, author_kind, created, updated)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-        params![project.id, number, title, body, actor.user_id, author, now],
+        params![
+            project.id,
+            number,
+            initiative,
+            (name != title).then_some(&title),
+            actor.user_id,
+            author,
+            now
+        ],
     )?;
     let idea = find(tx, project.id, number)?;
     record(
@@ -781,18 +930,66 @@ pub fn update_idea(
         changed(&mut changes, "title", json!(current.title), json!(title));
     }
     let body = patch.body.unwrap_or_else(|| current.body.clone());
-    check_body(&body)?;
+    // A converted idea's text may be longer than the limit: it stays as it is.
     if body != current.body {
+        check_body(&body)?;
         changed(&mut changes, "body", json!(current.body), json!(body));
     }
     if changes.is_empty() {
         return detail(tx, current);
     }
-    tx.execute(
-        "UPDATE idea SET title = ?1, body = ?2 WHERE id = ?3",
-        params![title, body, current.id],
+    let initiative = held(tx, &current)?;
+    let name = if title == current.title {
+        initiative.name.clone()
+    } else {
+        free_name(
+            tx,
+            current.project_id,
+            &title,
+            current.number,
+            Some(initiative.id),
+        )?
+    };
+    let version: i64 = tx.query_row(
+        "UPDATE initiative SET name = ?1, description = ?2, version = version + 1, updated = ?3
+         WHERE id = ?4 RETURNING version",
+        params![name, body, now, initiative.id],
+        |row| row.get(0),
     )?;
-    let version = bump(tx, now, current.id)?;
+    // After the initiative: renaming it clears the kept title.
+    tx.execute(
+        "UPDATE idea_record SET title = ?1, updated = ?2 WHERE id = ?3",
+        params![(name != title).then_some(&title), now, current.id],
+    )?;
+    let mut held_changes = Map::new();
+    if name != initiative.name {
+        changed(
+            &mut held_changes,
+            "name",
+            json!(initiative.name),
+            json!(name),
+        );
+    }
+    if body != current.body {
+        changed(
+            &mut held_changes,
+            "description",
+            json!(current.body),
+            json!(body),
+        );
+    }
+    if !held_changes.is_empty() {
+        emit(
+            tx,
+            now,
+            actor,
+            current.project_id,
+            "initiative",
+            initiative.id,
+            "initiative.updated",
+            &json!({ "changes": held_changes }),
+        )?;
+    }
     record(
         tx,
         now,
@@ -838,23 +1035,16 @@ pub(crate) fn insert_requirement(
     check_requirement(&new.text)?;
     let status = new.status.unwrap_or(RequirementStatus::Open);
     let author = AuthorKind::of(actor);
-    tx.execute(
-        "INSERT INTO idea_requirement
-             (idea_id, text, kind, status, author_id, author_kind, created, updated, position)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7,
-             (SELECT COALESCE(MAX(position), 0) + 1 FROM idea_requirement WHERE idea_id = ?1))",
-        params![
-            idea.id,
-            new.text,
-            new.kind,
-            status,
-            actor.user_id,
-            author,
-            now
-        ],
+    let (id, version) = initiative_content::insert_requirement(
+        tx,
+        now,
+        actor,
+        &held(tx, idea)?,
+        &new.text,
+        new.kind,
+        status,
     )?;
-    let id = tx.last_insert_rowid();
-    let version = bump(tx, now, idea.id)?;
+    touch(tx, now, idea.id)?;
     record(
         tx,
         now,
@@ -903,12 +1093,16 @@ pub fn update_requirement(
     if changes.is_empty() {
         return Ok(current);
     }
-    tx.execute(
-        "UPDATE idea_requirement SET text = ?1, kind = ?2, status = ?3, updated = ?4
-         WHERE id = ?5",
-        params![text, kind, status, now, id],
+    let version = initiative_content::write_requirement(
+        tx,
+        now,
+        actor,
+        &held(tx, &idea)?,
+        id,
+        (&text, kind, status),
+        &changes,
     )?;
-    let version = bump(tx, now, idea.id)?;
+    touch(tx, now, idea.id)?;
     record(
         tx,
         now,
@@ -946,29 +1140,13 @@ pub fn move_requirement(
     let (_, idea) = resolve(tx, project_key, number)?;
     check_edit(actor, &idea)?;
     find_requirement(tx, idea.id, id)?;
-    let ordered = tx
-        .prepare(
-            "SELECT id, position FROM idea_requirement WHERE idea_id = ?1
-             ORDER BY position, id",
-        )?
-        .query_map([idea.id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let Some(at) = ordered.iter().position(|(other, _)| *other == id) else {
-        return Err(not_found("requirement"));
-    };
-    let beside = if up { at.checked_sub(1) } else { Some(at + 1) };
-    let Some(&(other, other_position)) = beside.and_then(|index| ordered.get(index)) else {
+    let initiative = held(tx, &idea)?;
+    let Some((other, version)) =
+        initiative_content::swap_requirement(tx, now, actor, &initiative, id, up)?
+    else {
         return Ok(());
     };
-    for (row, position) in [(id, other_position), (other, ordered[at].1)] {
-        tx.execute(
-            "UPDATE idea_requirement SET position = ?1, updated = ?2 WHERE id = ?3",
-            [position, now, row],
-        )?;
-    }
-    let version = bump(tx, now, idea.id)?;
+    touch(tx, now, idea.id)?;
     record(
         tx,
         now,
@@ -995,8 +1173,14 @@ pub fn remove_requirement(
     let (_, idea) = resolve(tx, project_key, number)?;
     check_edit(actor, &idea)?;
     let current = find_requirement(tx, idea.id, id)?;
-    tx.execute("DELETE FROM idea_requirement WHERE id = ?1", [id])?;
-    let version = bump(tx, now, idea.id)?;
+    let version = initiative_content::delete_requirement(
+        tx,
+        now,
+        actor,
+        &held(tx, &idea)?,
+        (id, &current.text, current.kind, current.status),
+    )?;
+    touch(tx, now, idea.id)?;
     record(
         tx,
         now,
@@ -1019,24 +1203,6 @@ pub fn remove_requirement(
 }
 
 // ---- links ----
-
-/// Whether `from` leads to `to` over links of this kind.
-fn reaches(conn: &Connection, kind: LinkKind, from: i64, to: i64) -> Result<bool, StoreError> {
-    Ok(conn
-        .query_row(
-            "WITH RECURSIVE reached (id) AS (
-                 SELECT ?1
-                 UNION
-                 SELECT l.to_idea FROM idea_link l JOIN reached r ON l.from_idea = r.id
-                 WHERE l.kind = ?2
-             )
-             SELECT 1 FROM reached WHERE id = ?3",
-            params![from, kind, to],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
 
 /// Links idea `number` to idea `to` of the same project. Refused: a link of an
 /// idea to itself (invalid), one that exists already, and one that would close
@@ -1063,7 +1229,10 @@ pub fn add_link(
     // A link says something about both ideas.
     check_edit(actor, &source)?;
     check_edit(actor, &target)?;
-    if kind.forbids_cycles() && reaches(tx, kind, target.id, source.id)? {
+    let (own, other) = (initiative_of(tx, source.id)?, initiative_of(tx, target.id)?);
+    // Over the initiatives' graph, which also sees links through those that are
+    // no idea.
+    if kind.forbids_cycles() && initiative_content::reaches(tx, kind, other, own)? {
         return Err(conflict(format!(
             "idea {to} already leads to idea {number} by {} links, so this link would close a cycle",
             kind.as_str()
@@ -1074,14 +1243,22 @@ pub fn add_link(
     } else {
         (&source, &target)
     };
-    tx.execute(
-        "INSERT INTO idea_link (kind, from_idea, to_idea, created, created_by)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![kind, first.id, second.id, now, actor.user_id],
-    )
-    .map_err(|err| refusal(err, || "the ideas are already linked that way".to_string()))?;
+    let (from, to_initiative) = if kind.is_symmetric() && own > other {
+        (other, own)
+    } else {
+        (own, other)
+    };
+    let id = initiative_content::insert_link(
+        tx,
+        now,
+        actor,
+        &held(tx, &source)?,
+        kind,
+        (from, to_initiative),
+        "the ideas are already linked that way",
+    )?;
     let link = IdeaLink {
-        id: tx.last_insert_rowid(),
+        id,
         kind,
         from: first.number,
         to: second.number,
@@ -1111,7 +1288,7 @@ pub fn remove_link(
     for end in [link.from, link.to] {
         check_edit(actor, &find(tx, idea.project_id, end)?)?;
     }
-    tx.execute("DELETE FROM idea_link WHERE id = ?1", [link_id])?;
+    initiative_content::delete_link(tx, now, actor, &held(tx, &idea)?, link_id)?;
     record(tx, now, actor, &idea, "idea.link_removed", &json!(link))
 }
 
@@ -1144,13 +1321,24 @@ pub fn add_document(
     if archived {
         return Err(conflict("the document is archived"));
     }
+    let initiative = initiative_of(tx, idea.id)?;
     tx.execute(
-        "INSERT INTO idea_document (idea_id, document_id, created, created_by)
+        "INSERT INTO document_link (document_id, initiative_id, created, created_by)
          VALUES (?1, ?2, ?3, ?4)",
-        params![idea.id, document_id, now, actor.user_id],
+        params![document_id, initiative, now, actor.user_id],
     )
     .map_err(|err| refusal(err, || "the document is already attached".to_string()))?;
     let link_id = tx.last_insert_rowid();
+    emit(
+        tx,
+        now,
+        actor,
+        idea.project_id,
+        "document",
+        document_id,
+        "document.link_added",
+        &json!({ "link_id": link_id, "target": { "kind": "initiative", "id": initiative } }),
+    )?;
     record(
         tx,
         now,
@@ -1172,14 +1360,25 @@ pub fn remove_document(
 ) -> Result<(), StoreError> {
     let (_, idea) = resolve(tx, project_key, number)?;
     check_edit(actor, &idea)?;
+    let initiative = initiative_of(tx, idea.id)?;
     let document_id: i64 = tx
         .query_row(
-            "DELETE FROM idea_document WHERE id = ?1 AND idea_id = ?2 RETURNING document_id",
-            [link_id, idea.id],
+            "DELETE FROM document_link WHERE id = ?1 AND initiative_id = ?2 RETURNING document_id",
+            [link_id, initiative],
             |row| row.get(0),
         )
         .optional()?
         .ok_or_else(|| not_found("link"))?;
+    emit(
+        tx,
+        now,
+        actor,
+        idea.project_id,
+        "document",
+        document_id,
+        "document.link_removed",
+        &json!({ "link_id": link_id, "target": { "kind": "initiative", "id": initiative } }),
+    )?;
     record(
         tx,
         now,

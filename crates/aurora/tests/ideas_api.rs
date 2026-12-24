@@ -115,9 +115,11 @@ fn a_kill_while_accepting_leaves_no_half_made_cards() {
     );
     assert!(lost.is_err(), "the server dies before it answers");
     assert!(dying.wait_exit(READY).is_some(), "the failpoint fired");
-    for table in ["issue", "issue_link", "initiative", "idea_card"] {
+    for table in ["issue", "issue_link", "idea_card"] {
         assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM {table}")), 0);
     }
+    // The idea itself, and no initiative besides it.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM initiative"), 1);
 
     let mut server = start(&db);
     for _ in 0..2 {

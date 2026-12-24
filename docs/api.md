@@ -2374,6 +2374,10 @@ person can, which leaves `approved_version` behind `version` until approved
 again. An agent cannot turn an initiative into a sketch after it was created.
 `version` rises with every change of the name, the text or a requirement.
 
+Every [idea](#ideas) is one of these initiatives, and is never deleted (`409`).
+Moving the idea between its stages sets the initiative's status; setting the
+status here does not move the idea.
+
 ### `GET /api/v1/projects/{key}/initiatives`
 
 Query `status`. Array of initiatives with progress and health.
@@ -2462,6 +2466,31 @@ list in the order people gave it on the idea's page, new ones last; `kind` is
 (`{id, title, link_id}`). `author_kind` is `person` or `assistant`. `version`
 rises with every change of the title, the text or a requirement.
 
+An idea is an [initiative](#initiatives): the title is its name, the text its
+description, and the version, requirements, links between ideas and documents
+are the initiative's own, so a change on either side shows on both. The idea
+adds the number, the exact stage and the author. The initiative's status follows
+the stage:
+
+| Idea stage | Initiative status |
+|---|---|
+| `draft`, `proposed` | `proposed` (Sketch) |
+| `approved`, `planning`, `needs_answers`, `breakdown_proposed` | `planned` |
+| `in_delivery` | `active` |
+| `done` | `completed` |
+| `dropped` | `canceled` |
+
+Initiative names are unique in a project and idea titles need not be: an idea
+whose title is taken gets an initiative named `title (idea N)` and keeps its own
+title. Renaming the initiative renames the idea.
+
+**Upgrade.** The first start of this version moves every idea into an
+initiative, after the usual backup and in one transaction. An idea that already
+had one (from an accepted proposal) moves into it: the initiative keeps its
+name, and its earlier description follows the idea's text, which may then be
+longer than the limit until it is edited. Requirements and links between ideas
+keep their ids.
+
 It also says how far the idea is:
 
 * `coverage`: one entry per `must` and `should` requirement, in their order:
@@ -2542,7 +2571,7 @@ leaves the idea in `breakdown_proposed` for the owner, with a notification of
 `kind` `idea_breakdown`, and no further proposal is taken until the owner refuses
 that one or the idea changes.
 
-Accepting a proposal makes one initiative named after the idea and one card per
+Accepting a proposal puts in the idea's initiative one card per
 task: type "Task" (else the project's first type), the label `size-S`, `size-M`
 or `size-L`, a description with goal, done-when, the idea and its version and the
 covered requirements, and a `blocks` link per dependency. The links count as

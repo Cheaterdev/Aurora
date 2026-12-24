@@ -257,7 +257,8 @@ async fn accepting_makes_the_cards_with_their_links_once() {
             after[1] - before[1],
             after[2] - before[2]
         ],
-        [2, 1, 1]
+        // No initiative: the idea is one.
+        [2, 1, 0]
     );
     store.close().await;
 

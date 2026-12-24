@@ -18,15 +18,13 @@ use crate::StoreError;
 use crate::auth::Principal;
 use crate::idea_planning::{self, Breakdown, CardChange, Proposal, Size, Task};
 use crate::idea_tracing::{self, CoveringTask, TaskState};
-use crate::ideas::{self, Idea, IdeaDetail, RequirementKind, Stage};
-use crate::initiatives::{self, NewInitiative};
+use crate::ideas::{self, IdeaDetail, RequirementKind, Stage};
 use crate::issues::{self, IssuePatch, NewIssue};
 use crate::links::{self, LinkKind};
 use crate::projects::{self, Project, conflict};
 use crate::{intake, removal};
 
 const SIZE_LABEL_COLOR: &str = "#8a8f98";
-const MAX_INITIATIVE_TITLE_CHARS: usize = 80;
 const MAX_QUOTED_CHARS: usize = 300;
 
 /// A card made for a task of an accepted proposal.
@@ -355,34 +353,6 @@ fn label(
     }
 }
 
-/// The idea's title as an initiative name nothing else in the project has.
-fn initiative_name(
-    conn: &Connection,
-    project: &Project,
-    idea: &Idea,
-) -> Result<String, StoreError> {
-    let title: String = idea
-        .title
-        .chars()
-        .take(MAX_INITIATIVE_TITLE_CHARS)
-        .collect();
-    let mut name = title.trim().to_string();
-    let mut attempt = 1;
-    while conn
-        .query_row(
-            "SELECT 1 FROM initiative WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE",
-            params![project.id, name],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some()
-    {
-        name = format!("{} (idea {}, {attempt})", title.trim(), idea.number);
-        attempt += 1;
-    }
-    Ok(name)
-}
-
 fn description(idea: &IdeaDetail, task: &Task, requirements: &[i64]) -> String {
     let mut text = format!(
         "Goal: {}\n\nDone when: {}\n\nPlanned from idea {} (\"{}\"), version {}.",
@@ -445,32 +415,7 @@ fn make_cards(
     idea: &IdeaDetail,
     breakdown: &Breakdown,
 ) -> Result<(Option<i64>, Vec<i64>), StoreError> {
-    // Later proposals add to the initiative of the earlier ones.
-    let earlier: Option<i64> = tx
-        .query_row(
-            "SELECT initiative_id FROM idea_proposal
-             WHERE idea_id = ?1 AND accepted IS NOT NULL AND initiative_id IS NOT NULL
-             ORDER BY id DESC LIMIT 1",
-            [idea.idea.id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let initiative = match earlier {
-        Some(id) => Some(id),
-        None if breakdown.tasks.is_empty() => None,
-        None => {
-            let new = NewInitiative {
-                name: initiative_name(tx, project, &idea.idea)?,
-                description: Some(format!(
-                    "Delivers idea {}, version {}.",
-                    idea.idea.number, idea.idea.version
-                )),
-                ..NewInitiative::default()
-            };
-            let made = initiatives::create_initiative(tx, now, actor, &project.key, new)?;
-            Some(made.initiative.id)
-        }
-    };
+    let initiative = Some(ideas::initiative_of(tx, idea.idea.id)?);
     let type_id = task_type(tx, project)?;
     let mut numbers = BTreeMap::new();
     let mut made = Vec::new();
@@ -708,8 +653,8 @@ pub fn accept(
     }
     // Accepting a proposal approves the version it was made from.
     tx.execute(
-        "UPDATE idea SET approved_version = ?1 WHERE id = ?2",
-        [proposal.idea_version, idea.id],
+        "UPDATE initiative SET approved_version = ?1 WHERE id = ?2",
+        [proposal.idea_version, ideas::initiative_of(tx, idea.id)?],
     )?;
     deliver(tx, now, actor, &project, &detail, &proposal, false)?;
     idea_planning::current_proposal(tx, project_key, number)?

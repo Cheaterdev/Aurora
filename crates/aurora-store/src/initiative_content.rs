@@ -276,6 +276,22 @@ pub fn add_requirement(
     check_text(&new.text)?;
     let initiative = editable(tx, actor, project_key, id)?;
     let status = new.status.unwrap_or(RequirementStatus::Open);
+    let (requirement_id, _) =
+        insert_requirement(tx, now, actor, &initiative, &new.text, new.kind, status)?;
+    find_requirement(tx, id, requirement_id)
+}
+
+/// Stores a new requirement, last in the list, without any check. Returns its
+/// id and the new version.
+pub(crate) fn insert_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    initiative: &Initiative,
+    text: &str,
+    kind: RequirementKind,
+    status: RequirementStatus,
+) -> Result<(i64, i64), StoreError> {
     let author = AuthorKind::of(actor);
     tx.execute(
         "INSERT INTO initiative_requirement
@@ -283,25 +299,33 @@ pub fn add_requirement(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7,
              (SELECT COALESCE(MAX(position), 0) + 1 FROM initiative_requirement
               WHERE initiative_id = ?1))",
-        params![id, new.text, new.kind, status, actor.user_id, author, now],
+        params![
+            initiative.id,
+            text,
+            kind,
+            status,
+            actor.user_id,
+            author,
+            now
+        ],
     )?;
     let requirement_id = tx.last_insert_rowid();
-    let version = bump(tx, now, id)?;
+    let version = bump(tx, now, initiative.id)?;
     record(
         tx,
         now,
         actor,
-        &initiative,
+        initiative,
         "initiative.requirement_added",
         &json!({
             "version": version,
             "requirement_id": requirement_id,
-            "text": new.text,
-            "kind": new.kind,
+            "text": text,
+            "kind": kind,
             "status": status,
         }),
     )?;
-    find_requirement(tx, id, requirement_id)
+    Ok((requirement_id, version))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -336,21 +360,43 @@ pub fn update_requirement(
     if changes.is_empty() {
         return Ok(current);
     }
+    write_requirement(
+        tx,
+        now,
+        actor,
+        &initiative,
+        requirement_id,
+        (&text, kind, status),
+        &changes,
+    )?;
+    find_requirement(tx, id, requirement_id)
+}
+
+/// Stores the changed values of a requirement and returns the new version.
+pub(crate) fn write_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    initiative: &Initiative,
+    requirement_id: i64,
+    (text, kind, status): (&str, RequirementKind, RequirementStatus),
+    changes: &Map<String, Value>,
+) -> Result<i64, StoreError> {
     tx.execute(
         "UPDATE initiative_requirement SET text = ?1, kind = ?2, status = ?3, updated = ?4
          WHERE id = ?5",
         params![text, kind, status, now, requirement_id],
     )?;
-    let version = bump(tx, now, id)?;
+    let version = bump(tx, now, initiative.id)?;
     record(
         tx,
         now,
         actor,
-        &initiative,
+        initiative,
         "initiative.requirement_updated",
         &json!({ "version": version, "requirement_id": requirement_id, "changes": changes }),
     )?;
-    find_requirement(tx, id, requirement_id)
+    Ok(version)
 }
 
 /// Swaps a requirement with the one above (`up`) or below it and returns the
@@ -365,13 +411,27 @@ pub fn move_requirement(
     up: bool,
 ) -> Result<Vec<InitiativeRequirement>, StoreError> {
     let initiative = editable(tx, actor, project_key, id)?;
-    let ordered = requirements(tx, id)?;
+    swap_requirement(tx, now, actor, &initiative, requirement_id, up)?;
+    requirements(tx, id)
+}
+
+/// The swap itself: the other requirement and the new version, or `None` at the
+/// end of the list.
+pub(crate) fn swap_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    initiative: &Initiative,
+    requirement_id: i64,
+    up: bool,
+) -> Result<Option<(i64, i64)>, StoreError> {
+    let ordered = requirements(tx, initiative.id)?;
     let Some(at) = ordered.iter().position(|r| r.id == requirement_id) else {
         return Err(not_found("requirement"));
     };
     let beside = if up { at.checked_sub(1) } else { Some(at + 1) };
     let Some(other) = beside.and_then(|index| ordered.get(index)) else {
-        return Ok(ordered);
+        return Ok(None);
     };
     let position = |row: i64| -> rusqlite::Result<i64> {
         tx.query_row(
@@ -388,12 +448,12 @@ pub fn move_requirement(
             [to, now, row],
         )?;
     }
-    let version = bump(tx, now, id)?;
+    let version = bump(tx, now, initiative.id)?;
     record(
         tx,
         now,
         actor,
-        &initiative,
+        initiative,
         "initiative.requirement_moved",
         &json!({
             "version": version,
@@ -401,7 +461,7 @@ pub fn move_requirement(
             "swapped_with": other.id,
         }),
     )?;
-    requirements(tx, id)
+    Ok(Some((other.id, version)))
 }
 
 pub fn remove_requirement(
@@ -414,31 +474,55 @@ pub fn remove_requirement(
 ) -> Result<(), StoreError> {
     let initiative = editable(tx, actor, project_key, id)?;
     let current = find_requirement(tx, id, requirement_id)?;
-    tx.execute(
-        "DELETE FROM initiative_requirement WHERE id = ?1",
-        [requirement_id],
-    )?;
-    let version = bump(tx, now, id)?;
-    record(
+    delete_requirement(
         tx,
         now,
         actor,
         &initiative,
+        (requirement_id, &current.text, current.kind, current.status),
+    )?;
+    Ok(())
+}
+
+/// Removes a requirement and returns the new version.
+pub(crate) fn delete_requirement(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    initiative: &Initiative,
+    (requirement_id, text, kind, status): (i64, &str, RequirementKind, RequirementStatus),
+) -> Result<i64, StoreError> {
+    tx.execute(
+        "DELETE FROM initiative_requirement WHERE id = ?1",
+        [requirement_id],
+    )?;
+    let version = bump(tx, now, initiative.id)?;
+    record(
+        tx,
+        now,
+        actor,
+        initiative,
         "initiative.requirement_removed",
         &json!({
             "version": version,
             "requirement_id": requirement_id,
-            "text": current.text,
-            "kind": current.kind,
-            "status": current.status,
+            "text": text,
+            "kind": kind,
+            "status": status,
         }),
-    )
+    )?;
+    Ok(version)
 }
 
 // ---- links ----
 
 /// Whether `from` leads to `to` over links of this kind.
-fn reaches(conn: &Connection, kind: LinkKind, from: i64, to: i64) -> Result<bool, StoreError> {
+pub(crate) fn reaches(
+    conn: &Connection,
+    kind: LinkKind,
+    from: i64,
+    to: i64,
+) -> Result<bool, StoreError> {
     Ok(conn
         .query_row(
             "WITH RECURSIVE reached (id) AS (
@@ -495,16 +579,34 @@ pub fn add_link(
     } else {
         (id, to)
     };
+    let id = insert_link(
+        tx,
+        now,
+        actor,
+        &source,
+        kind,
+        (from, to),
+        "the initiatives are already linked that way",
+    )?;
+    Ok(InitiativeLink { id, kind, from, to })
+}
+
+/// Stores a link whose ends are checked and in their stored order.
+pub(crate) fn insert_link(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    source: &Initiative,
+    kind: LinkKind,
+    (from, to): (i64, i64),
+    taken: &str,
+) -> Result<i64, StoreError> {
     tx.execute(
         "INSERT INTO initiative_link (kind, from_initiative, to_initiative, created, created_by)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![kind, from, to, now, actor.user_id],
     )
-    .map_err(|err| {
-        refusal(err, || {
-            "the initiatives are already linked that way".to_string()
-        })
-    })?;
+    .map_err(|err| refusal(err, || taken.to_string()))?;
     let link = InitiativeLink {
         id: tx.last_insert_rowid(),
         kind,
@@ -515,11 +617,11 @@ pub fn add_link(
         tx,
         now,
         actor,
-        &source,
+        source,
         "initiative.link_added",
         &json!(link),
     )?;
-    Ok(link)
+    Ok(link.id)
 }
 
 /// Removes a link from or to the initiative; any other link is not found.
@@ -544,12 +646,24 @@ pub fn remove_link(
         .ok_or_else(|| not_found("link"))?;
     let other = if link.from == id { link.to } else { link.from };
     check_edit(actor, &find(tx, initiative.project_id, other)?)?;
+    delete_link(tx, now, actor, &initiative, link_id)
+}
+
+/// Removes a link the caller found on the initiative.
+pub(crate) fn delete_link(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    initiative: &Initiative,
+    link_id: i64,
+) -> Result<(), StoreError> {
+    let link = tx.query_row(&format!("{LINK_SELECT} WHERE id = ?1"), [link_id], link_row)?;
     tx.execute("DELETE FROM initiative_link WHERE id = ?1", [link_id])?;
     record(
         tx,
         now,
         actor,
-        &initiative,
+        initiative,
         "initiative.link_removed",
         &json!(link),
     )

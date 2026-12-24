@@ -318,6 +318,9 @@ struct World {
     init_patch: i64,
     init_delete: i64,
     init_sketch: i64,
+    idea_requirement: i64,
+    idea_link: i64,
+    idea_document: i64,
     docs: Vec<i64>,
     doc_link: i64,
     last_event: i64,
@@ -1089,12 +1092,31 @@ async fn build_world(s: &Server) -> World {
         )
         .await;
     }
-    s.ok(
-        "POST",
-        "/api/v1/projects/TRK/ideas/1/requirements",
-        Some(json!({"text": "It works", "kind": "must"})),
-    )
-    .await;
+    let idea_requirement = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/ideas/1/requirements",
+            Some(json!({"text": "It works", "kind": "must"})),
+        )
+        .await);
+    // Requirements and links of ideas share their ids with the initiatives'.
+    let idea_link = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/ideas/1/links",
+            Some(json!({"kind": "conflicts_with", "to": 2})),
+        )
+        .await);
+    let attached = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/ideas/1/documents",
+            Some(json!({"document_id": docs[2]})),
+        )
+        .await;
+    let idea_document = attached["documents"][0]["link_id"]
+        .as_i64()
+        .expect("a link id");
     let proposals = [
         planned_idea(s, "Planned").await,
         planned_idea(s, "Planned too").await,
@@ -1175,6 +1197,9 @@ async fn build_world(s: &Server) -> World {
         init_patch: inits[0],
         init_delete: inits[1],
         init_sketch,
+        idea_requirement,
+        idea_link,
+        idea_document,
         docs,
         doc_link: id(&doc_link),
         last_event,
@@ -2558,7 +2583,7 @@ fn samples(w: &World) -> Vec<Sample> {
         sample(
             "PATCH",
             "/projects/{key}/ideas/{number}/requirements/{id}",
-            &format!("{p}/ideas/1/requirements/1"),
+            &format!("{p}/ideas/1/requirements/{}", w.idea_requirement),
             200,
         )
         .body(
@@ -2568,7 +2593,7 @@ fn samples(w: &World) -> Vec<Sample> {
         sample(
             "DELETE",
             "/projects/{key}/ideas/{number}/requirements/{id}",
-            &format!("{p}/ideas/1/requirements/1"),
+            &format!("{p}/ideas/1/requirements/{}", w.idea_requirement),
             204,
         ),
         sample(
@@ -2584,7 +2609,7 @@ fn samples(w: &World) -> Vec<Sample> {
         sample(
             "DELETE",
             "/projects/{key}/ideas/{number}/links/{id}",
-            &format!("{p}/ideas/1/links/1"),
+            &format!("{p}/ideas/1/links/{}", w.idea_link),
             204,
         ),
         sample(
@@ -2600,7 +2625,7 @@ fn samples(w: &World) -> Vec<Sample> {
         sample(
             "DELETE",
             "/projects/{key}/ideas/{number}/documents/{id}",
-            &format!("{p}/ideas/1/documents/1"),
+            &format!("{p}/ideas/1/documents/{}", w.idea_document),
             204,
         ),
         sample(
@@ -3731,12 +3756,14 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         ),
         (
             "update_idea_requirement",
-            json!({"project": "TRK", "number": 1, "requirement_id": 1, "status": "answered"}),
-            json!({"project": "TRK", "number": 1, "requirement_id": 1, "status": "covered"}),
+            json!({"project": "TRK", "number": 1, "requirement_id": w.idea_requirement,
+                "status": "answered"}),
+            json!({"project": "TRK", "number": 1, "requirement_id": w.idea_requirement,
+                "status": "covered"}),
         ),
         (
             "remove_idea_requirement",
-            json!({"project": "TRK", "number": 1, "requirement_id": 1}),
+            json!({"project": "TRK", "number": 1, "requirement_id": w.idea_requirement}),
             json!({"project": "TRK", "number": 1, "requirement_id": 2}),
         ),
         (
@@ -3746,8 +3773,8 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         ),
         (
             "unlink_ideas",
-            json!({"project": "TRK", "number": 1, "link_id": 1}),
-            json!({"project": "TRK", "number": 1, "link_id": 2}),
+            json!({"project": "TRK", "number": 1, "link_id": w.idea_link}),
+            json!({"project": "TRK", "number": 1, "link_id": w.idea_link + 1}),
         ),
         (
             "attach_idea_document",
@@ -3756,8 +3783,8 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         ),
         (
             "detach_idea_document",
-            json!({"project": "TRK", "number": 1, "link_id": 1}),
-            json!({"project": "TRK", "number": 1, "link_id": 2}),
+            json!({"project": "TRK", "number": 1, "link_id": w.idea_document}),
+            json!({"project": "TRK", "number": 1, "link_id": w.idea_document + 1}),
         ),
         (
             "record_idea_discovery",

@@ -34,6 +34,7 @@ pub mod fsio;
 pub mod gate_recheck;
 pub mod gates;
 pub mod graph;
+mod idea_conversion;
 pub mod idea_delivery;
 pub mod idea_discovery;
 pub mod idea_evaluation;
@@ -1278,6 +1279,8 @@ mod tests_extensions;
 mod tests_gates;
 #[cfg(test)]
 mod tests_graph;
+#[cfg(test)]
+mod tests_idea_conversion;
 #[cfg(test)]
 mod tests_idea_evaluation;
 #[cfg(test)]

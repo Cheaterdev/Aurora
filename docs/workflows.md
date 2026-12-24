@@ -513,8 +513,9 @@ no context.
   and no agent can accept or refuse.
 - A proposal flags **possible duplicates**: a new task whose title is the same
   as, or shares most of its significant words with, an existing card of the
-  project, and an idea whose first initiative would repeat an existing
-  initiative's name. The matching compares words only. The flags are shown on
+  project, and an idea nothing was delivered for yet whose title repeats the
+  name of an initiative that is no idea, or of a delivered idea's. The matching
+  compares words only. The flags are shown on
   the proposal for the person who decides and fail nothing.
 - Settle time, limits, budgets, confirmation and pauses apply as for any link.
   The idea's own limit of three failed proposals per version applies too.

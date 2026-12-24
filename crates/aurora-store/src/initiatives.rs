@@ -29,7 +29,9 @@ use crate::initiative_content::{
     self, InitiativeLink, InitiativeRequirement, check_approval, check_edit,
 };
 use crate::issues::{DEFAULT_LIMIT, MAX_LIMIT, present};
-use crate::projects::{Rejection, StateType, emit, get_project, invalid, not_found, refusal};
+use crate::projects::{
+    Rejection, StateType, conflict, emit, get_project, invalid, not_found, refusal,
+};
 
 pub const MAX_NAME_CHARS: usize = 200;
 pub const MAX_DESCRIPTION_CHARS: usize = 100_000;
@@ -847,6 +849,20 @@ pub fn delete_initiative(
 ) -> Result<(), StoreError> {
     let project = get_project(tx, project_key)?;
     let initiative = find(tx, project.id, id)?;
+    let is_idea = tx
+        .query_row(
+            "SELECT 1 FROM idea_record WHERE initiative_id = ?1",
+            [id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    // Ideas are never deleted.
+    if is_idea {
+        return Err(conflict(
+            "this initiative is an idea and cannot be deleted; drop the idea instead",
+        ));
+    }
     // Deleting a sketch drops it.
     if initiative.sketch {
         check_approval(tx, actor, project.id)?;
