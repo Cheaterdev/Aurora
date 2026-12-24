@@ -684,7 +684,11 @@
     } else if (action === 'delete-initiative-row') {
       deleteInitiativeRow(button);
     } else if (action === 'delete-webhook') {
-      deleteThing(button, '/webhooks/' + button.dataset.webhookId, 'Nothing more is sent to its URL.');
+      // A used webhook is deleted only after the question has named its workflows.
+      var used = button.dataset.used;
+      deleteThing(button, '/webhooks/' + button.dataset.webhookId + (used ? '?force=true' : ''),
+        (used ? 'These workflows send to it and will fail to: ' + used + '. ' : '') +
+        'Nothing more is sent to its URL.');
     } else if (action === 'pin-notes-row') {
       documentRowAction(button, 'PUT', '/notes', { document_id: Number(button.dataset.documentId) },
         'Pinned for the agents.');

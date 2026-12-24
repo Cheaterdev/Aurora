@@ -318,7 +318,7 @@ fn endpoints(data: &ImportData, names: &[String], optional: bool) -> Markup {
             @if data.webhooks.is_empty() {
                 p.hint {
                     "This project has no webhook yet. The owner adds one on the "
-                    a href={ "/p/" (key) "/webhooks" } { "Webhooks page" } "."
+                    a href={ "/p/" (key) "/settings/webhooks" } { "Webhooks tab" } " of the project settings."
                 }
             }
             @for name in names {

@@ -261,13 +261,25 @@ fn new_hook<'a>(name: &'a str, url: &'a str, id: &'a str) -> Vec<(&'a str, &'a s
 #[tokio::test]
 async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     let server = world().await;
-    let empty = server.page("/p/WEB/webhooks").await;
+    let empty = server.page("/p/WEB/settings/webhooks").await;
     assert_eq!(empty.status, 200);
     assert!(empty.body.contains("New webhook"));
     assert!(!empty.body.contains("data-webhook-id"));
     assert!(empty.body.contains("name=\"url\""));
     assert!(empty.body.contains("name=\"viewport\""));
-    assert!(empty.body.contains("href=\"/p/WEB/webhooks\""));
+    assert!(
+        empty
+            .body
+            .contains("href=\"/p/WEB/settings/webhooks\" aria-current=\"page\"")
+    );
+    assert!(empty.body.contains("href=\"/p/WEB/settings/contexts\""));
+    assert!(
+        !empty.body.contains("href=\"/p/WEB/webhooks\""),
+        "no menu entry"
+    );
+    let old = server.page("/p/WEB/webhooks?hook=3&done=ping").await;
+    assert_eq!(old.status, 303);
+    assert_eq!(location(&old), "/p/WEB/settings/webhooks?hook=3&done=ping");
     assert!(
         empty
             .header("content-security-policy")
@@ -276,12 +288,12 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     );
     assert!(!empty.body.contains("<script>"));
     assert!(!empty.body.contains("style="));
-    assert_eq!(server.page("/p/NOPE/webhooks").await.status, 404);
+    assert_eq!(server.page("/p/NOPE/settings/webhooks").await.status, 404);
 
     // A refused form comes back with the reason and what was typed.
     let plain = server
         .post(
-            "/p/WEB/webhooks/new",
+            "/p/WEB/settings/webhooks/new",
             &new_hook("deploys", "http://hooks.example.com/a", "form-create-0000"),
         )
         .await;
@@ -291,7 +303,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     assert!(!plain.body.contains("whsec_"));
     let bad_kind = server
         .post(
-            "/p/WEB/webhooks/new",
+            "/p/WEB/settings/webhooks/new",
             &[
                 ("name", "deploys"),
                 ("url", "https://hooks.example.com/a"),
@@ -305,7 +317,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     // A good one: the answer shows the secret, once.
     let made = server
         .post(
-            "/p/WEB/webhooks/new",
+            "/p/WEB/settings/webhooks/new",
             &new_hook(
                 "deploys <b>now</b>",
                 "https://hooks.example.com/a",
@@ -331,7 +343,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     // Sending the same form again changes nothing and shows no secret.
     let again = server
         .post(
-            "/p/WEB/webhooks/new",
+            "/p/WEB/settings/webhooks/new",
             &new_hook(
                 "deploys <b>now</b>",
                 "https://hooks.example.com/a",
@@ -340,7 +352,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
         )
         .await;
     assert_eq!(again.status, 303);
-    assert_eq!(location(&again), "/p/WEB/webhooks?done=repeated");
+    assert_eq!(location(&again), "/p/WEB/settings/webhooks?done=repeated");
     assert!(!again.body.contains(&secret));
     assert_eq!(server.count("SELECT COUNT(*) FROM webhook").await, 1);
     let after = server.page(location(&again)).await;
@@ -364,15 +376,15 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     // The switch is a form post of its own and is safe to repeat.
     let off = server
         .post(
-            &format!("/p/WEB/webhooks/{id}/toggle"),
+            &format!("/p/WEB/settings/webhooks/{id}/toggle"),
             &[("enabled", "no"), ("request_id", "form-toggle-0001")],
         )
         .await;
     assert_eq!(off.status, 303);
-    assert_eq!(location(&off), "/p/WEB/webhooks?done=off");
+    assert_eq!(location(&off), "/p/WEB/settings/webhooks?done=off");
     server
         .post(
-            &format!("/p/WEB/webhooks/{id}/toggle"),
+            &format!("/p/WEB/settings/webhooks/{id}/toggle"),
             &[("enabled", "no"), ("request_id", "form-toggle-0001")],
         )
         .await;
@@ -382,7 +394,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
             .await,
         1
     );
-    let page = server.page("/p/WEB/webhooks?done=off").await;
+    let page = server.page("/p/WEB/settings/webhooks?done=off").await;
     assert!(page.body.contains("hook-switch-"));
     assert!(
         !page
@@ -392,16 +404,16 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     assert!(page.body.contains("data-enabled=\"false\""));
     let on = server
         .post(
-            &format!("/p/WEB/webhooks/{id}/toggle"),
+            &format!("/p/WEB/settings/webhooks/{id}/toggle"),
             &[("enabled", "yes")],
         )
         .await;
-    assert_eq!(location(&on), "/p/WEB/webhooks?done=on");
+    assert_eq!(location(&on), "/p/WEB/settings/webhooks?done=on");
 
     // Editing changes the fields; a refusal keeps what was typed.
     let saved = server
         .post(
-            &format!("/p/WEB/webhooks/{id}/save"),
+            &format!("/p/WEB/settings/webhooks/{id}/save"),
             &[
                 ("name", "releases"),
                 ("url", "https://hooks.example.com/b"),
@@ -411,13 +423,13 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
         )
         .await;
     assert_eq!(saved.status, 303);
-    assert_eq!(location(&saved), "/p/WEB/webhooks?done=saved");
-    let listed = server.page("/p/WEB/webhooks").await;
+    assert_eq!(location(&saved), "/p/WEB/settings/webhooks?done=saved");
+    let listed = server.page("/p/WEB/settings/webhooks").await;
     assert!(listed.body.contains("releases"));
     assert!(listed.body.contains("https://hooks.example.com/b"));
     let refused = server
         .post(
-            &format!("/p/WEB/webhooks/{id}/save"),
+            &format!("/p/WEB/settings/webhooks/{id}/save"),
             &[
                 ("name", "releases"),
                 ("url", "ftp://nope.example.com/x"),
@@ -436,31 +448,33 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
     let server = world().await;
     let made = server
         .post(
-            "/p/WEB/webhooks/new",
+            "/p/WEB/settings/webhooks/new",
             &new_hook("log", "https://hooks.example.com/a", "form-create-0002"),
         )
         .await;
     assert_eq!(made.status, 200);
     let id = server.count("SELECT id FROM webhook LIMIT 1").await;
-    let empty = server.page(&format!("/p/WEB/webhooks?hook={id}")).await;
+    let empty = server
+        .page(&format!("/p/WEB/settings/webhooks?hook={id}"))
+        .await;
     assert!(empty.body.contains("Delivery log: log"));
     assert!(empty.body.contains("Nothing has been sent yet."));
 
     // Ping queues a delivery, which waits until it is tried.
     let ping = server
         .post(
-            &format!("/p/WEB/webhooks/{id}/ping"),
+            &format!("/p/WEB/settings/webhooks/{id}/ping"),
             &[("request_id", "form-ping-0001")],
         )
         .await;
     assert_eq!(ping.status, 303);
     assert_eq!(
         location(&ping),
-        format!("/p/WEB/webhooks?hook={id}&done=ping")
+        format!("/p/WEB/settings/webhooks?hook={id}&done=ping")
     );
     server
         .post(
-            &format!("/p/WEB/webhooks/{id}/ping"),
+            &format!("/p/WEB/settings/webhooks/{id}/ping"),
             &[("request_id", "form-ping-0001")],
         )
         .await;
@@ -490,7 +504,9 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
             "the receiver answered 500",
         )
         .await;
-    let failed = server.page(&format!("/p/WEB/webhooks?hook={id}")).await;
+    let failed = server
+        .page(&format!("/p/WEB/settings/webhooks?hook={id}"))
+        .await;
     assert!(failed.body.contains("data-state=\"failed\""));
     assert!(failed.body.contains("data-outcome=\"failed\""));
     assert!(failed.body.contains("<td>500</td>"));
@@ -503,18 +519,18 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
     assert!(!failed.body.contains("<i>upstream"));
     assert!(failed.body.contains("Redeliver"));
     assert!(failed.body.contains(&format!(
-        "action=\"/p/WEB/webhooks/{id}/deliveries/{delivery}/redeliver\""
+        "action=\"/p/WEB/settings/webhooks/{id}/deliveries/{delivery}/redeliver\""
     )));
 
     // Redeliver: the same delivery waits again; a repeat of the form changes nothing.
-    let path = format!("/p/WEB/webhooks/{id}/deliveries/{delivery}/redeliver");
+    let path = format!("/p/WEB/settings/webhooks/{id}/deliveries/{delivery}/redeliver");
     let again = server
         .post(&path, &[("request_id", "form-redeliver-0001")])
         .await;
     assert_eq!(again.status, 303);
     assert_eq!(
         location(&again),
-        format!("/p/WEB/webhooks?hook={id}&done=redelivery")
+        format!("/p/WEB/settings/webhooks?hook={id}&done=redelivery")
     );
     let repeat = server
         .post(&path, &[("request_id", "form-redeliver-0001")])
@@ -535,7 +551,9 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
 
     // The second try succeeds: two tries in the log, delivered.
     server.settle(delivery, Some(200), TryOutcome::Ok, "").await;
-    let done = server.page(&format!("/p/WEB/webhooks?hook={id}")).await;
+    let done = server
+        .page(&format!("/p/WEB/settings/webhooks?hook={id}"))
+        .await;
     assert!(done.body.contains("data-state=\"delivered\""));
     assert!(done.body.contains("2 tries"));
     assert!(done.body.contains("<td>200</td>"));
@@ -552,12 +570,12 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
         })
         .await
         .unwrap();
-    let off = server.page("/p/WEB/webhooks").await;
+    let off = server.page("/p/WEB/settings/webhooks").await;
     assert!(off.body.contains("Switched off by the server"));
     assert!(off.body.contains("too many failed deliveries"));
     assert!(
         server
-            .page(&format!("/p/WEB/webhooks?hook={}", id + 99))
+            .page(&format!("/p/WEB/settings/webhooks?hook={}", id + 99))
             .await
             .status
             == 404
@@ -566,11 +584,74 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
 }
 
 #[tokio::test]
+async fn a_new_secret_is_shown_once_and_a_used_webhook_says_which_workflows_use_it() {
+    let server = world().await;
+    let made = server
+        .post(
+            "/p/WEB/settings/webhooks/new",
+            &new_hook("ci", "https://hooks.example.com/a", "form-create-0009"),
+        )
+        .await;
+    assert_eq!(made.status, 200);
+    let id = server.count("SELECT id FROM webhook LIMIT 1").await;
+    let rotate = format!("/p/WEB/settings/webhooks/{id}/rotate");
+    let first = server
+        .post(&rotate, &[("request_id", "form-rotate-0001")])
+        .await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(first.header("cache-control"), Some("no-store"));
+    assert!(first.body.contains("has a new signing secret"));
+    assert!(first.body.contains("whsec_"));
+    let again = server
+        .post(&rotate, &[("request_id", "form-rotate-0001")])
+        .await;
+    assert_eq!(location(&again), "/p/WEB/settings/webhooks?done=repeated");
+    assert_eq!(
+        server
+            .count("SELECT COUNT(*) FROM event WHERE kind = 'webhook.secret_rotated'")
+            .await,
+        1
+    );
+
+    let unused = server.page("/p/WEB/settings/webhooks").await;
+    assert!(!unused.body.contains("Used by"));
+    assert!(!unused.body.contains("data-used"));
+    let (status, saved) = server
+        .api(
+            "POST",
+            "/projects/WEB/workflows",
+            json!({"definition": {"name": "tell them", "nodes": [], "links": [{
+                "key": "tell", "on": "issue.created",
+                "action": {"kind": "send_webhook", "webhook": "CI"},
+            }]}}),
+        )
+        .await;
+    assert_eq!(status, 201, "{saved}");
+    let used = server.page("/p/WEB/settings/webhooks").await;
+    assert!(used.body.contains("Used by"));
+    assert!(used.body.contains("href=\"/p/WEB/workflows/tell%20them\""));
+    assert!(used.body.contains("data-used=\"tell them\""));
+
+    // Deleting it unasked is refused and names the workflow.
+    let path = format!("/projects/WEB/webhooks/{id}");
+    let (status, refused) = server.api("DELETE", &path, Value::Null).await;
+    assert_eq!(status, 409, "{refused}");
+    assert!(refused.to_string().contains("tell them"), "{refused}");
+    assert_eq!(server.count("SELECT COUNT(*) FROM webhook").await, 1);
+    let (status, _) = server
+        .api("DELETE", &format!("{path}?force=true"), Value::Null)
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(server.count("SELECT COUNT(*) FROM webhook").await, 0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn members_read_and_agents_and_other_sites_are_refused() {
     let server = world().await;
     let made = server
         .post(
-            "/p/WEB/webhooks/new",
+            "/p/WEB/settings/webhooks/new",
             &new_hook("guarded", "https://hooks.example.com/a", "form-create-0003"),
         )
         .await;
@@ -599,7 +680,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
     let bare = send(
         server.addr,
         "POST",
-        "/p/WEB/webhooks/new",
+        "/p/WEB/settings/webhooks/new",
         &[
             ("Cookie", &server.cookie),
             ("Content-Type", "application/x-www-form-urlencoded"),
@@ -611,7 +692,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
     let foreign = send(
         server.addr,
         "POST",
-        &format!("/p/WEB/webhooks/{id}/toggle"),
+        &format!("/p/WEB/settings/webhooks/{id}/toggle"),
         &[
             ("Cookie", &server.cookie),
             ("Origin", "http://evil.example"),
@@ -629,7 +710,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
         1
     );
     // Not signed in: the page sends you to sign in.
-    let anonymous = send(server.addr, "GET", "/p/WEB/webhooks", &[], "").await;
+    let anonymous = send(server.addr, "GET", "/p/WEB/settings/webhooks", &[], "").await;
     assert!(
         anonymous.status == 303 || anonymous.status == 401,
         "{}",
@@ -641,7 +722,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
     let member = send(
         server.addr,
         "GET",
-        &format!("/p/WEB/webhooks?hook={id}"),
+        &format!("/p/WEB/settings/webhooks?hook={id}"),
         &[("Authorization", &bearer)],
         "",
     )
@@ -659,7 +740,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
     let changed = send(
         server.addr,
         "POST",
-        &format!("/p/WEB/webhooks/{id}/toggle"),
+        &format!("/p/WEB/settings/webhooks/{id}/toggle"),
         &[
             ("Authorization", &bearer),
             ORIGIN,
@@ -694,7 +775,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
     let agent_page = send(
         server.addr,
         "GET",
-        "/p/WEB/webhooks",
+        "/p/WEB/settings/webhooks",
         &[("Authorization", &bearer)],
         "",
     )
@@ -703,7 +784,7 @@ async fn members_read_and_agents_and_other_sites_are_refused() {
     let agent_form = send(
         server.addr,
         "POST",
-        &format!("/p/WEB/webhooks/{id}/ping"),
+        &format!("/p/WEB/settings/webhooks/{id}/ping"),
         &[
             ("Authorization", &bearer),
             ORIGIN,

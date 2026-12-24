@@ -1,6 +1,7 @@
-//! The webhooks page of a project: the webhooks with their on/off switch, a
-//! Ping button and an edit form, the delivery log of one of them with every
-//! try and a Redeliver button, and the form that makes a new one.
+//! The webhooks tab of a project's settings: the webhooks with their on/off
+//! switch, the workflows that use them, Ping, a new secret and an edit form,
+//! the delivery log of one of them with every try and a Redeliver button, and
+//! the form that makes a new one.
 //!
 //! The forms are plain HTML posts that go through the same store functions as
 //! the REST API (so the same permission checks and events) and answer with a
@@ -10,14 +11,17 @@
 //! is shown once, in the answer to the form that made it, and nowhere else.
 //! Members see the page and the log; the forms are the owner's.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::projects::{self, Project};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
-use aurora_store::webhooks::{self, DeliveryDetail, NewWebhook, UrlPolicy, Webhook, WebhookPatch};
+use aurora_store::webhooks::{
+    self, DeliveryDetail, NewWebhook, UrlPolicy, Webhook, WebhookPatch, WorkflowUse,
+};
 use aurora_store::{Store, StoreError, now_millis};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
@@ -48,16 +52,19 @@ pub struct Log {
     pub older: Option<i64>,
 }
 
-/// The secret of a webhook just made, shown once.
+/// The secret of a webhook just made or given a new one, shown once.
 pub struct Fresh {
     pub name: String,
     pub secret: String,
+    pub rotated: bool,
 }
 
 pub struct PageData {
     pub user: User,
     pub project: Project,
     pub hooks: Vec<Webhook>,
+    /// The workflows that send to each webhook, by its name in lower case.
+    pub used: HashMap<String, Vec<WorkflowUse>>,
     pub log: Option<Log>,
     pub manage: bool,
     pub now: i64,
@@ -78,6 +85,7 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "repeated" => {
             "That form was already sent. The secret is shown only once, with the first answer."
         }
+
         _ => return None,
     })
 }
@@ -100,6 +108,7 @@ fn load(
         user: store_auth::get_user(conn, principal.user_id)?,
         project,
         hooks,
+        used: webhooks::usage(conn, principal, key)?,
         log,
         manage: principal.is_owner(),
         now: now_millis(),
@@ -166,10 +175,16 @@ pub(super) async fn page(
     Ok(no_store(ok(super::webhooks_view::page(&data))))
 }
 
+/// The address the page had before it became a tab of the project's settings.
+pub(super) async fn moved(Path(key): Path<String>, RawQuery(query): RawQuery) -> Redirect {
+    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+    Redirect::to(&format!("/p/{key}/settings/webhooks{query}"))
+}
+
 fn back(key: &str, hook: Option<i64>, done: &str) -> Response {
     let target = match hook {
-        Some(id) => format!("/p/{key}/webhooks?hook={id}&done={done}"),
-        None => format!("/p/{key}/webhooks?done={done}"),
+        Some(id) => format!("/p/{key}/settings/webhooks?hook={id}&done={done}"),
+        None => format!("/p/{key}/settings/webhooks?done={done}"),
     };
     Redirect::to(&target).into_response()
 }
@@ -274,6 +289,7 @@ pub(super) async fn create(
             data.fresh = Some(Fresh {
                 name,
                 secret: reply.body,
+                rotated: false,
             });
             Ok(no_store(ok(super::webhooks_view::page(&data))))
         }
@@ -373,6 +389,57 @@ pub(super) async fn toggle(
 #[derive(Deserialize)]
 pub(super) struct PlainForm {
     request_id: Option<String>,
+}
+
+/// Gives a webhook a new secret and shows it, once, in the answer.
+pub(super) async fn rotate(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    Form(form): Form<PlainForm>,
+) -> Result<Response, ApiError> {
+    let fingerprint = serde_json::json!(["rotate-webhook", key, id]).to_string();
+    let request = match form.request_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => Some(
+            RequestKey::new(principal.user_id, id, &[fingerprint.as_bytes()])
+                .map_err(|rejection| ApiError::from(StoreError::from(rejection)))?,
+        ),
+        None => None,
+    };
+    let by = principal;
+    let at = key.clone();
+    let now = now_millis();
+    let retention = store.request_retention();
+    let result = store
+        .write(move |tx| {
+            request_log::run(tx, request.as_ref(), now, retention, || {
+                let made = webhooks::rotate_secret(tx, now, &by, &at, id)?;
+                // As for a new webhook, the secret is never stored as a reply.
+                Ok(Reply {
+                    status: 200,
+                    body: made.secret,
+                    stored_body: Some(String::new()),
+                    keep: false,
+                })
+            })
+        })
+        .await;
+    match result {
+        Ok(Run::Fresh(reply)) => {
+            let mut data = store
+                .read(move |c| load(c, &principal, &key, None, None, None))
+                .await?;
+            let name = data.hooks.iter().find(|hook| hook.id == id);
+            data.fresh = Some(Fresh {
+                name: name.map(|hook| hook.name.clone()).unwrap_or_default(),
+                secret: reply.body,
+                rotated: true,
+            });
+            Ok(no_store(ok(super::webhooks_view::page(&data))))
+        }
+        Ok(Run::Replayed(_)) => Ok(back(&key, None, "repeated")),
+        Err(err) => refused(&store, principal, key, None, ApiError::from(err), None).await,
+    }
 }
 
 pub(super) async fn ping(

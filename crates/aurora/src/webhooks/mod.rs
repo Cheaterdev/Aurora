@@ -277,13 +277,24 @@ pub(crate) async fn update(
     .await
 }
 
+#[derive(Deserialize)]
+pub(crate) struct DeleteQuery {
+    #[serde(default)]
+    force: bool,
+}
+
 pub(crate) async fn delete(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, id)): Path<(String, i64)>,
+    ApiQuery(query): ApiQuery<DeleteQuery>,
 ) -> ApiResult<Response> {
     idem::empty(&store, move |tx| {
-        webhooks::delete(tx, now_millis(), &principal, &key, id)
+        if query.force {
+            webhooks::delete_used(tx, now_millis(), &principal, &key, id)
+        } else {
+            webhooks::delete(tx, now_millis(), &principal, &key, id)
+        }
     })
     .await
 }

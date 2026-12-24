@@ -2737,7 +2737,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         "/p/WEB/documents",
         "/p/WEB/initiatives",
         "/p/WEB/workflows",
-        "/p/WEB/webhooks",
+        "/p/WEB/settings/webhooks",
     ];
     let mut titles = Vec::new();
     for path in paths {
@@ -2767,7 +2767,6 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
     for (path, link) in [
         ("/runs", "href=\"/runs\" aria-current=\"page\""),
         ("/p/WEB/documents", "/documents\" aria-current=\"page\""),
-        ("/p/WEB/webhooks", "/webhooks\" aria-current=\"page\""),
         ("/p/WEB/workflows", "/workflows\" aria-current=\"page\""),
         ("/p/WEB/initiatives", "/initiatives\" aria-current=\"page\""),
     ] {
@@ -2781,6 +2780,14 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
             "{path}"
         );
     }
+    // A tab of the project's settings marks its entry and itself.
+    let resp = get(server.addr, "/p/WEB/settings/webhooks", Some(&cookie)).await;
+    assert!(resp.body.contains("/settings\" aria-current=\"page\""));
+    assert!(
+        resp.body
+            .contains("/settings/webhooks\" aria-current=\"page\"")
+    );
+    assert_eq!(resp.body.matches("aria-current=\"page\"").count(), 3);
     server.shutdown().await;
 }
 
@@ -2811,7 +2818,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/p/WEB/graph",
         "/p/WEB/settings/contexts",
         "/p/WEB/workflows",
-        "/p/WEB/webhooks",
+        "/p/WEB/settings/webhooks",
     ] {
         let resp = get(server.addr, path, Some(&cookie)).await;
         assert_eq!(resp.status, 200, "{path}");
@@ -2880,10 +2887,9 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB/graph",
         "/p/WEB/workflows",
         "/p/WEB/validation",
-        "/p/WEB/webhooks",
         "/p/WEB/settings",
     ];
-    for (path, in_project) in [("/dashboard", false), ("/p/WEB/webhooks", true)] {
+    for (path, in_project) in [("/dashboard", false), ("/p/WEB/settings/webhooks", true)] {
         let resp = get(server.addr, path, Some(&cookie)).await;
         let body = &resp.body;
         let shell = &body[index_of(body, "<body")..index_of(body, "<main")];

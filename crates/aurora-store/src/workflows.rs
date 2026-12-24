@@ -1787,6 +1787,16 @@ pub fn enabled_workflows(
     all(conn, &project, true)
 }
 
+/// Every workflow of the project, on or off. No permission check: the caller
+/// reads only what it may show.
+pub(crate) fn every_workflow(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<Vec<Workflow>, StoreError> {
+    let project = get_project(conn, project_key)?;
+    all(conn, &project, false)
+}
+
 /// What is wrong with a stored workflow today: agents, contexts and columns can
 /// change after it was saved.
 pub(crate) fn problems_now(

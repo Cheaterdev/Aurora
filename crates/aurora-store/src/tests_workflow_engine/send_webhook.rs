@@ -107,7 +107,7 @@ async fn a_webhook_that_is_switched_off_or_gone_refuses_the_block() {
             .write(move |tx| {
                 let id: i64 = tx.query_row("SELECT id FROM webhook", [], |r| r.get(0))?;
                 if gone {
-                    webhooks::delete(tx, 30, &owner(), "TRK", id)?;
+                    webhooks::delete_used(tx, 30, &owner(), "TRK", id)?;
                 } else {
                     webhooks::set_enabled(tx, 30, &owner(), "TRK", id, false)?;
                 }
@@ -123,6 +123,26 @@ async fn a_webhook_that_is_switched_off_or_gone_refuses_the_block() {
         assert!(reason.contains(why), "{reason}");
         assert_eq!(number(&store, DELIVERIES).await, 0);
     }
+}
+
+#[tokio::test]
+async fn a_webhook_a_workflow_sends_to_is_not_deleted_unasked() {
+    let (_dir, store) = world(0).await;
+    notifying(&store).await;
+    store
+        .write(|tx| {
+            let id: i64 = tx.query_row("SELECT id FROM webhook", [], |r| r.get(0))?;
+            let used = webhooks::usage(tx, &owner(), "TRK")?;
+            assert_eq!(used["ci"].len(), 1);
+            let workflow = used["ci"][0].name.clone();
+            let refused = webhooks::delete(tx, 30, &owner(), "TRK", id).unwrap_err();
+            assert!(refused.to_string().contains(&workflow), "{refused}");
+            assert!(webhooks::get(tx, &owner(), "TRK", id).is_ok());
+            webhooks::delete_used(tx, 30, &owner(), "TRK", id)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

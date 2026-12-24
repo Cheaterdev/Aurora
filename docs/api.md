@@ -3829,6 +3829,9 @@ when the body changes nothing.
 ### `DELETE /api/v1/projects/{key}/webhooks/{id}`
 
 `204`. Removes the webhook, its secret, its cursor and its whole delivery log.
+`409`, naming them, while [workflows](workflows.md#sending-a-webhook) send to
+it; `?force=true` removes it all the same, and their send blocks are then
+refused until a webhook of that name exists again.
 
 ### `POST /api/v1/projects/{key}/webhooks/{id}/enable`
 

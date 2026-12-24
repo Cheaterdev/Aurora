@@ -91,7 +91,7 @@ pub(super) async fn page(
         &frame,
         html! {
             section.page.projects-page.list-page.project-contexts-page {
-                (listing::head("Contexts", Some(html! { "Instructions, agents and paths for recurring work. A task can name a context that has paths, as in @store." }), html! {
+                (head(&project.key, html! {
                     @if !legacy.is_empty() {
                         (setup_button("context-import", "Import legacy contexts", None, false))
                     }
@@ -99,6 +99,8 @@ pub(super) async fn page(
                         (setup_button("context-new", "New context", Some(ICON_PLUS), true))
                     }
                 }))
+                (tabs(&project.key, "contexts", &user))
+                p.hint { "Instructions, agents and paths for recurring work. A task can name a context that has paths, as in @store." }
                 @if contexts.is_empty() {
                     div.context-empty.surface-list {
                         span.context-symbol { (shell::icon(listing::ICON_BRAIN)) }
@@ -122,6 +124,30 @@ pub(super) async fn page(
             }
         },
     ))))
+}
+
+/// The head every tab of the project's settings has.
+pub(super) fn head(key: &str, tools: Markup) -> Markup {
+    let summary = html! { "What belongs to " (key) " alone." };
+    listing::head("Project settings", Some(summary), tools)
+}
+
+/// The tab bar of the project's settings, one address per tab. Agents may not
+/// see webhooks, so they get no link to them.
+pub(super) fn tabs(key: &str, current: &str, user: &User) -> Markup {
+    let webhooks = user.role != Role::Agent;
+    html! {
+        nav.settings-tabs aria-label="Project settings sections" {
+            a href={ "/p/" (key) "/settings/contexts" } aria-current=[(current == "contexts").then_some("page")] {
+                "Contexts"
+            }
+            @if webhooks {
+                a href={ "/p/" (key) "/settings/webhooks" } aria-current=[(current == "webhooks").then_some("page")] {
+                    "Webhooks"
+                }
+            }
+        }
+    }
 }
 
 fn shared_paths_form(shared: &[String], owner: bool) -> Markup {

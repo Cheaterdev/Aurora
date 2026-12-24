@@ -156,7 +156,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/areas", get(project_contexts::moved))
         .route("/p/{key}/contexts", get(project_contexts::moved))
         .route("/p/{key}/automations", get(automations::page))
-        .route("/p/{key}/webhooks", get(webhooks::page))
+        .route("/p/{key}/settings/webhooks", get(webhooks::page))
+        .route("/p/{key}/webhooks", get(webhooks::moved))
         .route("/p/{key}/validation", get(validation::page))
         .route("/p/{key}/validation/runs", get(validation::runs_page))
         .route("/p/{key}/validation/runs/{id}", get(validation::run_page))
@@ -305,12 +306,19 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         )
         .route("/p/{key}/validation/rules", post(validation::save_rule))
         .route("/p/{key}/validation/run", post(validation::run_now))
-        .route("/p/{key}/webhooks/new", post(webhooks::create))
-        .route("/p/{key}/webhooks/{id}/save", post(webhooks::save))
-        .route("/p/{key}/webhooks/{id}/toggle", post(webhooks::toggle))
-        .route("/p/{key}/webhooks/{id}/ping", post(webhooks::ping))
+        .route("/p/{key}/settings/webhooks/new", post(webhooks::create))
+        .route("/p/{key}/settings/webhooks/{id}/save", post(webhooks::save))
         .route(
-            "/p/{key}/webhooks/{id}/deliveries/{delivery}/redeliver",
+            "/p/{key}/settings/webhooks/{id}/toggle",
+            post(webhooks::toggle),
+        )
+        .route(
+            "/p/{key}/settings/webhooks/{id}/rotate",
+            post(webhooks::rotate),
+        )
+        .route("/p/{key}/settings/webhooks/{id}/ping", post(webhooks::ping))
+        .route(
+            "/p/{key}/settings/webhooks/{id}/deliveries/{delivery}/redeliver",
             post(webhooks::redeliver),
         )
         .route(

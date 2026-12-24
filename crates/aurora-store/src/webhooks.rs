@@ -36,6 +36,7 @@ use crate::auth::{Principal, Role};
 use crate::events::{self, EventFilter, Start};
 use crate::extensions::{self, subscription_matches, valid_subscription};
 use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
+use crate::workflows::LinkAction;
 
 /// Consumers with this prefix belong to a webhook.
 pub const CURSOR_PREFIX: &str = "webhook.";
@@ -741,7 +742,54 @@ pub fn set_enabled(
     load(tx, project_key, id)
 }
 
-/// Removes the webhook, its secret, its cursor and its delivery log.
+/// A workflow with a block that sends to a webhook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowUse {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// The workflows of the project that send to each webhook, by the webhook's
+/// name in lower case (ASCII, as workflows match it). A webhook nothing sends
+/// to has no entry.
+pub fn usage(
+    conn: &Connection,
+    actor: &Principal,
+    project_key: &str,
+) -> Result<HashMap<String, Vec<WorkflowUse>>, StoreError> {
+    require_reader(conn, actor)?;
+    usage_of(conn, project_key)
+}
+
+fn usage_of(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<HashMap<String, Vec<WorkflowUse>>, StoreError> {
+    let mut used: HashMap<String, Vec<WorkflowUse>> = HashMap::new();
+    for workflow in crate::workflows::every_workflow(conn, project_key)? {
+        let mut names: Vec<String> = workflow
+            .definition
+            .links
+            .iter()
+            .filter_map(|link| match &link.action {
+                LinkAction::SendWebhook { webhook } => Some(webhook.to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        for name in names {
+            used.entry(name).or_default().push(WorkflowUse {
+                name: workflow.definition.name.clone(),
+                enabled: workflow.enabled,
+            });
+        }
+    }
+    Ok(used)
+}
+
+/// Removes the webhook, its secret, its cursor and its delivery log. Refused
+/// while a workflow sends to it; [`delete_used`] removes it all the same.
 pub fn delete(
     tx: &Transaction<'_>,
     now: i64,
@@ -749,9 +797,42 @@ pub fn delete(
     project_key: &str,
     id: i64,
 ) -> Result<(), StoreError> {
+    remove(tx, now, actor, project_key, id, false)
+}
+
+/// [`delete`] for a caller who has said that workflows may lose the webhook.
+/// Their blocks then fail until a webhook of that name exists again.
+pub fn delete_used(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+) -> Result<(), StoreError> {
+    remove(tx, now, actor, project_key, id, true)
+}
+
+fn remove(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    id: i64,
+    even_if_used: bool,
+) -> Result<(), StoreError> {
     require_manager(tx, actor)?;
     let project = project_of(tx, project_key)?;
     let old = load(tx, project_key, id)?;
+    if !even_if_used
+        && let Some(uses) = usage_of(tx, project_key)?.get(&old.name.to_ascii_lowercase())
+    {
+        let names: Vec<&str> = uses.iter().map(|used| used.name.as_str()).collect();
+        return Err(conflict(format!(
+            "workflows send to webhook {}: {}; to delete it all the same, ask with force",
+            old.name,
+            names.join(", ")
+        )));
+    }
     tx.execute(
         "DELETE FROM consumer_cursor WHERE name = ?1",
         [cursor_name(id)],

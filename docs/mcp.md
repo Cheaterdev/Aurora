@@ -297,7 +297,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `update_webhook` | **project**, **id**, name, url, kinds, request_id | no | webhooks.manage |
 | `enable_webhook` | **project**, **id**, request_id | no | webhooks.manage |
 | `disable_webhook` | **project**, **id**, request_id | no | webhooks.manage |
-| `delete_webhook` | **project**, **id**, request_id | no | webhooks.manage |
+| `delete_webhook` | **project**, **id**, force, request_id | no | webhooks.manage |
 | `list_webhook_deliveries` | **project**, **id**, state, before, delivery, limit | yes | webhooks.manage |
 
 Who may call a tool is the same as for the matching REST route (see the route

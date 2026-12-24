@@ -2,15 +2,14 @@
 //! maud. The URL of a webhook and the start of a receiver's answer are
 //! untrusted text; they are only ever shown as text.
 
-use aurora_store::webhooks::{Attempt, DeliveryDetail, Webhook};
+use aurora_store::webhooks::{Attempt, DeliveryDetail, Webhook, WorkflowUse};
 use maud::{Markup, html};
 
 use super::forms::{FieldError, error_summary, field_error, field_of, flash, label_text};
-use super::listing;
-use super::shell;
 use super::time::{ago, utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::webhooks::{Draft, Log, PageData};
+use super::{encode_component, listing, project_contexts, shell};
 
 /// The form fields and the word a refusal uses for each, for placing its message.
 const HOOK_FIELDS: [(&str, &str); 3] = [("name", "name"), ("url", "url"), ("kinds", "kind")];
@@ -57,7 +56,7 @@ fn switch(data: &PageData, hook: &Webhook) -> Markup {
     let key = &data.project.key;
     let id = format!("hook-switch-{}", hook.id);
     html! {
-        form.switch-form method="post" action={ "/p/" (key) "/webhooks/" (hook.id) "/toggle" } data-busy {
+        form.switch-form method="post" action={ "/p/" (key) "/settings/webhooks/" (hook.id) "/toggle" } data-busy {
             input type="hidden" name="request_id" value=(data.request_id);
             input type="hidden" name="enabled" value=(if hook.enabled { "no" } else { "yes" });
             label.sr-only for=(id) { "Webhook " (hook.name) " is on" }
@@ -134,6 +133,9 @@ fn hook_form(
                             placeholder="CI notifier" autocomplete="off"
                             aria-invalid=[invalid("name")] aria-describedby=[described("name")];
                         (field_error(&format!("{id}-name"), message_for("name")))
+                        @if hook.is_some_and(|h| !uses(data, h).is_empty()) {
+                            p.hint { "Workflows find it by name: under a new name they no longer send to it." }
+                        }
                     }
                     div.field {
                         label for={ (id) "-url" } { (label_text("URL", true)) }
@@ -178,6 +180,65 @@ fn hook_form(
     }
 }
 
+/// The workflows that send to this webhook.
+fn uses<'a>(data: &'a PageData, hook: &Webhook) -> &'a [WorkflowUse] {
+    data.used
+        .get(&hook.name.to_ascii_lowercase())
+        .map_or(&[], Vec::as_slice)
+}
+
+fn used_line(data: &PageData, hook: &Webhook) -> Markup {
+    let key = &data.project.key;
+    let uses = uses(data, hook);
+    html! {
+        @if !uses.is_empty() {
+            p.meta.used-by {
+                "Used by "
+                @for (i, used) in uses.iter().enumerate() {
+                    @if i > 0 { ", " }
+                    a href={ "/p/" (key) "/workflows/" (encode_component(&used.name)) } { (used.name) }
+                    @if !used.enabled { " (off)" }
+                }
+            }
+        }
+    }
+}
+
+/// The names the question before a deletion lists; `None` when nothing uses it.
+fn used_names(data: &PageData, hook: &Webhook) -> Option<String> {
+    let names: Vec<&str> = uses(data, hook)
+        .iter()
+        .map(|used| used.name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// A new secret is asked for in a dialog of its own: the old one stops working.
+fn rotate_dialog(data: &PageData, hook: &Webhook) -> Markup {
+    let key = &data.project.key;
+    let id = format!("hook-rotate-{}", hook.id);
+    listing::dialog(
+        &id,
+        false,
+        html! {
+            form method="post" action={ "/p/" (key) "/settings/webhooks/" (hook.id) "/rotate" } data-busy="Working\u{2026}" {
+                (listing::dialog_parts(
+                    &id,
+                    &format!("New secret for {}", hook.name),
+                    "The old secret stops working at once; give the receiver the new one.",
+                    html! {
+                        input type="hidden" name="request_id" value=(data.request_id);
+                        footer {
+                            (listing::cancel())
+                            button.btn data-variant="destructive" type="submit" { "Make a new secret" }
+                        }
+                    },
+                ))
+            }
+        },
+    )
+}
+
 fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
     let key = &data.project.key;
     let drafted: Option<&Draft> = data
@@ -207,6 +268,7 @@ fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
                     @for kind in &hook.kinds { span.badge data-variant="outline" { (kind) } }
                     @if hook.kinds.is_empty() { span.badge data-variant="outline" { "workflows only" } }
                 }
+                (used_line(data, hook))
                 @if let Some(reason) = &hook.disabled_reason {
                     p.meta role="status" { (reason) " Fix it, then turn it on." }
                 }
@@ -219,20 +281,25 @@ fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
                     (state_chip(if hook.enabled { "on" } else { "off" }))
                 }
                 (listing::menu(&format!("hook-menu-{}", hook.id), &hook.name, html! {
-                    a role="menuitem" href={ "/p/" (key) "/webhooks?hook=" (hook.id) } {
+                    a role="menuitem" href={ "/p/" (key) "/settings/webhooks?hook=" (hook.id) } {
                         (shell::icon(listing::ICON_LOG)) "Delivery log"
                     }
                     @if data.manage {
-                        form.menu-form method="post" action={ "/p/" (key) "/webhooks/" (hook.id) "/ping" } data-busy="Working\u{2026}" {
+                        form.menu-form method="post" action={ "/p/" (key) "/settings/webhooks/" (hook.id) "/ping" } data-busy="Working\u{2026}" {
                             input type="hidden" name="request_id" value=(data.request_id);
                             button role="menuitem" type="submit" { (shell::icon(listing::ICON_SEND)) "Ping" }
                         }
                         button role="menuitem" type="button" data-action="open-dialog" data-dialog=(dialog) {
                             (shell::icon(listing::ICON_EDIT)) "Edit"
                         }
+                        button role="menuitem" type="button" data-action="open-dialog"
+                            data-dialog={ "hook-rotate-" (hook.id) } {
+                            (shell::icon(listing::ICON_HOOK)) "New secret"
+                        }
                         hr role="separator";
                         button.danger-item role="menuitem" type="button" data-action="delete-webhook"
-                            data-webhook-id=(hook.id) data-name=(hook.name) {
+                            data-webhook-id=(hook.id) data-name=(hook.name)
+                            data-used=[used_names(data, hook)] {
                             (shell::icon(listing::ICON_TRASH)) "Delete"
                         }
                     }
@@ -241,13 +308,14 @@ fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
             @if data.manage {
                 (listing::dialog(&dialog, drafted.is_some(), hook_form(
                     data,
-                    &format!("/p/{key}/webhooks/{}/save", hook.id),
+                    &format!("/p/{key}/settings/webhooks/{}/save", hook.id),
                     &dialog,
                     drafted,
                     Some(hook),
                     "Save webhook",
                     drafted.and(data.error.as_deref()),
                 )))
+                (rotate_dialog(data, hook))
             }
         }
     }
@@ -321,7 +389,7 @@ fn delivery_row(data: &PageData, log: &Log, detail: &DeliveryDetail) -> Markup {
                 (action_form(
                     data,
                     &format!(
-                        "/p/{key}/webhooks/{}/deliveries/{}/redeliver",
+                        "/p/{key}/settings/webhooks/{}/deliveries/{}/redeliver",
                         log.hook.id, delivery.id
                     ),
                     "Redeliver",
@@ -354,7 +422,7 @@ fn log_sheet(data: &PageData, log: &Log) -> Markup {
                     @if let Some(before) = log.older {
                         p {
                             a.btn data-variant="outline" data-size="sm"
-                                href={ "/p/" (key) "/webhooks?hook=" (log.hook.id) "&before=" (before) } {
+                                href={ "/p/" (key) "/settings/webhooks?hook=" (log.hook.id) "&before=" (before) } {
                                 "Older deliveries"
                             }
                         }
@@ -374,23 +442,25 @@ pub fn page(data: &PageData) -> Markup {
     let new_draft = data.draft.as_ref().filter(|draft| draft.hook.is_none());
     let on = data.hooks.iter().filter(|hook| hook.enabled).count();
     let waiting: i64 = data.hooks.iter().map(|hook| hook.pending).sum();
-    let summary = Some(html! {
+    let summary = html! {
         @if data.hooks.is_empty() {
             "No webhooks yet."
         } @else {
             (listing::count(data.hooks.len(), "webhook", "webhooks")) " · " (on) " on"
             @if waiting > 0 { " · " (waiting) " waiting to be sent" }
         }
-    });
+    };
     layout(
         &frame,
         html! {
             section.page.projects-page.list-page.webhooks-page #list-page {
-                (listing::head("Webhooks", summary, html! {
+                (project_contexts::head(key, html! {
                     @if !data.hooks.is_empty() {
                         (listing::filter("Filter webhooks", "Filter webhooks by name or URL"))
                     }
                 }))
+                (project_contexts::tabs(key, "webhooks", &data.user))
+                p.hint { (summary) }
                 (listing::about(
                     "A webhook sends this project's events to a URL you run",
                     html! {
@@ -401,7 +471,9 @@ pub fn page(data: &PageData) -> Markup {
                 @if let Some(fresh) = &data.fresh {
                     div.secret-box role="alert" {
                         p {
-                            "Webhook " strong { (fresh.name) } " was created. This is its signing secret. "
+                            "Webhook " strong { (fresh.name) }
+                            @if fresh.rotated { " has a new signing secret. " }
+                            @else { " was created. This is its signing secret. " }
                             strong { "It is shown only now" } ": copy it where the receiver can read it."
                         }
                         p { code.secret { (fresh.secret) } }
@@ -426,7 +498,7 @@ pub fn page(data: &PageData) -> Markup {
                 @if data.manage {
                     (listing::dialog("hook-new", new_draft.is_some(), hook_form(
                         data,
-                        &format!("/p/{key}/webhooks/new"),
+                        &format!("/p/{key}/settings/webhooks/new"),
                         "hook-new",
                         new_draft,
                         None,

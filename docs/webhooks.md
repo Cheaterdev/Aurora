@@ -174,10 +174,12 @@ webhook tables; a backup holds the secrets, so protect it like the data file.
 
 ## The page
 
-`/p/<key>/webhooks` (the **Webhooks** link in the project's menu) is for
-people. It lists the project's webhooks with an on/off switch, the subscribed
-kinds, how many deliveries wait and when the last try was; a webhook the server
-switched off says why. On each webhook:
+`/p/<key>/settings/webhooks` (**Project settings** in the project's menu, then
+the **Webhooks** tab; the older `/p/<key>/webhooks` leads there) is for people.
+It lists the project's webhooks with an on/off switch, the subscribed kinds,
+the [workflows that send to it](#what-a-workflow-sends), how many deliveries
+wait and when the last try was; a webhook the server switched off says why. On
+each webhook:
 
 * **Delivery log** shows its deliveries, newest first, each with its state
   (`pending`, `delivered`, `failed`) and, under **Tries**, every try: time,
@@ -185,7 +187,12 @@ switched off says why. On each webhook:
 * **Redeliver** (on a delivery that is not waiting) sends it again with the same
   delivery id.
 * **Ping** sends a `webhook.ping` event, even while the webhook is off.
-* **Edit** changes the name, URL and kinds.
+* **Edit** changes the name, URL and kinds. Workflows find a webhook by name,
+  so after a rename they no longer send to it.
+* **New secret** asks first, then shows the new signing secret once; the old
+  one stops working at once.
+* **Delete** removes it with its log. The question names the workflows that send
+  to it. The API and MCP refuse such a deletion unless asked with `force`.
 
 **New webhook** takes a name, the URL, the kinds (one per line) and whether to
 start turned on. The answer to that form shows the signing secret **once**; it
@@ -206,7 +213,7 @@ delivery id it saw before, and answers `200`:
 
 1. Start the server with `--webhook-allow-host 127.0.0.1`, since a webhook may
    not send to this machine otherwise.
-2. On the Webhooks page, make a webhook with the URL `http://127.0.0.1:9000/`
+2. On the project's Webhooks tab, make a webhook with the URL `http://127.0.0.1:9000/`
    and the kinds `issue.*`. Copy the secret it shows.
 3. Run the receiver with that secret (it reads it from the environment and
    never prints it):

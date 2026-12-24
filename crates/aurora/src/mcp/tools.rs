@@ -2198,9 +2198,13 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "delete_webhook",
-            "Delete a webhook and its delivery log (owner only).",
+            "Delete a webhook and its delivery log (owner only). Refused while a workflow sends to it, unless `force` is true.",
             object(
-                vec![project(), ("id", integer("Webhook id"))],
+                vec![
+                    project(),
+                    ("id", integer("Webhook id")),
+                    ("force", boolean("Delete even though workflows send to it")),
+                ],
                 &["project", "id"],
             ),
             true,
@@ -6239,9 +6243,14 @@ async fn delete_webhook(
 ) -> Outcome {
     let project = args.req_str("project")?;
     let id = args.req_i64("id")?;
+    let force = args.opt_bool("force")?.unwrap_or(false);
     args.finish()?;
     write_tool(store, request, move |tx| {
-        webhooks::delete(tx, now_millis(), &p, &project, id)?;
+        if force {
+            webhooks::delete_used(tx, now_millis(), &p, &project, id)?;
+        } else {
+            webhooks::delete(tx, now_millis(), &p, &project, id)?;
+        }
         Ok(made(
             format!("Deleted webhook {id}"),
             json!({ "deleted": id }),
