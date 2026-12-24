@@ -791,6 +791,9 @@ requirements in their order.
 `project`. Read only. The ideas with stage and version, and every link between
 them. Who may change what is the same as in "Ideas" of `api.md`.
 
+The idea tools work on initiatives, since every idea is one. They take idea
+numbers, not initiative ids, and what they change shows in `get_initiative`.
+
 ### `get_idea`
 
 `project`, `number`. Read only. One idea with requirements, links and

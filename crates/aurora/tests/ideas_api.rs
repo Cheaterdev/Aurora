@@ -295,3 +295,242 @@ fn ideas_keep_their_rules_over_api_and_mcp_and_survive_a_kill() {
     server.kill();
     assert_checks_green(&db, "after the second kill");
 }
+
+/// Adds a person who is no approver to the data file and returns their id.
+fn seed_member(db: &Path) -> i64 {
+    let conn = aurora_store::rusqlite::Connection::open(db).expect("open");
+    conn.query_row(
+        "INSERT INTO user (name, kind, role) VALUES ('ann', 'human', 'member') RETURNING id",
+        [],
+        |row| row.get(0),
+    )
+    .expect("a member")
+}
+
+/// The key of a user, made by the owner.
+fn key_for(addr: &str, owner: &str, user: i64) -> String {
+    let body = json!({"name": "k", "scope": "write", "user_id": user});
+    let made = call(addr, owner, "POST", "/api/v1/keys", body);
+    assert_eq!(made.0, 201, "{}", made.1);
+    made.1["key"].as_str().expect("key").to_string()
+}
+
+/// A tool call that must succeed, and what it answered.
+fn done(addr: &str, key: &str, name: &str, arguments: Value) -> Value {
+    let result = tool(addr, key, name, arguments);
+    assert_eq!(result["isError"], false, "{name}: {result}");
+    result["structuredContent"].clone()
+}
+
+/// The initiative that idea 1, made by `seed_proposal`, is.
+fn initiative(addr: &str, key: &str) -> Value {
+    let path = "/api/v1/projects/AA/initiatives";
+    let list = call(addr, key, "GET", path, Value::Null).1;
+    let id = &list[0]["id"];
+    call(addr, key, "GET", &format!("{path}/{id}"), Value::Null).1
+}
+
+#[test]
+fn the_idea_calls_work_on_the_initiative_and_give_no_new_rights() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let proposal = seed_proposal(&db);
+    let member_id = seed_member(&db);
+    let mut server = start(&db);
+    let addr = server.addr.clone();
+    let send = |key: &str, method: &str, path: &str, body: Value| {
+        call(&addr, key, method, &format!("{IDEAS}{path}"), body)
+    };
+
+    let bot = call(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/users",
+        json!({"name": "bot"}),
+    )
+    .1;
+    let agent = key_for(&addr, &owner, bot["id"].as_i64().expect("id"));
+    let member = key_for(&addr, &owner, member_id);
+    let document = call(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/projects/AA/documents",
+        json!({"title": "Notes"}),
+    );
+    assert_eq!(document.0, 201, "{}", document.1);
+    let document = document.1["id"].clone();
+
+    // The approval-like calls are refused for an agent and for a person who is
+    // no approver, over both surfaces, and change nothing.
+    let events = "SELECT COUNT(*) FROM event WHERE kind LIKE 'idea%' OR kind LIKE 'initiative%'";
+    let before = (count(&db, events), initiative(&addr, &owner));
+    for key in [&agent, &member] {
+        let calls = [
+            ("POST", "/1/stage", json!({"stage": "dropped"})),
+            (
+                "POST",
+                "/1/proposal/accept",
+                json!({"proposal_id": proposal}),
+            ),
+            (
+                "POST",
+                "/1/proposal/refuse",
+                json!({"proposal_id": proposal, "reason": "no"}),
+            ),
+            ("PUT", "/1/auto-accept", json!({})),
+            ("POST", "/1/plan-again", json!({})),
+        ];
+        for (method, path, body) in calls {
+            let refused = send(key, method, path, body);
+            assert_eq!(refused.0, 403, "{path}: {}", refused.1);
+        }
+        let tools = [
+            ("move_idea", json!({"stage": "dropped"})),
+            ("accept_idea_proposal", json!({"proposal_id": proposal})),
+            (
+                "refuse_idea_proposal",
+                json!({"proposal_id": proposal, "reason": "no"}),
+            ),
+        ];
+        for (name, mut arguments) in tools {
+            arguments["project"] = json!("AA");
+            arguments["number"] = json!(1);
+            let refused = tool(&addr, key, name, arguments);
+            assert_eq!(refused["isError"], true, "{name}: {refused}");
+        }
+    }
+    // Past `proposed` an agent edits nothing through the old calls.
+    let edits = [
+        ("PATCH", "/1", json!({"body": "mine"})),
+        (
+            "POST",
+            "/1/requirements",
+            json!({"text": "x", "kind": "must"}),
+        ),
+        ("POST", "/1/documents", json!({"document_id": document})),
+    ];
+    for (method, path, body) in edits {
+        let refused = send(&agent, method, path, body);
+        assert_eq!(refused.0, 403, "{path}: {}", refused.1);
+    }
+    assert_eq!(before, (count(&db, events), initiative(&addr, &owner)));
+
+    // An agent's draft, made and edited through the tools, then the routes.
+    let at = |more: Value| {
+        let mut arguments = json!({"project": "AA", "number": 2});
+        for (name, value) in more.as_object().expect("an object") {
+            arguments[name] = value.clone();
+        }
+        arguments
+    };
+    done(
+        &addr,
+        &agent,
+        "create_idea",
+        json!({"project": "AA", "title": "Sync"}),
+    );
+    done(
+        &addr,
+        &agent,
+        "update_idea",
+        at(json!({"body": "Two ways"})),
+    );
+    let requirement = done(
+        &addr,
+        &agent,
+        "add_idea_requirement",
+        at(json!({"text": "Syncs", "kind": "must"})),
+    )["id"]
+        .clone();
+    done(
+        &addr,
+        &agent,
+        "update_idea_requirement",
+        at(json!({"requirement_id": requirement, "text": "Syncs both ways"})),
+    );
+    done(
+        &addr,
+        &agent,
+        "attach_idea_document",
+        at(json!({"document_id": document})),
+    );
+    // A link to an idea past `proposed` is an edit of that one too.
+    let refused = tool(
+        &addr,
+        &agent,
+        "link_ideas",
+        at(json!({"kind": "refines", "to": 1})),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    let read = done(&addr, &agent, "get_idea", at(json!({})));
+    assert_eq!(read["body"], "Two ways", "{read}");
+    assert_eq!(read["requirements"][0]["text"], "Syncs both ways", "{read}");
+
+    let path = "/api/v1/projects/AA/initiatives";
+    let listed = call(&addr, &owner, "GET", path, Value::Null).1;
+    let held = listed
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|i| i["name"] == "Sync")
+        .expect("the idea's initiative")["id"]
+        .clone();
+    let held = format!("{path}/{held}");
+    let shown = call(&addr, &owner, "GET", &held, Value::Null).1;
+    assert_eq!(shown["description"], "Two ways", "{shown}");
+    assert_eq!(shown["status"], "proposed", "{shown}");
+    assert_eq!(shown["requirements"][0]["id"], requirement, "{shown}");
+    assert_eq!(shown["documents"][0]["id"], document, "{shown}");
+
+    done(
+        &addr,
+        &agent,
+        "remove_idea_requirement",
+        at(json!({"requirement_id": requirement})),
+    );
+    done(
+        &addr,
+        &agent,
+        "detach_idea_document",
+        at(json!({"link_id": read["documents"][0]["link_id"]})),
+    );
+    let shown = call(&addr, &owner, "GET", &held, Value::Null).1;
+    assert_eq!(shown["requirements"], json!([]), "{shown}");
+    assert_eq!(shown["documents"], json!([]), "{shown}");
+
+    let made = send(&agent, "POST", "", json!({"title": "Share"}));
+    assert_eq!(made.0, 201, "{}", made.1);
+    let linked = send(
+        &agent,
+        "POST",
+        "/3/links",
+        json!({"kind": "depends_on", "to": 2}),
+    );
+    assert_eq!(linked.0, 201, "{}", linked.1);
+    let shown = call(&addr, &owner, "GET", &held, Value::Null).1;
+    assert_eq!(shown["links"][0]["kind"], "depends_on", "{shown}");
+    done(
+        &addr,
+        &agent,
+        "unlink_ideas",
+        json!({"project": "AA", "number": 3, "link_id": linked.1["id"]}),
+    );
+    let shown = call(&addr, &owner, "GET", &held, Value::Null).1;
+    assert_eq!(shown["links"], json!([]), "{shown}");
+
+    // The owner's approval through the old call is the initiative's approval,
+    // and a named approver may use it too.
+    let approver = format!("/api/v1/projects/AA/idea-approvers/{member_id}");
+    assert_eq!(call(&addr, &owner, "PUT", &approver, json!({})).0, 200);
+    let approved = send(&member, "POST", "/2/stage", json!({"stage": "approved"}));
+    assert_eq!(approved.0, 200, "{}", approved.1);
+    let shown = call(&addr, &owner, "GET", &held, Value::Null).1;
+    assert_eq!(shown["status"], "planned", "{shown}");
+    assert_eq!(shown["approved_version"], shown["version"], "{shown}");
+
+    server.kill();
+    assert_checks_green(&db, "after the old calls");
+}

@@ -2500,6 +2500,12 @@ Initiative names are unique in a project and idea titles need not be: an idea
 whose title is taken gets an initiative named `title (idea N)` and keeps its own
 title. Renaming the initiative renames the idea.
 
+**The idea calls stay.** The routes below and the [idea tools](mcp.md#list_ideas)
+read and write these initiatives, with idea numbers and the idea permissions; an
+initiative's id is not an idea number. What they change shows on the initiative,
+and they allow nobody anything the initiative refuses: an agent approves nothing
+and edits nothing past `proposed` through either.
+
 **Upgrade.** The first start of this version moves every idea into an
 initiative, after the usual backup and in one transaction. An idea that already
 had one (from an accepted proposal) moves into it: the initiative keeps its
