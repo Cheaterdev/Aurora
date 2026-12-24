@@ -153,6 +153,10 @@ struct Body {
     /// The person who confirmed this firing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmed_by: Option<i64>,
+    /// For a block acting as a rule: the firing whose work it answered. Runs
+    /// it sets off are that firing's, as those of a rule were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    behind: Option<i64>,
     /// The blocks after `link`, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chain: Vec<Link>,
@@ -282,6 +286,24 @@ pub(crate) fn firing_behind(conn: &Connection, event: &Event) -> Result<Option<i
     }
 }
 
+/// The firing whose work a rule answering `event` takes part in: the one behind
+/// the event, or behind the rules which passed it on. A rule itself is none.
+fn answered(conn: &Connection, event: &Event) -> Result<Option<i64>, StoreError> {
+    let Some(firing) = firing_behind(conn, event)? else {
+        return Ok(None);
+    };
+    Ok(conn
+        .query_row(
+            "SELECT f.id FROM workflow_firing f LEFT JOIN workflow w ON w.id = f.workflow_id
+             WHERE f.id = COALESCE((SELECT json_extract(body_json, '$.behind')
+                                    FROM workflow_firing WHERE id = ?1), ?1)
+               AND (w.from_rule_version IS NULL OR w.from_rule_version <> w.version)",
+            [firing],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Puts the events `first..=last`, which came out of a firing's work without
 /// being its own writes (`>`), on its path: the runs they set off are then runs
 /// of its workflow. An event already on a path keeps it.
@@ -355,13 +377,83 @@ fn way_through(
     Ok(Some(origin))
 }
 
-/// `issue_id` is absent for an event without a card, which no run or card
-/// write can have caused.
+/// The rules which had caused `event` before they became workflows, as the
+/// steps of those workflows: the events they wrote and the runs they started
+/// still count against the loop limits.
+fn carried_chain(conn: &Connection, event: &Event) -> Result<Vec<String>, StoreError> {
+    let mut chains: Vec<String> = Vec::new();
+    let mut read = |sql: &str, id: i64| -> Result<(), StoreError> {
+        let mut stmt = conn.prepare(sql)?;
+        for chain in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+            chains.push(chain?);
+        }
+        Ok(())
+    };
+    read(
+        "SELECT chain FROM automation_origin WHERE event_id = ?1",
+        event.id,
+    )?;
+    if event.entity_kind == "run" {
+        read(
+            "SELECT chain FROM automation_run_origin WHERE run_id = ?1",
+            event.entity_id,
+        )?;
+    }
+    if event.kind == crate::initiatives::COMPLETED_KIND && event.entity_kind == "initiative" {
+        read(
+            "SELECT o.chain FROM issue i
+             JOIN event e ON e.entity_kind = 'issue' AND e.entity_id = i.id
+                         AND e.kind = 'issue.created'
+             JOIN automation_origin o ON o.event_id = e.id
+             WHERE i.initiative_id = ?1 AND i.archived = 0",
+            event.entity_id,
+        )?;
+    }
+    let mut steps = Vec::new();
+    for chain in chains {
+        for rule in serde_json::from_str::<Vec<i64>>(&chain)? {
+            let workflow: Option<i64> = conn
+                .query_row(
+                    "SELECT workflow_id FROM workflow_rule WHERE rule_id = ?1",
+                    [rule],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            // A deleted rule still makes the chain one deeper.
+            let step = match workflow {
+                Some(id) => step_key(id, "step-1"),
+                None => step_key(0, &rule.to_string()),
+            };
+            if !steps.contains(&step) {
+                steps.push(step);
+            }
+        }
+    }
+    Ok(steps)
+}
+
+/// [`traced`], with what the rules had recorded.
 fn origin_of(
     conn: &Connection,
     event: &Event,
     issue_id: Option<i64>,
 ) -> Result<Origin, StoreError> {
+    let mut origin = traced(conn, event, issue_id)?;
+    let mut direct = carried_chain(conn, event)?;
+    if !direct.is_empty() {
+        for step in origin.direct {
+            if !direct.contains(&step) {
+                direct.push(step);
+            }
+        }
+        origin.direct = direct;
+    }
+    Ok(origin)
+}
+
+/// `issue_id` is absent for an event without a card, which no run or card
+/// write can have caused.
+fn traced(conn: &Connection, event: &Event, issue_id: Option<i64>) -> Result<Origin, StoreError> {
     let written = way_through(
         conn,
         "id = (SELECT firing_id FROM workflow_firing_event
@@ -471,7 +563,11 @@ pub(crate) fn inherit_mark(
     let firing: Option<(i64, i64, String, String)> = tx
         .query_row(
             "SELECT f.workflow_id, f.workflow_version, f.link_key, f.body_json
-             FROM workflow_firing_event w JOIN workflow_firing f ON f.id = w.firing_id
+             FROM workflow_firing_event w
+             JOIN workflow_firing r ON r.id = w.firing_id
+             JOIN workflow_firing f ON f.id = COALESCE(
+                 CASE WHEN json_valid(r.body_json)
+                      THEN json_extract(r.body_json, '$.behind') END, r.id)
              WHERE w.workflow_id = 0 AND w.link_key IN ('', '>') AND w.event_id = ?1",
             [trigger_event_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -874,7 +970,11 @@ pub fn step_with(
     if let Some(due) = next_due(tx, now, settings.agent_steps, true)? {
         return fire(tx, now, settings, starter, due);
     }
-    if ingest(tx, now, settings.agent_steps)? || workflow_check::settle(tx, now)? {
+    // What the rules had not handled when they became workflows goes first.
+    if hand_over(tx, now)?
+        || ingest(tx, now, settings.agent_steps)?
+        || workflow_check::settle(tx, now)?
+    {
         return Ok(Step {
             more: true,
             started: Vec::new(),
@@ -959,8 +1059,40 @@ fn ingest(tx: &Transaction<'_>, now: i64, agent_steps: bool) -> Result<bool, Sto
     let Some(event) = next.first() else {
         return Ok(false);
     };
-    match_event(tx, now, event, agent_steps)?;
+    match_event(tx, now, event, agent_steps, false)?;
     events::ack_background(tx, now, CONSUMER, event.id)?;
+    Ok(true)
+}
+
+/// Takes one of the events the rules had not handled for the workflows made of
+/// them, which the engine had already read. Their cursor is the rules' own, so
+/// retention keeps what is still to come.
+fn hand_over(tx: &Transaction<'_>, now: i64) -> Result<bool, StoreError> {
+    let through: Option<i64> = tx
+        .query_row(
+            "SELECT through_event FROM rule_handover WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(through) = through else {
+        return Ok(false);
+    };
+    let cursor = events::get_cursor(tx, automations::CONSUMER)?;
+    let next = events::read_events(tx, cursor.last_event_id, Some(1), &EventFilter::default())?;
+    match next.first().filter(|e| e.id <= through) {
+        Some(event) => {
+            match_event(tx, now, event, false, true)?;
+            events::ack_background(tx, now, automations::CONSUMER, event.id)?;
+        }
+        None => {
+            tx.execute("DELETE FROM rule_handover", [])?;
+            tx.execute(
+                "DELETE FROM consumer_cursor WHERE name = ?1",
+                [automations::CONSUMER],
+            )?;
+        }
+    }
     Ok(true)
 }
 
@@ -1102,6 +1234,7 @@ fn match_event(
     now: i64,
     event: &Event,
     agent_steps: bool,
+    rules_only: bool,
 ) -> Result<(), StoreError> {
     let Some(project_id) = event.project_id else {
         return Ok(());
@@ -1112,6 +1245,12 @@ fn match_event(
     let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
         r.get(0)
     })?;
+    // For rules only, everything else has seen this event.
+    let matched = || -> Result<Vec<Workflow>, StoreError> {
+        let mut found = workflows::enabled_workflows(tx, &key)?;
+        found.retain(|w| !rules_only || w.unbudgeted());
+        Ok(found)
+    };
     // Before matching, so that the event which pauses a workflow is held too.
     for workflow in workflows::enabled_workflows(tx, &key)? {
         if (agent_steps || workflow.definition.links.iter().any(Link::is_block))
@@ -1154,14 +1293,14 @@ fn match_event(
     };
     let Some(issue_id) = issue_id else {
         if event.kind == crate::initiatives::COMPLETED_KIND && event.entity_kind == "initiative" {
-            match_completed(tx, now, project_id, &key, event, agent_steps)?;
+            match_completed(tx, now, project_id, event, agent_steps, matched()?)?;
         }
         return Ok(());
     };
     let Some(card) = card(tx, issue_id)? else {
         return Ok(());
     };
-    for workflow in workflows::enabled_workflows(tx, &key)? {
+    for workflow in matched()? {
         let since: i64 = tx.query_row(
             "SELECT since_event FROM workflow WHERE id = ?1",
             [workflow.id],
@@ -1219,11 +1358,11 @@ fn match_completed(
     tx: &Transaction<'_>,
     now: i64,
     project_id: i64,
-    key: &str,
     event: &Event,
     agent_steps: bool,
+    matched: Vec<Workflow>,
 ) -> Result<(), StoreError> {
-    for workflow in workflows::enabled_workflows(tx, key)? {
+    for workflow in matched {
         let since: i64 = tx.query_row(
             "SELECT since_event FROM workflow WHERE id = ?1",
             [workflow.id],
@@ -1299,6 +1438,7 @@ fn record(
         comment_id: None,
         created_issue: None,
         confirmed_by: None,
+        behind: None,
     };
     let settle = link.settle_millis();
     // While paused, even a link without a settle time collects its events.
@@ -2371,12 +2511,31 @@ fn act_block(
                 "loop: the chain of {links} is already {depth} deep, the limit"
             ))));
         }
-        let recent: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM workflow_firing
-             WHERE workflow_id = ?1 AND link_key = ?2 AND state = 'fired' AND decided > ?3",
-            params![workflow.id, due.link_key, now.saturating_sub(MINUTE_MILLIS)],
-            |r| r.get(0),
-        )?;
+        let since = now.saturating_sub(MINUTE_MILLIS);
+        // A rule's own log, which also holds what it did before it was a
+        // workflow.
+        let as_rule: Option<i64> = tx
+            .query_row(
+                "SELECT rule_id FROM workflow_rule WHERE workflow_id = ?1",
+                [workflow.id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .filter(|_| workflow.unbudgeted());
+        let recent: i64 = match as_rule {
+            Some(rule_id) => tx.query_row(
+                "SELECT COUNT(*) FROM automation_firing
+                 WHERE rule_id = ?1 AND outcome = 'fired' AND time > ?2",
+                params![rule_id, since],
+                |r| r.get(0),
+            )?,
+            None => tx.query_row(
+                "SELECT COUNT(*) FROM workflow_firing
+                 WHERE workflow_id = ?1 AND link_key = ?2 AND state = 'fired' AND decided > ?3",
+                params![workflow.id, due.link_key, since],
+                |r| r.get(0),
+            )?,
+        };
         if recent >= rules.per_minute {
             return Ok(Err(No::RateLimited(rules.per_minute)));
         }
@@ -2409,6 +2568,21 @@ fn act_block(
     // What answers a limited run stays under its limits.
     let _under = crate::workflow_limits::answering(tx, event)?
         .map(|limits| UnderLimits::enter(Some(limits)));
+    let behind = if workflow.unbudgeted() && body.link.is_block() {
+        answered(tx, event)?
+    } else {
+        None
+    };
+    if let Some(behind) = behind {
+        // Before the blocks: a run started for the event takes its mark from
+        // this.
+        follow(tx, behind, event.id, event.id)?;
+        tx.execute(
+            "UPDATE workflow_firing SET body_json = json_set(body_json, '$.behind', ?1)
+             WHERE id = ?2",
+            params![behind, due.id],
+        )?;
+    }
     let own = workflow_plan::before_own_write(tx, workflow.id)?;
     let alone = body.segment().nth(1).is_none();
     let before = events::latest_event_id(tx)?;
@@ -2520,6 +2694,10 @@ fn act_block(
             },
         )?;
         if !made.duplicate {
+            // The run stays that of the work it answers, under its limits.
+            if behind.is_some() {
+                inherit_mark(tx, made.run.id, event.id)?;
+            }
             run = Some(Box::new(made));
         } else if !workflow.unbudgeted() {
             // To a rule, the run another one started for the event is its own.

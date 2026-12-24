@@ -3442,8 +3442,9 @@ off) and the project is on its list; an agent that is disabled has no such
 right. An extension needs the `automations.manage` permission. Changes take a
 request id. The same operations are MCP tools (`list_automations`,
 `get_automation`, `create_automation`, `update_automation`, `enable_automation`,
-`disable_automation`, `delete_automation`, `list_automation_firings`) and a page,
-`/p/{key}/automations`, for people.
+`disable_automation`, `delete_automation`, `list_automation_firings`). Each rule
+is stored as a workflow (see "Read and written as rules" in
+`docs/workflows.md`), which people see on the project's Workflows page.
 
 A rule is `{id, project, name, enabled, trigger: {event}, condition, actions,
 created_by, created, updated, last_firing: {time, outcome} | null}`. A firing is

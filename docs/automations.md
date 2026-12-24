@@ -3,11 +3,21 @@
 Simple rules that react to events without writing an extension: **when** an
 event happens, **if** a condition holds, **then** do up to five actions. Rules
 belong to a project and are managed through the REST API (see "Automations" in
-`docs/api.md`), through MCP tools (`docs/mcp.md`) and on the page
-`/p/<key>/automations`, where a rule is created or edited as JSON in a text box
-and each rule has an on/off switch, its last firing and the firing log. The dry
-run `POST /projects/{key}/automations/test` shows what a rule would do without
+`docs/api.md`) and through MCP tools (`docs/mcp.md`). Each rule is stored as a
+[workflow](workflows.md#read-and-written-as-rules), so it is also listed, edited
+and switched on the project's Workflows page, which shows the firing log; the
+old address `/p/<key>/automations` leads there. The dry run
+`POST /projects/{key}/automations/test` shows what a rule would do without
 doing it.
+
+## The upgrade from separate rules
+
+Upgrading turns every rule into a workflow with the same on/off state, in one
+transaction. Events the rules had not yet handled are handled once, in their
+order, by these workflows. Nothing else starts: a new workflow does not look
+back at earlier events. A rule which was on but could not act (for example its
+column or agent is gone) is switched off, and the workflow says why; fix it and
+turn it on again. Loop marks and the count of firings per minute carry over.
 
 A rule:
 
@@ -120,8 +130,8 @@ an agent that starts on assignment starts a run in the usual way.
 
 ## Exactly once
 
-The server runs one internal consumer (cursor `automations`). A firing, its
-effects, the events they write and the cursor move are one transaction, and a
+Rules run in the workflow engine. A firing, its
+effects and the events they write are one transaction, and a
 rule has at most one firing per event, so a crash or a repeated delivery never
 fires a rule twice. Killing the server mid-way leaves nothing of the firing;
 after the restart the rule fires once.
@@ -170,5 +180,7 @@ A condition that does not hold logs nothing. `automation.fired` and
 
 ## Events
 
-`automation.created`, `.updated`, `.enabled`, `.disabled`, `.deleted`,
-`.fired`, `.refused` and `.rate_limited`. They are not delivered to extensions.
+Firings write `automation.fired`, `.refused` and `.rate_limited`. Creating,
+changing, switching and deleting a rule writes the `workflow.*` events of its
+workflow (the upgrade writes one `automation.disabled` for each rule it takes
+over). None of the `automation.*` events are delivered to extensions.

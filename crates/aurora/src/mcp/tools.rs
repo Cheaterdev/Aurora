@@ -34,6 +34,7 @@ use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
 use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
+use aurora_store::workflows::rule_view;
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
 use aurora_store::{artifact_review, artifacts, test_definitions, validation_policy};
@@ -5557,7 +5558,7 @@ async fn list_automations(store: &Store, mut args: Args) -> Outcome {
     let project = args.req_str("project")?;
     args.finish()?;
     let rules = store
-        .read(move |c| automations::list_rules(c, &project))
+        .read(move |c| rule_view::list_rules(c, &project))
         .await
         .map_err(describe)?;
     let names: Vec<String> = rules
@@ -5582,7 +5583,7 @@ async fn get_automation(store: &Store, mut args: Args) -> Outcome {
     let id = args.req_i64("id")?;
     args.finish()?;
     let rule = store
-        .read(move |c| automations::get_rule(c, &project, id))
+        .read(move |c| rule_view::get_rule(c, &project, id))
         .await
         .map_err(describe)?;
     done(format!("Rule {} {:?}", rule.id, rule.name), js(&rule))
@@ -5603,7 +5604,7 @@ async fn create_automation(
     let enabled = args.opt_bool("enabled")?;
     args.finish()?;
     write_tool(store, request, move |tx| {
-        let rule = automations::create_rule(
+        let rule = rule_view::create_rule(
             tx,
             now_millis(),
             &p,
@@ -5643,7 +5644,7 @@ async fn update_automation(
         return Err("nothing to change: pass name, trigger, condition or actions".into());
     }
     write_tool(store, request, move |tx| {
-        let rule = automations::update_rule(
+        let rule = rule_view::update_rule(
             tx,
             now_millis(),
             &p,
@@ -5675,7 +5676,7 @@ async fn set_automation_enabled(
     let id = args.req_i64("id")?;
     args.finish()?;
     write_tool(store, request, move |tx| {
-        let rule = automations::set_enabled(tx, now_millis(), &p, &project, id, enabled)?;
+        let rule = rule_view::set_enabled(tx, now_millis(), &p, &project, id, enabled)?;
         Ok(made(
             format!(
                 "Rule {} {:?} is {}",
@@ -5699,7 +5700,7 @@ async fn delete_automation(
     let id = args.req_i64("id")?;
     args.finish()?;
     write_tool(store, request, move |tx| {
-        automations::delete_rule(tx, now_millis(), &p, &project, id)?;
+        rule_view::delete_rule(tx, now_millis(), &p, &project, id)?;
         Ok(made(format!("Deleted rule {id}"), json!({ "deleted": id })))
     })
     .await
@@ -5712,7 +5713,7 @@ async fn list_automation_firings(store: &Store, mut args: Args) -> Outcome {
     let limit = args.opt_i64("limit")?;
     args.finish()?;
     let list = store
-        .read(move |c| automations::list_firings(c, &project, rule, before, limit))
+        .read(move |c| rule_view::list_firings(c, &project, rule, before, limit))
         .await
         .map_err(describe)?;
     let next = list.last().map(|f| f.id);

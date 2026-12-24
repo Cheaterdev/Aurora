@@ -2736,7 +2736,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         "/p/WEB",
         "/p/WEB/documents",
         "/p/WEB/initiatives",
-        "/p/WEB/automations",
+        "/p/WEB/workflows",
         "/p/WEB/webhooks",
     ];
     let mut titles = Vec::new();
@@ -2768,7 +2768,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         ("/runs", "href=\"/runs\" aria-current=\"page\""),
         ("/p/WEB/documents", "/documents\" aria-current=\"page\""),
         ("/p/WEB/webhooks", "/webhooks\" aria-current=\"page\""),
-        ("/p/WEB/automations", "/automations\" aria-current=\"page\""),
+        ("/p/WEB/workflows", "/workflows\" aria-current=\"page\""),
         ("/p/WEB/initiatives", "/initiatives\" aria-current=\"page\""),
     ] {
         let resp = get(server.addr, path, Some(&cookie)).await;
@@ -2812,7 +2812,6 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/p/WEB/ideas/graph",
         "/p/WEB/graph",
         "/p/WEB/settings/contexts",
-        "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/webhooks",
     ] {
@@ -2882,7 +2881,6 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
         "/p/WEB/documents",
         "/p/WEB/ideas",
         "/p/WEB/graph",
-        "/p/WEB/automations",
         "/p/WEB/workflows",
         "/p/WEB/validation",
         "/p/WEB/webhooks",

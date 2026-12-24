@@ -271,7 +271,7 @@ fn killing_the_server_in_the_middle_of_a_firing_fires_the_rule_once_after_the_re
     let dir = tempfile::tempdir().expect("a folder");
     let db = dir.path().join("test.db");
     let owner = bootstrap(&db);
-    let mut server = start(&db, Some("automation_mid_fire"));
+    let mut server = start(&db, Some("workflow_mid_fire"));
     let addr = server.addr.clone();
     let (_, done) = board(&addr, &owner);
     ok(

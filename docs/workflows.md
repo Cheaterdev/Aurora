@@ -373,11 +373,11 @@ a straight line.
 
 ### Blocks that took over a rule
 
-A converter makes a workflow that does what an
-[automation rule](automations.md) does, and marks it as having taken over the
-rule. Nothing calls it yet: rules still run as rules, and nothing in the API
-converts one or sets the mark. See [Read and written as rules](#read-and-written-as-rules)
-for the other direction.
+Every [automation rule](automations.md) is a workflow which does what the rule
+does and is marked as having taken over the rule: the upgrade converts the rules
+there were ([how](automations.md#the-upgrade-from-separate-rules)), and a rule
+made later is stored the same way. See
+[Read and written as rules](#read-and-written-as-rules).
 
 The workflow is on or off as the rule is and has one action block per action,
 each after the one before. It has the rule's name, with `/` and `\` replaced by
@@ -396,6 +396,8 @@ Until its definition is edited, such a workflow acts as the rule did:
 - a start of an agent that another block already made for the same event counts
   as done;
 - it also sees planning cards and plan check runs;
+- answering the work of another workflow, what it sets off (runs included)
+  stays that workflow's, under its limits;
 - what one event set off acts before the next event is judged, so a condition
   sees the changes of earlier firings, also when several events are waiting. A
   paused workflow's firings wait and hold nothing up.
@@ -409,10 +411,9 @@ most one a minute per workflow, in place of `automation.rate_limited`.
 
 ### Read and written as rules
 
-The store can serve the automation operations (list, read, create, change, on,
-off, delete, dry run, firing log) from the workflows that stand for a rule,
-with the answers and refusals rules give. The REST API, MCP and pages do not use
-it yet.
+The automation operations of the REST API and MCP (list, read, create, change,
+on, off, delete, dry run, firing log) work on the workflows that stand for a
+rule, with the answers and refusals rules give.
 
 - A rule keeps its id, and a new one gets an id no rule has had. What the
   workflow does is added to the same [firing log](automations.md#the-firing-log),

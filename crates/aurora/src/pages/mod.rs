@@ -286,12 +286,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/ideas/{number}/links/{id}/remove",
             post(ideas::remove_link),
         )
-        .route("/p/{key}/automations/new", post(automations::create))
-        .route("/p/{key}/automations/{id}/save", post(automations::save))
-        .route(
-            "/p/{key}/automations/{id}/toggle",
-            post(automations::toggle),
-        )
         .route("/p/{key}/workflow-new", post(workflow_editor::create))
         .route("/p/{key}/workflow-import", post(workflow_editor::import))
         .route("/p/{key}/workflows/{name}", post(workflow_editor::save))

@@ -435,8 +435,6 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
     for (path, text) in [
         ("/p/WEB/initiatives", "No initiatives yet."),
         ("/p/WEB/documents", "No documents yet."),
-        ("/p/WEB/automations", "No rules yet."),
-        ("/p/WEB/automations", "Nothing has fired yet."),
         ("/p/WEB/webhooks", "No webhooks yet."),
         ("/search?q=nothing", "Nothing found"),
     ] {
@@ -449,7 +447,6 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         ("/p/WEB/initiatives", "new-initiative"),
         ("/p/WEB/documents", "new-document"),
         ("/p/WEB/ideas", "new-idea"),
-        ("/p/WEB/automations", "rule-sheet-new"),
         ("/p/WEB/webhooks", "hook-new"),
     ] {
         let page = server.page(path).await;
@@ -510,7 +507,6 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         format!("/p/WEB/{number}"),
         "/p/WEB/documents".to_string(),
         "/p/WEB/initiatives".to_string(),
-        "/p/WEB/automations".to_string(),
         "/p/WEB/webhooks".to_string(),
         "/p/WEB/workflows".to_string(),
         "/p/WEB/workflow-new".to_string(),

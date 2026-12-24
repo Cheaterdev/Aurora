@@ -1303,9 +1303,9 @@ fn every_run_that_grows_out_of_a_node_run_is_limited_and_counted() {
     // The stop writes a comment, which the rule `assign` would answer: count
     // only after everything that reacts to events has read the log to its end.
     let settled = "SELECT COUNT(*) FROM consumer_cursor
-                   WHERE name IN ('workflow-engine', 'automations', 'runner')
+                   WHERE name IN ('workflow-engine', 'runner')
                      AND last_event_id = (SELECT MAX(id) FROM event)";
-    wait_for(&db, settled, 3);
+    wait_for(&db, settled, 2);
     assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 6);
     drop(server);
     assert_checks_green(&db, "after the counted runs");

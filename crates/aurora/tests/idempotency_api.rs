@@ -3638,9 +3638,10 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         ),
         (
             "create_automation",
-            json!({"project": "TRK", "name": "by-mcp", "trigger": "issue.archived",
+            // A rule is a workflow, so its name is one of the workflows' too.
+            json!({"project": "TRK", "name": "rule-by-mcp", "trigger": "issue.archived",
                    "actions": [{"kind": "comment", "text": "x"}]}),
-            json!({"project": "TRK", "name": "by-mcp-other", "trigger": "issue.archived",
+            json!({"project": "TRK", "name": "rule-by-mcp-other", "trigger": "issue.archived",
                    "actions": [{"kind": "comment", "text": "x"}]}),
         ),
         (

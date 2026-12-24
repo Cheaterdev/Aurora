@@ -29,6 +29,7 @@ mod rule_view;
 mod rules;
 mod send_webhook;
 mod start_agent;
+mod switch;
 
 fn owner() -> Principal {
     Principal {

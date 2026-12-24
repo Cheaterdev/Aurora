@@ -683,8 +683,6 @@
       setInitiativeStatus(button);
     } else if (action === 'delete-initiative-row') {
       deleteInitiativeRow(button);
-    } else if (action === 'delete-rule') {
-      deleteThing(button, '/automations/' + button.dataset.ruleId, 'Its firing log stays.');
     } else if (action === 'delete-webhook') {
       deleteThing(button, '/webhooks/' + button.dataset.webhookId, 'Nothing more is sent to its URL.');
     } else if (action === 'pin-notes-row') {

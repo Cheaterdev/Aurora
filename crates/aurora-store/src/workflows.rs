@@ -54,6 +54,7 @@ use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invali
 
 mod convert;
 pub mod rule_view;
+pub(crate) mod switch;
 
 pub use convert::convert_rule;
 

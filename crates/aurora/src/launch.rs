@@ -118,14 +118,6 @@ pub async fn run(
             .automation_per_minute
             .unwrap_or(automation_defaults.per_minute),
     };
-    let automations =
-        match crate::automations::spawn(store.clone(), rule_limits, runner.clone()).await {
-            Ok(task) => Some(task),
-            Err(err) => {
-                store.close().await;
-                return Err(err).context("starting automations");
-            }
-        };
     let webhooks = match crate::webhooks::spawn(
         store.clone(),
         crate::webhooks::Settings::from_config(&config),
@@ -158,20 +150,11 @@ pub async fn run(
         }
     };
     let stuck = Some(crate::notifications::spawn_stuck(store.clone()));
-    let timers: Vec<_> = [
-        schedule,
-        drill,
-        retention,
-        automations,
-        webhooks,
-        engine,
-        recheck,
-        stuck,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|task| task.abort_handle())
-    .collect();
+    let timers: Vec<_> = [schedule, drill, retention, webhooks, engine, recheck, stuck]
+        .into_iter()
+        .flatten()
+        .map(|task| task.abort_handle())
+        .collect();
     hooks.register("backup-timers", move || async move {
         for timer in timers {
             timer.abort();

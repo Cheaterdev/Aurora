@@ -753,6 +753,110 @@ fn a_crash_mid_migration_of_a_database_with_data_is_finished_by_the_restart() {
     assert_checks_green(&db, "after the final kill");
 }
 
+/// Rules with events waiting, upgraded by a server which is killed during the
+/// migration, then while it handles what waited: each event is handled once.
+#[test]
+fn kills_during_the_switch_to_workflows_handle_each_waiting_event_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("aurora.db");
+    // The last schema with rules of their own.
+    const RULES: i64 = 104;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let key = runtime.block_on(async {
+        let store = aurora_store::Store::open_at_version(&db, RULES as usize).expect("old db");
+        let key = common::owner_key(&store).await;
+        store
+            .write(|tx| {
+                let owner = aurora_store::auth::Principal {
+                    user_id: 1,
+                    role: aurora_store::auth::Role::Owner,
+                    scope: aurora_store::auth::Scope::Write,
+                };
+                aurora_store::projects::create_project(tx, 1, &owner, "TRK", "Tracker", None)?;
+                // The type and its event, as the old release wrote them.
+                tx.execute_batch(
+                    "INSERT INTO issue_type (id, project_id, name)
+                         SELECT 1, id, 'Task' FROM project;
+                     INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id, kind, payload_json)
+                         SELECT 1, 1, id, 'issue_type', 1, 'issue_type.created', '{\"name\":\"Task\"}'
+                         FROM project;",
+                )?;
+                let issue = aurora_store::issues::NewIssue {
+                    title: "one".into(),
+                    ..Default::default()
+                };
+                aurora_store::issues::create_issue(tx, 2, &owner, "TRK", issue)?;
+                aurora_store::automations::register_consumer(tx, 3)?;
+                let rule = serde_json::from_value(json!({
+                    "name": "note",
+                    "trigger": "issue.updated",
+                    "condition": {"field": "actor_id", "op": "eq", "value": 1},
+                    "actions": [{"kind": "comment", "text": "seen"}],
+                }))?;
+                aurora_store::automations::create_rule(tx, 4, &owner, "TRK", rule)?;
+                for (now, title) in [(5, "two"), (6, "three")] {
+                    let patch = aurora_store::issues::IssuePatch {
+                        title: Some(title.into()),
+                        ..Default::default()
+                    };
+                    aurora_store::issues::update_issue(tx, now, &owner, "TRK", 1, patch)?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("seed");
+        store.close().await;
+        key
+    });
+
+    let mut armed = Server::spawn(&db, Some("mid_migration"));
+    armed
+        .wait_ready(READY)
+        .expect_err("the server must die while migrating");
+    drop(armed);
+    assert_eq!(count(&db, "SELECT MAX(version) FROM schema_version"), RULES);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM workflow"), 0);
+
+    let mut armed = Server::spawn(&db, Some("workflow_mid_fire"));
+    assert!(armed.wait_exit(READY).is_some(), "the failpoint never hit");
+    drop(armed);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM comment"), 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM automation_firing"), 0);
+
+    let mut server = Server::spawn(&db, None);
+    server.wait_ready(READY).expect("ready");
+    let handled = || {
+        count(&db, "SELECT COUNT(*) FROM comment") == 2
+            && count(&db, "SELECT COUNT(*) FROM rule_handover") == 0
+    };
+    let until = std::time::Instant::now() + DIES;
+    while !handled() {
+        assert!(
+            std::time::Instant::now() < until,
+            "what waited was not handled"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(handled(), "handled more than once");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM automation_firing"), 2);
+    let listed = request(
+        &server.addr,
+        &key,
+        "GET",
+        "/api/v1/projects/TRK/automations",
+        None,
+        None,
+    )
+    .expect("rules")
+    .json();
+    assert_eq!(listed[0]["enabled"], true, "{listed}");
+    server.kill();
+    assert_checks_green(&db, "after the switch");
+}
+
 fn fresh_case(hit: u32, expect_backup: bool) {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("aurora.db");

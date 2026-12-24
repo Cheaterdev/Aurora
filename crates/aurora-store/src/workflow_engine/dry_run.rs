@@ -298,6 +298,7 @@ fn try_block(
                         comment_id: None,
                         created_issue: None,
                         confirmed_by: None,
+                        behind: None,
                         chain: Vec::new(),
                     },
                 )?,

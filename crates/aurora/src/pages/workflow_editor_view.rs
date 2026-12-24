@@ -165,11 +165,7 @@ fn rule_log(data: &ListData) -> Markup {
         @if !data.rule_log.is_empty() || data.paged {
             details.wf-rule-log #rule-log open[data.paged] {
                 summary { "Rule firing log" }
-                p.hint {
-                    "What the "
-                    a href={ "/p/" (key) "/automations" } { "automation rules" }
-                    " did, newest first."
-                }
+                p.hint { "What the automation rules did, newest first." }
                 (firing_table(data.now, &data.rule_log, data.older.map(|before| {
                     format!("/p/{key}/workflows?before={before}#rule-log")
                 })))

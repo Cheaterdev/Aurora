@@ -1003,7 +1003,9 @@ async fn the_rule_firing_log_is_readable_on_the_workflows_page() {
     // This server runs without the consumers.
     server
         .store
-        .write(|tx| aurora_store::automations::register_consumer(tx, aurora_store::now_millis()))
+        .write(|tx| {
+            aurora_store::workflow_engine::register_consumer(tx, aurora_store::now_millis())
+        })
         .await
         .unwrap();
     let rule = json!({"name": "greet <all>", "trigger": "issue.created",
@@ -1014,8 +1016,8 @@ async fn the_rule_firing_log_is_readable_on_the_workflows_page() {
     server
         .store
         .write(|tx| {
-            let limits = aurora_store::automations::Limits::default();
-            while aurora_store::automations::step(tx, aurora_store::now_millis(), limits)? {}
+            let now = aurora_store::now_millis();
+            while aurora_store::workflow_engine::step(tx, now, &NoAgents)?.more {}
             Ok(())
         })
         .await
@@ -1025,10 +1027,26 @@ async fn the_rule_firing_log_is_readable_on_the_workflows_page() {
     assert_eq!(list.status, 200);
     assert!(list.body.contains("Rule firing log"), "{}", list.body);
     assert!(list.body.contains("greet &lt;all&gt;"));
+    assert!(list.body.contains("data-outcome=\"fired\""));
+    // The rule stays in the list above the log.
     let older = server.page("/p/WEB/workflows?before=1").await;
     assert_eq!(older.status, 200);
-    assert!(!older.body.contains("greet &lt;all&gt;"));
+    assert!(!older.body.contains("data-outcome=\"fired\""));
     server.shutdown().await;
+}
+
+/// For an engine run whose workflows start no agent.
+struct NoAgents;
+
+impl aurora_store::workflow_engine::NodeStarter for NoAgents {
+    fn start_node(
+        &self,
+        _: &aurora_store::rusqlite::Transaction<'_>,
+        _: i64,
+        _: &aurora_store::workflow_engine::StartNode<'_>,
+    ) -> Result<aurora_store::runs::Created, aurora_store::StoreError> {
+        unreachable!("no block starts an agent here")
+    }
 }
 
 async fn new_issue(server: &Server, title: &str) {
