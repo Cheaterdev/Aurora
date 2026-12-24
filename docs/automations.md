@@ -122,7 +122,7 @@ card into a completed column is held to the project's completion policy and to
 human confirmation exactly as an agent's move is. If an action is refused or
 fails, none of the rule's actions stays applied and the firing is logged as
 `refused` (a policy or a limit said no) or `failed` (for example the column was
-deleted). The consumer carries on with the next event.
+deleted). The engine carries on with the next event.
 
 Comment text is stored as an ordinary comment and escaped when shown. A comment
 that mentions an agent starts it like any other mention. Assigning an issue to

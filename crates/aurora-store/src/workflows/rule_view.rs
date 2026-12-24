@@ -1,7 +1,7 @@
-//! Workflows read and written as automation rules: the operations of
-//! [`crate::automations`] over the workflows that stand for a rule
-//! (`workflow_rule`). A rule keeps its id and its firing log. Nothing in the
-//! server calls this yet.
+//! Workflows read and written as automation rules: the rule operations over the
+//! workflows that stand for a rule (`workflow_rule`). A rule keeps its id and
+//! its firing log. The rule grammar and its checks are in
+//! [`crate::automations`].
 //!
 //! A workflow is listed while it is as this view or the converter wrote it, or
 //! was edited into something a rule still says: one straight run of action
@@ -497,7 +497,7 @@ pub fn delete_rule(
     emit(tx, now, actor, &project, &workflow, "workflow.deleted")
 }
 
-/// [`automations::test_rule`], a saved rule being one of this view.
+/// The dry run, a saved rule being one of this view.
 pub fn test_rule(
     conn: &Connection,
     project_key: &str,

@@ -3,29 +3,15 @@
 //!
 //! A rule belongs to a project and has a **trigger** (an event kind), a
 //! **condition** (a small declarative structure) and an ordered list of up to
-//! [`MAX_ACTIONS`] **actions**. The server runs one internal consumer, named
-//! [`CONSUMER`], over the event log. For each event it finds the enabled rules
-//! of the event's project that trigger on its kind, evaluates their conditions
-//! against the event and the current state of its issue, and applies the
-//! actions as the automation user (role `agent`), so the completion policy and
-//! confirmation apply exactly as for an agent.
+//! [`MAX_ACTIONS`] **actions**. A rule is saved as a workflow
+//! ([`crate::workflows::rule_view`]) and the [`crate::workflow_engine`] acts on
+//! it. This module holds what the two share: the grammar, the checks made when
+//! a rule is saved, the dry run, the firing log and the automation user.
 //!
-//! # Exactly once
+//! The `automation` table holds the rules of before they were workflows. They
+//! are only read, by the upgrade which converts them.
 //!
-//! Delivery is at-least-once, so a firing is idempotent: the firing log row
-//! (`UNIQUE (rule_id, event_id)`), the effect of the actions, the events they
-//! write, and the consumer's cursor move are one transaction ([`step`]).
-//! Handling an event twice fires a rule once.
-//!
-//! # Loops
-//!
-//! Events written while a firing applies its actions are recorded in
-//! `automation_origin` with the rule chain that caused them and their depth.
-//! A rule never fires on an event whose chain already contains it, and no
-//! chain is longer than [`Limits::max_depth`]; a rule that fires more than
-//! [`Limits::per_minute`] times a minute is refused (and a warning event is
-//! written at most once a minute). A refusal is logged like a firing. A rule
-//! that is certain to retrigger itself (it has no condition and an action
+//! A rule that is certain to retrigger itself (it has no condition and an action
 //! writes the kind it triggers on) is rejected when it is saved.
 //!
 //! # Condition grammar
@@ -61,17 +47,13 @@
 //! # Triggers
 //!
 //! [`TRIGGERS`]: issue, comment and link events, the run events
-//! `run.finished` and `run.limit_hit`, and `initiative.completed`. A rule only
-//! ever sees events of its own project, and never a workflow's note about a
-//! limit or a refusal.
+//! `run.finished` and `run.limit_hit`, and `initiative.completed`.
 //!
 //! `initiative.completed` has no card of its own, so the issue fields of a
 //! condition are false for it (its `payload.title`, `payload.marked` and
 //! `payload.cards` can be compared). Its rules may use `create_card`, and every
 //! action that needs a card must come after it and acts on the new card; other
-//! combinations are refused when the rule is saved. An initiative completing
-//! again with a card a rule made in it still open or done counts as caused by
-//! that rule, so the rule does not fire on it again (the loop check below).
+//! combinations are refused when the rule is saved.
 //!
 //! # Actions
 //!
@@ -88,11 +70,7 @@
 //! project and the issue of the event. `start_agent` starts the agent on that
 //! issue through the same path as an assignment (queue, budgets, the agent's
 //! project list and context rules apply); the agent must be registered for the
-//! rule's project. If one action is refused or fails, none of the rule's
-//! actions stays applied and the firing is logged as `refused` or `failed`.
-//!
-//! Turning a rule on (or creating it) starts it from the current position of
-//! the log: events written before are never replayed to it.
+//! rule's project.
 
 use std::collections::BTreeSet;
 
@@ -102,14 +80,12 @@ use serde_json::{Value, json};
 
 use crate::StoreError;
 use crate::auth::{self, Principal, Role, Scope};
-use crate::events::{self, Event, EventFilter, Start};
-use crate::issues::{IssuePatch, MoveTarget};
-use crate::projects::{
-    Project, Rejection, UnderLimits, conflict, emit_as, get_project, invalid, not_found,
-};
-use crate::runs;
+use crate::events::{self, Event, EventFilter};
+use crate::issues::IssuePatch;
+use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
 
-/// The name of the internal consumer's cursor.
+/// The cursor the rules read the log with before they were workflows. The
+/// upgrade and the engine finish what waited behind it, then drop it.
 pub const CONSUMER: &str = "automations";
 pub const MAX_ACTIONS: usize = 5;
 pub const MAX_CONDITION_NODES: usize = 30;
@@ -236,53 +212,6 @@ impl Action {
             Action::StartAgent { .. } => "run.created",
         }
     }
-}
-
-/// What an automation asks of the runner to start an agent on an issue.
-pub struct StartAgent<'a> {
-    pub agent_id: i64,
-    pub project: &'a str,
-    pub number: i64,
-    /// The event the rule fired on: starting twice for it is one run.
-    pub trigger_event_id: i64,
-    /// The automation user.
-    pub actor: i64,
-    pub context_name: Option<&'a str>,
-}
-
-/// Starts runs for the `start_agent` action. The server's runner implements it
-/// with the path an assignment uses (queue, limits, context choice, first
-/// message), inside the transaction of the firing. The caller launches the
-/// processes of the runs [`step_with`] returns once that transaction commits.
-pub trait RunStarter {
-    fn start(
-        &self,
-        tx: &Transaction<'_>,
-        now: i64,
-        request: &StartAgent<'_>,
-    ) -> Result<runs::Created, StoreError>;
-}
-
-/// For callers that run no agents: `start_agent` is refused.
-struct NoRunner;
-
-impl RunStarter for NoRunner {
-    fn start(
-        &self,
-        _tx: &Transaction<'_>,
-        _now: i64,
-        _request: &StartAgent<'_>,
-    ) -> Result<runs::Created, StoreError> {
-        Err(conflict("this server cannot start agents"))
-    }
-}
-
-/// What one pass of the engine needs besides the transaction.
-struct Engine<'a> {
-    limits: Limits,
-    starter: &'a dyn RunStarter,
-    /// Runs the firings of this pass created, for the caller to launch.
-    started: Vec<runs::Created>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -593,7 +522,6 @@ struct RunFacts {
 
 struct IssueFacts {
     id: i64,
-    number: i64,
     identifier: String,
     title: String,
     column_id: i64,
@@ -726,7 +654,6 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
                 let key: String = r.get(1)?;
                 Ok(IssueFacts {
                     id: issue_id,
-                    number,
                     identifier: format!("{key}-{number}"),
                     title: r.get(2)?,
                     column_id: r.get(3)?,
@@ -1077,7 +1004,8 @@ fn rule_row(row: &Row<'_>) -> rusqlite::Result<Rule> {
     })
 }
 
-pub fn get_rule(conn: &Connection, project_key: &str, id: i64) -> Result<Rule, StoreError> {
+/// A rule of the `automation` table, as the upgrade reads it.
+pub(crate) fn get_rule(conn: &Connection, project_key: &str, id: i64) -> Result<Rule, StoreError> {
     conn.query_row(
         &format!("{RULE_SELECT} WHERE a.id = ?1 AND p.key = ?2"),
         params![id, project_key],
@@ -1085,15 +1013,6 @@ pub fn get_rule(conn: &Connection, project_key: &str, id: i64) -> Result<Rule, S
     )
     .optional()?
     .ok_or_else(|| not_found("automation"))
-}
-
-pub fn list_rules(conn: &Connection, project_key: &str) -> Result<Vec<Rule>, StoreError> {
-    let project = get_project(conn, project_key)?;
-    let mut stmt = conn.prepare(&format!(
-        "{RULE_SELECT} WHERE a.project_id = ?1 ORDER BY a.id"
-    ))?;
-    let rows = stmt.query_map([project.id], rule_row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Owners and members manage rules, and so do extensions (their permission is
@@ -1127,16 +1046,6 @@ pub(crate) fn require_manager(
     .into())
 }
 
-fn rule_payload(rule: &Rule) -> Value {
-    json!({
-        "name": rule.name,
-        "enabled": rule.enabled,
-        "trigger": rule.trigger.event,
-        "condition": rule.condition,
-        "actions": rule.actions,
-    })
-}
-
 /// [`require_manager`] for a project given by key, for the calls that only
 /// read (the dry run and the page).
 pub fn require_manager_of(
@@ -1146,188 +1055,6 @@ pub fn require_manager_of(
 ) -> Result<(), StoreError> {
     let project = get_project(conn, project_key)?;
     require_manager(conn, actor, &project)
-}
-
-pub fn create_rule(
-    tx: &Transaction<'_>,
-    now: i64,
-    actor: &Principal,
-    project_key: &str,
-    new: NewRule,
-) -> Result<Rule, StoreError> {
-    let project = get_project(tx, project_key)?;
-    require_manager(tx, actor, &project)?;
-    let checked = check(
-        tx,
-        &project,
-        &new.name,
-        new.trigger,
-        new.condition,
-        &new.actions,
-    )?;
-    let taken: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM automation WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE)",
-        params![project.id, checked.name],
-        |r| r.get(0),
-    )?;
-    if taken {
-        return Err(conflict(format!(
-            "project {} already has a rule named {}",
-            project.key, checked.name
-        )));
-    }
-    tx.execute(
-        "INSERT INTO automation (project_id, name, enabled, trigger_kind, condition_json,
-                                 actions_json, since_event, created_by, created, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-        params![
-            project.id,
-            checked.name,
-            new.enabled.unwrap_or(true),
-            checked.trigger.event,
-            checked.condition.to_string(),
-            serde_json::to_string(&checked.actions)?,
-            events::latest_event_id(tx)?,
-            actor.user_id,
-            now
-        ],
-    )?;
-    let rule = get_rule(tx, &project.key, tx.last_insert_rowid())?;
-    emit_as(
-        tx,
-        now,
-        Some(actor.user_id),
-        Some(project.id),
-        "automation",
-        rule.id,
-        "automation.created",
-        &rule_payload(&rule),
-    )?;
-    Ok(rule)
-}
-
-pub fn update_rule(
-    tx: &Transaction<'_>,
-    now: i64,
-    actor: &Principal,
-    project_key: &str,
-    id: i64,
-    patch: RulePatch,
-) -> Result<Rule, StoreError> {
-    let project = get_project(tx, project_key)?;
-    require_manager(tx, actor, &project)?;
-    let current = get_rule(tx, project_key, id)?;
-    let current_actions: Vec<Value> = current
-        .actions
-        .iter()
-        .map(serde_json::to_value)
-        .collect::<Result<_, _>>()?;
-    let checked = check(
-        tx,
-        &project,
-        patch.name.as_deref().unwrap_or(&current.name),
-        patch.trigger.unwrap_or(current.trigger.clone()),
-        Some(patch.condition.unwrap_or(current.condition.clone())),
-        patch.actions.as_deref().unwrap_or(&current_actions),
-    )?;
-    let clash: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM automation
-                        WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE AND id != ?3)",
-        params![project.id, checked.name, id],
-        |r| r.get(0),
-    )?;
-    if clash {
-        return Err(conflict(format!(
-            "project {} already has a rule named {}",
-            project.key, checked.name
-        )));
-    }
-    tx.execute(
-        "UPDATE automation SET name = ?1, trigger_kind = ?2, condition_json = ?3,
-                               actions_json = ?4, updated = ?5
-         WHERE id = ?6",
-        params![
-            checked.name,
-            checked.trigger.event,
-            checked.condition.to_string(),
-            serde_json::to_string(&checked.actions)?,
-            now,
-            id
-        ],
-    )?;
-    let rule = get_rule(tx, &project.key, id)?;
-    emit_as(
-        tx,
-        now,
-        Some(actor.user_id),
-        Some(project.id),
-        "automation",
-        id,
-        "automation.updated",
-        &rule_payload(&rule),
-    )?;
-    Ok(rule)
-}
-
-/// Turns a rule on or off. Turning it on starts it from the current position
-/// of the log. No change, no event.
-pub fn set_enabled(
-    tx: &Transaction<'_>,
-    now: i64,
-    actor: &Principal,
-    project_key: &str,
-    id: i64,
-    enabled: bool,
-) -> Result<Rule, StoreError> {
-    let project = get_project(tx, project_key)?;
-    require_manager(tx, actor, &project)?;
-    let current = get_rule(tx, project_key, id)?;
-    if current.enabled == enabled {
-        return Ok(current);
-    }
-    tx.execute(
-        "UPDATE automation SET enabled = ?1, since_event = ?2, updated = ?3 WHERE id = ?4",
-        params![enabled, events::latest_event_id(tx)?, now, id],
-    )?;
-    emit_as(
-        tx,
-        now,
-        Some(actor.user_id),
-        Some(project.id),
-        "automation",
-        id,
-        if enabled {
-            "automation.enabled"
-        } else {
-            "automation.disabled"
-        },
-        &json!({ "name": current.name }),
-    )?;
-    get_rule(tx, project_key, id)
-}
-
-pub fn delete_rule(
-    tx: &Transaction<'_>,
-    now: i64,
-    actor: &Principal,
-    project_key: &str,
-    id: i64,
-) -> Result<(), StoreError> {
-    let project = get_project(tx, project_key)?;
-    require_manager(tx, actor, &project)?;
-    let current = get_rule(tx, project_key, id)?;
-    tx.execute("DELETE FROM automation WHERE id = ?1", [id])?;
-    emit_as(
-        tx,
-        now,
-        Some(actor.user_id),
-        Some(project.id),
-        "automation",
-        id,
-        "automation.deleted",
-        &json!({ "name": current.name }),
-    )?;
-    Ok(())
 }
 
 /// Firings of a project, newest first; `rule` narrows to one rule and
@@ -1394,16 +1121,8 @@ pub struct TestResult {
 }
 
 /// Evaluates a rule against an event without changing anything: nothing is
-/// written, not even a firing, and no agent is started.
-pub fn test_rule(
-    conn: &Connection,
-    project_key: &str,
-    request: TestRequest,
-) -> Result<TestResult, StoreError> {
-    test_with(conn, project_key, request, get_rule)
-}
-
-/// [`test_rule`] with `saved` giving the rule a request names by id.
+/// written, not even a firing, and no agent is started. `saved` gives the rule
+/// a request names by id.
 pub(crate) fn test_with(
     conn: &Connection,
     project_key: &str,
@@ -1505,8 +1224,6 @@ pub(crate) fn test_with(
                     let title = render(title, &name, None, &facts, &actor_name);
                     // The card does not exist yet: later actions name it by title.
                     card = Some(Card {
-                        id: 0,
-                        number: 0,
                         identifier: String::new(),
                         title: title.clone(),
                     });
@@ -1528,13 +1245,7 @@ pub(crate) fn test_with(
     })
 }
 
-// ---- the engine ----
-
-/// Creates the consumer's cursor if it is missing; it starts at the newest
-/// event, so history from before automations existed is not replayed.
-pub fn register_consumer(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
-    events::register_consumer(tx, now, CONSUMER, Start::Latest).map(|_| ())
-}
+// ---- what the engine uses ----
 
 pub(crate) fn actor_principal(tx: &Transaction<'_>, now: i64) -> Result<Principal, StoreError> {
     let found: Option<i64> = tx
@@ -1579,254 +1290,6 @@ pub(crate) fn actor_principal(tx: &Transaction<'_>, now: i64) -> Result<Principa
     })
 }
 
-/// Handles the next event after the consumer's cursor, if there is one, and
-/// moves the cursor past it, all in the caller's transaction. Returns whether
-/// an event was handled; `false` means the consumer is caught up.
-pub fn step(tx: &Transaction<'_>, now: i64, limits: Limits) -> Result<bool, StoreError> {
-    step_with(tx, now, limits, &NoRunner).map(|(more, _)| more)
-}
-
-/// [`step`] where `start_agent` starts runs through `starter`. Also returns
-/// the runs the pass created: launch them once the transaction has committed
-/// (a run that is not launched is found by the runner's start-up checks).
-pub fn step_with(
-    tx: &Transaction<'_>,
-    now: i64,
-    limits: Limits,
-    starter: &dyn RunStarter,
-) -> Result<(bool, Vec<runs::Created>), StoreError> {
-    let mut engine = Engine {
-        limits,
-        starter,
-        started: Vec::new(),
-    };
-    let more = step_engine(tx, now, &mut engine)?;
-    Ok((more, engine.started))
-}
-
-fn step_engine(
-    tx: &Transaction<'_>,
-    now: i64,
-    engine: &mut Engine<'_>,
-) -> Result<bool, StoreError> {
-    let cursor = events::get_cursor(tx, CONSUMER)?;
-    let live: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM automation WHERE enabled = 1)",
-        [],
-        |r| r.get(0),
-    )?;
-    if !live {
-        // Nothing can fire; skip ahead in one write.
-        let latest = events::latest_event_id(tx)?;
-        if latest > cursor.last_event_id {
-            events::ack_background(tx, now, CONSUMER, latest)?;
-        }
-        return Ok(false);
-    }
-    let next = events::read_events(tx, cursor.last_event_id, Some(1), &EventFilter::default())?;
-    let Some(event) = next.first() else {
-        return Ok(false);
-    };
-    process_with(tx, now, engine, event)?;
-    events::ack_background(tx, now, CONSUMER, event.id)?;
-    Ok(true)
-}
-
-struct Origin {
-    depth: i64,
-    chain: Vec<i64>,
-}
-
-/// The chain of firings that caused `event`: recorded for the events a firing
-/// wrote, and, for a run event, for the run a firing started (the run ends
-/// long after the firing, so its events are not written by it).
-fn origin_of(conn: &Connection, event: &Event) -> Result<Origin, StoreError> {
-    let mut found: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT depth, chain FROM automation_origin WHERE event_id = ?1",
-            [event.id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if found.is_none() && event.entity_kind == "run" {
-        found = conn
-            .query_row(
-                "SELECT depth, chain FROM automation_run_origin WHERE run_id = ?1",
-                [event.entity_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-    }
-    let mut origin = match found {
-        Some((depth, chain)) => Origin {
-            depth,
-            chain: serde_json::from_str(&chain)?,
-        },
-        None => Origin {
-            depth: 0,
-            chain: Vec::new(),
-        },
-    };
-    if event.kind == CARDLESS_TRIGGER && event.entity_kind == "initiative" {
-        // Whoever finishes them, an initiative completes again through the
-        // cards rules made in it: that completion is caused by those rules.
-        let mut stmt = conn.prepare(
-            "SELECT o.depth, o.chain
-             FROM issue i
-             JOIN event e ON e.entity_kind = 'issue' AND e.entity_id = i.id
-                         AND e.kind = 'issue.created'
-             JOIN automation_origin o ON o.event_id = e.id
-             WHERE i.initiative_id = ?1 AND i.archived = 0",
-        )?;
-        let rows = stmt
-            .query_map([event.entity_id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (depth, chain) in rows {
-            origin.depth = origin.depth.max(depth);
-            for rule in serde_json::from_str::<Vec<i64>>(&chain)? {
-                if !origin.chain.contains(&rule) {
-                    origin.chain.push(rule);
-                }
-            }
-        }
-    }
-    Ok(origin)
-}
-
-/// Fires the rules `event` triggers. Safe to call again for the same event: a
-/// rule that already has a firing row for it is skipped.
-pub fn process_event(
-    tx: &Transaction<'_>,
-    now: i64,
-    limits: Limits,
-    event: &Event,
-) -> Result<(), StoreError> {
-    let mut engine = Engine {
-        limits,
-        starter: &NoRunner,
-        started: Vec::new(),
-    };
-    process_with(tx, now, &mut engine, event)
-}
-
-fn process_with(
-    tx: &Transaction<'_>,
-    now: i64,
-    engine: &mut Engine<'_>,
-    event: &Event,
-) -> Result<(), StoreError> {
-    let limits = engine.limits;
-    let Some(project_id) = event.project_id else {
-        return Ok(());
-    };
-    if event.kind.starts_with("automation.") || crate::projects::is_imported(&event.payload) {
-        return Ok(());
-    }
-    let ids: Vec<i64> = {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM automation
-             WHERE project_id = ?1 AND trigger_kind = ?2 AND enabled = 1 AND since_event < ?3
-             ORDER BY id",
-        )?;
-        stmt.query_map(params![project_id, event.kind, event.id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?
-    };
-    if ids.is_empty() || crate::workflow_engine::is_own_note(tx, project_id, event)? {
-        return Ok(());
-    }
-    let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
-        r.get(0)
-    })?;
-    let facts = facts_of(tx, event)?;
-    let origin = origin_of(tx, event)?;
-    for id in ids {
-        let rule = get_rule(tx, &key, id)?;
-        let done: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM automation_firing WHERE rule_id = ?1 AND event_id = ?2)",
-            params![id, event.id],
-            |r| r.get(0),
-        )?;
-        if done {
-            continue;
-        }
-        let cond = match parse_condition(&rule.condition) {
-            Ok(cond) => cond,
-            Err(why) => {
-                log(
-                    tx,
-                    now,
-                    &rule,
-                    event,
-                    &origin,
-                    "failed",
-                    &format!("the condition is invalid: {why}"),
-                    &[],
-                )?;
-                continue;
-            }
-        };
-        if !facts.holds(&cond) {
-            continue;
-        }
-        if origin.chain.contains(&rule.id) {
-            log(
-                tx,
-                now,
-                &rule,
-                event,
-                &origin,
-                "refused",
-                "loop: this event was caused by this rule",
-                &[],
-            )?;
-            continue;
-        }
-        if origin.depth >= limits.max_depth {
-            log(
-                tx,
-                now,
-                &rule,
-                event,
-                &origin,
-                "refused",
-                &format!(
-                    "loop: the chain of automations is already {} deep, the limit",
-                    origin.depth
-                ),
-                &[],
-            )?;
-            continue;
-        }
-        let recent: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM automation_firing
-             WHERE rule_id = ?1 AND outcome = 'fired' AND time > ?2",
-            params![rule.id, now - MINUTE_MS],
-            |r| r.get(0),
-        )?;
-        if recent >= limits.per_minute {
-            warn_rate(tx, now, project_id, &rule, limits.per_minute)?;
-            log(
-                tx,
-                now,
-                &rule,
-                event,
-                &origin,
-                "refused",
-                &format!(
-                    "rate limit: {} firings in the last minute",
-                    limits.per_minute
-                ),
-                &[],
-            )?;
-            continue;
-        }
-        fire(tx, now, engine, &rule, event, &facts, &origin)?;
-    }
-    Ok(())
-}
-
 /// Writes `automation.rate_limited`, at most once a minute per rule.
 pub(crate) fn warn_rate(
     tx: &Transaction<'_>,
@@ -1856,70 +1319,6 @@ pub(crate) fn warn_rate(
     )
 }
 
-fn fire(
-    tx: &Transaction<'_>,
-    now: i64,
-    engine: &mut Engine<'_>,
-    rule: &Rule,
-    event: &Event,
-    facts: &Facts,
-    origin: &Origin,
-) -> Result<(), StoreError> {
-    let actor = actor_principal(tx, now)?;
-    let before = events::latest_event_id(tx)?;
-    let started_before = engine.started.len();
-    // What answers a limited run or a workflow's work stays under its limits
-    // and on its path.
-    let carried = crate::workflow_limits::answering(tx, event)?;
-    let behind = crate::workflow_engine::firing_behind(tx, event)?;
-    tx.execute_batch("SAVEPOINT automation_fire")?;
-    // Before the actions: a run started for the event takes its mark from this.
-    if let Some(firing) = behind {
-        crate::workflow_engine::follow(tx, firing, event.id, event.id)?;
-    }
-    let applied = {
-        let _under = carried.map(|limits| UnderLimits::enter(Some(limits)));
-        apply_all(tx, now, engine, &actor, rule, event, facts)
-    };
-    match applied {
-        Ok(()) => {
-            if let Some(firing) = behind {
-                let last = events::latest_event_id(tx)?;
-                crate::workflow_engine::follow(tx, firing, before.saturating_add(1), last)?;
-            }
-            tx.execute_batch("RELEASE automation_fire")?;
-            let mut chain = origin.chain.clone();
-            chain.push(rule.id);
-            let chain = serde_json::to_string(&chain)?;
-            tx.execute(
-                "INSERT INTO automation_origin (event_id, source_event_id, depth, chain)
-                 SELECT id, ?1, ?2, ?3 FROM event WHERE id > ?4",
-                params![event.id, origin.depth + 1, chain, before],
-            )?;
-            tx.execute(
-                "INSERT OR REPLACE INTO automation_run_origin (run_id, depth, chain)
-                 SELECT entity_id, ?1, ?2 FROM event WHERE id > ?3 AND kind = 'run.created'",
-                params![origin.depth + 1, chain, before],
-            )?;
-            log(tx, now, rule, event, origin, "fired", "", &rule.actions)?;
-            crate::failpoints::hit(crate::failpoints::Point::AutomationMidFire);
-            Ok(())
-        }
-        Err(err) => {
-            tx.execute_batch("ROLLBACK TO automation_fire; RELEASE automation_fire")?;
-            engine.started.truncate(started_before);
-            let (outcome, why) = match &err {
-                StoreError::Rejected(Rejection::Conflict(why) | Rejection::Forbidden(why)) => {
-                    ("refused", why.clone())
-                }
-                StoreError::Rejected(other) => ("failed", other.to_string()),
-                other => ("failed", other.to_string()),
-            };
-            log(tx, now, rule, event, origin, outcome, &why, &[])
-        }
-    }
-}
-
 fn actor_name_of(conn: &Connection, event: &Event) -> Result<String, StoreError> {
     Ok(match event.actor {
         Some(id) => conn
@@ -1930,11 +1329,8 @@ fn actor_name_of(conn: &Connection, event: &Event) -> Result<String, StoreError>
     })
 }
 
-/// The card the actions of a firing work on: the event's own, or the one its
-/// `create_card` made.
+/// The card a text is about: the event's own, or the one a `create_card` made.
 struct Card {
-    id: i64,
-    number: i64,
     identifier: String,
     title: String,
 }
@@ -1957,8 +1353,6 @@ fn render(
 
 fn card_of(facts: &Facts) -> Option<Card> {
     facts.issue.as_ref().map(|i| Card {
-        id: i.id,
-        number: i.number,
         identifier: i.identifier.clone(),
         title: i.title.clone(),
     })
@@ -1980,15 +1374,13 @@ pub(crate) fn fill(
     if let (None, Some(id)) = (&card, made) {
         card = conn
             .query_row(
-                "SELECT i.number, p.key || '-' || i.number, i.title FROM issue i
+                "SELECT p.key || '-' || i.number, i.title FROM issue i
                  JOIN project p ON p.id = i.project_id WHERE i.id = ?1",
                 [id],
                 |r| {
                     Ok(Card {
-                        id,
-                        number: r.get(0)?,
-                        identifier: r.get(1)?,
-                        title: r.get(2)?,
+                        identifier: r.get(0)?,
+                        title: r.get(1)?,
                     })
                 },
             )
@@ -2031,146 +1423,6 @@ pub(crate) fn set_label(
         },
     )?;
     Ok(())
-}
-
-fn apply_all(
-    tx: &Transaction<'_>,
-    now: i64,
-    engine: &mut Engine<'_>,
-    actor: &Principal,
-    rule: &Rule,
-    event: &Event,
-    facts: &Facts,
-) -> Result<(), StoreError> {
-    let key = &rule.project;
-    let actor_name = actor_name_of(tx, event)?;
-    let mut card = card_of(facts);
-    for action in &rule.actions {
-        if let Action::CreateCard {
-            title,
-            column_id,
-            type_id,
-            in_initiative,
-        } = action
-        {
-            let initiative =
-                (*in_initiative && event.entity_kind == "initiative").then_some(event.entity_id);
-            let created = crate::issues::create_issue(
-                tx,
-                now,
-                actor,
-                key,
-                crate::issues::NewIssue {
-                    title: render(title, &rule.name, None, facts, &actor_name),
-                    type_id: *type_id,
-                    column_id: Some(*column_id),
-                    initiative,
-                    ..crate::issues::NewIssue::default()
-                },
-            )?;
-            let issue = created.issue;
-            card = Some(Card {
-                id: issue.id,
-                number: issue.number,
-                identifier: issue.identifier,
-                title: issue.title,
-            });
-            continue;
-        }
-        let Some(issue) = &card else {
-            return Err(not_found("issue of the event"));
-        };
-        match action {
-            Action::CreateCard { .. } => {}
-            Action::Move { column_id } => {
-                crate::issues::move_issue(
-                    tx,
-                    now,
-                    actor,
-                    key,
-                    issue.number,
-                    MoveTarget {
-                        column_id: *column_id,
-                        ..MoveTarget::default()
-                    },
-                )?;
-            }
-            Action::Assign { assignee_id } => {
-                crate::issues::update_issue(
-                    tx,
-                    now,
-                    actor,
-                    key,
-                    issue.number,
-                    IssuePatch {
-                        assignee_id: Some(*assignee_id),
-                        ..IssuePatch::default()
-                    },
-                )?;
-            }
-            Action::AddLabel { label_id } | Action::RemoveLabel { label_id } => {
-                let add = matches!(action, Action::AddLabel { .. });
-                let card = (issue.id, issue.number);
-                set_label(tx, now, actor, key, card, *label_id, add)?;
-            }
-            Action::Comment { text } => {
-                crate::comments::add_comment(
-                    tx,
-                    now,
-                    actor,
-                    key,
-                    issue.number,
-                    crate::comments::NewComment {
-                        body: render(text, &rule.name, Some(issue), facts, &actor_name),
-                        parent: None,
-                    },
-                )?;
-            }
-            Action::StartAgent { agent, context } => {
-                let Some(agent_id) = agent_by_name(tx, agent)? else {
-                    return Err(invalid(format!("{agent:?} is not a registered agent")));
-                };
-                let created = engine.starter.start(
-                    tx,
-                    now,
-                    &StartAgent {
-                        agent_id,
-                        project: key,
-                        number: issue.number,
-                        trigger_event_id: event.id,
-                        actor: actor.user_id,
-                        context_name: context.as_deref(),
-                    },
-                )?;
-                if !created.duplicate {
-                    engine.started.push(created);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn log(
-    tx: &Transaction<'_>,
-    now: i64,
-    rule: &Rule,
-    event: &Event,
-    origin: &Origin,
-    outcome: &str,
-    reason: &str,
-    actions: &[Action],
-) -> Result<(), StoreError> {
-    let project_id: i64 = tx.query_row(
-        "SELECT project_id FROM automation WHERE id = ?1",
-        [rule.id],
-        |r| r.get(0),
-    )?;
-    let depth = origin.depth + 1;
-    write_firing(
-        tx, now, project_id, rule, event.id, depth, outcome, reason, actions,
-    )
 }
 
 /// One row of the firing log and its event.

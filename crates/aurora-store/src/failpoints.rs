@@ -21,7 +21,6 @@
 //! | `run_after_queue`              | runner, a run committed as `queued` (limits reached), nothing else done   | the run is still `queued`, no key, no process; it is promoted once, never twice |
 //! | `run_after_promote`            | scheduler, a queued run committed as `starting` (key, plan), not spawned  | the run is `interrupted` (it was active), key revoked; nothing starts twice |
 //! | `reconcile_after_kill`         | start-up, a leftover process was killed, the database not yet updated    | the next start finds it gone ("process already gone"); the run ends `interrupted` once, one comment, one card move |
-//! | `automation_mid_fire`          | a rule fired: actions applied and the firing logged, cursor not yet moved, `COMMIT` not yet issued | nothing of it: no effect, no firing row, cursor where it was; after the restart the rule fires once |
 //! | `extension_mid_register`       | registering an extension: user, key, record, cursor and event written, `COMMIT` not yet issued | no extension, no user, no key, no cursor, no event; registering again with the same request id applies once |
 //! | `webhook_mid_step`             | webhook consumer: delivery rows written for a batch of events, cursor not yet moved, `COMMIT` not yet issued | no delivery rows and the cursor where it was; after the restart each matching event has exactly one delivery |
 //! | `workflow_mid_write`           | saving a workflow: its row, nodes and links written, event not yet, `COMMIT` not yet issued | the definition as it was before (none, for a new one); a retry with the same request id applies once |
@@ -78,7 +77,6 @@ pub enum Point {
     RunAfterPromote,
     ReconcileAfterKill,
     ExtensionMidRegister,
-    AutomationMidFire,
     WebhookMidStep,
     WorkflowMidWrite,
     WorkflowMidFire,
@@ -96,7 +94,7 @@ pub enum Point {
 }
 
 impl Point {
-    pub const ALL: [Point; 32] = [
+    pub const ALL: [Point; 31] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -114,7 +112,6 @@ impl Point {
         Point::RunAfterPromote,
         Point::ReconcileAfterKill,
         Point::ExtensionMidRegister,
-        Point::AutomationMidFire,
         Point::WebhookMidStep,
         Point::WorkflowMidWrite,
         Point::WorkflowMidFire,
@@ -150,7 +147,6 @@ impl Point {
             Point::RunAfterPromote => "run_after_promote",
             Point::ReconcileAfterKill => "reconcile_after_kill",
             Point::ExtensionMidRegister => "extension_mid_register",
-            Point::AutomationMidFire => "automation_mid_fire",
             Point::WebhookMidStep => "webhook_mid_step",
             Point::WorkflowMidWrite => "workflow_mid_write",
             Point::WorkflowMidFire => "workflow_mid_fire",
