@@ -323,8 +323,13 @@ switched on. The agent steps of the workflow are not tried at all.
 - A firing is `refused` when the webhook is switched off or gone. A delivery
   already waiting when it is switched off stays until it is turned on again or
   is given up after 24 hours.
-- Renaming or deleting a webhook does not change the workflows that name it:
-  they are refused until edited.
+- Renaming a webhook writes the new name into every block that names it, in
+  workflows that are on or off, also for firings still pending or waiting for a
+  person. Each such workflow gets a new version and a `workflow.updated` event;
+  nothing else of it changes. Whoever may rename webhooks may do this, also
+  without the right to manage workflows.
+- Deleting a webhook does not change the workflows that name it: they are
+  refused until edited.
 - It starts no run, so it needs no budget. It cannot follow a completed
   initiative, which has no card.
 

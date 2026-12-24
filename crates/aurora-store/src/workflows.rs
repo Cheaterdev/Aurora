@@ -2111,6 +2111,47 @@ pub fn update_workflow(
     Ok(workflow)
 }
 
+/// Writes the new name of a webhook into every block of the project that names
+/// it, on or off, in the transaction of the rename. No permission check: the
+/// caller may rename webhooks, and nothing else of a workflow changes. The
+/// version rises, so an edit started before the rename cannot put the old name
+/// back.
+pub(crate) fn rename_webhook(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    old: &str,
+    new: &str,
+) -> Result<(), StoreError> {
+    for current in all(tx, project, false)? {
+        let changed = tx.execute(
+            "UPDATE workflow_link SET body_json = json_set(body_json, '$.action.webhook', ?1)
+             WHERE workflow_id = ?2
+               AND json_extract(body_json, '$.action.kind') = 'send_webhook'
+               AND json_extract(body_json, '$.action.webhook') = ?3 COLLATE NOCASE",
+            params![new, current.id, old],
+        )?;
+        if changed == 0 {
+            continue;
+        }
+        tx.execute(
+            "UPDATE workflow SET version = version + 1, updated_by = ?1, updated = ?2
+             WHERE id = ?3",
+            params![actor.user_id, now, current.id],
+        )?;
+        // Not an edit made here, as an update from a template counts them.
+        tx.execute(
+            "UPDATE workflow_template_origin SET workflow_version = ?1
+             WHERE workflow_id = ?2 AND workflow_version = ?3",
+            params![current.version + 1, current.id, current.version],
+        )?;
+        let workflow = load(tx, project, current.id)?;
+        emit(tx, now, actor, project, &workflow, "workflow.updated")?;
+    }
+    crate::workflow_engine::rename_webhook(tx, project.id, old, new)
+}
+
 /// Turns a workflow on or off; the version stays. No change, no event. Turning
 /// it on checks it again: agents and columns may have changed since it was saved.
 pub fn set_enabled(

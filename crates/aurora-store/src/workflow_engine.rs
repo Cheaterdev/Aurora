@@ -1531,6 +1531,46 @@ fn record(
     Ok(())
 }
 
+/// A firing keeps its blocks as they were when the event matched, so those
+/// still to act (pending, or waiting for a person) take the new name too.
+pub(crate) fn rename_webhook(
+    tx: &Transaction<'_>,
+    project_id: i64,
+    old: &str,
+    new: &str,
+) -> Result<(), StoreError> {
+    let open: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, body_json FROM workflow_firing
+             WHERE project_id = ?1 AND state IN ('pending', 'waiting')",
+        )?;
+        stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (id, text) in open {
+        // An unreadable body fails when it is due; it must not stop a rename.
+        let Ok(mut body) = serde_json::from_str::<Body>(&text) else {
+            continue;
+        };
+        let mut changed = false;
+        for link in std::iter::once(&mut body.link).chain(body.chain.iter_mut()) {
+            if let LinkAction::SendWebhook { webhook } = &mut link.action
+                && webhook.eq_ignore_ascii_case(old)
+            {
+                *webhook = new.to_string();
+                changed = true;
+            }
+        }
+        if changed {
+            tx.execute(
+                "UPDATE workflow_firing SET body_json = ?1 WHERE id = ?2",
+                params![serde_json::to_string(&body)?, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 struct Due {
     id: i64,
     workflow_id: i64,

@@ -134,7 +134,7 @@ fn hook_form(
                             aria-invalid=[invalid("name")] aria-describedby=[described("name")];
                         (field_error(&format!("{id}-name"), message_for("name")))
                         @if hook.is_some_and(|h| !uses(data, h).is_empty()) {
-                            p.hint { "Workflows find it by name: under a new name they no longer send to it." }
+                            p.hint { "Workflows that send to it follow a new name." }
                         }
                     }
                     div.field {

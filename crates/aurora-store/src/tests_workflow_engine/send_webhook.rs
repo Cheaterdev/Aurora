@@ -146,6 +146,98 @@ async fn a_webhook_a_workflow_sends_to_is_not_deleted_unasked() {
 }
 
 #[tokio::test]
+async fn a_rename_reaches_every_block_and_the_enabled_workflow_still_sends() {
+    let (_dir, store) = world(0).await;
+    notifying(&store).await;
+    // Beside "notify": one that is off, one that waits for a person, and a
+    // copy imported from a template.
+    store
+        .write(|tx| {
+            let mut quiet = definition();
+            quiet["name"] = json!("quiet");
+            let draft = Draft { definition: quiet };
+            workflows::create_workflow(tx, 23, &owner(), "TRK", draft)?;
+            let mut asking = definition();
+            asking["name"] = json!("asking");
+            asking["links"][0]["requires_confirmation"] = json!(true);
+            let draft = Draft { definition: asking };
+            workflows::create_workflow(tx, 24, &owner(), "TRK", draft)?;
+            workflows::set_enabled(tx, 25, &owner(), "TRK", "asking", true)?;
+            let options = ExportOptions::default();
+            let template = workflow_templates::export(tx, &owner(), "TRK", "notify", options)?;
+            let body = json!({"template": template, "name": "copy", "webhooks": {"CI": "ci"}});
+            let request: Import = serde_json::from_value(body)?;
+            workflow_templates::import(tx, 26, &owner(), "TRK", request)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // "notify" sends and "asking" asks; a second change stays pending.
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    retitle(&store, "three").await;
+    store
+        .write(|tx| engine::step(tx, 101, &Starter))
+        .await
+        .unwrap();
+
+    let events = "SELECT COUNT(*) FROM event";
+    let rename = |tx: &Transaction<'_>, now| {
+        let id: i64 = tx.query_row("SELECT id FROM webhook", [], |r| r.get(0))?;
+        let patch = webhooks::WebhookPatch {
+            name: Some("build server".into()),
+            ..Default::default()
+        };
+        webhooks::update(tx, now, &owner(), "TRK", id, patch, &UrlPolicy::default())
+    };
+    store.write(move |tx| rename(tx, 110)).await.unwrap();
+    let written = number(&store, events).await;
+    store.write(move |tx| rename(tx, 111)).await.unwrap();
+    assert_eq!(number(&store, events).await, written);
+
+    store
+        .write(|tx| {
+            for (name, enabled) in [
+                ("notify", true),
+                ("quiet", false),
+                ("asking", true),
+                ("copy", false),
+            ] {
+                let found = workflows::get_workflow(tx, &owner(), "TRK", name)?;
+                assert_eq!((found.enabled, found.version), (enabled, 2), "{name}");
+                let action = serde_json::to_value(&found.definition.links[0].action)?;
+                assert_eq!(action["webhook"], "build server", "{name}");
+            }
+            let edited: bool = tx.query_row(
+                "SELECT o.workflow_version <> w.version
+                 FROM workflow_template_origin o JOIN workflow w ON w.id = o.workflow_id",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(!edited);
+            let waiting: i64 = tx.query_row(
+                "SELECT id FROM workflow_firing WHERE state = 'waiting'",
+                [],
+                |r| r.get(0),
+            )?;
+            engine::confirm(tx, 120, &owner(), "TRK", waiting)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 200).await;
+    // What "notify" sent before and after the rename, and the confirmed one.
+    assert_eq!(number(&store, DELIVERIES).await, 3);
+    let refused = "SELECT COUNT(*) FROM workflow_firing WHERE state IN ('refused', 'failed')";
+    assert_eq!(number(&store, refused).await, 0);
+    let due = store
+        .write(|tx| webhooks::claim_due(tx, 300, 10, 1_000, i64::MAX / 2))
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 3);
+}
+
+#[tokio::test]
 async fn only_the_owner_saves_a_workflow_that_sends() {
     let (_dir, store) = world(0).await;
     notifying(&store).await;

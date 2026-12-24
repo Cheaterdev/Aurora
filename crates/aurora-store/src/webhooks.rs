@@ -696,6 +696,9 @@ pub fn update(
         "webhook.updated",
         &payload(&webhook),
     )?;
+    if name != old.name {
+        crate::workflows::rename_webhook(tx, now, actor, &project, &old.name, &name)?;
+    }
     Ok(webhook)
 }
 

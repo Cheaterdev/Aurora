@@ -188,7 +188,8 @@ each webhook:
   delivery id.
 * **Ping** sends a `webhook.ping` event, even while the webhook is off.
 * **Edit** changes the name, URL and kinds. Workflows find a webhook by name,
-  so after a rename they no longer send to it.
+  so a rename [writes the new name into them](workflows.md#sending-a-webhook),
+  also over the REST API and MCP.
 * **New secret** asks first, then shows the new signing secret once; the old
   one stops working at once.
 * **Delete** removes it with its log. The question names the workflows that send
