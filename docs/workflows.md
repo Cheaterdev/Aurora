@@ -194,7 +194,7 @@ by posting the page, and deleting does not ask.
 |---|---|---|
 | `key` | Unique among the links. | required |
 | `from` | Node whose work the event belongs to. Absent: any event of the project. | none |
-| `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
+| `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `initiative.approved` or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
 | `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
 | `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`. | required |
@@ -477,10 +477,18 @@ card.
 
 ## Planning ideas
 
-A link `"on": "idea.approved"` starts a planner for the project's
-[ideas](api.md#ideas). It has no `from` and no condition, its action is
+A link `"on": "initiative.approved"` starts a planner for the project's sketch
+[initiatives](api.md#initiatives) once they are approved.
+`"on": "idea.approved"` is the same link under its older name, so existing
+workflows work unchanged. It has no `from` and no condition, its action is
 `start_node`, and its node has the right `plan_ideas`, does not batch and names
 no context.
+
+An [idea](api.md#ideas) is an initiative in its sketch stage, and what follows
+calls both an idea. A sketch made as an initiative becomes an idea, with a
+number, when it is approved while a workflow with this link is on. Turning such
+a workflow on does the same for sketches that are already approved, unchanged
+since, `planned` and without cards. For one with cards, use **Plan again**.
 
 ```json
 { "nodes": [ { "key": "plan", "role": "Planner", "agent": "plan-bot",
@@ -499,7 +507,8 @@ no context.
   while the card has an active run.
 - The agent keeps one context per idea, named `idea-KEY-n`. An agent with a
   single context uses that one for every idea.
-- The first message is the node's `message`, then the idea (version, text,
+- The first message is the node's `message`, then the idea (initiative id,
+  version, text,
   requirements), what was wrong with the last proposal, what changed since the
   planned version, the project's unfinished cards, the discovery report of this
   version (or the request to record one first) and how to answer. The
@@ -510,8 +519,9 @@ no context.
   size. One per version of the idea, never changed; a new version needs a new
   one. Every reader of the project sees it on the idea page and over the API.
 - The run asks with `ask_idea_questions` or proposes with
-  `propose_idea_breakdown` ([MCP](mcp.md), [API](api.md)). Other agents cannot,
-  and no agent can accept or refuse.
+  `propose_idea_breakdown` ([MCP](mcp.md)), or with the
+  [initiative's API calls](api.md#planning-an-initiative). Other agents cannot,
+  and no agent can accept or refuse. Accepting adds the cards to the initiative.
 - A proposal flags **possible duplicates**: a new task whose title is the same
   as, or shares most of its significant words with, an existing card of the
   project, and an idea nothing was delivered for yet whose title repeats the

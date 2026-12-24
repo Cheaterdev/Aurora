@@ -234,16 +234,16 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `unlink_initiatives` | **project**, **id**, **link_id**, request_id | no | - |
 | `list_ideas` | **project** | yes | - |
 | `get_idea` | **project**, **number** | yes | - |
-| `get_idea_proposal` | **project**, **number** | yes | - |
-| `get_idea_discovery` | **project**, **number** | yes | - |
-| `record_idea_discovery` | **project**, **number**, **version**, **existing**, **feasibility**, **size**, dependencies, alternatives, risks, open_questions, request_id | no | - |
+| `get_idea_proposal` | **project**, initiative or number | yes | - |
+| `get_idea_discovery` | **project**, initiative or number | yes | - |
+| `record_idea_discovery` | **project**, initiative or number, **version**, **existing**, **feasibility**, **size**, dependencies, alternatives, risks, open_questions, request_id | no | - |
 | `get_idea_evaluation` | **project**, **number** | yes | - |
 | `evaluate_idea` | **project**, **number**, **note**, outcomes, request_id | no | - |
 | `confirm_idea_evaluation` | **project**, **number**, **evaluation_id**, request_id | no | - |
-| `ask_idea_questions` | **project**, **number**, **version**, **questions**, request_id | no | - |
-| `propose_idea_breakdown` | **project**, **number**, **version**, tasks, coverage, changes, removals, request_id | no | - |
-| `accept_idea_proposal` | **project**, **number**, **proposal_id**, request_id | no | - |
-| `refuse_idea_proposal` | **project**, **number**, **proposal_id**, **reason**, request_id | no | - |
+| `ask_idea_questions` | **project**, initiative or number, **version**, **questions**, request_id | no | - |
+| `propose_idea_breakdown` | **project**, initiative or number, **version**, tasks, coverage, changes, removals, request_id | no | - |
+| `accept_idea_proposal` | **project**, initiative or number, **proposal_id**, request_id | no | - |
+| `refuse_idea_proposal` | **project**, initiative or number, **proposal_id**, **reason**, request_id | no | - |
 | `decide_idea_open_tasks` | **project**, **number**, **choice**, tasks, request_id | no | - |
 | `create_idea` | **project**, **title**, body, request_id | no | - |
 | `update_idea` | **project**, **number**, title, body, request_id | no | - |
@@ -804,19 +804,26 @@ documents, plus `coverage` (the cards of each requirement and their state),
 
 ### `get_idea_proposal`
 
-`project`, `number`. Read only. `{proposal, auto_accept, cards}`, as the `GET`
-of an idea's proposal in `api.md`; `proposal.duplicates` lists the existing
-cards and initiatives it looks like repeating.
+`project`, and `initiative` or `number`. Read only.
+`{proposal, auto_accept, cards}`, as the `GET` of an idea's proposal in
+`api.md`; `proposal.duplicates` lists the existing cards and initiatives it
+looks like repeating.
+
+The planning tools (this one, the discovery tools, `ask_idea_questions`,
+`propose_idea_breakdown`, `accept_idea_proposal` and `refuse_idea_proposal`)
+take the initiative's id as `initiative`, or the idea's number as `number`, but
+not both. An initiative that is not planned is a conflict.
 
 ### `get_idea_discovery`
 
-`project`, `number`. Read only. `{reports}`, the idea's discovery reports, the
-newest version first, as the `GET` of an idea's discovery in `api.md`.
+`project`, and `initiative` or `number`. Read only. `{reports}`, the idea's
+discovery reports, the newest version first, as the `GET` of an idea's discovery
+in `api.md`.
 
 ### `record_idea_discovery`
 
-`project`, `number`, `version`, `existing`, `feasibility`, `size`, and the
-lists `dependencies`, `alternatives`, `risks` and `open_questions`. What the
+`project`, `initiative` or `number`, `version`, `existing`, `feasibility`,
+`size`, and the lists `dependencies`, `alternatives`, `risks` and `open_questions`. What the
 planner found out before it proposes, once per version of the idea. The same
 callers as `ask_idea_questions`.
 
@@ -841,14 +848,14 @@ the idea's current one. For the owner or an approver, never an agent.
 
 ### `ask_idea_questions`
 
-`project`, `number`, `version`, `questions` (1-20 texts). Moves the idea to
-`needs_answers`. For the owner, an approver or the idea's planner run (see
+`project`, `initiative` or `number`, `version`, `questions` (1-20 texts). Moves
+the idea to `needs_answers`. For the owner, an approver or the idea's planner run (see
 "Planning ideas" in `workflows.md`).
 
 ### `propose_idea_breakdown`
 
-`project`, `number`, `version`; `tasks` and `coverage`, and for an idea that has
-cards also `changes` and `removals`, shaped as in `api.md`:
+`project`, `initiative` or `number`, `version`; `tasks` and `coverage`, and for
+an idea that has cards also `changes` and `removals`, shaped as in `api.md`:
 
 - `tasks`: `[{key, title, goal, done_when, size, depends_on?}]`, `size` being
   `small`, `medium` or `large`. `depends_on` names tasks of the breakdown by
@@ -868,11 +875,12 @@ once. The same callers as `ask_idea_questions`.
 
 ### `accept_idea_proposal`
 
-`project`, `number`, `proposal_id`. Owner or approver, never an agent.
+`project`, `initiative` or `number`, `proposal_id`. Owner or approver, never an
+agent.
 
 ### `refuse_idea_proposal`
 
-`project`, `number`, `proposal_id`, `reason`. Owner or approver, never an agent.
+`project`, `initiative` or `number`, `proposal_id`, `reason`. Owner or approver, never an agent.
 
 ### `decide_idea_open_tasks`
 

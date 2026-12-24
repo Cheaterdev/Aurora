@@ -446,6 +446,14 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/initiatives/{id}/requirements/{requirement}/move` | Writer | - |
 | POST | `/projects/{key}/initiatives/{id}/links` | Writer | - |
 | DELETE | `/projects/{key}/initiatives/{id}/links/{link}` | Writer | - |
+| GET | `/projects/{key}/initiatives/{id}/proposal` | Any | - |
+| POST | `/projects/{key}/initiatives/{id}/proposal` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/proposal/accept` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/proposal/refuse` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/questions` | Writer | - |
+| GET | `/projects/{key}/initiatives/{id}/discovery` | Any | - |
+| POST | `/projects/{key}/initiatives/{id}/discovery` | Writer | - |
+| POST | `/projects/{key}/initiatives/{id}/plan-again` | Writer | - |
 | GET | `/projects/{key}/ideas` | Any | - |
 | POST | `/projects/{key}/ideas` | Writer | - |
 | GET | `/projects/{key}/ideas/{number}` | Any | - |
@@ -2443,6 +2451,27 @@ links and a repeated link are `409`.
 ### `DELETE /api/v1/projects/{key}/initiatives/{id}/links/{link}`
 
 `204`.
+
+### Planning an initiative
+
+An approved sketch is planned by the [planner](workflows.md#planning-ideas). It
+is then also an [idea](#ideas): approving a sketch in a project whose workflow
+has a planner link gives it an idea number. From then on the idea's rules hold,
+so it cannot be deleted, and `active` and `paused` cannot be set by hand. The
+calls below are those of the idea, addressed by initiative id. They answer `409`
+for an initiative that is not planned, and each body, rule and status code is
+that of the idea call of the same name:
+
+- `GET`, `POST /api/v1/projects/{key}/initiatives/{id}/proposal`. The `GET`
+  also returns `number`, `stage`, `version` and `planner_attention`.
+- `POST /api/v1/projects/{key}/initiatives/{id}/proposal/accept` and
+  `.../proposal/refuse`. Owner or approver, never an agent. The cards join this
+  initiative.
+- `POST /api/v1/projects/{key}/initiatives/{id}/questions`.
+- `GET`, `POST /api/v1/projects/{key}/initiatives/{id}/discovery`.
+- `POST /api/v1/projects/{key}/initiatives/{id}/plan-again`. Also takes an
+  approved sketch that is no idea yet (approved while the project had no
+  planner) and makes it one, so that it is planned.
 
 ### `PATCH /api/v1/projects/{key}/initiatives/{id}`
 

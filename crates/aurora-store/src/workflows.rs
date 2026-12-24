@@ -754,7 +754,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         let trigger = head_of(def, link).map_or("", |head| head.on.as_str());
         if link.after.is_some() {
             check_after(&mut p, &at, link, def);
-        } else if link.on == idea_planner::TRIGGER {
+        } else if idea_planner::is_trigger(&link.on) {
             check_planner_link(&mut p, &at, link, def);
         } else if link.on == crate::initiatives::COMPLETED_KIND {
             check_completion_link(&mut p, &at, link, world.unbudgeted);
@@ -2149,7 +2149,7 @@ pub fn set_enabled(
         .definition
         .links
         .iter()
-        .any(|l| l.on == crate::idea_planner::TRIGGER);
+        .any(|l| crate::idea_planner::is_trigger(&l.on));
     if enabled && plans_ideas {
         // After `since_event`, so this workflow sees them.
         crate::idea_planner::request_waiting(tx, now, actor, &project)?;

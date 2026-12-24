@@ -914,6 +914,68 @@ pub fn create_idea(
     detail(tx, idea)
 }
 
+/// Gives an approved initiative that is no idea its idea record, so that it can
+/// be planned, and returns the idea's number.
+pub(crate) fn adopt(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    initiative_id: i64,
+) -> Result<i64, StoreError> {
+    let number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM idea_record WHERE project_id = ?1",
+        [project_id],
+        |row| row.get(0),
+    )?;
+    let author = AuthorKind::of(actor);
+    tx.execute(
+        "INSERT INTO idea_record
+             (project_id, number, initiative_id, stage, author_id, author_kind, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            project_id,
+            number,
+            initiative_id,
+            Stage::Approved,
+            actor.user_id,
+            author,
+            now
+        ],
+    )?;
+    let idea = find(tx, project_id, number)?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.created",
+        &json!({
+            "number": number,
+            "title": idea.title,
+            "body": idea.body,
+            "stage": idea.stage,
+            "version": idea.version,
+            "author_kind": author,
+        }),
+    )?;
+    record(
+        tx,
+        now,
+        actor,
+        &idea,
+        "idea.approved",
+        &json!({
+            "number": number,
+            "from": Stage::Proposed,
+            "to": Stage::Approved,
+            "version": idea.version,
+            "approved_version": idea.approved_version,
+        }),
+    )?;
+    Ok(number)
+}
+
 pub fn update_idea(
     tx: &Transaction<'_>,
     now: i64,

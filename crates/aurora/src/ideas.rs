@@ -369,6 +369,147 @@ pub(crate) async fn plan_again(
     .await
 }
 
+// ---- planning addressed by initiative ----
+//
+// The same calls as above, for the initiative that an idea is.
+
+/// What planning has made of an initiative, and where it stands.
+#[derive(Serialize)]
+pub(crate) struct InitiativePlanning {
+    number: i64,
+    stage: ideas::Stage,
+    version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planner_attention: Option<idea_planner::PlannerAttention>,
+    #[serde(flatten)]
+    planned: Planned,
+}
+
+pub(crate) fn initiative_planning(
+    c: &Connection,
+    key: &str,
+    id: i64,
+) -> Result<InitiativePlanning, StoreError> {
+    let number = idea_planner::number_of(c, key, id)?;
+    let idea = ideas::get_idea(c, key, number)?.idea;
+    Ok(InitiativePlanning {
+        number,
+        stage: idea.stage,
+        version: idea.version,
+        planner_attention: idea.planner_attention,
+        planned: planned(c, key, number)?,
+    })
+}
+
+pub(crate) async fn initiative_proposal(
+    State(store): State<Store>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let found = store
+        .read(move |c| initiative_planning(c, &key, id))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+pub(crate) async fn initiative_ask(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<QuestionsBody>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let number = idea_planner::number_of(tx, &key, id)?;
+        let (version, questions) = (body.version, &body.questions);
+        let now = now_millis();
+        idea_planner::ask(tx, now, &actor, run, &key, number, version, questions)
+    })
+    .await
+}
+
+pub(crate) async fn initiative_propose(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ProposeBody>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let number = idea_planner::number_of(tx, &key, id)?;
+        let (version, breakdown) = body.split();
+        let now = now_millis();
+        idea_planner::propose(tx, now, &actor, run, &key, number, version, breakdown)
+    })
+    .await
+}
+
+pub(crate) async fn initiative_discovery(
+    State(store): State<Store>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let list = store
+        .read(move |c| {
+            let number = idea_planner::number_of(c, &key, id)?;
+            idea_discovery::list(c, &key, number)
+        })
+        .await?;
+    Ok(Json(list).into_response())
+}
+
+pub(crate) async fn initiative_record_discovery(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<DiscoveryBody>,
+) -> ApiResult<Response> {
+    let run = workflow_limits::calling_run();
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        let number = idea_planner::number_of(tx, &key, id)?;
+        let (version, report) = body.split();
+        let now = now_millis();
+        idea_discovery::record(tx, now, &actor, run, &key, number, version, report)
+    })
+    .await
+}
+
+pub(crate) async fn initiative_accept(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<AcceptBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let number = idea_planner::number_of(tx, &key, id)?;
+        idea_delivery::accept(tx, now_millis(), &actor, &key, number, body.proposal_id)
+    })
+    .await
+}
+
+pub(crate) async fn initiative_refuse(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<RefuseBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let number = idea_planner::number_of(tx, &key, id)?;
+        let (proposal, reason) = (body.proposal_id, &body.reason);
+        idea_planning::refuse(tx, now_millis(), &actor, &key, number, proposal, reason)
+    })
+    .await
+}
+
+pub(crate) async fn initiative_plan_again(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        idea_planner::plan_initiative_again(tx, now_millis(), &actor, &key, id)
+    })
+    .await
+}
+
 async fn set_auto_accept(
     store: Store,
     actor: Principal,

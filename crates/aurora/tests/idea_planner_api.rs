@@ -1,5 +1,6 @@
-//! Idea planning against the real binary: approving an idea starts the planner
-//! node, and the fake agent asks and proposes.
+//! Planning a sketch initiative against the real binary: approving it starts the
+//! planner node, and the fake agent asks and proposes. The workflow is written
+//! with the older `idea.approved` unless a test says otherwise.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use common::harness::{Server, assert_checks_green, bootstrap, count, request};
 const READY: Duration = Duration::from_secs(60);
 const ENGINE: &[(&str, &str)] = &[("AURORA_WORKFLOW_ENGINE", "1")];
 const IDEAS: &str = "/api/v1/projects/AA/ideas";
+const INITIATIVES: &str = "/api/v1/projects/AA/initiatives";
 const RUNS: &str = "SELECT COUNT(*) FROM run";
 const ENDED: &str = "SELECT COUNT(*) FROM run WHERE status = 'succeeded'";
 const PROPOSALS: &str = "SELECT COUNT(*) FROM idea_proposal";
@@ -80,39 +82,52 @@ impl Board {
         std::fs::write(file, calls.to_string()).expect("written");
     }
 
-    /// A proposed idea with two must requirements: its number and their ids.
-    fn idea(&self, title: &str) -> (i64, [i64; 2]) {
-        let made = self.ok("POST", IDEAS, Some(json!({"title": title})));
-        let number = made["number"].as_i64().expect("a number");
+    /// A sketch with two must requirements: its initiative id and theirs.
+    fn sketch(&self, title: &str) -> (i64, [i64; 2]) {
+        let made = self.ok(
+            "POST",
+            INITIATIVES,
+            Some(json!({"name": title, "status": "proposed"})),
+        );
+        let id = made["id"].as_i64().expect("an id");
         let ids = ["Readers can search", "Readers can export"].map(|wanted| {
             let added = self.ok(
                 "POST",
-                &format!("{IDEAS}/{number}/requirements"),
+                &format!("{INITIATIVES}/{id}/requirements"),
                 Some(json!({"text": wanted, "kind": "must"})),
             );
             added["id"].as_i64().expect("an id")
         });
-        (number, ids)
+        (id, ids)
     }
 
-    fn version(&self, number: i64) -> i64 {
-        self.read(number)["version"].as_i64().expect("a version")
+    fn version(&self, id: i64) -> i64 {
+        self.initiative(id)["version"].as_i64().expect("a version")
     }
 
-    fn read(&self, number: i64) -> Value {
-        self.ok("GET", &format!("{IDEAS}/{number}"), None)
+    fn initiative(&self, id: i64) -> Value {
+        self.ok("GET", &format!("{INITIATIVES}/{id}"), None)
     }
 
-    fn approve(&self, number: i64) {
+    /// The idea number an approved sketch got.
+    fn number(&self, id: i64) -> i64 {
+        count(
+            &self.db,
+            &format!("SELECT number FROM idea_record WHERE initiative_id = {id}"),
+        )
+    }
+
+    fn approve(&self, id: i64) {
         self.ok(
             "POST",
-            &format!("{IDEAS}/{number}/stage"),
-            Some(json!({"stage": "approved"})),
+            &format!("{INITIATIVES}/{id}/approve"),
+            Some(json!({})),
         );
     }
 
-    fn planned(&self, number: i64) -> Value {
-        self.ok("GET", &format!("{IDEAS}/{number}/proposal"), None)
+    /// The stage, the planner's attention and what planning has made.
+    fn planned(&self, id: i64) -> Value {
+        self.ok("GET", &format!("{INITIATIVES}/{id}/proposal"), None)
     }
 
     /// A page as the owner's key reads it.
@@ -123,12 +138,12 @@ impl Board {
         reply.body
     }
 
-    fn plan_again(&self, number: i64, idem: &str) -> (u16, Value) {
+    fn plan_again(&self, id: i64, idem: &str) -> (u16, Value) {
         let reply = request(
             &self.server.addr,
             &self.owner,
             "POST",
-            &format!("{IDEAS}/{number}/plan-again"),
+            &format!("{INITIATIVES}/{id}/plan-again"),
             None,
             Some(idem),
         )
@@ -145,11 +160,11 @@ const ATTENTION_EVENTS: &str =
 /// A project with one card, AA-1, and an enabled workflow whose only link
 /// starts the planner, an agent running the fake agent with `args`.
 fn board(dir: &Path, args: &[&str]) -> Board {
-    board_with(dir, args, None)
+    board_with(dir, args, None, "idea.approved")
 }
 
-/// [`board`] on a server with `failpoint` armed.
-fn board_with(dir: &Path, args: &[&str], failpoint: Option<&str>) -> Board {
+/// [`board`] on a server with `failpoint` armed, the link on `trigger`.
+fn board_with(dir: &Path, args: &[&str], failpoint: Option<&str>, trigger: &str) -> Board {
     let db = dir.join("test.db");
     let calls = dir.join("calls");
     std::fs::create_dir(&calls).expect("a folder");
@@ -177,6 +192,8 @@ fn board_with(dir: &Path, args: &[&str], failpoint: Option<&str>) -> Board {
         "/api/v1/projects/AA/issues",
         Some(json!({"title": "Existing work"})),
     );
+    // So that initiative ids and idea numbers differ.
+    board.ok("POST", INITIATIVES, Some(json!({"name": "Unrelated"})));
     let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     if args.is_empty() {
         args = vec!["--calls".into(), board.calls.display().to_string()];
@@ -198,7 +215,7 @@ fn board_with(dir: &Path, args: &[&str], failpoint: Option<&str>) -> Board {
             "nodes": [{"key": "plan", "role": "Planner", "agent": "planner",
                        "message": "Plan the idea below.",
                        "rights": ["read", "plan_ideas"]}],
-            "links": [{"key": "approved", "on": "idea.approved", "settle_seconds": 3,
+            "links": [{"key": "approved", "on": trigger, "settle_seconds": 3,
                        "action": {"kind": "start_node"}, "to": "plan"}],
         }})),
     );
@@ -211,25 +228,25 @@ fn task(key: &str, depends_on: &[&str]) -> Value {
            "done_when": "It works", "size": "small", "depends_on": depends_on})
 }
 
-fn propose(number: i64, version: i64, tasks: Value, coverage: Value) -> Value {
+fn propose(initiative: i64, version: i64, tasks: Value, coverage: Value) -> Value {
     json!({"tool": "propose_idea_breakdown",
-           "arguments": {"project": "AA", "number": number, "version": version,
+           "arguments": {"project": "AA", "initiative": initiative, "version": version,
                          "tasks": tasks, "coverage": coverage}})
 }
 
 /// Covers the first requirement only.
-fn uncovered(number: i64, version: i64, ids: [i64; 2]) -> Value {
+fn uncovered(initiative: i64, version: i64, ids: [i64; 2]) -> Value {
     propose(
-        number,
+        initiative,
         version,
         json!([task("search", &[])]),
         json!([{"requirement_id": ids[0], "tasks": ["search"]}]),
     )
 }
 
-fn covering(number: i64, version: i64, ids: [i64; 2], first: &[&str]) -> Value {
+fn covering(initiative: i64, version: i64, ids: [i64; 2], first: &[&str]) -> Value {
     propose(
-        number,
+        initiative,
         version,
         json!([task("search", first), task("export", &["search"])]),
         json!([{"requirement_id": ids[0], "tasks": ["search"]},
@@ -241,22 +258,22 @@ fn covering(number: i64, version: i64, ids: [i64; 2], first: &[&str]) -> Value {
 fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
     let dir = tempfile::tempdir().expect("a folder");
     let b = board(dir.path(), &[]);
-    let (number, ids) = b.idea("A library");
-    let version = b.version(number);
+    let (id, ids) = b.sketch("A library");
+    let version = b.version(id);
     b.script(
         2,
         json!([{"tool": "ask_idea_questions",
-                "arguments": {"project": "AA", "number": number, "version": version,
+                "arguments": {"project": "AA", "initiative": id, "version": version,
                               "questions": ["Which format?"]}}]),
     );
-    b.approve(number);
+    b.approve(id);
     wait_for(&b.db, ENDED, 1);
 
     let first = text(&b.db, "SELECT message FROM run WHERE id = 1");
     for part in [
         "Plan the idea below.",
         "A library",
-        &format!("version {version}"),
+        &format!("initiative {id} and version {version}"),
         "Readers can search",
         "Readers can export",
         "AA-1",
@@ -265,15 +282,14 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
     ] {
         assert!(first.contains(part), "{part}: {first}");
     }
-    let idea = b.read(number);
-    assert_eq!(idea["stage"], "needs_answers", "{idea}");
+    assert_eq!(b.planned(id)["stage"], "needs_answers");
     assert!(
         count(
             &b.db,
             "SELECT COUNT(*) FROM notification WHERE kind = 'idea_questions'"
         ) > 0
     );
-    let question = idea["requirements"]
+    let question = b.initiative(id)["requirements"]
         .as_array()
         .expect("a list")
         .iter()
@@ -283,22 +299,22 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
 
     b.ok(
         "PATCH",
-        &format!("{IDEAS}/{number}/requirements/{question}"),
+        &format!("{INITIATIVES}/{id}/requirements/{question}"),
         Some(json!({"status": "answered"})),
     );
     // Each run after this one reads what is there when it starts, which is after
     // the link's settle time.
-    let version = b.version(number);
-    b.script(2, json!([uncovered(number, version, ids)]));
+    let version = b.version(id);
+    b.script(2, json!([uncovered(id, version, ids)]));
     wait_for(&b.db, PROPOSALS, 1);
-    b.script(2, json!([covering(number, version, ids, &["export"])]));
+    b.script(2, json!([covering(id, version, ids, &["export"])]));
     wait_for(&b.db, PROPOSALS, 2);
     b.script(
         2,
         json!([
-            covering(number, version, ids, &[]),
+            covering(id, version, ids, &[]),
             {"tool": "accept_idea_proposal",
-             "arguments": {"project": "AA", "number": number, "proposal_id": 3}},
+             "arguments": {"project": "AA", "initiative": id, "proposal_id": 3}},
         ]),
     );
     wait_for(&b.db, ENDED, 4);
@@ -345,15 +361,22 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
         said.contains("CALL accept_idea_proposal: http 200 error=true"),
         "{said}"
     );
-    assert_eq!(b.read(number)["stage"], "breakdown_proposed");
+    assert_eq!(b.planned(id)["stage"], "breakdown_proposed");
 
     b.ok(
         "POST",
-        &format!("{IDEAS}/{number}/proposal/accept"),
+        &format!("{INITIATIVES}/{id}/proposal/accept"),
         Some(json!({"proposal_id": 3})),
     );
-    assert_eq!(b.read(number)["stage"], "in_delivery");
-    let planned = b.planned(number);
+    let planned = b.planned(id);
+    assert_eq!(planned["stage"], "in_delivery");
+    // The cards join the sketch's own initiative.
+    assert_eq!(b.initiative(id)["total"], 2);
+    assert_eq!(
+        count(&b.db, "SELECT COUNT(*) FROM initiative"),
+        2,
+        "no initiative besides the sketch and the unrelated one"
+    );
     assert_eq!(
         planned["cards"].as_array().map(Vec::len),
         Some(2),
@@ -382,22 +405,22 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
 #[test]
 fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
     let dir = tempfile::tempdir().expect("a folder");
-    let b = board(dir.path(), &[]);
-    let (number, ids) = b.idea("Card export");
-    let version = b.version(number);
-    let discovery = format!("{IDEAS}/{number}/discovery");
+    let b = board_with(dir.path(), &[], None, "initiative.approved");
+    let (id, ids) = b.sketch("Card export");
+    let version = b.version(id);
+    let discovery = format!("{INITIATIVES}/{id}/discovery");
     // The planning card is AA-2; AA-1 is "Existing work".
     b.script(
         2,
         json!([
             {"tool": "record_idea_discovery",
-             "arguments": {"project": "AA", "number": number, "version": version,
+             "arguments": {"project": "AA", "initiative": id, "version": version,
                            "existing": "Card search on the board",
                            "feasibility": "Feasible with the current store",
                            "dependencies": ["The card list"],
                            "risks": ["Large projects"], "size": "medium"}},
             propose(
-                number,
+                id,
                 version,
                 json!([
                     {"key": "search", "title": "existing WORK", "goal": "A goal",
@@ -409,9 +432,10 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
             ),
         ]),
     );
-    b.approve(number);
+    b.approve(id);
     wait_for(&b.db, PROPOSALS, 1);
     wait_for(&b.db, ENDED, 1);
+    let number = b.number(id);
 
     let first = text(&b.db, "SELECT message FROM run WHERE id = 1");
     assert!(first.contains("record_idea_discovery"), "{first}");
@@ -434,7 +458,7 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
     .expect("answered");
     assert_eq!(reply.status, 409, "{}", reply.body);
 
-    let planned = b.planned(number);
+    let planned = b.planned(id);
     let duplicates = &planned["proposal"]["duplicates"];
     assert_eq!(duplicates.as_array().map(Vec::len), Some(1), "{duplicates}");
     assert_eq!(duplicates[0]["task"], "search");
@@ -463,15 +487,15 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
 fn the_round_limit_stops_the_planner_and_a_trusted_idea_is_accepted_at_once() {
     let dir = tempfile::tempdir().expect("a folder");
     let b = board(dir.path(), &[]);
-    let (number, ids) = b.idea("Never covered");
-    b.script(2, json!([uncovered(number, b.version(number), ids)]));
-    b.approve(number);
+    let (id, ids) = b.sketch("Never covered");
+    b.script(2, json!([uncovered(id, b.version(id), ids)]));
+    b.approve(id);
     wait_for(&b.db, ENDED, 3);
     // Longer than the link's settle time: no further run is on its way.
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(count(&b.db, RUNS), 3);
     assert_eq!(count(&b.db, PROPOSALS), 3);
-    assert_eq!(b.read(number)["stage"], "breakdown_proposed");
+    assert_eq!(b.planned(id)["stage"], "breakdown_proposed");
     assert!(
         count(
             &b.db,
@@ -479,14 +503,16 @@ fn the_round_limit_stops_the_planner_and_a_trusted_idea_is_accepted_at_once() {
         ) > 0
     );
 
-    let (trusted, ids) = b.idea("Trusted");
-    b.ok("PUT", &format!("{IDEAS}/{trusted}/auto-accept"), None);
+    let (trusted, ids) = b.sketch("Trusted");
     // The three cards before it: the existing one and the first planning card.
     b.script(3, json!([covering(trusted, b.version(trusted), ids, &[])]));
     b.approve(trusted);
+    // Within the link's settle time, so before the planner proposes.
+    let number = b.number(trusted);
+    b.ok("PUT", &format!("{IDEAS}/{number}/auto-accept"), None);
     wait_for(&b.db, ENDED, 4);
-    assert_eq!(b.read(trusted)["stage"], "in_delivery");
     let planned = b.planned(trusted);
+    assert_eq!(planned["stage"], "in_delivery");
     assert_eq!(
         planned["cards"].as_array().map(Vec::len),
         Some(2),
@@ -502,9 +528,9 @@ fn the_round_limit_stops_the_planner_and_a_trusted_idea_is_accepted_at_once() {
 fn a_server_killed_while_the_planner_runs_loses_nothing() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut b = board(dir.path(), &["--sleep", "120"]);
-    let (number, ids) = b.idea("Interrupted");
-    let version = b.version(number);
-    b.approve(number);
+    let (id, ids) = b.sketch("Interrupted");
+    let version = b.version(id);
+    b.approve(id);
     wait_for(
         &b.db,
         "SELECT COUNT(*) FROM run WHERE status = 'running'",
@@ -523,28 +549,28 @@ fn a_server_killed_while_the_planner_runs_loses_nothing() {
     // The same event starts no second run, and the idea still waits.
     assert_eq!(count(&b.db, RUNS), 1);
     assert_eq!(count(&b.db, "SELECT COUNT(*) FROM idea_planner_card"), 1);
-    assert_eq!(b.read(number)["stage"], "approved");
+    assert_eq!(b.planned(id)["stage"], "approved");
     // The interrupted run is on the idea, once.
     wait_for(&b.db, ATTENTION, 1);
-    let attention = b.read(number)["planner_attention"].clone();
+    let attention = b.planned(id)["planner_attention"].clone();
     assert_eq!(attention["outcome"], "interrupted", "{attention}");
     assert_eq!(attention["run_id"], 1, "{attention}");
     assert_eq!(count(&b.db, ATTENTION_EVENTS), 1);
 
-    let mut body = covering(number, version, ids, &[])["arguments"].clone();
+    let mut body = covering(id, version, ids, &[])["arguments"].clone();
     let fields = body.as_object_mut().expect("an object");
     fields.remove("project");
-    fields.remove("number");
-    let proposal = b.ok("POST", &format!("{IDEAS}/{number}/proposal"), Some(body));
+    fields.remove("initiative");
+    let proposal = b.ok("POST", &format!("{INITIATIVES}/{id}/proposal"), Some(body));
     // Planning went on: the failed run no longer needs a person.
     assert_eq!(count(&b.db, ATTENTION), 0);
-    assert!(b.read(number).get("planner_attention").is_none());
+    assert!(b.planned(id).get("planner_attention").is_none());
     b.ok(
         "POST",
-        &format!("{IDEAS}/{number}/proposal/accept"),
+        &format!("{INITIATIVES}/{id}/proposal/accept"),
         Some(json!({"proposal_id": proposal["id"]})),
     );
-    assert_eq!(b.read(number)["stage"], "in_delivery");
+    assert_eq!(b.planned(id)["stage"], "in_delivery");
 
     let db = b.db.clone();
     drop(b);
@@ -555,11 +581,12 @@ fn a_server_killed_while_the_planner_runs_loses_nothing() {
 fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
     let dir = tempfile::tempdir().expect("a folder");
     let b = board(dir.path(), &[]);
-    let (number, ids) = b.idea("Quiet planner");
+    let (id, ids) = b.sketch("Quiet planner");
     // No script: the planner ends well without asking or proposing.
-    b.approve(number);
+    b.approve(id);
     wait_for(&b.db, ATTENTION, 1);
-    let attention = b.read(number)["planner_attention"].clone();
+    let number = b.number(id);
+    let attention = b.planned(id)["planner_attention"].clone();
     assert_eq!(attention["outcome"], "empty", "{attention}");
     assert_eq!(attention["run_id"], 1, "{attention}");
     // Nothing starts it again by itself.
@@ -580,13 +607,13 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
     assert!(b.page("/p/AA/ideas").contains("Planner needs attention"));
 
     // The planning card is AA-2.
-    b.script(2, json!([covering(number, b.version(number), ids, &[])]));
-    let (status, idea) = b.plan_again(number, "again-0001");
+    b.script(2, json!([covering(id, b.version(id), ids, &[])]));
+    let (status, idea) = b.plan_again(id, "again-0001");
     assert_eq!(status, 200, "{idea}");
     assert!(idea.get("planner_attention").is_none(), "{idea}");
     assert_eq!(count(&b.db, ATTENTION), 0);
     // The same request again is answered from the log and asks nothing more.
-    let (status, _) = b.plan_again(number, "again-0001");
+    let (status, _) = b.plan_again(id, "again-0001");
     assert_eq!(status, 200);
     assert_eq!(
         count(
@@ -597,7 +624,7 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
     );
     wait_for(&b.db, PROPOSALS, 1);
     wait_for(&b.db, ENDED, 2);
-    assert_eq!(b.read(number)["stage"], "breakdown_proposed");
+    assert_eq!(b.planned(id)["stage"], "breakdown_proposed");
     assert_eq!(count(&b.db, ATTENTION), 0);
     assert_eq!(count(&b.db, RUNS), 2);
     assert!(
@@ -605,7 +632,7 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
             .contains("Planner needs attention")
     );
     // An idea that does not wait for its planner cannot be planned again.
-    let (status, body) = b.plan_again(number, "again-0002");
+    let (status, body) = b.plan_again(id, "again-0002");
     assert_eq!(status, 409, "{body}");
 
     let db = b.db.clone();
@@ -617,10 +644,10 @@ fn an_empty_planner_run_is_shown_on_the_idea_and_planned_again() {
 fn a_failing_planner_is_recorded_and_turning_the_workflow_on_plans_waiting_ideas() {
     let dir = tempfile::tempdir().expect("a folder");
     let b = board(dir.path(), &["--exit", "1"]);
-    let (first, _) = b.idea("Fails");
+    let (first, _) = b.sketch("Fails");
     b.approve(first);
     wait_for(&b.db, ATTENTION, 1);
-    let attention = b.read(first)["planner_attention"].clone();
+    let attention = b.planned(first)["planner_attention"].clone();
     assert_eq!(attention["outcome"], "failed", "{attention}");
     assert!(
         attention["reason"]
@@ -633,10 +660,12 @@ fn a_failing_planner_is_recorded_and_turning_the_workflow_on_plans_waiting_ideas
     b.ok("POST", "/api/v1/projects/AA/workflows/plan/disable", None);
     let (status, body) = b.plan_again(first, "again-0001");
     assert_eq!(status, 409, "{body}");
-    let (second, _) = b.idea("Waits");
+    let (second, _) = b.sketch("Waits");
     b.approve(second);
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(count(&b.db, RUNS), 1);
+    // Without a planner an approved sketch stays a plain initiative.
+    assert_eq!(count(&b.db, "SELECT COUNT(*) FROM idea_record"), 1);
 
     // Turning it on plans both waiting ideas.
     b.ok("POST", "/api/v1/projects/AA/workflows/plan/enable", None);
@@ -646,8 +675,28 @@ fn a_failing_planner_is_recorded_and_turning_the_workflow_on_plans_waiting_ideas
         "SELECT COUNT(*) FROM idea_planner_attention WHERE run_id > 1",
         2,
     );
-    assert_eq!(b.read(second)["planner_attention"]["outcome"], "failed");
+    assert_eq!(b.planned(second)["planner_attention"]["outcome"], "failed");
     assert_eq!(count(&b.db, "SELECT COUNT(*) FROM idea_planner_card"), 2);
+
+    // One approved while the workflow is off and not taken by turning it on,
+    // as it has a card: Plan again takes it.
+    b.ok("POST", "/api/v1/projects/AA/workflows/plan/disable", None);
+    let (third, _) = b.sketch("Has a card");
+    b.approve(third);
+    b.ok(
+        "POST",
+        "/api/v1/projects/AA/issues",
+        Some(json!({"title": "By hand", "initiative": third})),
+    );
+    b.ok("POST", "/api/v1/projects/AA/workflows/plan/enable", None);
+    assert_eq!(count(&b.db, "SELECT COUNT(*) FROM idea_record"), 2);
+    let (status, body) = b.plan_again(third, "again-0002");
+    assert_eq!(status, 200, "{body}");
+    wait_for(
+        &b.db,
+        "SELECT COUNT(*) FROM idea_planner_attention WHERE idea_id = 3",
+        1,
+    );
 
     let db = b.db.clone();
     drop(b);
@@ -661,9 +710,10 @@ fn a_kill_while_the_attention_is_written_records_it_once() {
         dir.path(),
         &["--exit", "1"],
         Some("idea_planner_mid_attention"),
+        "idea.approved",
     );
-    let (number, _) = b.idea("Killed");
-    b.approve(number);
+    let (id, _) = b.sketch("Killed");
+    b.approve(id);
     assert!(
         b.server.wait_exit(Duration::from_secs(60)).is_some(),
         "the failpoint never hit"
@@ -681,7 +731,7 @@ fn a_kill_while_the_attention_is_written_records_it_once() {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(count(&b.db, ATTENTION_EVENTS), 1);
     assert_eq!(count(&b.db, RUNS), 1);
-    assert_eq!(b.read(number)["planner_attention"]["outcome"], "failed");
+    assert_eq!(b.planned(id)["planner_attention"]["outcome"], "failed");
 
     let db = b.db.clone();
     drop(b);

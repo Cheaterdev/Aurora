@@ -164,6 +164,13 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
             _,
             "questions" | "proposal" | "discovery" | "evaluation",
         ] if post => Call::new("plan_ideas", Some(key), Reach::Wide),
+        [
+            "projects",
+            key,
+            "initiatives",
+            _,
+            "questions" | "proposal" | "discovery",
+        ] if post => Call::new("plan_ideas", Some(key), Reach::Wide),
         // Handing the card on is the only edit a right covers.
         ["projects", key, "issues", n] if patch && only(body, &["assignee_id"], &[]) => {
             Call::new("delegate", Some(key), Reach::Card(n.parse().ok()?))

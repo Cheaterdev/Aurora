@@ -212,7 +212,8 @@ pub(crate) fn record_approval(
         id,
         "initiative.approved",
         &json!({ "version": version }),
-    )
+    )?;
+    crate::idea_planner::adopt_approved(tx, now, actor, project_id, id)
 }
 
 // ---- requirements ----

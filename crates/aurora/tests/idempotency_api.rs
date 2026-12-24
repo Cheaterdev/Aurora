@@ -301,6 +301,7 @@ struct World {
     unplanned: [(i64, i64, i64); 2],
     /// An approved idea of TPL waiting for its planner, for plan again.
     waiting: i64,
+    by_initiative: ByInitiative,
     /// An idea whose card is finished and the id of its confirmed evaluation.
     delivered: (i64, i64),
     dropped: i64,
@@ -1142,6 +1143,7 @@ async fn build_world(s: &Server) -> World {
     ];
     let waiting = waiting_idea(s).await;
     let delivered = delivered_idea(s, "Delivered").await;
+    let by_initiative = by_initiative(s, waiting).await;
     let code = s.ok("POST", "/api/v1/workers/pairing-codes", None).await;
     let paired = s
         .send(
@@ -1168,6 +1170,7 @@ async fn build_world(s: &Server) -> World {
         remote_started,
         remote_finish,
         waiting,
+        by_initiative,
         delivered,
         dropped,
         proposals,
@@ -1258,6 +1261,52 @@ fn template(name: &str) -> Value {
     }
     json!({"format": "aurora.workflow-template", "format_version": 1,
            "name": name, "version": 1, "workflow": body})
+}
+
+async fn initiative_of(s: &Server, project: &'static str, number: i64) -> i64 {
+    s.store
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT r.initiative_id FROM idea_record r JOIN project p ON p.id = r.project_id
+                 WHERE p.key = ?1 AND r.number = ?2",
+                aurora_store::rusqlite::params![project, number],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// What the samples that plan by initiative work on; each entry starts with an
+/// initiative id.
+struct ByInitiative {
+    /// Approved ideas nothing was proposed for, as [`approved_idea`] answers.
+    unplanned: [(i64, i64, i64); 2],
+    /// Planned ideas, as [`planned_idea`] answers.
+    proposals: [(i64, i64); 2],
+    waiting: i64,
+}
+
+async fn by_initiative(s: &Server, waiting: i64) -> ByInitiative {
+    let mut unplanned = [
+        approved_idea(s, "To ask by initiative").await,
+        approved_idea(s, "To break down by initiative").await,
+    ];
+    let mut proposals = [
+        planned_idea(s, "Planned by initiative").await,
+        planned_idea(s, "Planned by initiative too").await,
+    ];
+    for idea in &mut unplanned {
+        idea.0 = initiative_of(s, "TRK", idea.0).await;
+    }
+    for idea in &mut proposals {
+        idea.0 = initiative_of(s, "TRK", idea.0).await;
+    }
+    ByInitiative {
+        unplanned,
+        proposals,
+        waiting: initiative_of(s, "TPL", waiting).await,
+    }
 }
 
 /// An approved idea of TRK with one must requirement: its number, the
@@ -2708,6 +2757,88 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/{key}/ideas/{number}/plan-again",
             &format!("/projects/TPL/ideas/{}/plan-again", w.waiting),
             200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/plan-again",
+            &format!(
+                "/projects/TPL/initiatives/{}/plan-again",
+                w.by_initiative.waiting
+            ),
+            200,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/proposal/accept",
+            &format!(
+                "{p}/initiatives/{}/proposal/accept",
+                w.by_initiative.proposals[0].0
+            ),
+            200,
+        )
+        .body(
+            json!({"proposal_id": w.by_initiative.proposals[0].1}),
+            json!({"proposal_id": 0}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/proposal/refuse",
+            &format!(
+                "{p}/initiatives/{}/proposal/refuse",
+                w.by_initiative.proposals[1].0
+            ),
+            200,
+        )
+        .body(
+            json!({"proposal_id": w.by_initiative.proposals[1].1, "reason": "Too big"}),
+            json!({"proposal_id": w.by_initiative.proposals[1].1, "reason": "Too small"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/discovery",
+            &format!(
+                "{p}/initiatives/{}/discovery",
+                w.by_initiative.unplanned[0].0
+            ),
+            201,
+        )
+        .body(
+            discovery_of(w.by_initiative.unplanned[0].2, "Nothing yet"),
+            discovery_of(w.by_initiative.unplanned[0].2, "Something else"),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/questions",
+            &format!(
+                "{p}/initiatives/{}/questions",
+                w.by_initiative.unplanned[0].0
+            ),
+            201,
+        )
+        .body(
+            json!({"version": w.by_initiative.unplanned[0].2, "questions": ["For whom?"]}),
+            json!({"version": w.by_initiative.unplanned[0].2, "questions": ["By when?"]}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/initiatives/{id}/proposal",
+            &format!(
+                "{p}/initiatives/{}/proposal",
+                w.by_initiative.unplanned[1].0
+            ),
+            201,
+        )
+        .body(
+            proposal_of(
+                w.by_initiative.unplanned[1].2,
+                w.by_initiative.unplanned[1].1,
+                "By initiative",
+            ),
+            proposal_of(
+                w.by_initiative.unplanned[1].2,
+                w.by_initiative.unplanned[1].1,
+                "By initiative, other",
+            ),
         ),
         sample(
             "PUT",

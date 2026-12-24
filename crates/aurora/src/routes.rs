@@ -858,6 +858,36 @@ fn api_tables() -> (Table, Table) {
             delete(remove_initiative_link),
         )
         .route(
+            "/projects/{key}/initiatives/{id}/proposal",
+            &["GET", "POST"],
+            get(ideas::initiative_proposal).post(ideas::initiative_propose),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/proposal/accept",
+            &["POST"],
+            post(ideas::initiative_accept),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/proposal/refuse",
+            &["POST"],
+            post(ideas::initiative_refuse),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/questions",
+            &["POST"],
+            post(ideas::initiative_ask),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/discovery",
+            &["GET", "POST"],
+            get(ideas::initiative_discovery).post(ideas::initiative_record_discovery),
+        )
+        .route(
+            "/projects/{key}/initiatives/{id}/plan-again",
+            &["POST"],
+            post(ideas::initiative_plan_again),
+        )
+        .route(
             "/projects/{key}/ideas",
             &["GET", "POST"],
             get(ideas::list).post(ideas::create),

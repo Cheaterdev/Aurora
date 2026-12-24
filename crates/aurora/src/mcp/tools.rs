@@ -181,6 +181,39 @@ fn idea_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
     object(properties, &all)
 }
 
+/// The schema of a planning tool: the idea, named by its number or by the
+/// initiative it is.
+fn planning_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
+    let mut properties = vec![
+        ("project", string("Project key, e.g. TRK")),
+        ("initiative", integer("Initiative id; or give `number`")),
+        (
+            "number",
+            integer("Idea number, instead of the initiative id"),
+        ),
+    ];
+    properties.extend(more);
+    let mut all = vec!["project"];
+    all.extend_from_slice(required);
+    object(properties, &all)
+}
+
+/// The number a planning tool means.
+async fn planned_number(store: &Store, args: &mut Args, key: &str) -> Result<i64, String> {
+    if !args.map.contains_key("initiative") {
+        return args.req_i64("number");
+    }
+    let id = args.req_i64("initiative")?;
+    if args.map.contains_key("number") {
+        return Err("give `initiative` or `number`, not both".to_string());
+    }
+    let key = key.to_string();
+    store
+        .read(move |c| idea_planner::number_of(c, &key, id))
+        .await
+        .map_err(describe)
+}
+
 /// The schema of a tool that acts on one initiative.
 fn initiative_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
     let mut properties = vec![
@@ -1364,17 +1397,17 @@ fn build_specs() -> Vec<Spec> {
         read_spec(
             "get_idea_proposal",
             "Read the current proposal of an idea with what the check found wrong, the auto-accept setting and the cards made from the idea.",
-            idea_schema(vec![], &[]),
+            planning_schema(vec![], &[]),
         ),
         read_spec(
             "get_idea_discovery",
             "Read the discovery reports of an idea, the newest version first: related existing functionality, feasibility, dependencies, alternatives, risks, open questions and rough size.",
-            idea_schema(vec![], &[]),
+            planning_schema(vec![], &[]),
         ),
         write_spec(
             "record_idea_discovery",
             "Record what you found out about an approved idea before proposing a breakdown. Once per version of the idea. For the owner, an approver or the idea's planner run.",
-            idea_schema(
+            planning_schema(
                 vec![
                     ("version", integer("Version of the idea you read")),
                     (
@@ -1414,7 +1447,7 @@ fn build_specs() -> Vec<Spec> {
         write_spec(
             "ask_idea_questions",
             "Add open questions to an approved idea, which then waits for answers. For the owner, an approver or the idea's planner run.",
-            idea_schema(
+            planning_schema(
                 vec![
                     ("version", integer("Version of the idea you read")),
                     (
@@ -1430,7 +1463,7 @@ fn build_specs() -> Vec<Spec> {
         write_spec(
             "propose_idea_breakdown",
             "Propose a breakdown of an approved idea, or the difference for one that has cards. It is checked at once. For the owner, an approver or the idea's planner run.",
-            idea_schema(
+            planning_schema(
                 vec![
                     ("version", integer("Version of the idea you read")),
                     (
@@ -1498,7 +1531,7 @@ fn build_specs() -> Vec<Spec> {
         write_spec(
             "accept_idea_proposal",
             "Accept the current proposal of an idea and make its cards. For the owner or an approver, never an agent.",
-            idea_schema(
+            planning_schema(
                 vec![("proposal_id", integer("Proposal id"))],
                 &["proposal_id"],
             ),
@@ -1508,7 +1541,7 @@ fn build_specs() -> Vec<Spec> {
         write_spec(
             "refuse_idea_proposal",
             "Decline the current proposal of an idea with a reason, sending it back to planning. For the owner or an approver, never an agent.",
-            idea_schema(
+            planning_schema(
                 vec![
                     ("proposal_id", integer("Proposal id")),
                     ("reason", string("Why")),
@@ -4842,7 +4875,7 @@ async fn list_idea_approvers(store: &Store, mut args: Args) -> Outcome {
 
 async fn get_idea_proposal(store: &Store, mut args: Args) -> Outcome {
     let key = args.req_str("project")?;
-    let number = args.req_i64("number")?;
+    let number = planned_number(store, &mut args, &key).await?;
     args.finish()?;
     let planned = store
         .read(move |c| crate::ideas::planned(c, &key, number))
@@ -4853,7 +4886,7 @@ async fn get_idea_proposal(store: &Store, mut args: Args) -> Outcome {
 
 async fn get_idea_discovery(store: &Store, mut args: Args) -> Outcome {
     let key = args.req_str("project")?;
-    let number = args.req_i64("number")?;
+    let number = planned_number(store, &mut args, &key).await?;
     args.finish()?;
     let list = store
         .read(move |c| idea_discovery::list(c, &key, number))
@@ -4923,7 +4956,19 @@ async fn change_idea(
         })
         .await;
     }
-    let number = args.req_i64("number")?;
+    let planning = matches!(
+        name,
+        "ask_idea_questions"
+            | "record_idea_discovery"
+            | "propose_idea_breakdown"
+            | "accept_idea_proposal"
+            | "refuse_idea_proposal"
+    );
+    let number = if planning {
+        planned_number(store, &mut args, &key).await?
+    } else {
+        args.req_i64("number")?
+    };
     let said = format!("Changed idea {number}");
     match name {
         "ask_idea_questions" => {

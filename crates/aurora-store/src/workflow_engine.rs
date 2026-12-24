@@ -1276,7 +1276,7 @@ fn match_event(
             w.definition
                 .links
                 .iter()
-                .any(|l| l.on == idea_planner::TRIGGER)
+                .any(|l| idea_planner::is_trigger(&l.on))
         });
         let card = if wanted {
             idea_planner::card_for(tx, now, event)?
@@ -1316,7 +1316,8 @@ fn match_event(
             .definition
             .links
             .iter()
-            .filter(|l| l.on == on && !batch::is_failed_link(&workflow, l))
+            .filter(|l| l.on == on || planning && idea_planner::is_trigger(&l.on))
+            .filter(|l| !batch::is_failed_link(&workflow, l))
             .filter(|l| agent_steps || l.is_block())
         {
             if let Some(from) = &link.from
@@ -2097,7 +2098,7 @@ fn act(
             return stale("a newer run exists on the card");
         }
     }
-    let planning = body.link.on == idea_planner::TRIGGER;
+    let planning = idea_planner::is_trigger(&body.link.on);
     if planning && !idea_planner::waiting(tx, due.issue_id)? {
         return stale("the idea no longer waits for its planner");
     }

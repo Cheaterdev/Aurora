@@ -116,6 +116,19 @@ async fn old_database(path: &Path) {
                 "INSERT INTO idea_card_requirement (issue_id, requirement_id) VALUES (?1, 1)",
                 [card],
             )?;
+            // Idea 4 waits for its planner, on its planning card.
+            let planning = NewIssue {
+                title: "Plan idea 4".into(),
+                type_id: Some(kind),
+                ..NewIssue::default()
+            };
+            let planning = issues::create_issue(tx, 3, &actor, "TRK", planning)?
+                .issue
+                .id;
+            tx.execute(
+                "INSERT INTO idea_planner_card (idea_id, issue_id, created) VALUES (4, ?1, 15)",
+                [planning],
+            )?;
             tx.execute_batch("DROP VIEW idea_record")?;
             Ok(())
         })
@@ -204,6 +217,22 @@ async fn ideas_in_every_stage_become_initiatives_without_loss() {
         .await
         .unwrap();
     assert_eq!(cards[0].requirements, [1]);
+    // A planning run that waited at the upgrade still finds its idea.
+    let (waiting, context, brief) = store
+        .read(|c| {
+            let card: i64 =
+                c.query_row("SELECT issue_id FROM idea_planner_card", [], |r| r.get(0))?;
+            Ok((
+                crate::idea_planner::waiting(c, card)?,
+                crate::idea_planner::context_name(c, card)?,
+                crate::idea_planner::brief(c, card)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(waiting);
+    assert_eq!(context, "idea-TRK-4");
+    assert!(brief.contains("Text of planning"), "{brief}");
     store.close().await;
 }
 
