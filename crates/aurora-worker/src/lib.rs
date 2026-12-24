@@ -11,7 +11,8 @@
 //! ended, logging to `worker.log` ([`log`]). It checks which tools the
 //! machine has with version checks only and reports them ([`tools`]). On
 //! Windows it installs itself as a Scheduled Task that starts it at the
-//! owner's sign-in ([`service`]).
+//! owner's sign-in ([`service`]), and `setup` does all of the set-up in one
+//! command ([`service::setup`]).
 
 pub mod address;
 mod client;

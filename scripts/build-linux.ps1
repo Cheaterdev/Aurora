@@ -1,12 +1,16 @@
 <#
 .SYNOPSIS
-Builds the Linux x86_64 program on a Windows PC.
+Builds the Linux x86_64 server program, and the Windows worker program it
+offers for download, on a Windows PC.
 
 .DESCRIPTION
 Exports one commit with `git archive` into a fresh build folder, builds it with
 `cargo zigbuild` for x86_64-unknown-linux-musl, checks that the result is a
 64-bit Linux executable, and copies it to the output folder as
-`aurora-<short sha>-linux-x86_64` with a `.sha256` file beside it. The build
+`aurora-<short sha>-linux-x86_64` with a `.sha256` file beside it. The same
+export then builds `aurora-worker` for Windows, copied as
+`aurora-worker-<short sha>-windows-x86_64.exe` with its own `.sha256`, so both
+are of one version. The build
 folder is deleted afterwards, also when the build fails.
 
 Nothing is installed: when Zig, cargo-zigbuild or the Rust target is missing,
@@ -90,6 +94,28 @@ function Test-LinuxElf64([string]$Path) {
     return $magic -and $class64 -and $littleEndian -and $executable -and $x86_64
 }
 
+# Copies a built file to the output folder with its checksum beside it.
+function Publish-Output([string]$Source, [string]$FileName) {
+    $outFile = Join-Path $OutDir $FileName
+    $shaFile = "$outFile.sha256"
+
+    # Write under temporary names and rename, so a half-copied file never carries the final name.
+    $tmpFile = "$outFile.partial"
+    Copy-Item -LiteralPath $Source -Destination $tmpFile -Force
+    $hash = (Get-FileHash -LiteralPath $tmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    Move-Item -LiteralPath $tmpFile -Destination $outFile -Force
+
+    $tmpSha = "$shaFile.partial"
+    # sha256sum format, so `sha256sum -c` works on Linux.
+    [System.IO.File]::WriteAllText($tmpSha, "$hash  $FileName`n", (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $tmpSha -Destination $shaFile -Force
+
+    Write-Host ''
+    Write-Host "Output:   $outFile"
+    Write-Host "SHA-256:  $hash"
+    Write-Host "Checksum: $shaFile"
+}
+
 # --- Prerequisites: check everything before touching the disk. ---
 
 $git = Find-Tool 'git'
@@ -137,6 +163,7 @@ if (Test-Path -LiteralPath $BuildDir) {
 }
 
 $name = "aurora-$shortSha-linux-x86_64"
+$workerName = "aurora-worker-$shortSha-windows-x86_64.exe"
 Write-Host "Building $name from commit $sha"
 Write-Host "  zig:          $zig"
 Write-Host "  build folder: $BuildDir"
@@ -174,25 +201,21 @@ try {
     if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "The build finished but $built is missing." }
     if (-not (Test-LinuxElf64 $built)) { throw "$built is not a 64-bit x86_64 Linux executable (ELF header check failed)." }
 
+    Push-Location $srcDir
+    try {
+        & $cargo build --release -p aurora-worker -j 2
+        if ($LASTEXITCODE -ne 0) { throw "cargo build of aurora-worker failed with exit code $LASTEXITCODE." }
+    } finally {
+        Pop-Location
+    }
+
+    $worker = Join-Path $targetDir 'release\aurora-worker.exe'
+    if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw "The build finished but $worker is missing." }
+
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-    $outFile = Join-Path $OutDir $name
-    $shaFile = "$outFile.sha256"
-
-    # Write under temporary names and rename, so a half-copied file never carries the final name.
-    $tmpFile = "$outFile.partial"
-    Copy-Item -LiteralPath $built -Destination $tmpFile -Force
-    $hash = (Get-FileHash -LiteralPath $tmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
-    Move-Item -LiteralPath $tmpFile -Destination $outFile -Force
-
-    $tmpSha = "$shaFile.partial"
-    # sha256sum format, so `sha256sum -c` works on Linux.
-    [System.IO.File]::WriteAllText($tmpSha, "$hash  $name`n", (New-Object System.Text.UTF8Encoding $false))
-    Move-Item -LiteralPath $tmpSha -Destination $shaFile -Force
-
-    Write-Host ''
-    Write-Host "Output:   $outFile"
-    Write-Host "SHA-256:  $hash"
-    Write-Host "Checksum: $shaFile"
+    # The worker first: a server program in the output folder has its worker.
+    Publish-Output $worker $workerName
+    Publish-Output $built $name
 } catch {
     Write-Host "build-linux: $($_.Exception.Message)" -ForegroundColor Red
     $exitCode = 1

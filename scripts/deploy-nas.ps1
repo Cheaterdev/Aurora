@@ -7,10 +7,11 @@ version does not come up.
 Runs from a Windows PC with the OpenSSH client (ssh, scp). In order:
 
   1. Reads the settings file and refuses a data folder under /mnt/user.
-  2. Builds the Linux program with build-linux.ps1, unless -Binary is given.
+  2. Builds the Linux program and the Windows worker with build-linux.ps1,
+     unless -Binary is given.
   3. Checks the running container on the NAS: it must run, and its /data must
      be the data folder of the settings file.
-  4. Copies the program, its .sha256 file and the Dockerfile to the build
+  4. Copies both programs, their .sha256 files and the Dockerfile to the build
      folder on the NAS and builds the image <image>:<short sha> there.
   5. Takes a backup inside the running container and requires its
      "verified" message.
@@ -39,7 +40,8 @@ Default: deploy\nas.config.json in the repository.
 
 .PARAMETER Binary
 An already built aurora-<short sha>-linux-x86_64 with its .sha256 file
-beside it. When given, nothing is built.
+beside it, and in the same folder aurora-worker-<short sha>-windows-x86_64.exe
+with its own. When given, nothing is built.
 
 .PARAMETER Commit
 The commit to build when -Binary is not given. Default: HEAD.
@@ -204,8 +206,9 @@ if ($Binary) {
     $buildScript = Join-Path $PSScriptRoot 'build-linux.ps1'
     Write-Host "  & `"$buildScript`" -Commit $sha -OutDir `"$OutDir`"" -ForegroundColor DarkGray
     if (-not $DryRun) {
-        if (Test-Path -LiteralPath $Binary -PathType Leaf) {
-            Write-Host "  $Binary already exists; it is used as it is."
+        $builtWorker = Join-Path (Split-Path $Binary) "aurora-worker-$short-windows-x86_64.exe"
+        if ((Test-Path -LiteralPath $Binary -PathType Leaf) -and (Test-Path -LiteralPath $builtWorker -PathType Leaf)) {
+            Write-Host "  $Binary and its worker already exist; they are used as they are."
         } else {
             & $buildScript -Commit $sha -OutDir $OutDir
             if ($LASTEXITCODE -ne 0) { Stop-Deploy 'The Linux build failed; nothing on the NAS was touched.' }
@@ -220,6 +223,11 @@ if ($binaryName -notmatch '^aurora-([0-9a-f]{7,40})-linux-x86_64$') {
 $tag = $Matches[1]
 $shaFile = "$Binary.sha256"
 if (-not $DryRun -and -not (Test-Path -LiteralPath $shaFile -PathType Leaf)) { Stop-Deploy "$shaFile was not found beside the program." }
+$workerName = "aurora-worker-$tag-windows-x86_64.exe"
+$worker = Join-Path (Split-Path $Binary) $workerName
+foreach ($file in @($worker, "$worker.sha256")) {
+    if (-not $DryRun -and -not (Test-Path -LiteralPath $file -PathType Leaf)) { Stop-Deploy "$file was not found beside the program." }
+}
 
 if (-not $Version) {
     # Windows PowerShell turns redirected stderr of a native program into a
@@ -278,8 +286,8 @@ Write-Step "Copying the program to $buildDir and building $newImage"
 $r = Invoke-Nas "mkdir -p $qBuildDir"
 if (-not $r.Ok) { Stop-Deploy "Could not create $buildDir on the NAS." }
 $dockerfile = Join-Path $repo 'deploy\Dockerfile'
-if (-not (Copy-ToNas @($Binary, $shaFile, $dockerfile) $buildDir)) { Stop-Deploy 'Copying to the NAS failed; nothing was changed there.' }
-$r = Invoke-Nas "cd $qBuildDir && sha256sum -c $(ConvertTo-ShArg "$binaryName.sha256") && cp $(ConvertTo-ShArg $binaryName) aurora && docker build -t $qNewImage ."
+if (-not (Copy-ToNas @($Binary, $shaFile, $worker, "$worker.sha256", $dockerfile) $buildDir)) { Stop-Deploy 'Copying to the NAS failed; nothing was changed there.' }
+$r = Invoke-Nas "cd $qBuildDir && sha256sum -c $(ConvertTo-ShArg "$binaryName.sha256") && cp $(ConvertTo-ShArg $binaryName) aurora && sha256sum -c $(ConvertTo-ShArg "$workerName.sha256") && cp $(ConvertTo-ShArg $workerName) aurora-worker.exe && docker build -t $qNewImage ."
 if (-not $r.Ok) { Stop-Deploy "The checksum check or the image build failed on the NAS; the running container was not touched." }
 
 # --- 5. Backup. ---

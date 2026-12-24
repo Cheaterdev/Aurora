@@ -63,6 +63,7 @@ mod view;
 mod webhooks;
 mod webhooks_view;
 mod window;
+mod worker_program;
 mod worker_window;
 mod workers;
 mod workers_view;
@@ -92,6 +93,7 @@ use crate::shield::Guard;
 
 pub use settings::ServerFacts;
 pub use stream::{Live, LiveControl};
+pub use worker_program::WorkerProgram;
 
 /// Everything is same-origin; no inline script or style.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
@@ -109,6 +111,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/appearance", get(appearance::page))
         .route("/keys", get(keys::moved))
         .route("/workers", get(workers::moved))
+        .route(worker_program::DOWNLOAD_PATH, get(worker_program::download))
         .route("/settings", get(settings::index))
         .route("/settings/{tab}", get(settings::page))
         .route("/mcp-setup", get(mcp_setup::page))

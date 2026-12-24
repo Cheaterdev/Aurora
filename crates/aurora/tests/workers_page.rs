@@ -200,6 +200,11 @@ impl Server {
     }
 }
 
+/// The command shown when the server has no worker program beside it.
+fn setup_line(address: &str, code: &str) -> String {
+    format!(r".\aurora-worker.exe setup {address} {code}")
+}
+
 /// The text of the element with this id.
 fn text_of<'a>(body: &'a str, id: &str) -> &'a str {
     let after = body.split_once(&format!("id=\"{id}\">")).expect(id).1;
@@ -294,7 +299,7 @@ async fn a_pairing_code_is_shown_once() {
     assert_eq!(code.len(), 9, "{code}");
     assert_eq!(
         text_of(&made.body, "pairing-command"),
-        format!("aurora-worker pair http://localhost {code}")
+        setup_line("http://localhost", &code)
     );
     assert!(made.body.contains("data-copy=\"pairing-command\""));
     assert!(made.body.contains("pairing-ready") && made.body.contains("data-open-on-load"));
@@ -337,7 +342,7 @@ async fn the_pairing_command_follows_the_stored_public_address_without_a_restart
     let code = text_of(&made.body, "pairing-code").to_string();
     assert_eq!(
         command(&made.body),
-        format!("aurora-worker pair http://tracker.example:8787 {code}")
+        setup_line("http://tracker.example:8787", &code) + " --allow-http"
     );
 
     server
@@ -355,10 +360,7 @@ async fn the_pairing_command_follows_the_stored_public_address_without_a_restart
         )
         .await;
     let code = text_of(&made.body, "pairing-code").to_string();
-    assert_eq!(
-        command(&made.body),
-        format!("aurora-worker pair http://localhost {code}")
-    );
+    assert_eq!(command(&made.body), setup_line("http://localhost", &code));
 }
 
 #[tokio::test]
@@ -442,4 +444,98 @@ async fn only_the_owner_sees_the_page() {
         assert_eq!(resp.status, 403, "{path}: {}", resp.body);
     }
     assert_eq!(server.number("SELECT COUNT(*) FROM pairing_codes").await, 0);
+}
+
+const DOWNLOAD: &str = "/settings/workers/aurora-worker.exe";
+
+/// A second server on the same store that offers `program`.
+async fn offering(server: &Server, program: std::path::PathBuf) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(aurora::serve_secure(
+        listener,
+        server.store.clone(),
+        std::future::pending(),
+        aurora::ShutdownHooks::new(),
+        None,
+        aurora::Security {
+            worker_program: Some(program),
+            ..aurora::Security::default()
+        },
+    ));
+    addr
+}
+
+#[tokio::test]
+async fn the_owner_downloads_the_worker_and_only_that_file() {
+    let server = Server::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("aurora-worker.exe");
+    std::fs::write(&program, "MZ the worker").unwrap();
+    std::fs::write(folder.path().join("secret.txt"), "not for download").unwrap();
+    let addr = offering(&server, program.clone()).await;
+    let get = |path: String, cookie: String| async move {
+        send(addr, "GET", &path, &[("Cookie", &cookie)], "").await
+    };
+    let owner = server.owner.clone();
+
+    let file = get(DOWNLOAD.into(), owner.clone()).await;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert_eq!(file.body, "MZ the worker");
+    assert!(
+        file.head
+            .contains("content-disposition: attachment; filename=\"aurora-worker.exe\"")
+    );
+
+    let page = get("/settings/workers".into(), owner.clone()).await;
+    assert!(page.body.contains(&format!("href=\"{DOWNLOAD}\"")));
+    assert!(!page.body.contains("data-worker-program=\"missing\""));
+    let made = send(
+        addr,
+        "POST",
+        "/workers/pairing-codes",
+        &[
+            ("Cookie", &owner),
+            ("Origin", "http://localhost"),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        "request_id=form-pair-0201",
+    )
+    .await;
+    let code = text_of(&made.body, "pairing-code");
+    assert_eq!(
+        text_of(&made.body, "pairing-command"),
+        format!(
+            r"&amp; &quot;$HOME\Downloads\aurora-worker.exe&quot; setup http://localhost {code}"
+        )
+    );
+    assert!(made.body.contains("unsigned program"));
+
+    let member = server.member().await;
+    let refused = get(DOWNLOAD.into(), member).await;
+    assert_eq!(refused.status, 403);
+    assert!(!refused.body.contains("MZ the worker"));
+    let anonymous = get(DOWNLOAD.into(), String::new()).await;
+    assert_eq!(anonymous.status, 303);
+    assert!(!anonymous.body.contains("MZ the worker"));
+
+    for other in [
+        "/settings/workers/secret.txt",
+        "/settings/workers/aurora-worker.exe/../secret.txt",
+        "/settings/workers/..%2Fsecret.txt",
+    ] {
+        let resp = get(other.into(), owner.clone()).await;
+        assert_eq!(resp.status, 404, "{other}");
+        assert!(!resp.body.contains("not for download"));
+    }
+    let named = get(format!("{DOWNLOAD}?file=secret.txt"), owner.clone()).await;
+    assert_eq!(named.body, "MZ the worker");
+
+    // Taken away again: the page says so and offers no button.
+    std::fs::remove_file(&program).unwrap();
+    assert_eq!(get(DOWNLOAD.into(), owner.clone()).await.status, 404);
+    let page = get("/settings/workers".into(), owner).await;
+    assert!(page.body.contains("data-worker-program=\"missing\""));
+    assert!(page.body.contains("AURORA_WORKER_PROGRAM"));
+    assert!(!page.body.contains(&format!("href=\"{DOWNLOAD}\"")));
 }

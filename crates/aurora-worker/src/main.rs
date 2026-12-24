@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use aurora_worker::config::{self, Overrides};
 use aurora_worker::log::{self, Log};
-use aurora_worker::pair::{self, PairOptions};
+use aurora_worker::pair;
 use aurora_worker::run::{Ending, Options, Worker};
 use aurora_worker::service;
 
@@ -13,6 +13,7 @@ const USAGE: &str = "\
 aurora-worker: runs agents on this machine for an Aurora server.
 
 Usage:
+  aurora-worker setup <server address> <code> [--allow-http] [--name <name>] [--config <file>]
   aurora-worker pair <server address> <code> [--allow-http] [--name <name>] [--config <file>]
   aurora-worker run [--server <address> --key <key>] [--allow-http] [--config <file>]
   aurora-worker install [--config <file>]
@@ -25,6 +26,12 @@ run      Polls the server and runs the agents' runs it hands to this worker,
          marks them interrupted. The log is worker.log next to the worker file;
          the runs' folders, clones and working copies are there too unless the
          server's settings name another working folder.
+
+setup    Windows: does all of the set-up. Copies this program to the worker
+         folder (%LOCALAPPDATA%\\Aurora\\worker), pairs, installs the task and
+         prints the status. Safe to repeat, and run from a newer program it
+         updates the worker: a machine already paired with that server keeps
+         its key, and the code is not used.
 
 pair     Pairs this machine with the server. Make the code on the server's
          Workers page (Add worker); it is valid for 10 minutes and works once.
@@ -52,43 +59,8 @@ Options:
                    on Windows).
 ";
 
-struct PairArgs {
-    address: String,
-    code: String,
-    options: PairOptions,
-    config: Option<PathBuf>,
-}
-
-fn parse_pair(args: &[String]) -> Result<PairArgs, String> {
-    let mut positional = Vec::new();
-    let mut options = PairOptions::default();
-    let mut config = None;
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--allow-http" => options.allow_http = true,
-            "--name" => {
-                options.name = Some(rest.next().ok_or("--name needs a value")?.clone());
-            }
-            "--config" => {
-                config = Some(PathBuf::from(rest.next().ok_or("--config needs a value")?));
-            }
-            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
-            _ => positional.push(arg.clone()),
-        }
-    }
-    let [address, code] = <[String; 2]>::try_from(positional)
-        .map_err(|_| "pair needs the server address and the code".to_string())?;
-    Ok(PairArgs {
-        address,
-        code,
-        options,
-        config,
-    })
-}
-
 fn run_pair(args: &[String]) -> Result<(), String> {
-    let args = parse_pair(args)?;
+    let args = pair::parse_args("pair", args)?;
     let file = match args.config {
         Some(file) => file,
         None => config::default_path()?,
@@ -161,7 +133,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("pair") => run_pair(&args[1..]),
         Some("run") => run_worker(&args[1..]),
-        Some(command @ ("install" | "uninstall" | "status")) => {
+        Some(command @ ("setup" | "install" | "uninstall" | "status")) => {
             service::run_command(command, &args[1..])
         }
         Some("--version" | "-V") => {

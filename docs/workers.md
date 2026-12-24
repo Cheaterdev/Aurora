@@ -49,13 +49,51 @@ works through home routers and a reverse proxy without any change.
 * Preferably HTTPS for that address (see [Security](#security)). A plain
   `http://` address on the home network works only with `--allow-http`.
 * On the PC: the tools the agents use (`claude`, `git`, ...), installed and
-  signed in under your own Windows account, and a Rust toolchain to build the
-  worker (see [install.md](install.md)).
+  signed in under your own Windows account. Building the worker yourself also
+  takes a Rust toolchain (see [install.md](install.md)).
 
 ## Set up a worker on a Windows PC
 
-The commands are for PowerShell on the PC. `https://aurora.example.com` stands
-for your server's address.
+`https://aurora.example.com` stands for your server's address.
+
+1. Sign in as the owner and open **Settings**, then the **Workers** tab (only
+   the owner sees it). Press **Add worker**, then **Make a pairing code**.
+2. In the dialog, press **Download worker (Windows)**.
+3. Copy the command the dialog shows and paste it into PowerShell:
+
+```powershell
+& "$HOME\Downloads\aurora-worker.exe" setup https://aurora.example.com ABCD-EFGH
+```
+
+If the browser saved the file elsewhere, open PowerShell in that folder and
+start the line with `.\aurora-worker.exe`. The program is not signed, so Windows
+may warn about it. The code is shown only once, is valid for 10 minutes and
+pairs one machine.
+
+`setup` does steps 3 and 5 below in one go:
+
+* copies the program to `%LOCALAPPDATA%\Aurora\worker\aurora-worker.exe` (beside
+  the worker file, when `--config` names another);
+* pairs the PC with the server;
+* installs the sign-in task for that copy and starts it;
+* prints what `status` prints, with the tools the worker found.
+
+It is safe to run again. **To update the worker**, download it again and run
+the same kind of command: a PC already paired with that server keeps its key
+(the code is then not used, so any text does), a running worker is asked to
+stop, which cancels its runs, and starts again with the new program. A revoked
+worker is paired anew with the code. `setup` takes the options of `pair`, and
+like `install` it exists on Windows only.
+
+The server offers the `aurora-worker.exe` beside its own program, or the file
+`AURORA_WORKER_PROGRAM` names (see [configuration.md](configuration.md)). The
+NAS image and `scripts/deploy-nas.ps1` include it (see [nas.md](nas.md)). Only
+the owner, signed in, can download it, and it holds no code or key.
+
+## Set up by hand
+
+The same in single steps, for a program you build yourself or for Linux and
+macOS.
 
 ### 1. Build the program
 
@@ -65,10 +103,12 @@ In the repository folder:
 cargo build --release -p aurora-worker
 ```
 
-This makes `target\release\aurora-worker.exe`. Copy it to a folder where it
-stays, for example `C:\Tools\Aurora\aurora-worker.exe`: the Scheduled Task
-(step 5) starts the program from the place `install` was run from, so moving
-the file later breaks it. Check it:
+This makes `target\release\aurora-worker.exe`. To offer it for download on a
+server you run from the same build, keep it beside `aurora.exe`. For the steps
+below copy it to a folder where it stays, for example
+`C:\Tools\Aurora\aurora-worker.exe`: the Scheduled Task (step 5) starts the
+program from the place `install` was run from, so moving the file later breaks
+it. Check it:
 
 ```powershell
 C:\Tools\Aurora\aurora-worker.exe --version
@@ -77,21 +117,12 @@ C:\Tools\Aurora\aurora-worker.exe --help
 
 ### 2. Make a pairing code on the server
 
-Sign in as the owner and open **Settings**, then the **Workers** tab (only the
-owner sees it). Press **Add worker**, then **Make a pairing code**. The dialog shows the
-code and the ready command, each with a copy button:
-
-```text
-aurora-worker pair https://aurora.example.com ABCD-EFGH
-```
-
-The code is shown only this once, is valid for 10 minutes and pairs one
-machine.
+As above: **Settings › Workers**, **Add worker**, **Make a pairing code**.
 
 ### 3. Pair
 
-Run the command on the PC (with the full path to the program if its folder is
-not on `PATH`):
+Run on the PC (with the full path to the program if its folder is not on
+`PATH`), with the address and code of the dialog:
 
 ```powershell
 C:\Tools\Aurora\aurora-worker.exe pair https://aurora.example.com ABCD-EFGH

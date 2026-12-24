@@ -145,6 +145,8 @@ pub struct Security {
     pub tls: Option<tokio_rustls::TlsAcceptor>,
     /// What a webhook URL may be; applied when one is created or changed.
     pub webhook_policy: aurora_store::webhooks::UrlPolicy,
+    /// The worker program to offer for download; `None` looks beside the server.
+    pub worker_program: Option<std::path::PathBuf>,
 }
 
 impl Security {
@@ -182,6 +184,7 @@ impl Security {
             settings,
             tls,
             webhook_policy: config.webhooks.url_policy(),
+            worker_program: config.worker_program.clone(),
         })
     }
 }

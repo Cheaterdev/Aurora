@@ -8,7 +8,7 @@ use super::forms::flash;
 use super::settings_parts::{self, card, open_button, quiet};
 use super::time::{ago, utc_iso, utc_text};
 use super::workers::{FreshCode, PageData, WorkerState, WorkerView};
-use super::{listing, settings_view, shell, worker_window};
+use super::{listing, settings_view, shell, worker_program, worker_window};
 
 pub(super) fn when(now: i64, time: i64) -> Markup {
     html! {
@@ -164,6 +164,25 @@ fn revoked(data: &PageData) -> Markup {
     }
 }
 
+/// The download, or why there is none and how to add it.
+fn download(present: bool) -> Markup {
+    html! {
+        @if present {
+            p {
+                a.btn data-variant="outline" data-size="sm" href=(worker_program::DOWNLOAD_PATH)
+                    download=(worker_program::FILE_NAME) { "Download worker (Windows)" }
+            }
+        } @else {
+            p.hint data-worker-program="missing" {
+                "This server has no worker program to download. Put the Windows "
+                code { (worker_program::FILE_NAME) }
+                " of the same version beside the server program, or point "
+                code { "AURORA_WORKER_PROGRAM" } " at it, and reload this page."
+            }
+        }
+    }
+}
+
 fn add_dialog(data: &PageData) -> Markup {
     listing::dialog(
         "add-worker",
@@ -176,7 +195,7 @@ fn add_dialog(data: &PageData) -> Markup {
                     html! {
                     section {
                         p {
-                            "Install aurora-worker on the machine, then run the command shown next. "
+                            "Download the worker on the machine, then run the command shown next. "
                             "The machine's name becomes the worker's name."
                         }
                     }
@@ -190,8 +209,39 @@ fn add_dialog(data: &PageData) -> Markup {
     )
 }
 
-fn code_dialog(fresh: &FreshCode, now: i64) -> Markup {
-    let command = format!("aurora-worker pair {} {}", fresh.address, fresh.code);
+/// The one line to paste in PowerShell. A browser saves to the Downloads
+/// folder; without a program to download the owner has their own copy.
+fn setup_command(fresh: &FreshCode, present: bool) -> String {
+    let program = if present {
+        "& \"$HOME\\Downloads\\aurora-worker.exe\""
+    } else {
+        ".\\aurora-worker.exe"
+    };
+    let allow = if plain_http_elsewhere(&fresh.address) {
+        " --allow-http"
+    } else {
+        ""
+    };
+    format!("{program} setup {} {}{allow}", fresh.address, fresh.code)
+}
+
+/// The worker refuses plain http to another machine unless told otherwise.
+fn plain_http_elsewhere(address: &str) -> bool {
+    address.strip_prefix("http://").is_some_and(|rest| {
+        let host = rest.split('/').next().unwrap_or_default();
+        let host = match host.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => host.split(':').next().unwrap_or_default(),
+        };
+        !(host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback()))
+    })
+}
+
+fn code_dialog(fresh: &FreshCode, present: bool, now: i64) -> Markup {
+    let command = setup_command(fresh, present);
     html! {
         dialog.dialog.key-dialog #pairing-ready aria-labelledby="pairing-ready-title"
             aria-describedby="pairing-ready-about" data-open-on-load {
@@ -209,10 +259,26 @@ fn code_dialog(fresh: &FreshCode, now: i64) -> Markup {
                         button.btn data-variant="outline" data-size="sm" type="button" data-action="copy-text"
                             data-copy="pairing-code" { (shell::icon(listing::ICON_COPY)) "Copy code" }
                     }
-                    p { "Run this on the worker machine:" }
+                    (download(present))
+                    p { "Then paste this into PowerShell on that Windows machine:" }
                     pre.connect-text { code #pairing-command { (command) } }
                     button.btn data-variant="outline" data-size="sm" type="button" data-action="copy-text"
                         data-copy="pairing-command" { (shell::icon(listing::ICON_COPY)) "Copy command" }
+                    p.hint {
+                        "It copies the worker to its own folder, pairs it and starts it at sign-in. "
+                        "Windows may warn about an unsigned program. "
+                        @if present {
+                            "If your browser saved the file elsewhere, open PowerShell there and start "
+                            "the line with " code { ".\\aurora-worker.exe" } " instead. "
+                        }
+                        "On Linux or macOS use " code { "aurora-worker pair" } " with the same address and code."
+                    }
+                    @if plain_http_elsewhere(&fresh.address) {
+                        p.hint {
+                            "This address is plain http, so the command allows it: the worker's key "
+                            "crosses the network unencrypted."
+                        }
+                    }
                 }
                 footer {
                     button.btn type="button" data-action="close-dialog" { "Done" }
@@ -248,7 +314,13 @@ pub fn page(data: &PageData) -> Markup {
             }
             (card("workers-heading", "Workers", (!empty).then_some(data.workers.len()),
                 "Other machines that run agents for this server",
-                html! { @if !empty { (add()) } }, html! {
+                html! {
+                    @if data.program {
+                        a.btn data-variant="outline" data-size="sm" href=(worker_program::DOWNLOAD_PATH)
+                            download=(worker_program::FILE_NAME) { "Download worker" }
+                    }
+                    @if !empty { (add()) }
+                }, html! {
                 section {
                     @if empty {
                         (quiet(shell::ICON_WORKERS, html! {
@@ -262,11 +334,12 @@ pub fn page(data: &PageData) -> Markup {
                         }
                     }
                     (revoked(data))
+                    @if !data.program { (download(false)) }
                 }
             }))
             @if !data.waiting.is_empty() { (waiting(data)) }
             (add_dialog(data))
-            @if let Some(fresh) = &data.fresh { (code_dialog(fresh, data.now)) }
+            @if let Some(fresh) = &data.fresh { (code_dialog(fresh, data.program, data.now)) }
         },
     )
 }

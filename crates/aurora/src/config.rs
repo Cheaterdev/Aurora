@@ -49,6 +49,10 @@ Usage: aurora [--db <path>] [--host <ip>] [--port <port>] [--backup-dir <path>]
                        remove the webhook delivery log (deliveries and their
                        tries) that settled longer ago than this (env
                        AURORA_RETAIN_WEBHOOK_LOG_DAYS, 1 to 3650, default off)
+  --worker-program <file>
+                       the Windows aurora-worker.exe the owner can download on
+                       the Workers page (env AURORA_WORKER_PROGRAM, default
+                       aurora-worker.exe beside this program)
   --allow-insecure-webhooks
                        let webhooks use plain http and reach private
                        addresses (env AURORA_ALLOW_INSECURE_WEBHOOKS=1)
@@ -303,6 +307,9 @@ pub struct Config {
     pub tls_key: Option<PathBuf>,
     /// Believe `X-Forwarded-For`. `--trust-proxy` / `AURORA_TRUST_PROXY=1`.
     pub trust_proxy: bool,
+    /// The worker program offered for download; `None` is the file beside the
+    /// server. `--worker-program` / `AURORA_WORKER_PROGRAM`.
+    pub worker_program: Option<PathBuf>,
     /// The rate limits, see [`crate::shield`]; 0 turns one off.
     /// `--signin-failures-per-user`, `--signin-failures-per-address`,
     /// `--api-rate-per-key`, `--api-rate-per-address` and the matching
@@ -337,6 +344,7 @@ impl Default for Config {
             tls_cert: None,
             tls_key: None,
             trust_proxy: false,
+            worker_program: None,
             limits: crate::shield::Limits::default(),
         }
     }
@@ -843,6 +851,9 @@ impl Config {
         if let Some(v) = env("AURORA_TLS_KEY") {
             config.tls_key = Some(PathBuf::from(v));
         }
+        if let Some(v) = env("AURORA_WORKER_PROGRAM") {
+            config.worker_program = Some(PathBuf::from(v));
+        }
         if let Some(v) = env("AURORA_TRUST_PROXY") {
             config.trust_proxy = matches!(v.as_str(), "1" | "true");
         }
@@ -917,6 +928,7 @@ impl Config {
                     | "--retain-webhook-log-days"
                     | "--retention-every-secs"
                     | "--tls-cert"
+                    | "--worker-program"
                     | "--tls-key"
                     | "--signin-failures-per-user"
                     | "--signin-failures-per-address"
@@ -999,6 +1011,7 @@ impl Config {
                     config.max_queue_wait =
                         parse_queue_wait(&value).context("--max-queue-wait-secs")?;
                 }
+                "--worker-program" => config.worker_program = Some(PathBuf::from(value)),
                 "--tls-cert" => config.tls_cert = Some(PathBuf::from(value)),
                 "--tls-key" => config.tls_key = Some(PathBuf::from(value)),
                 "--signin-failures-per-user" => {

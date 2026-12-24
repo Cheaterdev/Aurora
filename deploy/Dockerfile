@@ -1,5 +1,7 @@
 # Packs the finished Linux program (renamed to `aurora`, next to this file)
-# into an image; nothing is compiled here. See docs/nas.md.
+# and the Windows worker of the same commit (`aurora-worker.exe`), which the
+# server offers for download, into an image; nothing is compiled here. See
+# docs/nas.md.
 FROM alpine:3.21
 
 RUN adduser -D -H -u 99 -G users -s /sbin/nologin aurora \
@@ -7,7 +9,8 @@ RUN adduser -D -H -u 99 -G users -s /sbin/nologin aurora \
     && chown aurora:users /data /backups
 
 COPY aurora /usr/local/bin/aurora
-RUN chmod 0755 /usr/local/bin/aurora
+COPY aurora-worker.exe /usr/local/bin/aurora-worker.exe
+RUN chmod 0755 /usr/local/bin/aurora && chmod 0644 /usr/local/bin/aurora-worker.exe
 
 USER aurora:users
 WORKDIR /data

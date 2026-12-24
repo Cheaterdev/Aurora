@@ -26,6 +26,44 @@ pub struct PairOptions {
     pub name: Option<String>,
 }
 
+/// The arguments of `pair` and `setup`.
+#[derive(Debug, Clone)]
+pub struct PairArgs {
+    pub address: String,
+    pub code: String,
+    pub options: PairOptions,
+    pub config: Option<PathBuf>,
+}
+
+/// Parses the arguments after `pair` or `setup`.
+pub fn parse_args(command: &str, args: &[String]) -> Result<PairArgs, String> {
+    let mut positional = Vec::new();
+    let mut options = PairOptions::default();
+    let mut config = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--allow-http" => options.allow_http = true,
+            "--name" => {
+                options.name = Some(rest.next().ok_or("--name needs a value")?.clone());
+            }
+            "--config" => {
+                config = Some(PathBuf::from(rest.next().ok_or("--config needs a value")?));
+            }
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+            _ => positional.push(arg.clone()),
+        }
+    }
+    let [address, code] = <[String; 2]>::try_from(positional)
+        .map_err(|_| format!("{command} needs the server address and the code"))?;
+    Ok(PairArgs {
+        address,
+        code,
+        options,
+        config,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paired {
     pub worker_id: i64,

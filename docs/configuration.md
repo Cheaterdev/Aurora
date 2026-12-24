@@ -24,6 +24,7 @@ For a switch (a flag without a value), the variable is on when it is `1` or
 | `--allow-unsafe-location` | `AURORA_ALLOW_UNSAFE_LOCATION` | off | Start although the database is on a network share or in a cloud-synced folder. Development only: committed data may be lost. Also accepted by `compact` and `reset-password`. |
 | `--tls-cert <file>`, `--tls-key <file>` | `AURORA_TLS_CERT`, `AURORA_TLS_KEY` | none | Serve HTTPS from a PEM certificate chain and a PEM private key. Give both or neither. Read once at start: restart to use a renewed certificate. |
 | `--trust-proxy` | `AURORA_TRUST_PROXY` | off | Take the client address for rate limits from the last entry of `X-Forwarded-For`. Only behind a proxy you run, and only if all requests come through it. |
+| `--worker-program <file>` | `AURORA_WORKER_PROGRAM` | `aurora-worker.exe` beside the server program | The Windows worker program the owner can download on the Workers page. When there is no such file the page says so. See [workers.md](workers.md). |
 | none | `RUST_LOG` | `info` | The log filter (the `tracing` syntax, for example `RUST_LOG=aurora=debug`). Logs go to standard error. |
 
 ## Runner and queue

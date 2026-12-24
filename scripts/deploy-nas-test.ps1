@@ -35,6 +35,16 @@ New-Item -ItemType Directory -Path (Split-Path $badBinary) | Out-Null
 [System.IO.File]::WriteAllText($badBinary, 'one content')
 [System.IO.File]::WriteAllText("$badBinary.sha256", ('0' * 64) + "  aurora-bad1234-linux-x86_64`n")
 
+# Each program has its Windows worker beside it.
+foreach ($program in @($binary, $badBinary)) {
+    $short = (Split-Path $program -Leaf) -replace '^aurora-([0-9a-f]+)-.*$', '$1'
+    $workerName = "aurora-worker-$short-windows-x86_64.exe"
+    $worker = Join-Path (Split-Path $program) $workerName
+    [System.IO.File]::WriteAllText($worker, 'not really a worker')
+    $workerHash = (Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$worker.sha256", "$workerHash  $workerName`n")
+}
+
 $exampleConfig = Join-Path (Split-Path $PSScriptRoot -Parent) 'deploy\nas.config.example.json'
 
 function New-Config([string]$DataDir) {
@@ -135,7 +145,7 @@ try {
             "ssh docker inspect --format '{{.Config.Image}}|*' 'aurora'",
             "ssh docker container inspect 'aurora-previous'*",
             "ssh mkdir -p '/mnt/cache/appdata/aurora-image'",
-            'scp aurora-abc1234-linux-x86_64 aurora-abc1234-linux-x86_64.sha256 Dockerfile -> root@tower:/mnt/cache/appdata/aurora-image/',
+            'scp aurora-abc1234-linux-x86_64 aurora-abc1234-linux-x86_64.sha256 aurora-worker-abc1234-windows-x86_64.exe aurora-worker-abc1234-windows-x86_64.exe.sha256 Dockerfile -> root@tower:/mnt/cache/appdata/aurora-image/',
             "ssh cd '/mnt/cache/appdata/aurora-image' && sha256sum -c *docker build -t 'localhost/aurora:abc1234' .",
             "ssh docker exec 'aurora' aurora backup --db /data/aurora.db"
         ) + $replace + @(
@@ -146,6 +156,7 @@ try {
         ))
         Test-Absent $run.Calls @("ssh docker rename 'aurora-previous' 'aurora'", "ssh docker rmi *2222222*", "ssh docker rmi *3333333*")
         if (-not (Test-Path -LiteralPath (Join-Path $run.Root 'mnt\cache\appdata\aurora-image\aurora'))) { 'the program was not copied to aurora in the build folder' }
+        if (-not (Test-Path -LiteralPath (Join-Path $run.Root 'mnt\cache\appdata\aurora-image\aurora-worker.exe'))) { 'the worker was not copied to aurora-worker.exe in the build folder' }
     }
 
     $run = Invoke-Case @{ FAKE_NAS_HEALTH = $oldHealth; FAKE_NAS_TAGS = $tags } @('-Binary', $binary)

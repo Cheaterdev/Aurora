@@ -272,6 +272,7 @@ pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     facts: Option<Extension<ServerFacts>>,
+    Extension(program): Extension<super::WorkerProgram>,
     shield: Option<Extension<Arc<Shield>>>,
     peer: Option<Extension<ConnectInfo<Peer>>>,
     headers: HeaderMap,
@@ -304,7 +305,8 @@ pub(super) async fn page(
         return Ok(denied(&store, principal).await);
     }
     if tab == "workers" {
-        return super::workers::page(State(store), Extension(principal), query.done).await;
+        return super::workers::page(State(store), Extension(principal), &program, query.done)
+            .await;
     }
     let mut data = load(
         &store,

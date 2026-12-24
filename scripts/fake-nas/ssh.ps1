@@ -42,15 +42,18 @@ switch -regex ($command) {
         New-Item -ItemType Directory -Force -Path (Get-LocalPath $Matches[1]) | Out-Null
         exit 0
     }
-    "^cd '([^']+)' && sha256sum -c '([^']+)' && cp '([^']+)' aurora && docker build -t '([^']+)' \.$" {
+    "^cd '([^']+)' && sha256sum -c '([^']+)' && cp '([^']+)' aurora && sha256sum -c '([^']+)' && cp '([^']+)' aurora-worker\.exe && docker build -t '([^']+)' \.$" {
         $dir = Get-LocalPath $Matches[1]
-        $line = (Get-Content -LiteralPath (Join-Path $dir $Matches[2]) -Raw).Trim()
-        $expected, $name = $line -split '\s+', 2
-        $actual = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $expected) { "${name}: FAILED"; exit 1 }
-        "${name}: OK"
+        foreach ($list in @($Matches[2], $Matches[4])) {
+            $line = (Get-Content -LiteralPath (Join-Path $dir $list) -Raw).Trim()
+            $expected, $name = $line -split '\s+', 2
+            $actual = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { "${name}: FAILED"; exit 1 }
+            "${name}: OK"
+        }
         Copy-Item -LiteralPath (Join-Path $dir $Matches[3]) -Destination (Join-Path $dir 'aurora') -Force
-        "Successfully tagged $($Matches[4])"
+        Copy-Item -LiteralPath (Join-Path $dir $Matches[5]) -Destination (Join-Path $dir 'aurora-worker.exe') -Force
+        "Successfully tagged $($Matches[6])"
         exit 0
     }
     '^docker exec .+ aurora backup ' {

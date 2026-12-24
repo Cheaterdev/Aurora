@@ -27,7 +27,7 @@ use serde::Deserialize;
 
 use super::contexts::{apply, fresh_request_id};
 use super::keys::server_address;
-use super::{PageResult, html_response, ok};
+use super::{PageResult, WorkerProgram, html_response, ok};
 use crate::routes::ApiError;
 
 /// How many history entries a worker shows.
@@ -88,6 +88,8 @@ pub struct PageData {
     pub projects: Vec<Project>,
     /// `false`: no public address is set, so no run is handed to a worker.
     pub public_url: bool,
+    /// Whether there is a worker program to download.
+    pub program: bool,
     pub now: i64,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
@@ -183,6 +185,7 @@ fn load(
         agents,
         projects: projects::list_projects(conn)?,
         public_url,
+        program: false,
         now,
         notice: notice_text(done),
         error: None,
@@ -194,13 +197,16 @@ fn load(
 
 async fn load_page(
     store: &Store,
+    program: &WorkerProgram,
     principal: Principal,
     done: Option<String>,
 ) -> Result<PageData, StoreError> {
     let public_url = store.public_url().is_some();
-    store
+    let mut data = store
         .read(move |c| load(c, &principal, done.as_deref(), public_url))
-        .await
+        .await?;
+    data.program = program.present();
+    Ok(data)
 }
 
 #[derive(Deserialize)]
@@ -228,9 +234,10 @@ pub(super) async fn moved(Query(query): Query<PageQuery>) -> Response {
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    program: &WorkerProgram,
     done: Option<String>,
 ) -> PageResult {
-    match load_page(&store, principal, done).await {
+    match load_page(&store, program, principal, done).await {
         Ok(data) => Ok(ok(super::workers_view::page(&data))),
         Err(err @ StoreError::Rejected(Rejection::Forbidden(_))) => {
             Ok(ApiError::from(err).into_response())
@@ -247,6 +254,7 @@ fn back(done: &str, worker: Option<i64>) -> Response {
 /// The page again with the reason.
 async fn refused(
     store: &Store,
+    program: &WorkerProgram,
     principal: Principal,
     err: ApiError,
     open_settings: Option<i64>,
@@ -256,7 +264,7 @@ async fn refused(
     if !principal.is_owner() {
         return Ok(err.into_response());
     }
-    let mut data = load_page(store, principal, None).await?;
+    let mut data = load_page(store, program, principal, None).await?;
     data.error = Some(message);
     data.open_settings = open_settings;
     Ok(html_response(status, super::workers_view::page(&data)))
@@ -271,6 +279,7 @@ pub(super) struct PlainForm {
 pub(super) async fn create_pairing_code(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    Extension(program): Extension<WorkerProgram>,
     headers: HeaderMap,
     Form(form): Form<PlainForm>,
 ) -> Result<Response, ApiError> {
@@ -305,7 +314,7 @@ pub(super) async fn create_pairing_code(
         Ok(Run::Fresh(reply)) => {
             let (code, expires): (String, i64) =
                 serde_json::from_str(&reply.body).map_err(StoreError::from)?;
-            let mut data = load_page(&store, principal, None).await?;
+            let mut data = load_page(&store, &program, principal, None).await?;
             data.fresh = Some(FreshCode {
                 code,
                 expires,
@@ -314,7 +323,7 @@ pub(super) async fn create_pairing_code(
             Ok(ok(super::workers_view::page(&data)))
         }
         Ok(Run::Replayed(_)) => Ok(back("repeated", None)),
-        Err(err) => refused(&store, principal, ApiError::from(err), None).await,
+        Err(err) => refused(&store, &program, principal, ApiError::from(err), None).await,
     }
 }
 
@@ -322,6 +331,7 @@ pub(super) async fn create_pairing_code(
 pub(super) async fn revoke(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    Extension(program): Extension<WorkerProgram>,
     Path(id): Path<i64>,
     Form(form): Form<PlainForm>,
 ) -> Result<Response, ApiError> {
@@ -339,7 +349,7 @@ pub(super) async fn revoke(
     .await;
     match result {
         Ok(()) => Ok(back("revoked", None)),
-        Err(err) => refused(&store, principal, err, None).await,
+        Err(err) => refused(&store, &program, principal, err, None).await,
     }
 }
 
@@ -453,6 +463,7 @@ fn settings_from(pairs: &[(String, String)]) -> Result<(Settings, Option<i64>), 
 pub(super) async fn save_settings(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    Extension(program): Extension<WorkerProgram>,
     Path(id): Path<i64>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Result<Response, ApiError> {
@@ -461,7 +472,7 @@ pub(super) async fn save_settings(
     }
     let (settings, version) = match settings_from(&pairs) {
         Ok(parsed) => parsed,
-        Err(err) => return refused(&store, principal, err, Some(id)).await,
+        Err(err) => return refused(&store, &program, principal, err, Some(id)).await,
     };
     let request_id = pairs
         .iter()
@@ -480,7 +491,7 @@ pub(super) async fn save_settings(
     .await;
     match result {
         Ok(()) => Ok(back("saved", Some(id))),
-        Err(err) => refused(&store, principal, err, Some(id)).await,
+        Err(err) => refused(&store, &program, principal, err, Some(id)).await,
     }
 }
 

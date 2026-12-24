@@ -116,6 +116,7 @@ fn app_routes(store: Store) -> Router<Store> {
         Arc::new(shield),
         Arc::default(),
     )
+    .layer(axum::Extension(pages::WorkerProgram::locate(None)))
 }
 
 async fn strict_transport_security(req: Request, next: Next) -> Response {
@@ -229,6 +230,7 @@ pub async fn serve_secure(
         settings,
         tls,
         webhook_policy,
+        worker_program,
     } = security;
     idem::register_purge_stop(
         &mut hooks,
@@ -278,6 +280,9 @@ pub async fn serve_secure(
             Arc::new(webhook_policy),
         )
         .layer(axum::Extension(facts))
+        .layer(axum::Extension(pages::WorkerProgram::locate(
+            worker_program,
+        )))
         .with_state(store.clone()),
     );
     let shutdown = async move {

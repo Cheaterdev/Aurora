@@ -36,6 +36,8 @@ mod platform;
 
 pub use platform::run_command;
 
+pub mod setup;
+
 pub const TASK_NAME: &str = "Aurora worker";
 /// Written by `uninstall` into the worker folder: the running worker cancels
 /// its runs and ends.
@@ -269,6 +271,19 @@ pub struct Wait {
     pub every: Duration,
 }
 
+/// Asks the running worker to stop and waits at most `wait.limit` for it;
+/// the state the task is in then.
+fn ask_to_stop(scheduler: &dyn Scheduler, folder: &Path, wait: Wait) -> Result<TaskState, String> {
+    request_stop(folder)?;
+    let deadline = Instant::now() + wait.limit;
+    let mut state = TaskState::Running;
+    while state == TaskState::Running && Instant::now() < deadline {
+        std::thread::sleep(wait.every);
+        state = scheduler.state(TASK_NAME)?;
+    }
+    Ok(state)
+}
+
 /// Stops and removes the task. Unless `force`, a running worker is first
 /// asked to cancel its runs and end, for at most `wait.limit`. Safe to
 /// repeat: a task that is not there is nothing to do.
@@ -290,12 +305,7 @@ pub fn uninstall(
     }
     let mut said = Vec::new();
     if state == TaskState::Running && !force {
-        request_stop(folder)?;
-        let deadline = Instant::now() + wait.limit;
-        while state == TaskState::Running && Instant::now() < deadline {
-            std::thread::sleep(wait.every);
-            state = scheduler.state(TASK_NAME)?;
-        }
+        state = ask_to_stop(scheduler, folder, wait)?;
         if state == TaskState::Running {
             said.push(format!(
                 "The worker did not stop within {} seconds; ending it. Runs still going \

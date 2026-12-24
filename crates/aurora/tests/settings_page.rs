@@ -310,7 +310,7 @@ async fn the_owner_saves_the_address_and_the_pairing_command_uses_it_at_once() {
     let code = text_of(&made.body, "pairing-code").to_string();
     assert_eq!(
         text_of(&made.body, "pairing-command"),
-        format!("aurora-worker pair http://tracker.example:8787 {code}")
+        format!(r".\aurora-worker.exe setup http://tracker.example:8787 {code} --allow-http")
     );
 
     // The same form again changes nothing more.

@@ -43,8 +43,11 @@ The script:
    `cargo zigbuild --release --target x86_64-unknown-linux-musl -p aurora --bin aurora -j 2`,
    with `CARGO_TARGET_DIR` inside the build folder;
 3. checks the ELF header: the file must be a 64-bit x86_64 Linux executable;
-4. copies it to the output folder as `aurora-<short sha>-linux-x86_64`, with
-   `aurora-<short sha>-linux-x86_64.sha256` beside it;
+4. builds the [worker](workers.md) for Windows from the same export
+   (`cargo build --release -p aurora-worker`) and copies both to the output
+   folder, as `aurora-<short sha>-linux-x86_64` and
+   `aurora-worker-<short sha>-windows-x86_64.exe`, each with its `.sha256`
+   file beside it;
 5. deletes the build folder, also when the build failed.
 
 At the end it prints the output path and the SHA-256 checksum. The checksum
@@ -154,7 +157,9 @@ and the link (`rm /tmp/aurora-tests`).
 `deploy/Dockerfile` packs the finished Linux program into a small Alpine
 image. It compiles nothing: the program must already be built with
 `scripts/build-linux.ps1`. The image is built on the NAS itself, from a folder
-that holds only the Dockerfile and the program renamed to `aurora`.
+that holds only the Dockerfile, the program renamed to `aurora` and the
+Windows worker of the same commit renamed to `aurora-worker.exe`. The server
+offers that file to the owner on the Workers page.
 
 What the image does:
 
@@ -234,7 +239,7 @@ From the repository folder in PowerShell:
 ```powershell
 $sha = "61a563a"
 ssh root@tower "mkdir -p /mnt/cache/appdata/aurora-image"
-scp "D:\aurora-build\out\aurora-$sha-linux-x86_64" "D:\aurora-build\out\aurora-$sha-linux-x86_64.sha256" deploy\Dockerfile deploy\unraid-aurora.xml root@tower:/mnt/cache/appdata/aurora-image/
+scp "D:\aurora-build\out\aurora-$sha-linux-x86_64" "D:\aurora-build\out\aurora-$sha-linux-x86_64.sha256" "D:\aurora-build\out\aurora-worker-$sha-windows-x86_64.exe" "D:\aurora-build\out\aurora-worker-$sha-windows-x86_64.exe.sha256" deploy\Dockerfile deploy\unraid-aurora.xml root@tower:/mnt/cache/appdata/aurora-image/
 ```
 
 `/mnt/cache/appdata/aurora-image` is only the build folder of the image; the
@@ -248,6 +253,8 @@ In an SSH session on the NAS (`ssh root@tower`):
 cd /mnt/cache/appdata/aurora-image
 sha256sum -c aurora-61a563a-linux-x86_64.sha256
 cp aurora-61a563a-linux-x86_64 aurora
+sha256sum -c aurora-worker-61a563a-windows-x86_64.exe.sha256
+cp aurora-worker-61a563a-windows-x86_64.exe aurora-worker.exe
 docker build -t localhost/aurora:61a563a -t localhost/aurora:latest .
 ```
 
@@ -360,15 +367,14 @@ PC asks the server for runs and runs them there. The full guide is
    server without it hands no runs to workers. Preferably the `https://`
    address of the reverse proxy above, with a certificate from a public
    authority.
-2. On the PC, build the worker (`cargo build --release -p aurora-worker`), open
-   **Workers** on the server, **Add worker**, and run the `aurora-worker pair`
-   command it shows.
-3. `aurora-worker install` on the PC starts the worker whenever you sign in.
-4. Place agents on the worker (`"placement": "worker"` and a `tool`) and give
+2. On the PC, open **Settings › Workers** on the server, **Add worker**,
+   download the worker there and paste the command the dialog shows into
+   PowerShell. It pairs the PC and starts the worker whenever you sign in.
+3. Place agents on the worker (`"placement": "worker"` and a `tool`) and give
    their projects a clone address (`repo_url`) the PC can reach.
 
-With the plain `http://tower:8787` address of the home network, pairing needs
-`--allow-http`: the worker key and the run keys then cross the network
+With the plain `http://tower:8787` address of the home network, the command
+carries `--allow-http`: the worker key and the run keys then cross the network
 unencrypted. Agents not placed on a worker keep running in the container, so
 `AURORA_MAX_RUNS` still limits those.
 
@@ -442,13 +448,14 @@ on with one PowerShell command from the repository folder on the PC:
 ### What it does
 
 1. Refuses to run when `dataDir` is under `/mnt/user`.
-2. Builds the program with `build-linux.ps1` (or uses `-Binary <file>`, which
-   needs its `.sha256` beside it). The new image tag is the program's short
+2. Builds the program and the worker with `build-linux.ps1` (or uses
+   `-Binary <file>`, which needs its `.sha256`, and the worker of the same
+   commit with its own, in the same folder). The new image tag is the program's short
    commit, `localhost/aurora:<short sha>`.
 3. Checks that the container runs, that its `/data` is `dataDir` (and not
    under `/mnt/user`), and that no `<name>-previous` container is left over.
-4. Copies the program, its checksum and the Dockerfile to `buildDir`, checks
-   the checksum there and builds the image.
+4. Copies both programs, their checksums and the Dockerfile to `buildDir`,
+   checks the checksums there and builds the image.
 5. Runs `aurora backup` inside the running container and requires the
    "verified" message.
 6. Stops the container (60 seconds to finish), renames it to

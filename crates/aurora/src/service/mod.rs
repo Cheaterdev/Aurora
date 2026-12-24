@@ -149,7 +149,13 @@ pub fn parse(
     }))
 }
 
-const PATH_FLAGS: [&str; 4] = ["--db", "--backup-dir", "--tls-cert", "--tls-key"];
+const PATH_FLAGS: [&str; 5] = [
+    "--db",
+    "--backup-dir",
+    "--tls-cert",
+    "--tls-key",
+    "--worker-program",
+];
 
 fn absolute(path: &str, cwd: &Path) -> String {
     cwd.join(path).to_string_lossy().into_owned()

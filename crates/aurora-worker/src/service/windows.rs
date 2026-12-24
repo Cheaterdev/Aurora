@@ -4,9 +4,19 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+use super::setup::{self, Machine};
 use super::{Args, Scheduler, Status, TaskDefinition, TaskState, Wait};
 use crate::config;
+use crate::pair;
+
+/// How long `setup` waits for the worker it started to report its tools.
+const FIRST_REPORT_WAIT: Duration = Duration::from_secs(45);
+const STOP: Wait = Wait {
+    limit: super::STOP_WAIT,
+    every: Duration::from_secs(1),
+};
 
 /// The Task Scheduler of this machine, for the current user.
 struct SchTasks {
@@ -124,18 +134,106 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// `aurora-worker install | uninstall | status` with `args` after the command.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("could not start: {err}"))
+}
+
+fn folder_of(file: &Path) -> PathBuf {
+    match file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => dir.to_path_buf(),
+        None => PathBuf::from("."),
+    }
+}
+
+/// What `status` prints.
+fn status_text(scheduler: &SchTasks, file: &Path) -> Result<String, String> {
+    let paired = config::load_file(file);
+    let server = match &paired {
+        Ok(Some(saved)) => Some(
+            match crate::address::ServerAddress::parse(&saved.server, saved.allow_http) {
+                Ok(address) => runtime()?.block_on(super::server_answers(&address)),
+                Err(err) => Err(err),
+            },
+        ),
+        _ => None,
+    };
+    Ok(super::render_status(&Status {
+        task: scheduler.state(super::TASK_NAME),
+        paired,
+        server,
+        worker: super::read_status_file(&folder_of(file)),
+        now: unix_now(),
+    }))
+}
+
+/// Waits for a status file written since `since` that lists the tools.
+fn wait_for_report(folder: &Path, since: u64) {
+    let deadline = std::time::Instant::now() + FIRST_REPORT_WAIT;
+    while std::time::Instant::now() < deadline {
+        let reported = super::read_status_file(folder).is_some_and(|status| {
+            status["tools"].is_array() && status["written_at"].as_u64() >= Some(since)
+        });
+        if reported {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn run_setup(args: &[String]) -> Result<(), String> {
+    let args = pair::parse_args("setup", args)?;
+    let given = args.config.as_deref().map(absolute).transpose()?;
+    let file = match &given {
+        Some(file) => file.clone(),
+        None => config::default_path()?,
+    };
+    let folder = folder_of(&file);
+    let system = system_dir();
+    let scheduler = SchTasks {
+        system: system.clone(),
+        folder: folder.clone(),
+    };
+    let program =
+        std::env::current_exe().map_err(|err| format!("could not find this program: {err}"))?;
+    let machine = Machine {
+        file: &file,
+        config: given.as_deref(),
+        program: &program,
+        user: &current_user()?,
+        conhost: &system.join("conhost.exe"),
+    };
+    let since = unix_now();
+    let outcome = runtime()?.block_on(setup::setup(&scheduler, &args, &machine, STOP))?;
+    println!("{}", outcome.said.join("\n"));
+    println!("Waiting for the worker to report its tools...");
+    wait_for_report(&folder, if outcome.started { since } else { 0 });
+    println!("{}", status_text(&scheduler, &file)?);
+    Ok(())
+}
+
+/// `aurora-worker setup | install | uninstall | status` with `args` after the
+/// command.
 pub fn run_command(command: &str, args: &[String]) -> Result<(), String> {
+    if command == "setup" {
+        return run_setup(args);
+    }
     let Args { config, force } = super::parse_args(command, args)?;
     let given = config.as_deref().map(absolute).transpose()?;
     let file = match &given {
         Some(file) => file.clone(),
         None => config::default_path()?,
     };
-    let folder = match file.parent().filter(|d| !d.as_os_str().is_empty()) {
-        Some(dir) => dir.to_path_buf(),
-        None => PathBuf::from("."),
-    };
+    let folder = folder_of(&file);
     let system = system_dir();
     let scheduler = SchTasks {
         system: system.clone(),
@@ -160,42 +258,8 @@ pub fn run_command(command: &str, args: &[String]) -> Result<(), String> {
             );
             super::install(&scheduler, &definition)?
         }
-        "uninstall" => super::uninstall(
-            &scheduler,
-            &folder,
-            force,
-            Wait {
-                limit: super::STOP_WAIT,
-                every: std::time::Duration::from_secs(1),
-            },
-        )?,
-        _ => {
-            let paired = config::load_file(&file);
-            let server = match &paired {
-                Ok(Some(saved)) => Some(
-                    match crate::address::ServerAddress::parse(&saved.server, saved.allow_http) {
-                        Ok(address) => tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|err| format!("could not start: {err}"))?
-                            .block_on(super::server_answers(&address)),
-                        Err(err) => Err(err),
-                    },
-                ),
-                _ => None,
-            };
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or_default();
-            super::render_status(&Status {
-                task: scheduler.state(super::TASK_NAME),
-                paired,
-                server,
-                worker: super::read_status_file(&folder),
-                now,
-            })
-        }
+        "uninstall" => super::uninstall(&scheduler, &folder, force, STOP)?,
+        _ => status_text(&scheduler, &file)?,
     };
     println!("{message}");
     Ok(())
