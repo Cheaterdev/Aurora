@@ -63,6 +63,7 @@ mod webhooks_view;
 mod workers;
 mod workers_view;
 mod workflow_canvas;
+mod workflow_condition;
 mod workflow_dry_run;
 mod workflow_editor;
 mod workflow_editor_view;

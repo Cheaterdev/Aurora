@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use super::contexts::{apply, fresh_request_id};
 use super::workflow_canvas::{items, text};
+use super::workflow_condition as cond;
 use super::workflow_fields::{self as fields, Choices};
 use super::workflow_ops as ops;
 use super::{
@@ -367,7 +368,9 @@ async fn submit(
         data.moved = true;
     }
     let base: Value = serde_json::from_str(&base_text).unwrap_or_else(|_| data.base.clone());
-    let from_fields = fields::apply(&base, &form, &data.choices);
+    let mut filled_form = form.clone();
+    cond::gather(&base, &mut filled_form, &data.choices);
+    let from_fields = fields::apply(&base, &filled_form, &data.choices);
     let typed = text.trim() != base_text.trim();
     let filled = from_fields != base;
     let draft: Result<Value, String> = match (typed, filled) {

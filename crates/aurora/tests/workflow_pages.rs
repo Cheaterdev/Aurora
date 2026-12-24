@@ -325,12 +325,89 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
         // The canvas; the sidebar's icons start with their class.
         "<svg viewBox=",
         "name=\"nodes.0.agent\"",
-        "name=\"links.0.condition\"",
+        "name=\"links.0.condition:new\"",
         "/api/v1/projects/WEB/workflows/build/template",
         "role=\"switch\"",
     ] {
         assert!(editor.body.contains(part), "{part}");
     }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_condition_is_set_from_lines_and_a_deeper_one_stays_text() {
+    let server = Server::start().await;
+    let page = "/p/WEB/workflow-new";
+    let text = definition("bot").to_string();
+    let post = async |text: &str, extra: &[(&str, &str)]| {
+        let mut fields = vec![
+            ("base", text),
+            ("text", text),
+            ("op", "check"),
+            ("cond:links.0.condition", "0"),
+        ];
+        for (name, value) in extra {
+            match fields.iter_mut().find(|f| f.0 == *name) {
+                Some(field) => field.1 = value,
+                None => fields.push((name, value)),
+            }
+        }
+        let answer = server.post(page, &fields).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.body
+    };
+
+    let body = post(&text, &[("links.0.condition:new", "priority")]).await;
+    let (text, now) = draft_of(&body);
+    let first = json!({ "field": "priority", "op": "eq", "value": "urgent" });
+    assert_eq!(now["links"][0]["condition"], first);
+    for part in [
+        "name=\"links.0.condition:0:not\"",
+        "name=\"links.0.condition:0:value\"",
+        "name=\"links.0.condition:new\"",
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+
+    let line: [(&str, &str); 4] = [
+        ("cond:links.0.condition", "1"),
+        ("links.0.condition:0:field", "priority"),
+        ("links.0.condition:0:op", "eq"),
+        ("links.0.condition:0:value", "urgent"),
+    ];
+    let mut add = line.to_vec();
+    add.push(("links.0.condition:new", "title"));
+    let (text, now) = draft_of(&post(&text, &add).await);
+    let second = json!({ "field": "title", "op": "eq", "value": "" });
+    assert_eq!(
+        now["links"][0]["condition"],
+        json!({ "all": [first, second] })
+    );
+
+    let mut join = line.to_vec();
+    join[0].1 = "2";
+    join.extend([
+        ("links.0.condition:mode", "any"),
+        ("links.0.condition:1:field", "title"),
+        ("links.0.condition:1:op", "contains"),
+        ("links.0.condition:1:value", "fix"),
+        ("links.0.condition:1:not", "yes"),
+    ]);
+    let body = post(&text, &join).await;
+    let (_, now) = draft_of(&body);
+    let second = json!({ "field": "title", "op": "contains", "value": "fix" });
+    assert_eq!(
+        now["links"][0]["condition"],
+        json!({ "any": [first, { "not": second }] })
+    );
+    assert!(body.contains("Any of these"), "{body}");
+
+    let mut deep = definition("bot");
+    deep["links"][0]["condition"] = json!({ "all": [{ "any": [first] }] });
+    let body = post(&deep.to_string(), &[]).await;
+    assert!(body.contains("name=\"links.0.condition\""), "{body}");
+    assert!(!body.contains("links.0.condition:new"), "{body}");
+    assert_eq!(draft_of(&body).1, deep);
     server.shutdown().await;
 }
 

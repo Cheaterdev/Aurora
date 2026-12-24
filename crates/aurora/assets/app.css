@@ -8593,6 +8593,45 @@ dialog:is(.dialog, .sheet) > :is(form, div) > button[data-action="close-dialog"]
   font-size: 0.8125rem;
 }
 
+.page fieldset.wf-cond {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+
+.wf-cond legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.wf-cond select,
+.wf-cond input[type="text"] {
+  width: 100%;
+  min-width: 0;
+}
+
+.wf-cond-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.wf-cond-line > :not(.wf-cond-not) {
+  grid-column: 2;
+}
+
+.wf-cond-not {
+  grid-column: 1;
+  grid-row: 1;
+  font-weight: 400;
+}
+
 .page fieldset.wf-rights {
   display: flex;
   flex-wrap: wrap;

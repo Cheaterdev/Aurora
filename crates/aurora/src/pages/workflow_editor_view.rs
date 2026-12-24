@@ -10,7 +10,7 @@ use aurora_store::automations::TRIGGERS;
 use aurora_store::initiatives::COMPLETED_KIND;
 use aurora_store::workflows::{Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::automations_view::firing_table;
 use super::encode_component;
@@ -23,6 +23,7 @@ use super::workflow_canvas::{
     action_icon, action_words, canvas, condition_of, is_block, items, role_hue, role_icon, text,
     thumbnail, trigger_words,
 };
+use super::workflow_condition as cond;
 use super::workflow_editor::{EditorData, ListData, Shell};
 use super::workflow_fields::{
     Field, Group, Kind, hint, link_group, node_group, shown, workflow_group,
@@ -459,43 +460,10 @@ fn node_panel(data: &EditorData, i: usize, node: &Value) -> Markup {
     }
 }
 
-/// The conditions a person picks from a list, for a link on the event `on`:
-/// the stored value, if it is one of them, keeps its own text.
-fn presets(on: &str) -> Vec<(Value, &'static str)> {
-    let mut all = vec![(Value::Null, "always")];
-    if on == "run.finished" {
-        for (outcome, words) in [("success", "it succeeded"), ("failed", "it failed")] {
-            all.push((
-                json!({ "field": "run_outcome", "op": "eq", "value": outcome }),
-                words,
-            ));
-        }
-    }
-    all
-}
-
-fn always(condition: Option<&Value>) -> bool {
-    match condition {
-        None | Some(Value::Null) => true,
-        Some(Value::Object(map)) => map.is_empty(),
-        _ => false,
-    }
-}
-
-/// The condition of a link: a list when it is a usual one, otherwise its words
-/// here and its text under More options.
+/// The condition of a link: its lines when the form can hold it, otherwise its
+/// words here and its text under More options.
 fn condition(data: &EditorData, field: &Field, link: &Value) -> (Markup, bool) {
-    let stored = link.get("condition");
-    let now = shown(&data.base, field);
-    let options = presets(text(link, "on"));
-    let picked = options.iter().position(|(value, _)| {
-        if value.is_null() {
-            always(stored)
-        } else {
-            stored == Some(value)
-        }
-    });
-    let Some(picked) = picked else {
+    let Some(form) = cond::form(link.get("condition")) else {
         let words = condition_of(link);
         return (
             html! {
@@ -507,19 +475,85 @@ fn condition(data: &EditorData, field: &Field, link: &Value) -> (Markup, bool) {
             true,
         );
     };
+    let name = &field.name;
     let id = field_id(field);
     let markup = html! {
-        div.wf-field {
-            label.label for=(id) { (field.label) }
-            select.select #(id) name=(field.name) {
-                @for (n, (value, words)) in options.iter().enumerate() {
-                    @let sent = if n == picked { now.clone() } else if value.is_null() { String::new() } else { value.to_string() };
-                    option value=(sent) selected[n == picked] { (words) }
+        fieldset.wf-cond {
+            legend.label { (field.label) }
+            input type="hidden" name={ "cond:" (name) } value=(form.lines.len());
+            @if form.lines.len() > 1 {
+                select.select #{ (id) "-mode" } name={ (name) ":mode" } aria-label="How the lines join" {
+                    option value="all" selected[form.mode == "all"] { "All of these" }
+                    option value="any" selected[form.mode == "any"] { "Any of these" }
+                }
+            } @else {
+                input type="hidden" name={ (name) ":mode" } value=(form.mode);
+                @if form.lines.is_empty() { span.wf-cond-words { "Always" } }
+            }
+            @for (n, line) in form.lines.iter().enumerate() {
+                (condition_line(data, &format!("{name}:{n}"), &format!("{id}-{n}"), n + 1, line))
+            }
+            @if form.lines.len() < cond::MAX_LINES {
+                select.select #{ (id) "-new" } name={ (name) ":new" } aria-label="Add a condition" {
+                    option value="" selected { "Add a condition\u{2026}" }
+                    @for (value, words) in cond::FIELDS {
+                        option value=(value) { (words) }
+                    }
                 }
             }
         }
     };
     (markup, false)
+}
+
+fn condition_line(
+    data: &EditorData,
+    name: &str,
+    id: &str,
+    number: usize,
+    line: &cond::Line,
+) -> Markup {
+    let offered = cond::values(&line.field, &data.choices);
+    let known = cond::FIELDS.iter().any(|(field, _)| *field == line.field);
+    let label = |what: &str| format!("Condition {number}: {what}");
+    html! {
+        div.wf-cond-line {
+            label.label.wf-cond-not {
+                input type="checkbox" name={ (name) ":not" } value="yes" checked[line.not];
+                "Not"
+            }
+            select.select #{ (id) "-field" } name={ (name) ":field" } aria-label=(label("field")) {
+                option value="" { "Remove this line" }
+                @for (value, words) in cond::FIELDS {
+                    option value=(value) selected[value == line.field] { (words) }
+                }
+                @if !known { option value=(line.field) selected { (line.field) " (unknown)" } }
+            }
+            @if line.field == cond::PAYLOAD {
+                input.input #{ (id) "-name" } type="text" name={ (name) ":name" } value=(line.name)
+                    placeholder="name" aria-label=(label("name in the event"));
+            }
+            select.select #{ (id) "-op" } name={ (name) ":op" } aria-label=(label("comparison")) {
+                @for (value, words) in cond::OPS {
+                    option value=(value) selected[value == line.op] { (words) }
+                }
+            }
+            @if line.op != "in" && !offered.is_empty() {
+                select.select #{ (id) "-value" } name={ (name) ":value" } aria-label=(label("value")) {
+                    @for (value, words) in &offered {
+                        option value=(value) selected[*value == line.value] { (words) }
+                    }
+                    @if !offered.iter().any(|(value, _)| *value == line.value) {
+                        option value=(line.value) selected { (line.value) }
+                    }
+                }
+            } @else {
+                input.input #{ (id) "-value" } type="text" name={ (name) ":value" } value=(line.value)
+                    placeholder=(if line.op == "in" { "separated by commas" } else { "" })
+                    aria-label=(label("value"));
+            }
+        }
+    }
 }
 
 fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {

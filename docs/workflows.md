@@ -31,6 +31,16 @@ away under **Advanced**, the definition as text.
 - The fields and the picture are drawn from the text, and a changed field is
   written into the text. With the script every change is checked at once;
   without it, press **Check**. Checking saves nothing.
+- A link's or block's [condition](automations.md#conditions) is set under
+  **Only if** without writing JSON: lines of field, comparison and value, joined
+  by **All of these** or **Any of these**, each negated with **Not**. Picking
+  under **Add a condition** adds a line (at most 10) and **Remove this line**
+  takes one away. Columns, labels, types, people, states, priorities and run
+  outcomes are picked by name. For **is one of**, separate the entries with
+  commas (ids where the list shows names). For a field of the event, type its
+  name; its value is read as a number, `true`, `false` or `null` when it looks
+  like one, and `"5"` in quotes stays text. A condition nested more deeply is
+  shown in words and edited as text under **More options**.
 - Every problem is listed with its path, as under
   [What is refused](#what-is-refused).
 - **Save** applies the same checks, versions and permissions as the API. A
