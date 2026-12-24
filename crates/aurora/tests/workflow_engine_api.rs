@@ -176,13 +176,14 @@ fn assert_chain(db: &Path) {
 }
 
 /// The real runner starts the run of a `start_agent` block, with its message
-/// and its context.
+/// and a context it makes, also with the engine off.
 #[test]
 fn a_start_agent_block_runs_an_agent_through_the_runner() {
     let dir = tempfile::tempdir().expect("a folder");
     let db = dir.path().join("test.db");
     let owner = bootstrap(&db);
-    let server = start(&db, None);
+    let mut server = Server::spawn_with(&db, None, &[]);
+    server.wait_ready(READY).expect("ready");
     project(&server.addr, &owner, &["a-bot"]);
     enable(
         &server.addr,
@@ -191,12 +192,20 @@ fn a_start_agent_block_runs_an_agent_through_the_runner() {
             "name": "chain",
             "budget": {"max_runs_per_day": 5},
             "links": [{"key": "go", "on": "issue.created", "settle_seconds": 0,
-                       "action": {"kind": "start_agent", "agent": "a-bot",
+                       "action": {"kind": "start_agent", "agent": "a-bot", "context": "new",
                                   "message": "Look at {{issue.title}}."}}],
         }),
     );
     card(&server.addr, &owner);
     wait_for(&db, SUCCEEDED, 1);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM run r JOIN agent_context c ON c.id = r.context_id
+             WHERE c.name = 'new'"
+        ),
+        1
+    );
     assert_eq!(
         count(
             &db,

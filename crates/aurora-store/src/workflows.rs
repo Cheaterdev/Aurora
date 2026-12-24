@@ -431,6 +431,9 @@ pub struct Workflow {
     /// Why an upgrade switched the workflow off; empty otherwise.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub off_reason: String,
+    /// The version at which the workflow took over an automation rule.
+    #[serde(skip)]
+    pub from_rule_version: Option<i64>,
     /// Set while the workflow is paused.
     pub paused: Option<Pause>,
     /// The plan as it is now; only [`get_workflow`] reads it.
@@ -549,6 +552,8 @@ pub struct World {
     pub users: BTreeSet<i64>,
     /// Names of the project's webhooks, lowercased (ASCII, as they are unique).
     pub webhooks: BTreeSet<String>,
+    /// The definition took over an automation rule and is unchanged since.
+    pub unbudgeted: bool,
 }
 
 #[derive(Default)]
@@ -662,7 +667,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
     ];
     let needs_budget =
         !def.nodes.is_empty() || def.links.iter().any(|l| starts_run(&l.action, world));
-    if needs_budget && *b == Budget::default() {
+    if needs_budget && !world.unbudgeted && *b == Budget::default() {
         p.add(
             "budget",
             "a workflow needs a budget: set a limit on runs or cost, per day or per workflow run",
@@ -954,16 +959,19 @@ fn check_start_agent(
     let Some(context) = context else {
         return;
     };
+    p.text(format!("{at}.action.context"), context, 1, 100);
     match agent.contexts.get(&context.trim().to_lowercase()) {
         Some(true) => {}
         Some(false) => p.add(
             format!("{at}.action.context"),
             format!("context {context:?} is archived"),
         ),
-        None => p.add(
+        None if agent.single_context && agent.contexts.values().any(|active| *active) => p.add(
             format!("{at}.action.context"),
-            format!("unknown context {context:?} of agent {name}"),
+            format!("agent {name} keeps a single context and already has another"),
         ),
+        // Made on first use, as for an automation rule.
+        None => {}
     }
 }
 
@@ -1064,10 +1072,11 @@ fn check_after(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
     // The first card made reopens the initiative, so nothing may come later,
     // and there is no card to do anything else to.
     if head.on == crate::initiatives::COMPLETED_KIND {
-        if !matches!(link.action, LinkAction::CreateCard { .. }) {
+        // The first block makes a card, and those after it can act on it.
+        if matches!(link.action, LinkAction::SendWebhook { .. }) {
             p.add(
                 format!("{at}.action"),
-                "a completed initiative has no card: blocks here can only create_card",
+                "a webhook cannot be sent after a completed initiative",
             );
         }
         if !link.joined() {
@@ -1622,7 +1631,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
     let (mut workflow, budget, caps, burst, layout) = conn.query_row(
         "SELECT name, enabled, version, description, round_limit, budget_json, caps_json,
                 created_by, updated_by, created, updated, hold_label, plan_document,
-                burst_json, plan_label, layout_json, off_reason
+                burst_json, plan_label, layout_json, off_reason, from_rule_version
          FROM workflow WHERE id = ?1",
         [id],
         |r| {
@@ -1651,6 +1660,7 @@ fn load(conn: &Connection, project: &Project, id: i64) -> Result<Workflow, Store
                     created: r.get(9)?,
                     updated: r.get(10)?,
                     off_reason: r.get(16)?,
+                    from_rule_version: r.get(17)?,
                     paused: None,
                     plan: None,
                 },
@@ -1771,7 +1781,76 @@ pub(crate) fn problems_now(
     workflow: &Workflow,
 ) -> Result<Vec<Problem>, StoreError> {
     let project = get_project(conn, &workflow.project)?;
-    Ok(validate(&workflow.definition, &world_of(conn, &project)?))
+    let mut world = world_of(conn, &project)?;
+    world.unbudgeted = workflow.unbudgeted();
+    Ok(validate(&workflow.definition, &world))
+}
+
+impl Workflow {
+    /// Whether it may run without a budget, as the rule it took over did: until
+    /// someone edits it.
+    pub(crate) fn unbudgeted(&self) -> bool {
+        self.from_rule_version == Some(self.version)
+    }
+}
+
+/// Settles the workflows that were saved before action blocks ran with the
+/// engine off. Without `agent_steps` they were not acting, so those that are on
+/// are switched off and what their blocks had matched is skipped. Called once
+/// by the server, before its engine first looks; repeating it does nothing.
+pub fn finish_block_upgrade(
+    tx: &Transaction<'_>,
+    now: i64,
+    agent_steps: bool,
+) -> Result<(), StoreError> {
+    let listed: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT u.workflow_id, p.key FROM workflow_block_upgrade u
+             JOIN workflow w ON w.id = u.workflow_id
+             JOIN project p ON p.id = w.project_id ORDER BY u.workflow_id",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    if !agent_steps {
+        for (id, key) in listed {
+            let project = get_project(tx, &key)?;
+            crate::workflow_engine::skip_pending_blocks(tx, now, id)?;
+            if !load(tx, &project, id)?.enabled {
+                continue;
+            }
+            let blocks: Vec<String> = load(tx, &project, id)?
+                .definition
+                .links
+                .iter()
+                .filter(|l| l.is_block())
+                .map(|l| l.key.clone())
+                .collect();
+            let reason = format!(
+                "Switched off by an upgrade. Action blocks now run with the workflow engine off, \
+                 and these did nothing before: {}. Check them, then turn the workflow on again.",
+                blocks.join(", ")
+            );
+            tx.execute(
+                "UPDATE workflow SET enabled = 0, off_reason = ?1 WHERE id = ?2",
+                params![reason, id],
+            )?;
+            let mut payload = payload(&load(tx, &project, id)?);
+            payload["reason"] = json!(reason);
+            emit_as(
+                tx,
+                now,
+                None,
+                Some(project.id),
+                "workflow",
+                id,
+                "workflow.disabled",
+                &payload,
+            )?;
+        }
+    }
+    tx.execute("DELETE FROM workflow_block_upgrade", [])?;
+    Ok(())
 }
 
 /// Checks a definition and changes nothing.
@@ -1864,6 +1943,21 @@ fn emit(
     workflow: &Workflow,
     kind: &str,
 ) -> Result<(), StoreError> {
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        workflow.id,
+        kind,
+        &payload(workflow),
+    )?;
+    Ok(())
+}
+
+/// What the events about a workflow as a whole carry.
+fn payload(workflow: &Workflow) -> Value {
     let def = &workflow.definition;
     let nodes: Vec<Value> = def
         .nodes
@@ -1877,23 +1971,13 @@ fn emit(
             })
         })
         .collect();
-    emit_as(
-        tx,
-        now,
-        Some(actor.user_id),
-        Some(project.id),
-        "workflow",
-        workflow.id,
-        kind,
-        &json!({
-            "name": def.name,
-            "enabled": workflow.enabled,
-            "version": workflow.version,
-            "nodes": nodes,
-            "links": def.links.len(),
-        }),
-    )?;
-    Ok(())
+    json!({
+        "name": def.name,
+        "enabled": workflow.enabled,
+        "version": workflow.version,
+        "nodes": nodes,
+        "links": def.links.len(),
+    })
 }
 
 /// Saves a new workflow, disabled, at version 1.
@@ -1956,6 +2040,14 @@ pub fn update_workflow(
             current.version, edit.version
         )));
     }
+    // A save that changes nothing must not ask an unbudgeted workflow for a
+    // budget.
+    if current.unbudgeted()
+        && serde_json::from_value::<Definition>(edit.definition.clone())
+            .is_ok_and(|d| d == current.definition)
+    {
+        return Ok(current);
+    }
     let def = accepted(tx, &project, &edit.definition)?;
     if def == current.definition {
         return Ok(current);
@@ -2011,7 +2103,7 @@ pub fn set_enabled(
         return Ok(current);
     }
     if enabled {
-        let problems = validate(&current.definition, &world_of(tx, &project)?);
+        let problems = problems_now(tx, &current)?;
         if !problems.is_empty() {
             return Err(refusal_of(&problems));
         }
@@ -2313,6 +2405,7 @@ mod tests {
             types: BTreeSet::from([4]),
             users: BTreeSet::from([5]),
             webhooks: BTreeSet::from(["ci".into()]),
+            unbudgeted: false,
         }
     }
 
@@ -2569,7 +2662,7 @@ mod tests {
         for (field, value, words) in [
             ("agent", "nobody", "unknown agent"),
             ("agent", "stranger", "not registered"),
-            ("context", "other", "unknown context"),
+            // One that does not exist yet is made, as a rule makes it.
             ("context", "old", "archived"),
             ("message", "{{nope}}", "nope"),
         ] {

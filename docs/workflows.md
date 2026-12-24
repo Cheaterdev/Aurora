@@ -4,11 +4,11 @@ An agent workflow says which agents of a project do what, and in which order.
 It is saved data in the Aurora database (so backups include it), read and
 written as one document over the REST API and MCP.
 
-**The engine that runs workflows is not finished and is off by default.** It runs
-only when the server is started with `AURORA_WORKFLOW_ENGINE=1`; without that,
-turning a workflow on changes nothing else. See [The engine](#the-engine) for
-what it does and [Known gaps](#known-gaps) for what it does not do or has not
-been tested for.
+**The part of the engine that runs agent steps is not finished and is off by
+default.** The links of nodes act only when the server is started with
+`AURORA_WORKFLOW_ENGINE=1`. [Action blocks](#action-blocks) run either way. See
+[The engine](#the-engine) for what it does and [Known gaps](#known-gaps) for
+what it does not do or has not been tested for.
 
 It is not the dependency graph, which shows which issues block which.
 
@@ -209,12 +209,13 @@ thing, and no node is needed for it.
 |---|---|
 | `move` | Moves the card to the end of `column_id`, under the completion policy. |
 | `comment` | Adds `text`. |
-| `create_card` | Makes a card in `column_id` of the type `type_id`, else of the event card's type. On `initiative.completed` it joins the initiative unless `in_initiative` is `false`. |
+| `create_card` | Makes a card in `column_id` of the type `type_id`, else of the event card's type (`type_id` is needed on `initiative.completed` when the project has several types). On `initiative.completed` it joins the initiative unless `in_initiative` is `false`. |
 | `assign` | Assigns the card to `assignee_id`, a user; `null` (which must be written) unassigns. |
 | `add_label`, `remove_label` | Adds or removes `label_id`, keeping the other labels. |
 | `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
 | `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
 
+- It runs whether or not `AURORA_WORKFLOW_ENGINE` is set.
 - It acts as the user `automation`, with an agent's authority, as an
   [automation](automations.md) does.
 - In a comment and in a new card's title, `{issue}`, `{title}`, `{initiative}`,
@@ -252,8 +253,10 @@ thing, and no node is needed for it.
                            "message": "Review what was done on {{issue.title}}." } } ] }
 ```
 
-- `agent` must be registered for the project. `context`, if given, must be an
-  active context of that agent. `message` is the run's first-message layer, as a
+- `agent` must be registered for the project. `context`, if given, is an active
+  context of that agent or a new name, made on first use; an archived one is
+  refused, as is a new one for a `single` agent that already has another.
+  `message` is the run's first-message layer, as a
   node's `message` is; `{issue}` and the other one-brace names are not replaced.
 - The workflow needs a `budget`, also when it has no node. The block counts as
   one run against it, together with any run the blocks applied with it start.
@@ -265,8 +268,8 @@ thing, and no node is needed for it.
   of a node's run, say) starts a run held to that run's limits.
 - The blocks applied together can start only one agent this way. A block that
   waits or asks has a firing of its own and can start another.
-- On a `run.*` event the block needs a round limit. It cannot follow a completed
-  initiative, which has no card.
+- On a `run.*` event the block needs a round limit. After a completed initiative
+  it starts the agent on the card made [before it](#blocks-after-blocks).
 
 ### Sending a webhook
 
@@ -331,9 +334,23 @@ a straight line.
   only a firing that comes after the money is spent.
 - The loop checks look at the whole chain: a first block without a condition is
   refused when any block of the chain writes its event.
-- Refused: an `after` that names no block or goes round in a circle. After a
-  block on `initiative.completed` only `create_card` can follow, without a wait
-  or a confirmation.
+- Refused: an `after` that names no block or goes round in a circle. A chain on
+  `initiative.completed` starts with `create_card`; the blocks after it act on
+  the new card (the latest one), may not wait or ask for confirmation, and may
+  not send a webhook.
+
+### Blocks that took over a rule
+
+A workflow can be marked as having taken over an
+[automation rule](automations.md). Nothing in the API sets the mark. Such a
+workflow:
+
+- needs no `budget`, also when it starts or assigns an agent, until its
+  definition is edited; the edited definition needs one as any other does;
+- keeps, also after edits, the server's two rule limits
+  ([Loops](automations.md#loops)): a firing whose path is already 5 links deep,
+  and a link's firing after 30 in a minute, are `refused`, without a comment on
+  the card.
 
 ## Completed initiatives
 
@@ -515,10 +532,14 @@ supported yet.
 
 ## The engine
 
-Start the server with `AURORA_WORKFLOW_ENGINE=1`; any other value, or none,
-leaves the engine off. It stays off by default: the engine is unfinished, and
-not every loop can be traced to its start (see [Limits](#limits) and [Known
-gaps](#known-gaps)).
+Start the server with `AURORA_WORKFLOW_ENGINE=1` to follow the links of nodes;
+with any other value, or none, only [action blocks](#action-blocks) run, and
+links that start agent steps do nothing: no batching, planner or plan check
+timing of theirs runs either, except what a block itself asks for. The setting
+stays off by default: agent steps are unfinished, and not every loop can be
+traced to its start (see [Limits](#limits) and [Known gaps](#known-gaps)). With
+it off, [automatic pauses](#automatic-pauses) apply to workflows that have a
+block.
 
 - It reads the event log with its own cursor, and never acts on events written
   before the workflow was last turned on.
@@ -651,8 +672,9 @@ A workflow that is on pauses itself when:
   Held cards are ignored, and archiving counts only towards a burst.
 
 Only what people do counts, not what agents, automations, extensions or imports
-do. The engine notices as it reads the event log, so nothing pauses while it is
-off. The change that sets a pause off is held like any later one.
+do. The engine notices as it reads the event log; with `AURORA_WORKFLOW_ENGINE`
+unset it looks only at workflows that have an [action block](#action-blocks).
+The change that sets a pause off is held like any later one.
 
 The pause is like one a person makes, except that it has no author. Its reason
 starts with `automatic:` and says what happened; the `workflow.paused` event also
@@ -710,7 +732,8 @@ buttons. Over the API, with the firing id from the notification (`firing_id`):
   engine then decides it like any due firing, with the same checks of the board,
   the condition and the limits: if the card was closed, moved or reassigned since
   the matched event, it ends as `skipped_stale`. Otherwise it acts once. With the
-  engine off it stays pending until the engine runs.
+  engine off, the firing of a node's link stays pending until the engine runs; a
+  block's is decided.
 - Rejecting ends it as `rejected` (a `workflow.rejected` event). Later events
   are decided, and asked about, again.
 - One question per link and card: a newer waiting firing makes the older one
@@ -891,7 +914,7 @@ project is `404`, one without an open marker `409`. The call answers `200` with
 
 ## Known gaps
 
-The engine is off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
+Agent steps are off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
 
 **What it does not do**
 
@@ -1003,6 +1026,12 @@ not start acting by itself. The workflow says why (`off_reason`, also on the
 pages) until a person turns it on again; then the link acts. What those links had
 matched and not yet done is skipped. Workflows made or turned on after the
 upgrade are not touched.
+
+Before action blocks ran with the engine off, a server without
+`AURORA_WORKFLOW_ENGINE=1` did nothing for them. The first start after that
+upgrade, without the setting, switches off each workflow that is on and has an
+action block, with the reason in `off_reason`, and skips what blocks had matched
+and not done. With the setting they were acting already and are left alone.
 
 ## Templates
 

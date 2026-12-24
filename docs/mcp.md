@@ -1032,8 +1032,9 @@ while it was off.
 The workflow tools manage agent workflows (see `docs/workflows.md`). People may
 use them all; an agent needs `manage_workflows` and the project on its list, may
 not turn a workflow on, or edit or delete one that is on, and may resume only a
-pause an agent made. Links act only on a server started with
-`AURORA_WORKFLOW_ENGINE=1` (see [Known gaps](workflows.md#known-gaps)). There are
+pause an agent made. The links of nodes act only on a server started with
+`AURORA_WORKFLOW_ENGINE=1`, action blocks either way (see
+[Known gaps](workflows.md#known-gaps)). There are
 no tools to confirm, reject or dismiss a firing or to accept a plan: those are
 for people, over [REST](api.md#agent-workflows).
 

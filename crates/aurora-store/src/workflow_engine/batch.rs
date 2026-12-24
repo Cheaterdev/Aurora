@@ -192,7 +192,9 @@ fn start(
     for id in ids {
         let due = load_due(tx, id)?;
         tx.execute_batch("SAVEPOINT workflow_item")?;
-        let passes = matches!(act(tx, now, starter, &due), Ok(Ok(Done::Collect(_))));
+        // Never a block, so the rule limits do not come into it.
+        let checked = act(tx, now, starter, &due, automations::Limits::default());
+        let passes = matches!(checked, Ok(Ok(Done::Collect(_))));
         tx.execute_batch("ROLLBACK TO workflow_item")?;
         tx.execute_batch("RELEASE workflow_item")?;
         if !passes {

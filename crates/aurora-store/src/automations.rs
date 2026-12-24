@@ -1959,15 +1959,35 @@ fn card_of(facts: &Facts) -> Option<Card> {
 
 /// `text` with the placeholders of a comment filled in for `event`; `name` is
 /// what `{rule}` stands for. For workflow action blocks, which take the same.
+/// `made` is the card a block made for an event that has none.
 pub(crate) fn fill(
     conn: &Connection,
     text: &str,
     name: &str,
     event: &Event,
+    made: Option<i64>,
 ) -> Result<String, StoreError> {
     let facts = facts_of(conn, event)?;
     let actor = actor_name_of(conn, event)?;
-    Ok(render(text, name, card_of(&facts).as_ref(), &facts, &actor))
+    let mut card = card_of(&facts);
+    if let (None, Some(id)) = (&card, made) {
+        card = conn
+            .query_row(
+                "SELECT i.number, p.key || '-' || i.number, i.title FROM issue i
+                 JOIN project p ON p.id = i.project_id WHERE i.id = ?1",
+                [id],
+                |r| {
+                    Ok(Card {
+                        id,
+                        number: r.get(0)?,
+                        identifier: r.get(1)?,
+                        title: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+    }
+    Ok(render(text, name, card.as_ref(), &facts, &actor))
 }
 
 /// Adds a label to a card or takes it off, keeping the others.

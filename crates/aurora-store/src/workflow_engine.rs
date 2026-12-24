@@ -49,6 +49,7 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
+use crate::automations;
 use crate::comments::{self, NewComment};
 use crate::completion::{self, Plan, Refusal};
 use crate::events::{self, Event, EventFilter, Start};
@@ -77,6 +78,7 @@ pub const CONSUMER: &str = "workflow-engine";
 pub const DEFAULT_ROUNDS: i64 = 10;
 
 const DAY_MILLIS: i64 = 86_400_000;
+const MINUTE_MILLIS: i64 = 60_000;
 
 /// What the engine asks of the runner: start the agent of a node on a card.
 pub struct StartNode<'a> {
@@ -806,16 +808,97 @@ pub fn register_consumer(tx: &Transaction<'_>, now: i64) -> Result<(), StoreErro
 /// Takes the next event after the cursor, or, when caught up, decides the
 /// oldest due firing. One of the two per transaction.
 pub fn step(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
-    if ingest(tx, now)? || workflow_check::settle(tx, now)? {
+    step_with(tx, now, Settings::default(), starter)
+}
+
+/// What the server is set to.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// Follow the links of nodes. Action blocks run either way.
+    pub agent_steps: bool,
+    /// The chain and rate limits of workflows that took over a rule.
+    pub rule_limits: automations::Limits,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            agent_steps: true,
+            rule_limits: automations::Limits::default(),
+        }
+    }
+}
+
+/// [`step`] as the server is set.
+pub fn step_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    settings: Settings,
+    starter: &dyn NodeStarter,
+) -> Result<Step, StoreError> {
+    if ingest(tx, now, settings.agent_steps)? || workflow_check::settle(tx, now)? {
         return Ok(Step {
             more: true,
             started: Vec::new(),
         });
     }
-    fire_due(tx, now, starter)
+    fire_due(tx, now, settings, starter)
 }
 
-fn ingest(tx: &Transaction<'_>, now: i64) -> Result<bool, StoreError> {
+/// A firing whose link is an action block, as [`Link::is_block`] has it.
+const BLOCK_FIRING: &str = "CASE WHEN json_valid(f.body_json) THEN
+        json_extract(f.body_json, '$.link.from') IS NULL
+        AND json_extract(f.body_json, '$.link.to') IS NULL
+        AND json_extract(f.body_json, '$.link.action.kind') NOT IN ('start_node', 'delegate')
+    ELSE 0 END";
+
+/// Ends what the blocks of a workflow matched and have not done, for the
+/// upgrade which must not let them act on it.
+pub(crate) fn skip_pending_blocks(
+    tx: &Transaction<'_>,
+    now: i64,
+    workflow_id: i64,
+) -> Result<(), StoreError> {
+    const REASON: &str = "matched before an upgrade, when the workflow engine was off";
+    let found: Vec<(i64, i64, String, i64)> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT f.id, f.project_id, f.link_key, f.latest_event_id FROM workflow_firing f
+             WHERE f.workflow_id = ?1 AND f.state = 'pending' AND {BLOCK_FIRING}
+             ORDER BY f.id"
+        ))?;
+        stmt.query_map([workflow_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    for (id, project_id, link, event_id) in found {
+        tx.execute(
+            "UPDATE workflow_firing SET state = 'skipped_stale', reason = ?1, decided = ?2
+             WHERE id = ?3",
+            params![REASON, now, id],
+        )?;
+        emit_as(
+            tx,
+            now,
+            None,
+            Some(project_id),
+            "workflow",
+            workflow_id,
+            "workflow.skipped",
+            &json!({
+                "firing_id": id,
+                "link": link,
+                "event_id": event_id,
+                "state": "skipped_stale",
+                "reason": REASON,
+                "run_id": null,
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+fn ingest(tx: &Transaction<'_>, now: i64, agent_steps: bool) -> Result<bool, StoreError> {
     let cursor = events::get_cursor(tx, CONSUMER)?;
     let live: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM workflow WHERE enabled = 1)",
@@ -833,7 +916,7 @@ fn ingest(tx: &Transaction<'_>, now: i64) -> Result<bool, StoreError> {
     let Some(event) = next.first() else {
         return Ok(false);
     };
-    match_event(tx, now, event)?;
+    match_event(tx, now, event, agent_steps)?;
     events::ack_background(tx, now, CONSUMER, event.id)?;
     Ok(true)
 }
@@ -939,7 +1022,12 @@ fn comes_from(
     Ok(latest.is_some_and(|(key, user)| key == node.key && event.actor == Some(user)))
 }
 
-fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), StoreError> {
+fn match_event(
+    tx: &Transaction<'_>,
+    now: i64,
+    event: &Event,
+    agent_steps: bool,
+) -> Result<(), StoreError> {
     let Some(project_id) = event.project_id else {
         return Ok(());
     };
@@ -966,10 +1054,12 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     })?;
     // Before matching, so that the event which pauses a workflow is held too.
     for workflow in workflows::enabled_workflows(tx, &key)? {
-        workflow_auto_pause::check(tx, now, &workflow, event)?;
+        if agent_steps || workflow.definition.links.iter().any(Link::is_block) {
+            workflow_auto_pause::check(tx, now, &workflow, event)?;
+        }
     }
     // Before matching, which asks how the run marked the card it ran on.
-    if event.kind == "run.finished" {
+    if agent_steps && event.kind == "run.finished" {
         batch::settle(tx, now, &key, event)?;
         if event.entity_kind == "run" {
             idea_planner::run_ended(tx, now, event)?;
@@ -986,7 +1076,8 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             return Ok(());
         }
     }
-    let planning = event.entity_kind == "idea" && idea_planner::is_due(&event.kind);
+    // A planner link starts an agent step.
+    let planning = agent_steps && event.entity_kind == "idea" && idea_planner::is_due(&event.kind);
     let (on, issue_id) = if planning {
         // The card is made only when a link would use it.
         let wanted = workflows::enabled_workflows(tx, &key)?.iter().any(|w| {
@@ -1010,7 +1101,7 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
     };
     let Some(issue_id) = issue_id else {
         if event.kind == crate::initiatives::COMPLETED_KIND && event.entity_kind == "initiative" {
-            match_completed(tx, now, project_id, &key, event)?;
+            match_completed(tx, now, project_id, &key, event, agent_steps)?;
         }
         return Ok(());
     };
@@ -1031,6 +1122,7 @@ fn match_event(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<(), Stor
             .links
             .iter()
             .filter(|l| l.on == on && !batch::is_failed_link(&workflow, l))
+            .filter(|l| agent_steps || l.is_block())
         {
             if let Some(from) = &link.from
                 && (!comes_from(tx, &workflow, from, event, issue_id)?
@@ -1073,6 +1165,7 @@ fn match_completed(
     project_id: i64,
     key: &str,
     event: &Event,
+    agent_steps: bool,
 ) -> Result<(), StoreError> {
     for workflow in workflows::enabled_workflows(tx, key)? {
         let since: i64 = tx.query_row(
@@ -1088,6 +1181,7 @@ fn match_completed(
             .links
             .iter()
             .filter(|l| l.on == crate::initiatives::COMPLETED_KIND)
+            .filter(|l| agent_steps || l.is_block())
         {
             // A condition that cannot be read is left to the check when due,
             // which records why nothing happened.
@@ -1273,6 +1367,8 @@ enum No {
 
     /// The plan has to be checked first: the firing stays pending.
     Check(Box<workflow_check::Needed>),
+    /// A rule's chain or rate limit: refused without a comment, as for a rule.
+    Quiet(String),
 }
 
 /// What a firing wrote.
@@ -1321,12 +1417,18 @@ fn load_due(conn: &Connection, firing: i64) -> Result<Due, StoreError> {
     Ok(conn.query_row(&format!("{DUE} WHERE f.id = ?1"), [firing], due_row)?)
 }
 
-fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result<Step, StoreError> {
+fn fire_due(
+    tx: &Transaction<'_>,
+    now: i64,
+    settings: Settings,
+    starter: &dyn NodeStarter,
+) -> Result<Step, StoreError> {
     let mut found = None;
     {
         let mut stmt = tx.prepare(&format!(
             "{DUE}
                  WHERE f.state = 'pending' AND f.due <= ?1
+                   AND (?2 OR {BLOCK_FIRING})
                    AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
                    AND NOT EXISTS (SELECT 1 FROM workflow w
                        WHERE w.id = f.workflow_id AND w.validating_run IS NOT NULL)
@@ -1341,7 +1443,7 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
                            AND r.status IN ('queued', 'starting', 'running')))
                  ORDER BY f.due, f.id"
         ))?;
-        let mut rows = stmt.query([now])?;
+        let mut rows = stmt.query(params![now, settings.agent_steps])?;
         while let Some(row) = rows.next()? {
             let due = due_row(row)?;
             // The firings of a paused workflow wait.
@@ -1353,14 +1455,18 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
     }
     // Every due firing first, so that a batch takes all that is there.
     let Some(due) = found else {
-        return batch::start_due(tx, now, starter);
+        return if settings.agent_steps {
+            batch::start_due(tx, now, starter)
+        } else {
+            Ok(Step::default())
+        };
     };
     let before = events::latest_event_id(tx)?;
     tx.execute_batch("SAVEPOINT workflow_fire")?;
     let mut decision = if due.initiative.is_some() {
-        act_completed(tx, now, starter, &due)
+        act_completed(tx, now, starter, &due, settings.rule_limits)
     } else {
-        act(tx, now, starter, &due)
+        act(tx, now, starter, &due, settings.rule_limits)
     };
     // Whatever did not act leaves nothing behind but the record.
     if !matches!(decision, Ok(Ok(_))) {
@@ -1432,6 +1538,10 @@ fn fire_due(tx: &Transaction<'_>, now: i64, starter: &dyn NodeStarter) -> Result
         }
         Ok(Err(No::Stale(why))) => ("skipped_stale", why),
         Ok(Err(No::Refused(why))) => ("refused", why),
+        Ok(Err(No::Quiet(why))) => {
+            told = true;
+            ("refused", why)
+        }
         Ok(Err(No::Limit(decision))) => ("stopped_limit", gate_says(decision)),
         Ok(Err(No::Capped(decision))) => ("refused", gate_says(decision)),
         Ok(Err(No::Ask)) => ("waiting", String::new()),
@@ -1594,6 +1704,7 @@ fn act(
     now: i64,
     starter: &dyn NodeStarter,
     due: &Due,
+    rules: automations::Limits,
 ) -> Result<Result<Done, No>, StoreError> {
     let stale = |why: &str| Ok(Err(No::Stale(why.to_string())));
     let refused = |why: String| Ok(Err(No::Refused(why)));
@@ -1655,7 +1766,9 @@ fn act(
     }
     if body.link.is_block() {
         let number = Some(card.number);
-        return act_block(tx, now, starter, due, &workflow, &body, event, number);
+        return act_block(
+            tx, now, starter, due, &workflow, &body, event, number, rules,
+        );
     }
     let Some(node) = &body.node else {
         return refused("the link names no node to act as".into());
@@ -1762,7 +1875,7 @@ fn act(
                 node: Some(node),
                 link: &body.link,
                 due,
-                number: Some(card.number),
+                card: Some((due.issue_id, card.number)),
                 event,
             },
         )?;
@@ -1832,6 +1945,7 @@ fn act_completed(
     now: i64,
     starter: &dyn NodeStarter,
     due: &Due,
+    rules: automations::Limits,
 ) -> Result<Result<Done, No>, StoreError> {
     let stale = |why: &str| Ok(Err(No::Stale(why.to_string())));
     let refused = |why: String| Ok(Err(No::Refused(why)));
@@ -1865,7 +1979,7 @@ fn act_completed(
         return stale("the link's condition no longer holds");
     }
     if body.link.is_block() {
-        return act_block(tx, now, starter, due, &workflow, &body, event, None);
+        return act_block(tx, now, starter, due, &workflow, &body, event, None, rules);
     }
     let LinkAction::CreateCard {
         title,
@@ -2012,17 +2126,40 @@ fn act_block(
     body: &Body,
     event: &Event,
     number: Option<i64>,
+    rules: automations::Limits,
 ) -> Result<Result<Done, No>, StoreError> {
     let refused = |why: &str| Ok(Err(No::Refused(why.to_string())));
     if let Some(problem) = workflows::problems_now(tx, workflow)?.first() {
         return refused(&format!("{}: {}", problem.path, problem.message));
     }
+    if workflow.from_rule_version.is_some() {
+        let depth = i64::try_from(body.origin.path.len()).unwrap_or(i64::MAX);
+        if depth >= rules.max_depth {
+            return Ok(Err(No::Quiet(format!(
+                "loop: the chain of links is already {depth} deep, the limit"
+            ))));
+        }
+        let recent: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM workflow_firing
+             WHERE workflow_id = ?1 AND link_key = ?2 AND state = 'fired' AND decided > ?3",
+            params![workflow.id, due.link_key, now.saturating_sub(MINUTE_MILLIS)],
+            |r| r.get(0),
+        )?;
+        if recent >= rules.per_minute {
+            return Ok(Err(No::Quiet(format!(
+                "rate limit: {} firings in the last minute",
+                rules.per_minute
+            ))));
+        }
+    }
+    let unbounded =
+        workflow.definition.budget == workflows::Budget::default() && !workflow.unbudgeted();
     // Placeholders can bring a mention in that the definition does not show.
     let mut wakes = false;
     for link in body.segment() {
         wakes |= wakes_agent(tx, &workflow.definition.name, link, event)?;
     }
-    if wakes && workflow.definition.budget == workflows::Budget::default() {
+    if wakes && unbounded {
         return refused("this would start a run, and the workflow has no budget");
     }
     let limits = gate::ask(tx, &WorkflowLimit::at(now), due.project_id, due.id)?;
@@ -2049,6 +2186,8 @@ fn act_block(
     let mut created = None;
     let mut cards = 0_i64;
     let mut start = None;
+    // The card the blocks act on: the event's, or the one made for it.
+    let mut on_card = number.map(|number| (due.issue_id, number));
     // Anything but done returns at once: the caller rolls all of it back.
     for link in body.segment() {
         if let LinkAction::StartAgent {
@@ -2057,7 +2196,7 @@ fn act_block(
             message,
         } = &link.action
         {
-            start = Some((agent, context, message));
+            start = Some((agent, context, message, on_card));
             continue;
         }
         let done = board_action(
@@ -2069,13 +2208,20 @@ fn act_block(
                 node: None,
                 link,
                 due,
-                number,
+                card: on_card,
                 event,
             },
         )?;
         match done {
             Ok(Done::Board { created_issue, .. }) => {
                 if let Some(id) = created_issue {
+                    if due.initiative.is_some() {
+                        let number =
+                            tx.query_row("SELECT number FROM issue WHERE id = ?1", [id], |r| {
+                                r.get(0)
+                            })?;
+                        on_card = Some((id, number));
+                    }
                     created = Some(id);
                     cards += 1;
                     // Written at once, so that the cap counts it for the next.
@@ -2097,6 +2243,10 @@ fn act_block(
     // Asked before the run of a `start_agent` block is made: from then on the
     // budget would count it twice.
     let asked = runs_asked(tx, before)?.saturating_add(i64::from(start.is_some()));
+    // A new card's title can bring a mention in that was not there to see.
+    if asked > 0 && unbounded {
+        return refused("this would start a run, and the workflow has no budget");
+    }
     if let Some(over) = over_budget(tx, now, due, asked)? {
         return Ok(Err(over));
     }
@@ -2104,7 +2254,7 @@ fn act_block(
         workflow_plan::keep(tx, &own)?;
     }
     let mut run = None;
-    if let (Some((agent, context, message)), Some(number)) = (start, number) {
+    if let Some((agent, context, message, Some((_, number)))) = start {
         let agent_id: Option<i64> = tx
             .query_row(
                 "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
@@ -2191,7 +2341,7 @@ fn wakes_agent(
 ) -> Result<bool, StoreError> {
     let filled = |text: &str| -> Result<String, StoreError> {
         if link.is_block() {
-            crate::automations::fill(conn, text, workflow_name, event)
+            crate::automations::fill(conn, text, workflow_name, event, None)
         } else {
             Ok(text.to_string())
         }
@@ -2248,8 +2398,9 @@ struct BoardAction<'a> {
     node: Option<&'a Node>,
     link: &'a Link,
     due: &'a Due,
-    /// The card's number; absent for a completed initiative.
-    number: Option<i64>,
+    /// The id and number of the card; absent for a completed initiative whose
+    /// card is not made yet.
+    card: Option<(i64, i64)>,
     /// The event which set the link off.
     event: &'a Event,
 }
@@ -2267,14 +2418,15 @@ fn board_action(
         node,
         link,
         due,
-        number,
+        card,
         event,
     } = action;
     let project = due.project.as_str();
     let block = node.is_none();
     let filled = |text: &str| -> Result<String, StoreError> {
         if block {
-            crate::automations::fill(tx, text, &workflow.definition.name, event)
+            let made = card.map(|(id, _)| id);
+            crate::automations::fill(tx, text, &workflow.definition.name, event, made)
         } else {
             Ok(text.to_string())
         }
@@ -2292,11 +2444,11 @@ fn board_action(
         if !capped.allowed() {
             return Ok(Err(No::Capped(Box::new(capped))));
         }
-        let type_id = match (type_id, *number) {
+        let type_id = match (type_id, *card) {
             (Some(id), _) => Some(*id),
-            (None, Some(_)) => Some(tx.query_row(
+            (None, Some((issue_id, _))) => Some(tx.query_row(
                 "SELECT type_id FROM issue WHERE id = ?1",
-                [due.issue_id],
+                [issue_id],
                 |r| r.get(0),
             )?),
             (None, None) => None,
@@ -2338,7 +2490,7 @@ fn board_action(
             run: None,
         }));
     }
-    let Some(number) = *number else {
+    let Some((issue_id, number)) = *card else {
         return Ok(Err(No::Refused("the event has no card".into())));
     };
     let assign = |assignee: Option<i64>| {
@@ -2372,7 +2524,7 @@ fn board_action(
                 workflow: &workflow.definition.name,
                 link: &link.key,
                 webhook,
-                issue_id: due.issue_id,
+                issue_id,
                 trigger: event,
             };
             if let Err(why) = crate::webhooks::send_for_workflow(tx, now, actor.user_id, &send)? {
@@ -2381,7 +2533,7 @@ fn board_action(
         }
         LinkAction::AddLabel { label_id } | LinkAction::RemoveLabel { label_id } => {
             let add = matches!(link.action, LinkAction::AddLabel { .. });
-            let card = (due.issue_id, number);
+            let card = (issue_id, number);
             crate::automations::set_label(tx, now, actor, project, card, *label_id, add)?;
         }
         LinkAction::Comment { text } => {
@@ -2407,7 +2559,7 @@ fn board_action(
                 let asked: bool = tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM issue_confirmation
                                     WHERE issue_id = ?1 AND state = 'ready')",
-                    [due.issue_id],
+                    [issue_id],
                     |r| r.get(0),
                 )?;
                 // Records the refusal and marks the card, as for an agent.

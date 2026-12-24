@@ -110,26 +110,22 @@ pub async fn run(
     // They write events, so they stop before the store closes.
     let retention = crate::retention::spawn(store.clone(), config.retention);
     let automation_defaults = aurora_store::automations::Limits::default();
-    let automations = match crate::automations::spawn(
-        store.clone(),
-        aurora_store::automations::Limits {
-            max_depth: config
-                .automation_max_depth
-                .unwrap_or(automation_defaults.max_depth),
-            per_minute: config
-                .automation_per_minute
-                .unwrap_or(automation_defaults.per_minute),
-        },
-        runner.clone(),
-    )
-    .await
-    {
-        Ok(task) => Some(task),
-        Err(err) => {
-            store.close().await;
-            return Err(err).context("starting automations");
-        }
+    let rule_limits = aurora_store::automations::Limits {
+        max_depth: config
+            .automation_max_depth
+            .unwrap_or(automation_defaults.max_depth),
+        per_minute: config
+            .automation_per_minute
+            .unwrap_or(automation_defaults.per_minute),
     };
+    let automations =
+        match crate::automations::spawn(store.clone(), rule_limits, runner.clone()).await {
+            Ok(task) => Some(task),
+            Err(err) => {
+                store.close().await;
+                return Err(err).context("starting automations");
+            }
+        };
     let webhooks = match crate::webhooks::spawn(
         store.clone(),
         crate::webhooks::Settings::from_config(&config),
@@ -142,16 +138,17 @@ pub async fn run(
             return Err(err).context("starting webhooks");
         }
     };
-    let engine = if std::env::var(crate::workflow_engine::ENV).is_ok_and(|v| v == "1") {
-        match crate::workflow_engine::spawn(store.clone(), runner.clone()).await {
-            Ok(task) => Some(task),
-            Err(err) => {
-                store.close().await;
-                return Err(err).context("starting the workflow engine");
-            }
+    let settings = aurora_store::workflow_engine::Settings {
+        agent_steps: std::env::var(crate::workflow_engine::ENV).is_ok_and(|v| v == "1"),
+        rule_limits,
+    };
+    let engine = match crate::workflow_engine::spawn(store.clone(), runner.clone(), settings).await
+    {
+        Ok(task) => Some(task),
+        Err(err) => {
+            store.close().await;
+            return Err(err).context("starting the workflow engine");
         }
-    } else {
-        None
     };
     let recheck = match crate::gate_recheck::spawn(store.clone()).await {
         Ok(task) => Some(task),

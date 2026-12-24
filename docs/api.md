@@ -3447,8 +3447,9 @@ take a request id. The MCP tools are `list_workflows`, `get_workflow`,
 `resume_workflow`, `delete_workflow`, `export_workflow_template` and
 `import_workflow_template`.
 
-All of these work whether the engine runs or not, but links act only on a server
-started with `AURORA_WORKFLOW_ENGINE=1`; it is off otherwise. What is still
+All of these work however the server is set. The links of nodes act only on a
+server started with `AURORA_WORKFLOW_ENGINE=1`;
+[action blocks](workflows.md#action-blocks) act either way. What is still
 missing is listed under [Known gaps](workflows.md#known-gaps).
 
 ### `GET /api/v1/projects/{key}/workflows/{name}/template`

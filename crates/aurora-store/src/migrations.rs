@@ -512,6 +512,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "path_limits",
         sql: include_str!("../migrations/0100_path_limits.sql"),
     },
+    Migration {
+        version: 101,
+        name: "blocks_without_engine",
+        sql: include_str!("../migrations/0101_blocks_without_engine.sql"),
+    },
 ];
 
 /// The schema version this binary produces and understands.

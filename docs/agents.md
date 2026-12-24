@@ -253,9 +253,10 @@ The request id (`Idempotency-Key`) makes a repeat safe: no second process starts
 
 ## Runs of a workflow
 
-An [agent workflow](workflows.md) can start agents by itself. Its engine is off
-unless the server is started with `AURORA_WORKFLOW_ENGINE=1`, so by default no
-workflow starts a run.
+An [agent workflow](workflows.md) can start agents by itself. The links of its
+nodes act only when the server is started with `AURORA_WORKFLOW_ENGINE=1`; its
+[action blocks](workflows.md#action-blocks) run either way, so by default only a
+block starts a run.
 
 - A run a workflow node started may do only what the node's `rights` and `scope`
   allow, on top of the agent's own permissions. A node without `rights` may only
