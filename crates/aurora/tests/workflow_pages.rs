@@ -225,10 +225,8 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     let unknown = server.page("/p/WEB/workflow-import?template=nothing").await;
     assert_eq!(unknown.status, 404, "{}", unknown.body);
 
-    // A new workflow asks for an agent instead of reporting an error.
-    let fresh = server.page("/p/WEB/workflow-new").await;
-    assert!(fresh.body.contains("Choose an agent for each step"));
-    assert!(!fresh.body.contains("unknown agent"), "{}", fresh.body);
+    assert!(list.body.contains("An action needs no agent"));
+    assert!(import.body.contains("template=card-webhook"));
 
     // A broken definition: every problem at once, and nothing is saved.
     let mut broken = definition("nobody");
@@ -331,6 +329,107 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     ] {
         assert!(editor.body.contains(part), "{part}");
     }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_blank_workflow_becomes_a_saved_webhook_rule_with_nothing_to_delete() {
+    let server = Server::start().await;
+    let page = "/p/WEB/workflow-new";
+
+    // Empty, and it asks for what is missing without calling it wrong.
+    let fresh = server.page(page).await;
+    for part in [
+        "Nothing here yet.",
+        "Add an action or a step",
+        "id=\"wf-name\"",
+        "Add a step first.",
+    ] {
+        assert!(fresh.body.contains(part), "{part}: {}", fresh.body);
+    }
+    for part in [
+        "To correct before it can be saved",
+        "aria-invalid",
+        "data-node=",
+    ] {
+        assert!(!fresh.body.contains(part), "{part}: {}", fresh.body);
+    }
+    assert_eq!(fresh.body.matches("name=\"name\"").count(), 1);
+    let (text, _) = draft_of(&fresh.body);
+
+    // Saved too early: each missing thing is said in words.
+    let early = server
+        .post(page, &[("base", &text), ("text", &text), ("op", "save")])
+        .await;
+    assert_eq!(early.status, 422);
+    for part in [
+        "Give the workflow a name",
+        "Add an action or a step",
+        "aria-invalid=\"true\"",
+    ] {
+        assert!(early.body.contains(part), "{part}: {}", early.body);
+    }
+
+    let add = [
+        ("base", text.as_str()),
+        ("text", text.as_str()),
+        ("op", "add-block:send_webhook"),
+    ];
+    // Without a webhook there is a way on, not an empty field.
+    let none = server.post(page, &add).await;
+    assert_eq!(none.status, 200, "{}", none.body);
+    for part in [
+        "This project has no webhook yet.",
+        "href=\"/p/WEB/settings/webhooks\" target=\"_blank\"",
+    ] {
+        assert!(none.body.contains(part), "{part}: {}", none.body);
+    }
+    assert!(!none.body.contains("there is no webhook named"));
+
+    let hook = json!({"name": "board", "url": "https://hooks.example.com/a", "kinds": ["issue.*"]});
+    let (status, body) = server.api("POST", "/projects/WEB/webhooks", hook).await;
+    assert_eq!(status, 201, "{body}");
+    let added = server.post(page, &add).await;
+    assert!(added.body.contains("Give it a name before saving"));
+    assert!(!added.body.contains("data-wf-missing"), "{}", added.body);
+    let (text, _) = draft_of(&added.body);
+
+    let saved = server
+        .post(
+            page,
+            &[
+                ("base", &text),
+                ("text", &text),
+                ("name", "Tell the board"),
+                ("op", "save"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let (_, stored) = server
+        .api(
+            "GET",
+            "/projects/WEB/workflows/Tell%20the%20board",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        stored["definition"]["links"][0]["action"],
+        json!({ "kind": "send_webhook", "webhook": "board" })
+    );
+    assert_eq!(stored["definition"]["links"][0]["on"], "issue.moved");
+
+    // The template does the same from the tiles.
+    let import = server
+        .post(
+            "/p/WEB/workflow-import",
+            &[
+                ("template", "card-webhook"),
+                ("webhook.card-events", "board"),
+            ],
+        )
+        .await;
+    assert_eq!(import.status, 303, "{}", import.body);
     server.shutdown().await;
 }
 
@@ -651,11 +750,11 @@ async fn action_blocks_are_added_connected_edited_and_saved() {
         "data-handle=\"block:start-agent\"",
         // The arrow of the chain, and the fields of each block.
         "data-from=\"block:comment\" data-to=\"block:start-agent\"",
-        "data-title=\"Block start-agent\"",
+        "data-title=\"Action start-agent\"",
         "name=\"links.1.after\"",
         "name=\"links.1.action.agent\"",
         "name=\"links.1.action.message\"",
-        "Delete block",
+        "Delete action",
     ] {
         assert!(body.contains(part), "{part}: {body}");
     }
@@ -914,7 +1013,7 @@ async fn a_trigger_on_a_completed_initiative_is_a_card_maker_with_no_from() {
     // for it. The empty title and column are reported before saving.
     let body = &added.body;
     for part in [
-        "an initiative completed",
+        "An initiative completed",
         "Title of the new card",
         "Description of the new card",
         "links.1.to",
@@ -1030,6 +1129,15 @@ async fn a_dry_run_says_what_the_blocks_would_do_and_changes_nothing() {
         .page("/p/WEB/workflows/rules/test?issue=99&event=")
         .await;
     assert_eq!(missing.status, 404);
+    assert!(missing.body.contains("There is no issue WEB-99."));
+    assert!(missing.body.contains("value=\"99\""), "{}", missing.body);
+    let blank = server
+        .page("/p/WEB/workflows/rules/test?issue=&event=")
+        .await;
+    assert_eq!(blank.status, 422);
+    assert!(blank.body.contains("Give an issue number to try."));
+    let by_key = server.page("/p/WEB/workflows/rules/test?issue=web-1").await;
+    assert!(by_key.body.contains("would act"), "{}", by_key.body);
 
     assert_eq!(count(&server, "/events?limit=200").await, events);
     server.shutdown().await;

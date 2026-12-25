@@ -12885,6 +12885,23 @@ article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
   overflow-wrap: anywhere;
 }
 
+/* ---- the name of a new workflow, and the dry run ---- */
+
+.wf-new-name {
+  max-width: 480px;
+  margin-bottom: var(--space-3);
+}
+
+.wf-dry-run form .card > section {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.wf-dry-run > form,
+.wf-dry-run > article {
+  margin-bottom: var(--space-4);
+}
+
 } /* @layer app-overrides */
 
 /* ---- a task's artifacts ---- */

@@ -22,11 +22,13 @@ use super::time::{utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::window::{self, Entry, Window};
 use super::workflow_canvas::{
-    action_icon, action_words, canvas, condition_of, is_block, items, role_hue, role_icon, text,
-    thumbnail, trigger_words,
+    action_icon, action_words, canvas, capital, condition_of, is_block, items, role_hue, role_icon,
+    text, thumbnail, trigger_words,
 };
 use super::workflow_condition as cond;
-use super::workflow_editor::{EditorData, ListData, Shell};
+use super::workflow_editor::{
+    EditorData, ListData, NEEDS_AGENT, NEEDS_CONTENT, NEEDS_NAME, NEEDS_WEBHOOK, Shell,
+};
 use super::workflow_fields::{
     Field, Group, Kind, hint, link_group, node_group, path_of, shown, workflow_group,
 };
@@ -206,7 +208,11 @@ pub fn list(data: &ListData) -> Markup {
                         header {
                             figure { (shell::icon(listing::ICON_FLOW)) }
                             h2 { "No workflows yet" }
-                            p { "A workflow passes a card from one agent to the next. Pick one to start from." }
+                            p {
+                                "A workflow acts when something happens to a card: an agent works on \
+                                 it, or an action such as a comment or a webhook runs. Pick one to \
+                                 start from."
+                            }
                         }
                     }
                     (tiles(key))
@@ -231,8 +237,30 @@ pub fn list(data: &ListData) -> Markup {
 
 // ---- the editor ----
 
-fn no_agent(problem: &Problem) -> bool {
-    problem.path.ends_with(".agent") && problem.message == "unknown agent \"\""
+/// What the toolbar asks for while the only problems are things not filled in
+/// yet, in the order a person meets them.
+const TO_DO: [(&str, &str); 4] = [
+    (NEEDS_CONTENT, "Add an action or a step"),
+    (NEEDS_NAME, "Give it a name before saving"),
+    (NEEDS_AGENT, "Choose an agent for each step before saving"),
+    (NEEDS_WEBHOOK, "Choose a webhook before saving"),
+];
+
+fn to_do(problems: &[Problem]) -> Option<&'static str> {
+    let listed = |p: &Problem| TO_DO.iter().any(|(message, _)| p.message == *message);
+    if !problems.iter().all(listed) {
+        return None;
+    }
+    TO_DO
+        .iter()
+        .find(|(message, _)| problems.iter().any(|p| p.message == *message))
+        .map(|(_, ask)| *ask)
+}
+
+/// Nothing is marked as wrong where something was only not filled in, until a
+/// save was asked for.
+fn quiet(data: &EditorData) -> bool {
+    !data.not_saved && to_do(&data.problems).is_some()
 }
 
 /// The problems of the node or link whose fields have the id `group`.
@@ -240,8 +268,7 @@ fn problems_of<'a>(data: &'a EditorData, group: &str) -> Vec<&'a Problem> {
     let own = [("wf-node-", "nodes"), ("wf-link-", "links")]
         .iter()
         .find_map(|(prefix, list)| Some(format!("{list}[{}]", group.strip_prefix(prefix)?)));
-    // Nothing is wrong yet where an agent was only not chosen.
-    if data.problems.iter().all(no_agent) {
+    if quiet(data) {
         return Vec::new();
     }
     data.problems
@@ -259,7 +286,7 @@ fn field_id(field: &Field) -> String {
 
 /// The problems of one field, to mark it with.
 fn field_problems<'a>(data: &'a EditorData, field: &Field) -> Vec<&'a Problem> {
-    if data.problems.iter().all(no_agent) {
+    if quiet(data) {
         return Vec::new();
     }
     let path = path_of(&field.name);
@@ -347,12 +374,49 @@ fn input(data: &EditorData, field: &Field) -> Markup {
     }
 }
 
+/// Said in place of a list the project has nothing for, with where to add it.
+/// The link opens beside the editor, so the draft is not lost.
+fn nothing_to_pick(data: &EditorData, field: &Field) -> Option<Markup> {
+    if !field.choices.is_empty() || !shown(&data.base, field).is_empty() {
+        return None;
+    }
+    let (what, href, place) = if field.name.ends_with(".action.webhook") {
+        let key = &data.shell.project.key;
+        (
+            "This project has no webhook yet.",
+            format!("/p/{key}/settings/webhooks"),
+            "Project settings, Webhooks",
+        )
+    } else if field.name.ends_with(".agent") {
+        (
+            "No agent works on this project yet.",
+            "/settings/agents".to_string(),
+            "Settings, Agents",
+        )
+    } else {
+        return None;
+    };
+    Some(html! {
+        p.hint data-wf-missing {
+            (what) " Add one under "
+            a href=(href) target="_blank" rel="noopener" { (place) }
+            " (opens in a new tab), then come back here."
+        }
+    })
+}
+
 /// A field as a row: the label beside the control, or above a long one.
 fn row(data: &EditorData, field: &Field, unit: Option<&str>) -> Markup {
     let id = field_id(field);
     let long = matches!(field.kind, Kind::Long | Kind::Json);
     html! {
-        @if field.kind == Kind::Flag {
+        @if let Some(missing) = nothing_to_pick(data, field) {
+            div.wf-field {
+                span.label { (field.label) }
+                (missing)
+                (field_error(data, field))
+            }
+        } @else if field.kind == Kind::Flag {
             label.label.wf-switch-line { (input(data, field)) (field.label) }
             (field_error(data, field))
         } @else {
@@ -547,6 +611,7 @@ fn condition(data: &EditorData, field: &Field, link: &Value) -> (Markup, bool) {
             @if form.lines.len() < cond::MAX_LINES {
                 select.select #{ (id) "-new" } name={ (name) ":new" } aria-label="Add a condition" {
                     option value="" selected { "Add a condition\u{2026}" }
+                    // Already capitalized, unlike the words of triggers and actions.
                     @for (value, words) in cond::FIELDS {
                         option value=(value) { (words) }
                     }
@@ -658,7 +723,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
         _ => &[],
     };
     let what = match (block, trigger) {
-        (true, _) => "Block ",
+        (true, _) => "Action ",
         (false, true) => "Trigger ",
         (false, false) => "Link ",
     };
@@ -697,7 +762,13 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
                     @if let Some(field) = of(name) { (row(data, field, None)) }
                 }
                 @if let Some(field) = of("settle_seconds") { (row(data, field, Some("seconds"))) }
-                @if let Some(field) = of("round_limit") { (row(data, field, Some("times"))) }
+                @if let Some(field) = of("round_limit") {
+                    (row(data, field, Some("times")))
+                    p.hint {
+                        "How often a card may come this way again before a person is asked. \
+                         Empty: the workflow's limit."
+                    }
+                }
                 @if let Some(field) = of("requires_confirmation") { (row(data, field, None)) }
                 details.wf-more {
                     summary { "More options" }
@@ -787,7 +858,8 @@ fn settings(data: &EditorData) -> Markup {
         @if !own.is_empty() { (panel_problems(data, &group.id)) }
         (section(GENERAL, "General", "What it is called and what it is for.", html! {
             div.window-form {
-                (line("name", None, ""))
+                // A new workflow is named above the drawing, and a form has one name.
+                @if data.saved.is_some() { (line("name", None, "")) }
                 (line("description", None, ""))
             }
         }))
@@ -885,7 +957,7 @@ fn problem_place(data: &EditorData, problem: &Problem) -> (Option<String>, Strin
             .get(i)
             .map_or("", |item| text(item, "key"));
         let what = match items(&data.base, list).get(i) {
-            Some(link) if list == "links" && is_block(link) => "Block",
+            Some(link) if list == "links" && is_block(link) => "Action",
             _ => what,
         };
         return (Some(format!("{prefix}{i}")), format!("{what} {key}"));
@@ -894,7 +966,18 @@ fn problem_place(data: &EditorData, problem: &Problem) -> (Option<String>, Strin
     if problem.path.is_empty() {
         return (None, "The definition".into());
     }
+    if problem.path == "nodes" {
+        return (None, "Workflow".into());
+    }
+    if problem.path == "name" && data.saved.is_none() {
+        return (None, "Name".into());
+    }
     (None, "Settings".into())
+}
+
+/// The problem is in the settings window or the text, which a button opens.
+fn in_a_dialog(data: &EditorData, problem: &Problem) -> bool {
+    problem.path != "nodes" && (problem.path != "name" || data.saved.is_some())
 }
 
 fn check_badge(data: &EditorData) -> Markup {
@@ -904,9 +987,9 @@ fn check_badge(data: &EditorData) -> Markup {
                 (shell::icon(ICON_CHECK))
                 @if data.shell.error.is_none() { "All good" } @else { "Not checked" }
             }
-        } @else if data.problems.iter().all(no_agent) {
+        } @else if let Some(ask) = to_do(&data.problems) {
             span.wf-check data-state="warn" role="status" {
-                (shell::icon(listing::ICON_BOT)) "Choose an agent for each step before saving"
+                (shell::icon(listing::ICON_INFO)) (ask)
             }
         } @else {
             div.popover.wf-problems-pop {
@@ -928,7 +1011,7 @@ fn check_badge(data: &EditorData) -> Markup {
                                 @if let Some(panel) = panel {
                                     button.btn data-variant="outline" data-size="sm" type="button"
                                         data-wf-show=(panel) { "Show" }
-                                } @else {
+                                } @else if in_a_dialog(data, problem) {
                                     button.btn data-variant="outline" data-size="sm" type="button"
                                         data-action="open-dialog"
                                         data-dialog=(if problem.path.is_empty() { "wf-json" } else { "wf-settings" }) {
@@ -991,21 +1074,28 @@ fn toolbar(data: &EditorData) -> Markup {
             (dropdown("wf-add-trigger", html! { (shell::icon(listing::ICON_ZAP)) "Trigger" }, "outline", Some("sm"), "start", html! {
                 div role="group" aria-labelledby="wf-add-trigger-when" {
                     div role="heading" id="wf-add-trigger-when" { "Start the picked step when" }
-                    @for on in TRIGGERS {
-                        button role="menuitem" type="submit" name="op" value={ "add-trigger:" (on) }
-                            data-wf-trigger=(on) {
-                            @if *on == COMPLETED_KIND { "an " } @else { "a " } (trigger_words(on))
+                    @if items(&data.base, "nodes").is_empty() {
+                        button role="menuitem" type="button" disabled {
+                            "Add a step first. An action sets its own event."
+                        }
+                    } @else {
+                        @for on in TRIGGERS {
+                            button role="menuitem" type="submit" name="op"
+                                value={ "add-trigger:" (on) } data-wf-trigger=(on) {
+                                @if *on == COMPLETED_KIND { "An " } @else { "A " }
+                                (trigger_words(on))
+                            }
                         }
                     }
                 }
             }))
             (dropdown("wf-add-block", html! { (shell::icon(listing::ICON_WRENCH)) "Action" }, "outline", Some("sm"), "start", html! {
                 div role="group" aria-labelledby="wf-add-block-what" {
-                    div role="heading" id="wf-add-block-what" { "Do without a step" }
+                    div role="heading" id="wf-add-block-what" { "What happens, with no step" }
                     @for kind in BLOCK_KINDS {
                         button role="menuitem" type="submit" name="op" value={ "add-block:" (kind) }
                             data-wf-block=(kind) {
-                            (shell::icon(action_icon(kind))) (action_words(kind))
+                            (shell::icon(action_icon(kind))) (capital(action_words(kind)))
                         }
                     }
                 }
@@ -1118,11 +1208,12 @@ pub fn editor(data: &EditorData) -> Markup {
     let mut frame = Frame::new(title, "workflows");
     frame.user = Some(&data.shell.user);
     frame.project = Some(&data.shell.project);
-    let marked: &[Problem] = if data.problems.iter().all(no_agent) {
-        &[]
-    } else {
-        &data.problems
-    };
+    let marked: &[Problem] = if quiet(data) { &[] } else { &data.problems };
+    let naming = data
+        .saved
+        .is_none()
+        .then(|| workflow_group(&data.choices).fields)
+        .and_then(|fields| fields.into_iter().find(|f| f.name == "name"));
     layout(
         &frame,
         html! {
@@ -1143,6 +1234,9 @@ pub fn editor(data: &EditorData) -> Markup {
                             serde_json::to_string(&data.layout).unwrap_or_default()
                         })];
                         (not_saved(data))
+                        @if let Some(field) = &naming {
+                            div.wf-new-name { (row(data, field, None)) }
+                        }
                         div.wf-work {
                             section.card.wf-board aria-label="Drawing" {
                                 (toolbar(data))

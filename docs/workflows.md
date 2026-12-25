@@ -91,8 +91,9 @@ position; renaming it in the text does not.
 
 ### Changing nodes and links
 
-- Add a node with the button of its agent above the canvas, or double-click the
-  background. Under the canvas, **Add node** adds one with a key you choose.
+- A new workflow from **Blank** is empty. Name it above the canvas. A rule that
+  needs no agent is one action block; a step is for work by an agent.
+- Add a step from the **Step** menu, or double-click the background.
 - Add an action block from the **Action** menu: move the card, comment, create a
   card, assign, add or remove a label, start an agent or send a webhook. It starts on "card
   moved"; change the event and the rest in its fields.
@@ -111,7 +112,7 @@ position; renaming it in the text does not.
   name and limits. Changing a key renames it: the links from and to a renamed
   node, and a node's link for failed items, follow. Renaming in the text changes
   only what is typed.
-- **Delete selected**, the Delete key, **Delete node and its links** and
+- The Delete key, **Delete step and its links**, **Delete action** and
   **Delete link** ask first and then remove.
 - `L` and the Delete key also work on the title of the selected node's fields,
   where Enter on a card leaves the focus (a link's title takes Delete only), and
@@ -261,8 +262,8 @@ thing, and no node is needed for it.
 **What would this do** tries the action blocks and changes nothing: no firing,
 no event, no run, no delivery. A saved workflow with a block has a **Dry run**
 button, which opens `/p/{key}/workflows/{name}/test`: give an issue number (the
-issue as it is now, taken as if each block's event had just happened to it) or
-an event number. `POST /projects/{key}/workflow-dry-run`
+issue as it is now, taken as if each block's event had just happened to it) or,
+folded away, an event number from `GET /api/v1/events`. `POST /projects/{key}/workflow-dry-run`
 ([API](api.md#post-apiv1projectskeyworkflow-dry-run)) does the same, also for a
 definition that is not saved.
 
@@ -1257,8 +1258,9 @@ another workflow. It answers `200`, writes nothing and offers the update:
 
 ### The starter template
 
-Aurora ships two templates: give `"starter"` or `"batch-check"` as `template`
-(the second is described [below](#the-batch-check-template)). The starter's roles are
+Aurora ships three templates: give `"starter"`, `"batch-check"` or
+`"card-webhook"` as `template` (the last two are described
+[below](#the-batch-check-template)). The starter's roles are
 Coordinator, Planner, Splitter, Dispatcher, Builder, Validator and Tester. Moving
 a card into an unstarted column starts the planner, and each successful run
 starts the next role. A later Aurora with a higher version of it offers the
@@ -1289,6 +1291,12 @@ a card moved on meanwhile is left alone. It starts again when a person
 - It reports one outcome with `triage_issue`: ready, questions, split,
   duplicate, backlog or reject, always with a reason (see the
   [API](api.md)). The card's original text is kept.
+
+### The card-webhook template
+
+It needs no agent: one [action block](#action-blocks) sends a webhook whenever a
+card moves. An import names which of the project's webhooks takes the place of
+`card-events`.
 
 ### The batch-check template
 

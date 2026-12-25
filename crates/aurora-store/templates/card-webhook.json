@@ -1,0 +1,18 @@
+{
+  "format": "aurora.workflow-template",
+  "format_version": 1,
+  "name": "card-webhook",
+  "version": 1,
+  "description": "When a card moves, send a webhook. It needs no agent.",
+  "roles": [],
+  "webhooks": ["card-events"],
+  "workflow": {
+    "links": [
+      {
+        "key": "send",
+        "on": "issue.moved",
+        "action": { "kind": "send_webhook", "webhook": { "$webhook": "card-events" } }
+      }
+    ]
+  }
+}

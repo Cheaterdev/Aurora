@@ -36,6 +36,9 @@ const STARTER: &str = include_str!("../templates/starter.json");
 /// initiative. Same rule for its `version`.
 pub const BATCH_CHECK_NAME: &str = "batch-check";
 const BATCH_CHECK: &str = include_str!("../templates/batch-check.json");
+/// The name of the template that needs no agent. Same rule for its `version`.
+pub const CARD_WEBHOOK_NAME: &str = "card-webhook";
+const CARD_WEBHOOK: &str = include_str!("../templates/card-webhook.json");
 pub const FORMAT: &str = "aurora.workflow-template";
 pub const FORMAT_VERSION: i64 = 1;
 pub const MAX_TEMPLATE_VERSION: i64 = 1_000_000_000;
@@ -47,6 +50,7 @@ pub fn shipped(name: &str) -> Option<&'static str> {
     match name {
         STARTER_NAME => Some(STARTER),
         BATCH_CHECK_NAME => Some(BATCH_CHECK),
+        CARD_WEBHOOK_NAME => Some(CARD_WEBHOOK),
         _ => None,
     }
 }
@@ -69,6 +73,10 @@ pub fn shipped_list() -> Vec<Shipped> {
         (
             BATCH_CHECK_NAME,
             "Runs the project's full checks when an initiative is completed and files a card per failure.",
+        ),
+        (
+            CARD_WEBHOOK_NAME,
+            "Sends a webhook whenever a card moves.",
         ),
     ]
     .into_iter()

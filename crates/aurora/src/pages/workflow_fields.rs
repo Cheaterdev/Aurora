@@ -8,7 +8,7 @@ use aurora_store::automations::TRIGGERS;
 use aurora_store::workflows::{Problem, RIGHTS};
 use serde_json::{Map, Value, json};
 
-use super::workflow_canvas::{action_words, is_block, items, text, trigger_words};
+use super::workflow_canvas::{action_words, capital, is_block, items, text, trigger_words};
 use super::workflow_ops::{BLOCK_KINDS, carry_renames, default_action};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -138,11 +138,11 @@ pub fn node_group(i: usize, node: &Value, choices: &Choices) -> Group {
     .to_vec();
     Group {
         id: format!("wf-node-{i}"),
-        title: format!("Node {}", text(node, "key")),
+        title: format!("Step {}", text(node, "key")),
         ops: vec![
             (format!("node-earlier:{i}"), "Move earlier"),
             (format!("node-later:{i}"), "Move later"),
-            (format!("delete-node:{i}"), "Delete node and its links"),
+            (format!("delete-node:{i}"), "Delete step and its links"),
         ],
         fields: vec![
             f("key", "Name", Required),
@@ -175,7 +175,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         .collect();
     let words = |list: &[&str], say: fn(&str) -> &str| -> Vec<(String, String)> {
         list.iter()
-            .map(|v| ((*v).to_string(), say(v).to_string()))
+            .map(|v| ((*v).to_string(), capital(say(v))))
             .collect()
     };
     let block = is_block(link);
@@ -208,7 +208,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             f("action.description", "Description of the new card", Long),
             f("action.text", "Comment text", Long),
             f("settle_seconds", "Wait first", Int),
-            f("round_limit", "Go round at most", Int),
+            f("round_limit", "Loop limit", Int),
             f(
                 "requires_confirmation",
                 "Ask a person before it starts",
@@ -223,10 +223,10 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             .filter(|l| is_block(l) && text(l, "key") != text(link, "key"))
             .map(|l| text(l, "key").to_string())
             .collect();
-        group.title = format!("Block {}", text(link, "key"));
-        group.ops = vec![(format!("delete-link:{i}"), "Delete block")];
+        group.title = format!("Action {}", text(link, "key"));
+        group.ops = vec![(format!("delete-link:{i}"), "Delete action")];
         group.fields.extend([
-            chosen(f("after", "After block", Text), others),
+            chosen(f("after", "After action", Text), others),
             labelled(
                 f("action.type_id", "Type of the new card", Int),
                 by_id(&choices.types),

@@ -31,6 +31,51 @@
     }, kind === 'error' ? 8000 : 4000);
   }
 
+  // Aurora's own question in place of the browser's. Resolves true only when
+  // agreed; Escape, Cancel and the backdrop all say no.
+  var questions = 0;
+  function ask(question, yes) {
+    var make = function (tag, parent, text) {
+      var element = document.createElement(tag);
+      if (text) { element.textContent = text; }
+      parent.appendChild(element);
+      return element;
+    };
+    // The question is the title; what follows it explains.
+    var cut = question.indexOf('?') + 1 || question.length;
+    var dialog = make('dialog', document.body);
+    dialog.className = 'dialog';
+    var box = make('div', dialog);
+    var header = make('header', box);
+    var id = 'ask-' + (++questions);
+    make('h2', header, question.slice(0, cut)).id = id;
+    dialog.setAttribute('aria-labelledby', id);
+    var rest = question.slice(cut).trim();
+    if (rest) {
+      make('p', header, rest).id = id + '-about';
+      dialog.setAttribute('aria-describedby', id + '-about');
+    }
+    var footer = make('footer', box);
+    var no = make('button', footer, 'Cancel');
+    no.type = 'button';
+    no.className = 'btn';
+    no.dataset.variant = 'outline';
+    no.autofocus = true;
+    var agree = make('button', footer, yes);
+    agree.type = 'button';
+    agree.className = 'btn';
+    agree.dataset.variant = 'destructive';
+    no.addEventListener('click', function () { dialog.close(); });
+    agree.addEventListener('click', function () { dialog.close('yes'); });
+    dialog.showModal();
+    return new Promise(function (resolve) {
+      dialog.addEventListener('close', function () {
+        dialog.remove();
+        resolve(dialog.returnValue === 'yes');
+      });
+    });
+  }
+
   function goSignIn() {
     location.href = '/sign-in?next=' + encodeURIComponent(location.pathname + location.search);
   }
@@ -844,8 +889,9 @@
     } else if (action === 'move-initiative-requirement') {
       initiativeAction(button, 'POST', '/requirements/' + button.dataset.id + '/move', { direction: button.dataset.direction });
     } else if (action === 'remove-initiative-requirement') {
-      if (!window.confirm('Remove this requirement?')) { return; }
-      initiativeAction(button, 'DELETE', '/requirements/' + button.dataset.id);
+      ask('Remove this requirement?', 'Remove').then(function (ok) {
+        if (ok) { initiativeAction(button, 'DELETE', '/requirements/' + button.dataset.id); }
+      });
     } else if (action === 'remove-initiative-link') {
       initiativeAction(button, 'DELETE', '/links/' + button.dataset.id);
     } else if (action === 'edit-card') {
@@ -876,17 +922,22 @@
       api('POST', '/agents/' + button.dataset.agentId + '/' + (action === 'enable-agent-row' ? 'enable' : 'disable'))
         .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
     } else if (action === 'delete-agent-row') {
-      if (!window.confirm('Delete ' + button.dataset.name + '? Its user and keys stay; the registry entry goes.')) { return; }
-      api('DELETE', '/agents/' + button.dataset.agentId)
-        .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
+      ask('Delete ' + button.dataset.name + '? Its user and keys stay; the registry entry goes.', 'Delete')
+        .then(function (ok) {
+          if (!ok) { return; }
+          api('DELETE', '/agents/' + button.dataset.agentId)
+            .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
+        });
     } else if (action === 'enable-agent' || action === 'disable-agent') {
       agentAction(button, function () {
         return api('POST', agentPath() + '/' + (action === 'enable-agent' ? 'enable' : 'disable'));
       }, function () { location.reload(); });
     } else if (action === 'delete-agent') {
-      if (!window.confirm('Delete this agent? Its user and keys stay; the registry entry goes.')) { return; }
-      agentAction(button, function () { return api('DELETE', agentPath()); },
-        function () { location.href = '/settings/agents'; });
+      ask('Delete this agent? Its user and keys stay; the registry entry goes.', 'Delete').then(function (ok) {
+        if (!ok) { return; }
+        agentAction(button, function () { return api('DELETE', agentPath()); },
+          function () { location.href = '/settings/agents'; });
+      });
     } else if (action === 'new-key') {
       agentAction(button, function () {
         return api('POST', '/keys', { name: 'agent key', user_id: Number(button.dataset.userId) });
@@ -915,10 +966,12 @@
     } else if (action === 'edit-template') {
       editTemplate(button);
     } else if (action === 'delete-template') {
-      if (!window.confirm('Delete this override? The agent falls back to the next template.')) { return; }
-      agentAction(button, function () {
-        return api('DELETE', agentPath() + '/templates/' + button.dataset.templateId);
-      }, function () { location.reload(); });
+      ask('Delete this override? The agent falls back to the next template.', 'Delete').then(function (ok) {
+        if (!ok) { return; }
+        agentAction(button, function () {
+          return api('DELETE', agentPath() + '/templates/' + button.dataset.templateId);
+        }, function () { location.reload(); });
+      });
     } else if (action === 'clear-template-form') {
       clearTemplateForm(button.closest('form'));
     } else if (action === 'insert-variable') {
@@ -2835,9 +2888,12 @@
   }
 
   function deleteInitiativeRow(button) {
-    if (!window.confirm('Delete ' + button.dataset.name + '? Its issues stay, but leave the initiative.')) { return; }
-    api('DELETE', '/projects/' + encodeURIComponent(project) + '/initiatives/' + button.dataset.initiativeId)
-      .then(function () { return refreshInitiative(); }, function (err) { toast(err.message, 'error'); });
+    ask('Delete ' + button.dataset.name + '? Its issues stay, but leave the initiative.', 'Delete')
+      .then(function (ok) {
+        if (!ok) { return; }
+        api('DELETE', '/projects/' + encodeURIComponent(project) + '/initiatives/' + button.dataset.initiativeId)
+          .then(function () { return refreshInitiative(); }, function (err) { toast(err.message, 'error'); });
+      });
   }
 
   function startListPage() {
@@ -3108,14 +3164,16 @@
   }
 
   function deleteComment(button) {
-    if (!window.confirm('Delete this comment?')) { return; }
     var item = button.closest('.comment');
-    button.disabled = true;
-    api('DELETE', '/projects/' + encodeURIComponent(project) + '/comments/' + item.dataset.commentId)
-      .then(function () { return refreshComments(true); }, function (err) {
-        button.disabled = false;
-        message($('#page-msg'), err.message, 'error');
-      });
+    ask('Delete this comment?', 'Delete').then(function (ok) {
+      if (!ok) { return; }
+      button.disabled = true;
+      api('DELETE', '/projects/' + encodeURIComponent(project) + '/comments/' + item.dataset.commentId)
+        .then(function () { return refreshComments(true); }, function (err) {
+          button.disabled = false;
+          message($('#page-msg'), err.message, 'error');
+        });
+    });
   }
 
   // ---- initiatives ----
@@ -3238,10 +3296,18 @@
 
   function editDocument(on) {
     var editor = $('#doc-editor');
+    if (!editor || !$('#doc-body')) { return; }
+    if (on || !documentChanged(editor)) { showDocumentEditor(on); return; }
+    ask('Throw away your changes?', 'Throw away').then(function (ok) {
+      if (ok) { showDocumentEditor(false); }
+    });
+  }
+
+  function showDocumentEditor(on) {
+    var editor = $('#doc-editor');
     var view = $('#doc-body');
     var doc = $('#doc');
     if (!editor || !view) { return; }
-    if (!on && documentChanged(editor) && !window.confirm('Throw away your changes?')) { return; }
     editor.hidden = !on;
     view.hidden = on;
     doc.dataset.editing = String(on);
@@ -3401,15 +3467,18 @@
   }
 
   function restoreRevision(button) {
-    if (!window.confirm('Restore revision ' + button.dataset.revision + '? It becomes a new revision; nothing is lost.')) { return; }
-    button.disabled = true;
-    api('POST', documentApi(body.dataset.documentId) + '/restore',
-      { revision: Number(button.dataset.revision), base_revision: Number(button.dataset.baseRevision) })
-      .then(function () { location.href = documentsPath() + '/' + body.dataset.documentId; }, function (err) {
-        button.disabled = false;
-        var part = button.closest('[data-part]');
-        message(part ? $('[data-message]', part) : $('#page-msg'), err.status === 409
-          ? 'The document changed since this page was opened. Reload and try again.' : err.message, 'error');
+    ask('Restore revision ' + button.dataset.revision + '? It becomes a new revision; nothing is lost.', 'Restore')
+      .then(function (ok) {
+        if (!ok) { return; }
+        button.disabled = true;
+        api('POST', documentApi(body.dataset.documentId) + '/restore',
+          { revision: Number(button.dataset.revision), base_revision: Number(button.dataset.baseRevision) })
+          .then(function () { location.href = documentsPath() + '/' + body.dataset.documentId; }, function (err) {
+            button.disabled = false;
+            var part = button.closest('[data-part]');
+            message(part ? $('[data-message]', part) : $('#page-msg'), err.status === 409
+              ? 'The document changed since this page was opened. Reload and try again.' : err.message, 'error');
+          });
       });
   }
 
@@ -3684,8 +3753,19 @@
     var form = event.target;
     if (!form.hasAttribute || !form.hasAttribute('data-busy')) { return; }
     if (form.dataset.sending) { event.preventDefault(); return; }
-    var question = event.submitter && event.submitter.dataset.confirm;
-    if (question && !window.confirm(question)) { event.preventDefault(); return; }
+    var submitter = event.submitter;
+    var question = submitter && submitter.dataset.confirm;
+    // Held back until agreed, then sent again as the same button.
+    if (question && !form.dataset.agreed) {
+      event.preventDefault();
+      ask(question, 'Remove').then(function (ok) {
+        if (!ok) { return; }
+        form.dataset.agreed = '1';
+        form.requestSubmit(submitter);
+        delete form.dataset.agreed;
+      });
+      return;
+    }
     form.dataset.sending = '1';
     $$('button[type="submit"]', form).forEach(function (button) {
       button.setAttribute('aria-disabled', 'true');
@@ -5511,7 +5591,7 @@
       $('.wf-linking', form).textContent = linking === null ? '' :
         (linking.indexOf('block:') === 0
           ? 'Linking from action ' + linking.slice(6) + ': choose the action that runs next. Escape cancels.'
-          : 'Linking from ' + (linking || 'any project event') + ': choose the node it leads to. Escape cancels.');
+          : 'Linking from ' + (linking || 'any project event') + ': choose the step it leads to. Escape cancels.');
     }
     function select(group) {
       selected = group ? { title: title(group), id: group.id } : null;
@@ -5700,8 +5780,13 @@
       if (op.indexOf('delete-') === 0) {
         var what = title(event.submitter.closest('.wf-panel'));
         var also = op.indexOf('delete-node') === 0 ? ' and its links' : '';
-        if (!window.confirm('Delete ' + what + also + '? Undo brings it back until you leave the page.')) { return; }
-        selected = null;
+        ask('Delete ' + what.charAt(0).toLowerCase() + what.slice(1) + also +
+          '? Undo brings it back until you leave the page.', 'Delete').then(function (ok) {
+          if (!ok) { return; }
+          selected = null;
+          send(op);
+        });
+        return;
       }
       send(op);
     });
@@ -5902,6 +5987,10 @@
       record();
       noteUnsaved();
       paint();
+    });
+    // Back from the tab where an agent or a webhook was added: offer it.
+    window.addEventListener('focus', function () {
+      if ($('[data-wf-missing]', form)) { send('check'); }
     });
     record();
     paint();

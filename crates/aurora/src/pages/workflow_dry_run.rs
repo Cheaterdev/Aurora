@@ -15,16 +15,26 @@ use serde::Deserialize;
 
 use super::forms::flash;
 use super::view::{Frame, layout};
-use super::{encode_component, html_response};
+use super::workflow_editor_view::ICON_BACK;
+use super::{encode_component, html_response, listing, shell};
 use crate::routes::ApiError;
 
-/// The form sends both fields, the unused one empty.
+/// The form sends both fields, the unused one empty; opened without any, the
+/// page asks for nothing.
 #[derive(Deserialize)]
 pub(super) struct TryQuery {
-    #[serde(default)]
-    issue: String,
-    #[serde(default)]
-    event: String,
+    issue: Option<String>,
+    event: Option<String>,
+}
+
+impl TryQuery {
+    fn issue(&self) -> &str {
+        self.issue.as_deref().unwrap_or("").trim()
+    }
+
+    fn event(&self) -> &str {
+        self.event.as_deref().unwrap_or("").trim()
+    }
 }
 
 struct Data {
@@ -33,16 +43,26 @@ struct Data {
     workflow: Workflow,
 }
 
+fn invalid(message: String) -> ApiError {
+    ApiError::from(StoreError::from(aurora_store::Rejection::Invalid(message)))
+}
+
 fn number(text: &str, what: &str) -> Result<Option<i64>, ApiError> {
-    let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
-    text.parse().map(Some).map_err(|_| {
-        ApiError::from(StoreError::from(aurora_store::Rejection::Invalid(format!(
-            "{what} is not a number"
-        ))))
-    })
+    text.parse()
+        .map(Some)
+        .map_err(|_| invalid(format!("{what} is not a number: {text}")))
+}
+
+/// An issue as people write it: `12`, `#12` or `WEB-12`.
+fn issue_number<'a>(text: &'a str, key: &str) -> &'a str {
+    let text = text.strip_prefix('#').unwrap_or(text);
+    match text.split_once('-') {
+        Some((of, number)) if of.eq_ignore_ascii_case(key) => number,
+        _ => text,
+    }
 }
 
 pub(super) async fn page(
@@ -61,30 +81,51 @@ pub(super) async fn page(
             })
         })
         .await?;
-    let asked = !query.issue.trim().is_empty() || !query.event.trim().is_empty();
     let mut result = None;
-    if asked {
+    if query.issue.is_some() || query.event.is_some() {
         let tried = async {
+            let issue = issue_number(query.issue(), &key);
             let request = DryRunRequest {
                 workflow: Some(name),
                 definition: None,
                 link: None,
-                event_id: number(&query.event, "the event")?,
-                issue: number(&query.issue, "the issue")?,
+                event_id: number(query.event(), "The event")?,
+                issue: number(issue, "The issue")?,
             };
+            if request.event_id.is_none() && request.issue.is_none() {
+                return Err(invalid("Give an issue number to try.".into()));
+            }
+            let at = key.clone();
             Ok::<_, ApiError>(
                 store
-                    .read(move |c| workflow_engine::dry_run(c, &principal, &key, request))
+                    .read(move |c| workflow_engine::dry_run(c, &principal, &at, request))
                     .await?,
             )
         };
         result = Some(tried.await);
     }
-    let status = match &result {
-        Some(Err(err)) => err.status(),
-        _ => StatusCode::OK,
+    let (status, refused) = match &result {
+        Some(Err(err)) => (err.status(), Some(refusal(err, &query, &key))),
+        _ => (StatusCode::OK, None),
     };
-    Ok(html_response(status, view(&data, &query, result.as_ref())))
+    let run = result.and_then(Result::ok);
+    Ok(html_response(
+        status,
+        view(&data, &query, refused.as_deref(), run.as_ref()),
+    ))
+}
+
+/// Says which number was not found.
+fn refusal(err: &ApiError, query: &TryQuery, key: &str) -> String {
+    if err.status() != StatusCode::NOT_FOUND {
+        return err.message().to_string();
+    }
+    if query.event().is_empty() {
+        let number = issue_number(query.issue(), key);
+        format!("There is no issue {key}-{number}.")
+    } else {
+        "No such event or issue in this project.".to_string()
+    }
 }
 
 fn planned(action: &Planned) -> Markup {
@@ -122,7 +163,7 @@ fn block(run: &BlockRun) -> Markup {
     }
 }
 
-fn view(data: &Data, query: &TryQuery, result: Option<&Result<DryRun, ApiError>>) -> Markup {
+fn view(data: &Data, query: &TryQuery, refused: Option<&str>, run: Option<&DryRun>) -> Markup {
     let key = &data.project.key;
     let name = &data.workflow.definition.name;
     let back = format!("/p/{key}/workflows/{}", encode_component(name));
@@ -133,29 +174,41 @@ fn view(data: &Data, query: &TryQuery, result: Option<&Result<DryRun, ApiError>>
     layout(
         &frame,
         html! {
-            section.page.wf-dry-run {
-                a.wf-back href=(back) { (name) }
-                h1 { "What would this do?" }
-                p.hint {
-                    "Tries the action blocks of the saved workflow and changes nothing. Give an \
-                     issue, taken as if each block's event had just happened to it, or the number \
-                     of an event."
-                }
-                @if let Some(Err(err)) = result {
-                    (flash(None, Some(err.message())))
-                }
+            section.page.projects-page.list-page.wf-dry-run {
+                a.wf-back href=(back) { (shell::icon(ICON_BACK)) (name) }
+                (listing::head("What would this do?", Some(html! {
+                    "Tries the actions of the saved workflow and changes nothing."
+                }), html! {}))
+                (flash(None, refused))
                 form method="get" action={ (back) "/test" } {
-                    div.field {
-                        label for="dry-issue" { "Issue number" }
-                        input.input #dry-issue type="number" min="1" name="issue" value=(query.issue);
+                    section.card.dash-card.set-card {
+                        section {
+                            div.field {
+                                label.label for="dry-issue" { "Issue number" }
+                                input.input #dry-issue type="text" name="issue"
+                                    value=(query.issue()) aria-describedby="dry-issue-hint";
+                                p.hint #dry-issue-hint {
+                                    "Such as 12 or " (key) "-12. Each action is tried as if its \
+                                     event had just happened to this issue."
+                                }
+                            }
+                            details open[!query.event().is_empty()] {
+                                summary { "Try a past event instead" }
+                                div.field {
+                                    label.label for="dry-event" { "Event number" }
+                                    input.input #dry-event type="text" inputmode="numeric"
+                                        name="event" value=(query.event())
+                                        aria-describedby="dry-event-hint";
+                                    p.hint #dry-event-hint {
+                                        "The id of an event in " code { "/api/v1/events" } "."
+                                    }
+                                }
+                            }
+                        }
+                        footer { button.btn type="submit" { "Try" } }
                     }
-                    div.field {
-                        label for="dry-event" { "Or event number" }
-                        input.input #dry-event type="number" min="1" name="event" value=(query.event);
-                    }
-                    button.btn type="submit" { "Try" }
                 }
-                @if let Some(Ok(run)) = result {
+                @if let Some(run) = run {
                     @for note in &run.notes { p role="status" { (note) } }
                     @for link in &run.links { (block(link)) }
                 }

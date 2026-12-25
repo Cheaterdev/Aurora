@@ -532,7 +532,7 @@ fn chip_width(words: &str) -> i32 {
     i32::try_from(words.chars().count()).unwrap_or(20) * 11 / 2 + 12
 }
 
-fn capital(words: &str) -> String {
+pub fn capital(words: &str) -> String {
     let mut chars = words.chars();
     chars
         .next()
@@ -580,7 +580,7 @@ fn block_card(p: &Plan<'_>, i: usize, at: usize, card: &Card, problems: &[Proble
                 }
             }
             circle.wf-handle data-handle=(card.id) cx=(NODE_W / 2) cy=(NODE_H) r="6" {
-                title { "Drag to another block to run it next" }
+                title { "Drag to another action to run it next" }
             }
         }
     }
@@ -627,8 +627,11 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
         div.wf-canvas.surface-canvas data-wf-canvas {
             @if p.cards.is_empty() {
                 div.wf-none {
-                    p { strong { "No steps yet." } }
-                    p { "Add a step with the button above, then a trigger that starts it." }
+                    p { strong { "Nothing here yet." } }
+                    p {
+                        "For a rule that needs no agent, pick Action above: it has its own event. \
+                         For work by an agent, add a Step, then a Trigger that starts it."
+                    }
                 }
             } @else {
                 svg viewBox={ (left) " " (top) " " (width) " " (height) } width=(width)

@@ -33,16 +33,12 @@ use super::{
 };
 use crate::routes::ApiError;
 
-/// The text a new workflow starts from.
+/// The text a new workflow starts from: nothing to delete before building.
 const NEW_TEXT: &str = r#"{
-  "name": "build",
+  "name": "",
   "budget": { "max_runs_per_day": 20 },
-  "nodes": [
-    { "key": "build", "role": "Builder", "agent": "", "rights": ["read", "comment"] }
-  ],
-  "links": [
-    { "key": "start", "on": "issue.created", "action": { "kind": "start_node" }, "to": "build" }
-  ]
+  "nodes": [],
+  "links": []
 }"#;
 
 pub struct Shell {
@@ -224,7 +220,38 @@ fn check(
     let draft = Draft {
         definition: definition.clone(),
     };
-    Ok(workflows::check_draft(c, principal, key, draft)?.problems)
+    let mut problems = workflows::check_draft(c, principal, key, draft)?.problems;
+    for problem in &mut problems {
+        if let Some(words) = not_done(problem, definition) {
+            problem.message = words.into();
+        }
+    }
+    Ok(problems)
+}
+
+pub const NEEDS_CONTENT: &str = "Add an action or a step";
+pub const NEEDS_NAME: &str = "Give the workflow a name";
+pub const NEEDS_AGENT: &str = "Choose an agent";
+pub const NEEDS_WEBHOOK: &str = "Choose a webhook";
+
+/// The words for something only not filled in yet, in place of the store's,
+/// which are written for a caller of the API.
+fn not_done(problem: &Problem, definition: &Value) -> Option<&'static str> {
+    let path = problem.path.as_str();
+    let message = problem.message.as_str();
+    if path == "nodes" && items(definition, "links").is_empty() {
+        items(definition, "nodes")
+            .is_empty()
+            .then_some(NEEDS_CONTENT)
+    } else if path == "name" && text(definition, "name").trim().is_empty() {
+        Some(NEEDS_NAME)
+    } else if path.ends_with(".agent") && message == "unknown agent \"\"" {
+        Some(NEEDS_AGENT)
+    } else if path.ends_with(".webhook") && message.starts_with("there is no webhook named \"\"") {
+        Some(NEEDS_WEBHOOK)
+    } else {
+        None
+    }
 }
 
 #[derive(Deserialize)]

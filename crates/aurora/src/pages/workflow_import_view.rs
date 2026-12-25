@@ -53,6 +53,9 @@ pub(super) fn tiles(key: &str) -> Markup {
                                 @for role in shipped.roles.iter().take(TILE_ROLES) {
                                     span.val-chip { (role) }
                                 }
+                                @if shipped.roles.is_empty() {
+                                    span.val-chip { "No agent needed" }
+                                }
                                 @if shipped.roles.len() > TILE_ROLES {
                                     span.val-chip title=(shipped.roles[TILE_ROLES..].join(", ")) {
                                         "+" (shipped.roles.len() - TILE_ROLES)
@@ -68,7 +71,7 @@ pub(super) fn tiles(key: &str) -> Markup {
                     span.wf-thumb { (shell::icon(listing::ICON_PLUS)) }
                     span.wf-tile-body {
                         strong { "Blank" }
-                        span.meta { "An empty canvas. Add steps and triggers yourself." }
+                        span.meta { "An empty canvas. Add actions or steps yourself." }
                     }
                 }
             }
@@ -117,8 +120,13 @@ pub(super) fn how_dialog() -> Markup {
         ),
         (
             listing::ICON_BOT,
-            "Each step is an agent",
+            "A step is an agent",
             "that does its part and passes the card on.",
+        ),
+        (
+            listing::ICON_WRENCH,
+            "An action needs no agent:",
+            "move the card, comment, add a label or send a webhook.",
         ),
         (
             listing::ICON_POWER,
@@ -132,7 +140,7 @@ pub(super) fn how_dialog() -> Markup {
         html! {
             div {
                 (listing::dialog_parts("wf-how", "How workflows work",
-                    "A card goes from one agent to the next", html! {
+                    "What happens to a card, and when", html! {
                     section {
                         ul.val-steps {
                             @for (icon, about, rest) in steps {
