@@ -59,11 +59,14 @@ use crate::idea_planner;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::projects::{Rejection, UnderLimits, emit_as};
 use crate::runs;
+use crate::test_definitions;
+use crate::validation_runs;
+use crate::validation_triggers;
 use crate::workflow_auto_pause;
 use crate::workflow_check;
 use crate::workflow_limits;
 use crate::workflow_plan;
-use crate::workflows::{self, Link, LinkAction, Node, Workflow};
+use crate::workflows::{self, Branch, Link, LinkAction, Node, Workflow};
 
 mod batch;
 mod dry_run;
@@ -160,6 +163,23 @@ struct Body {
     /// The blocks after `link`, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chain: Vec<Link>,
+    /// The test this firing queued and what follows its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test: Option<Test>,
+    /// For a block of a branch: the revision whose test led here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tested: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Test {
+    run_id: i64,
+    /// As the block found them when the test was queued.
+    branches: Vec<Vec<Link>>,
+    /// The card as the firing left it: a branch does not act on one that was
+    /// moved or reassigned while the test ran.
+    column_id: i64,
+    assignee: Option<i64>,
 }
 
 impl Body {
@@ -1266,6 +1286,9 @@ fn match_event(
             idea_planner::run_ended(tx, now, event)?;
         }
     }
+    if !rules_only && event.kind == "validation_run.finished" {
+        follow_finished_test(tx, now, project_id, event.entity_id)?;
+    }
     // Plan checks and planning cards set off only what acts as a rule.
     let mut engine_only = is_check_run(tx, event)?;
     // A planner link starts an agent step.
@@ -1348,7 +1371,7 @@ enum Target<'a> {
     Initiative(i64),
     /// A card, for a block that waits or asks after the blocks before it: with
     /// the way to it and the blocks after it.
-    Follower(i64, &'a Card, &'a Origin, &'a [Link]),
+    Follower(i64, &'a Card, &'a Origin, &'a [Link], Option<i64>),
 }
 
 /// A completed initiative: each enabled workflow with a link on it records one
@@ -1424,11 +1447,12 @@ fn record(
         .or(link.from.as_ref())
         .and_then(|key| workflow.definition.nodes.iter().find(|n| &n.key == key))
         .cloned();
-    let (origin, chain) = match at {
-        Target::Follower(_, _, way, chain) => (way.clone(), chain.to_vec()),
+    let (origin, chain, tested) = match at {
+        Target::Follower(_, _, way, chain, tested) => (way.clone(), chain.to_vec(), tested),
         _ => (
             origin_of(tx, event, issue_id)?,
             workflow.definition.followers(&link.key),
+            None,
         ),
     };
     let mut body = Body {
@@ -1440,6 +1464,8 @@ fn record(
         created_issue: None,
         confirmed_by: None,
         behind: None,
+        test: None,
+        tested,
     };
     let settle = link.settle_millis();
     // While paused, even a link without a settle time collects its events.
@@ -1542,7 +1568,9 @@ pub(crate) fn rename_webhook(
     let open: Vec<(i64, String)> = {
         let mut stmt = tx.prepare(
             "SELECT id, body_json FROM workflow_firing
-             WHERE project_id = ?1 AND state IN ('pending', 'waiting')",
+             WHERE project_id = ?1 AND (state IN ('pending', 'waiting')
+                 OR (state = 'fired' AND CASE WHEN json_valid(body_json)
+                     THEN json_extract(body_json, '$.test') END IS NOT NULL))",
         )?;
         stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?
@@ -1553,11 +1581,60 @@ pub(crate) fn rename_webhook(
             continue;
         };
         let mut changed = false;
-        for link in std::iter::once(&mut body.link).chain(body.chain.iter_mut()) {
+        let branches = body.test.iter_mut().flat_map(|t| t.branches.iter_mut());
+        for link in std::iter::once(&mut body.link)
+            .chain(body.chain.iter_mut())
+            .chain(branches.flatten())
+        {
             if let LinkAction::SendWebhook { webhook } = &mut link.action
                 && webhook.eq_ignore_ascii_case(old)
             {
                 *webhook = new.to_string();
+                changed = true;
+            }
+        }
+        if changed {
+            tx.execute(
+                "UPDATE workflow_firing SET body_json = ?1 WHERE id = ?2",
+                params![serde_json::to_string(&body)?, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// As [`rename_webhook`], also for the firings whose test may still be going:
+/// their branches can hold another test.
+pub(crate) fn rename_test(
+    tx: &Transaction<'_>,
+    project_id: i64,
+    old: &str,
+    new: &str,
+) -> Result<(), StoreError> {
+    let open: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, body_json FROM workflow_firing
+             WHERE project_id = ?1 AND (state IN ('pending', 'waiting')
+                 OR (state = 'fired' AND CASE WHEN json_valid(body_json)
+                     THEN json_extract(body_json, '$.test') END IS NOT NULL))",
+        )?;
+        stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (id, text) in open {
+        let Ok(mut body) = serde_json::from_str::<Body>(&text) else {
+            continue;
+        };
+        let branches = body.test.iter_mut().flat_map(|t| t.branches.iter_mut());
+        let mut changed = false;
+        for link in std::iter::once(&mut body.link)
+            .chain(body.chain.iter_mut())
+            .chain(branches.flatten())
+        {
+            if let LinkAction::RunTest { definition } = &mut link.action
+                && definition.eq_ignore_ascii_case(old)
+            {
+                *definition = new.to_string();
                 changed = true;
             }
         }
@@ -1868,6 +1945,8 @@ fn fire(
         .is_ok_and(|b| b.link.action != LinkAction::StartNode);
     if state == "fired" && due.initiative.is_none() {
         follow_on(tx, now, &due)?;
+        // A test queued before for this revision may have ended already.
+        follow_test(tx, now, due.id)?;
     }
     // A firing on a completed initiative has no card to comment on: the
     // activity list and the marker tell.
@@ -2035,8 +2114,174 @@ fn follow_on(tx: &Transaction<'_>, now: i64, due: &Due) -> Result<(), StoreError
     ) else {
         return Ok(());
     };
-    let at = Target::Follower(due.issue_id, &card, &way, &rest);
+    let at = Target::Follower(due.issue_id, &card, &way, &rest, body.tested);
     record(tx, now, due.project_id, &workflow, next, event, at)
+}
+
+/// Records the branch of every firing that waits for the run `run_id`.
+fn follow_finished_test(
+    tx: &Transaction<'_>,
+    now: i64,
+    project_id: i64,
+    run_id: i64,
+) -> Result<(), StoreError> {
+    // Newest first: a branch is recorded once, with the card as last seen.
+    let waiting: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM workflow_firing
+             WHERE project_id = ?1 AND state = 'fired'
+               AND CASE WHEN json_valid(body_json)
+                   THEN json_extract(body_json, '$.test.run_id') END = ?2
+             ORDER BY id DESC",
+        )?;
+        stmt.query_map([project_id, run_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    for firing in waiting {
+        follow_test(tx, now, firing)?;
+    }
+    Ok(())
+}
+
+/// Records the block that follows the end of the test a firing queued, when
+/// that test has ended. Repeating it records nothing more.
+fn follow_test(tx: &Transaction<'_>, now: i64, firing: i64) -> Result<(), StoreError> {
+    let due = load_due(tx, firing)?;
+    let Ok(Body {
+        test: Some(test), ..
+    }) = serde_json::from_str::<Body>(&due.body)
+    else {
+        return Ok(());
+    };
+    let run = validation_runs::by_id(tx, due.project_id, test.run_id)?;
+    let branch = match run.state {
+        validation_runs::State::Queued | validation_runs::State::Running => return Ok(()),
+        validation_runs::State::Passed => Branch::Pass,
+        validation_runs::State::Failed | validation_runs::State::Inconclusive => Branch::Fail,
+    };
+    let Some(chain) = test
+        .branches
+        .iter()
+        .find(|chain| chain.first().is_some_and(|l| l.branch == Some(branch)))
+    else {
+        return Ok(());
+    };
+    let Some(workflow) = workflows::enabled_workflows(tx, &due.project)?
+        .into_iter()
+        .find(|w| w.id == due.workflow_id)
+    else {
+        return Ok(());
+    };
+    // Turned off and on again while the test ran: history is not replayed.
+    let since: i64 = tx.query_row(
+        "SELECT since_event FROM workflow WHERE id = ?1",
+        [workflow.id],
+        |r| r.get(0),
+    )?;
+    if due.event_id <= since {
+        return Ok(());
+    }
+    let found = events::read_events(tx, due.event_id - 1, Some(1), &EventFilter::default())?;
+    let (Some(event), Some(now_is), Some(way)) = (
+        found.first().filter(|e| e.id == due.event_id),
+        card(tx, due.issue_id)?,
+        way_through(tx, "id = ?1", [firing])?,
+    ) else {
+        return Ok(());
+    };
+    let seen = Card {
+        number: now_is.number,
+        column_id: test.column_id,
+        assignee: test.assignee,
+        archived: false,
+    };
+    let at = Target::Follower(
+        due.issue_id,
+        &seen,
+        &way,
+        &chain[1..],
+        Some(run.revision_id),
+    );
+    record(tx, now, due.project_id, &workflow, &chain[0], event, at)
+}
+
+/// Queues the run of a test block and notes on the firing what follows it.
+fn queue_test(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    due: &Due,
+    definition: &str,
+    event: &Event,
+    on_card: Option<(i64, i64)>,
+) -> Result<Result<(), No>, StoreError> {
+    let refused = |why: &str| Ok(Err(No::Refused(why.to_string())));
+    let Some((issue_id, _)) = on_card else {
+        return refused("there is no card to test");
+    };
+    let repository: bool = tx.query_row(
+        "SELECT repo_path IS NOT NULL FROM project WHERE id = ?1",
+        [due.project_id],
+        |r| r.get(0),
+    )?;
+    if !repository {
+        return refused("the project has no repository to take the revision from");
+    }
+    // The revision the event is about, when it is one of this card's.
+    let named: Option<i64> = match event.payload["revision_id"].as_i64() {
+        Some(revision) if event.kind == "change.revision_added" => tx
+            .query_row(
+                "SELECT v.id FROM change_revision v JOIN change c ON c.id = v.change_id
+                 WHERE v.id = ?1 AND c.issue_id = ?2",
+                [revision, issue_id],
+                |r| r.get(0),
+            )
+            .optional()?,
+        _ => None,
+    };
+    let revision = match named {
+        Some(revision) => Some(revision),
+        None => validation_triggers::newest_revision(tx, issue_id)?,
+    };
+    let Some(revision) = revision else {
+        return refused("the card has no revision to test");
+    };
+    let definition = test_definitions::get_by_name(tx, &due.project, definition)?;
+    let run = validation_triggers::queue_for_workflow(
+        tx,
+        now,
+        actor,
+        due.project_id,
+        definition.id,
+        revision,
+    )?;
+    let Some(card) = card(tx, issue_id)? else {
+        return refused("the card is gone");
+    };
+    let branches = workflows::enabled_workflows(tx, &due.project)?
+        .into_iter()
+        .find(|w| w.id == due.workflow_id)
+        .map(|w| w.definition.branches(&due.link_key))
+        .unwrap_or_default();
+    Ok(Ok(note_test(
+        tx,
+        due.id,
+        &Test {
+            run_id: run,
+            branches,
+            column_id: card.column_id,
+            assignee: card.assignee,
+        },
+    )?))
+}
+
+fn note_test(tx: &Transaction<'_>, firing: i64, test: &Test) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE workflow_firing SET body_json = json_set(body_json, '$.test', json(?1))
+         WHERE id = ?2",
+        params![serde_json::to_string(test)?, firing],
+    )?;
+    Ok(())
 }
 
 /// The run whose end `event` tells of: a run's own event, or the mark of a
@@ -2107,6 +2352,12 @@ fn act(
     }
     if card.assignee != due.assignee {
         return stale("the card was reassigned");
+    }
+    // A pass must not be taken for work that was never tested.
+    if let Some(tested) = body.tested
+        && validation_triggers::newest_revision(tx, due.issue_id)? != Some(tested)
+    {
+        return stale("the card has a newer revision than the one tested");
     }
     let found = events::read_events(tx, due.event_id - 1, Some(1), &EventFilter::default())?;
     let Some(event) = found.first().filter(|e| e.id == due.event_id) else {
@@ -2630,6 +2881,8 @@ fn act_block(
     let mut created = None;
     let mut cards = 0_i64;
     let mut start = None;
+    // Always the last of the blocks applied together: what follows it waits.
+    let mut test = None;
     // The card the blocks act on: the event's, or the one made for it.
     let mut on_card = number.map(|number| (due.issue_id, number));
     // Anything but done returns at once: the caller rolls all of it back.
@@ -2641,6 +2894,10 @@ fn act_block(
         } = &link.action
         {
             start = Some((agent, context, message, on_card));
+            continue;
+        }
+        if let LinkAction::RunTest { definition } = &link.action {
+            test = Some(definition);
             continue;
         }
         let done = board_action(
@@ -2696,6 +2953,11 @@ fn act_block(
     }
     if let Some(own) = own {
         workflow_plan::keep(tx, &own)?;
+    }
+    if let Some(definition) = test
+        && let Err(why) = queue_test(tx, now, &actor, due, definition, event, on_card)?
+    {
+        return Ok(Err(why));
     }
     let mut run = None;
     if let Some((agent, context, message, Some((_, number)))) = start {
@@ -2833,6 +3095,7 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
         | LinkAction::AddLabel { .. }
         | LinkAction::RemoveLabel { .. }
         | LinkAction::SendWebhook { .. }
+        | LinkAction::RunTest { .. }
         | LinkAction::StartAgent { .. } => None,
     }
 }
@@ -2964,7 +3227,10 @@ fn board_action(
     };
     match &link.action {
         // The card was made above.
-        LinkAction::StartNode | LinkAction::CreateCard { .. } | LinkAction::StartAgent { .. } => {
+        LinkAction::StartNode
+        | LinkAction::CreateCard { .. }
+        | LinkAction::StartAgent { .. }
+        | LinkAction::RunTest { .. } => {
             return Ok(Err(No::Refused("not a board action".into())));
         }
         LinkAction::Delegate => {
@@ -3270,6 +3536,7 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
             }
             LinkAction::SendWebhook { webhook } => format!("send it to the webhook {webhook}"),
             LinkAction::StartAgent { agent, .. } => format!("start a run of agent {agent}"),
+            LinkAction::RunTest { definition } => format!("run the test {definition}"),
         })
     };
     // Whoever confirms sees everything they let happen.
@@ -3466,6 +3733,23 @@ fn answer(
             "this link is not waiting for confirmation: it is {state}"
         ))
         .into());
+    }
+    // Confirming would make the server run a command, which is the owner's.
+    if yes && !actor.is_owner() {
+        let body: String = tx.query_row(
+            "SELECT body_json FROM workflow_firing WHERE id = ?1",
+            [firing_id],
+            |r| r.get(0),
+        )?;
+        if serde_json::from_str::<Body>(&body)?
+            .segment()
+            .any(|l| matches!(l.action, LinkAction::RunTest { .. }))
+        {
+            return Err(Rejection::Forbidden(
+                "only the owner can confirm a link that runs a test".into(),
+            )
+            .into());
+        }
     }
     if yes {
         tx.execute(

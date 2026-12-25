@@ -12,6 +12,7 @@ use aurora_store::auth::{self as store_auth, Principal, Role, User};
 use aurora_store::automations::Firing;
 use aurora_store::documents;
 use aurora_store::projects::{self, Project};
+use aurora_store::test_definitions;
 use aurora_store::workflow_layout::{self, BLOCK, Layout};
 use aurora_store::workflow_templates::{self, Binding, Import, Imported, STARTER_NAME, Template};
 use aurora_store::workflows::{self, Draft, Edit, Problem, Workflow};
@@ -159,6 +160,10 @@ fn choices(c: &Conn, principal: &Principal, key: &str) -> Result<Choices, StoreE
             .map(|user| (user.id, user.name))
             .collect(),
         webhooks: webhook_names(c, principal, key)?,
+        tests: test_definitions::list(c, key)?
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect(),
         documents: documents::list_documents(c, key, false)?
             .into_iter()
             .map(|document| (document.id, document.title))

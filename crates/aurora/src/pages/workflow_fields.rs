@@ -47,6 +47,8 @@ pub struct Choices {
     pub types: Vec<(i64, String)>,
     pub users: Vec<(i64, String)>,
     pub webhooks: Vec<String>,
+    /// The names of the project's test definitions.
+    pub tests: Vec<String>,
     pub documents: Vec<(i64, String)>,
 }
 
@@ -240,7 +242,20 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
                 f("action.webhook", "Webhook", Required),
                 choices.webhooks.clone(),
             ),
+            chosen(
+                f("action.definition", "Test", Required),
+                choices.tests.clone(),
+            ),
         ]);
+        let after_test = items(def, "links")
+            .iter()
+            .any(|l| text(l, "key") == text(link, "after") && l["action"]["kind"] == "run_test");
+        if after_test || link.get("branch").is_some() {
+            group.fields.push(chosen(
+                f("branch", "When the test", Text),
+                vec!["pass".into(), "fail".into()],
+            ));
+        }
     }
     // A block after another has none of these, and a list would pick one.
     if !text(link, "after").is_empty() {
@@ -511,6 +526,7 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 "add_label" | "remove_label" => &["kind", "label_id"],
                 "start_agent" => &["kind", "agent", "context", "message"],
                 "send_webhook" => &["kind", "webhook"],
+                "run_test" => &["kind", "definition"],
                 _ => &["kind"],
             };
             let mut action = action.clone();

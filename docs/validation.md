@@ -74,8 +74,8 @@ otherwise on `PATH` (the definition's `env` may set one).
 | `evidence` | What counts as passing | `exit_code` | only `exit_code` |
 
 `cost_class` and `areas` on a definition do not decide when it runs. The rules
-do. A project has at most 200 definitions, and one that a rule names cannot be
-removed. A run keeps a copy of the definition as it was when it was queued.
+do. A project has at most 200 definitions, and one that a rule or a workflow names
+cannot be removed. A run keeps a copy of the definition as it was when it was queued.
 
 ## Policy
 
@@ -125,6 +125,9 @@ the rule each definition comes from.
 | `task_completion` | The task enters a completed column from one that is not | Its newest revision |
 | `initiative_completion` | An initiative is completed | See below |
 | `manual` | The owner asks | The task's newest revision |
+| `workflow` | A workflow's [test block](workflows.md#running-a-test) | The event's revision, else the task's newest |
+
+No rule names `workflow`; the block is what makes its runs due.
 
 For an automatic trigger the areas are those of the changed files. When the
 files are unknown or only partly recorded, the task's declared areas and the

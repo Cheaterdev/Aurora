@@ -118,6 +118,7 @@ pub(super) fn definition_of(
             from: None,
             on: if head { on.to_string() } else { String::new() },
             after,
+            branch: None,
             condition: if head { condition.clone() } else { always() },
             action,
             to: None,

@@ -48,6 +48,8 @@ pub enum Trigger {
     TaskCompletion,
     InitiativeCompletion,
     Manual,
+    /// A workflow's test block queued the run. No policy rule can name it.
+    Workflow,
 }
 
 impl Trigger {
@@ -57,6 +59,7 @@ impl Trigger {
             Trigger::TaskCompletion => "task_completion",
             Trigger::InitiativeCompletion => "initiative_completion",
             Trigger::Manual => "manual",
+            Trigger::Workflow => "workflow",
         }
     }
 }
@@ -610,6 +613,11 @@ fn checked(
     let mut out = Vec::new();
     for (at, rule) in rules.iter().enumerate() {
         let n = at + 1;
+        if rule.trigger == Trigger::Workflow || rule.postpone_to == Some(Trigger::Workflow) {
+            return Err(invalid(format!(
+                "rule {n}: workflow is not a trigger a rule can name"
+            )));
+        }
         if let Some(to) = rule.postpone_to
             && (to <= rule.trigger || to == Trigger::Manual)
         {

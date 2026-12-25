@@ -28,6 +28,7 @@ mod pause;
 mod plan;
 mod rule_view;
 mod rules;
+mod run_test;
 mod send_webhook;
 mod start_agent;
 mod switch;

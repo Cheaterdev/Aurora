@@ -15,7 +15,7 @@ use crate::events::{self, Event, EventFilter};
 use crate::idea_planner;
 use crate::initiatives::COMPLETED_KIND;
 use crate::projects::{invalid, not_found};
-use crate::workflows::{self, Definition, Draft, Link, LinkAction, Workflow};
+use crate::workflows::{self, Branch, Definition, Draft, Link, LinkAction, Workflow};
 
 /// What to try: a saved workflow by name, or a definition not saved, against an
 /// event of the project (`event_id`) or an issue as it is now (`issue`, its
@@ -300,12 +300,26 @@ fn try_block(
                         confirmed_by: None,
                         behind: None,
                         chain: Vec::new(),
+                        test: None,
+                        tested: None,
                     },
                 )?,
                 rendered,
                 settle_seconds: link.settle_millis() / 1000,
                 requires_confirmation: link.requires_confirmation,
             });
+        }
+        let last = followers.last().unwrap_or(head);
+        for chain in definition.branches(&last.key) {
+            let Some(first) = chain.first() else { continue };
+            let end = match first.branch {
+                Some(Branch::Pass) => "passes",
+                _ => "fails or is inconclusive",
+            };
+            notes.push(format!(
+                "block {} follows if the test {end}; it is not tried",
+                first.key
+            ));
         }
     }
     Ok(BlockRun {

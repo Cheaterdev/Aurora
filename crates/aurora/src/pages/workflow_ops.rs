@@ -90,6 +90,14 @@ fn chain(def: &mut Value, first: &str, then: &str) -> bool {
     if first == then {
         return false;
     }
+    // A block after a test takes the pass side, or else the fail side.
+    let links = items(def, "links");
+    let tests = links
+        .iter()
+        .any(|l| text(l, "key") == first && l["action"]["kind"] == "run_test");
+    let passes_taken = links
+        .iter()
+        .any(|l| text(l, "after") == first && text(l, "key") != then && l["branch"] == "pass");
     let link = def
         .get_mut("links")
         .and_then(Value::as_array_mut)
@@ -98,10 +106,14 @@ fn chain(def: &mut Value, first: &str, then: &str) -> bool {
     let Some(link) = link.and_then(Value::as_object_mut) else {
         return false;
     };
-    for key in ["on", "condition", "from", "to"] {
+    for key in ["on", "condition", "from", "to", "branch"] {
         link.remove(key);
     }
     link.insert("after".into(), Value::from(first));
+    if tests {
+        let side = if passes_taken { "fail" } else { "pass" };
+        link.insert("branch".into(), Value::from(side));
+    }
     true
 }
 
@@ -125,12 +137,15 @@ pub fn default_action(kind: &str, choices: &Choices) -> Value {
         "send_webhook" => {
             json!({ "kind": kind, "webhook": choices.webhooks.first().map_or("", String::as_str) })
         }
+        "run_test" => {
+            json!({ "kind": kind, "definition": choices.tests.first().map_or("", String::as_str) })
+        }
         _ => json!({ "kind": kind }),
     }
 }
 
 /// The kinds a block can do, in the order of the menu.
-pub const BLOCK_KINDS: [&str; 8] = [
+pub const BLOCK_KINDS: [&str; 9] = [
     "move",
     "comment",
     "create_card",
@@ -139,6 +154,7 @@ pub const BLOCK_KINDS: [&str; 8] = [
     "remove_label",
     "start_agent",
     "send_webhook",
+    "run_test",
 ];
 
 fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
@@ -247,13 +263,17 @@ fn delete_link(def: &mut Value, at: usize) -> bool {
     let removed = links.remove(at);
     // A block that followed the deleted one takes its place in the chain.
     let gone = text(&removed, "key");
-    if is_block(&removed) && count(links, gone) == 0 {
+    // Not the blocks of a test's branches: without the test they would act
+    // whatever it said, so they are left for the person to place.
+    let tested = removed["action"]["kind"] == "run_test";
+    if is_block(&removed) && !tested && count(links, gone) == 0 {
         for link in links.iter_mut().filter(|l| text(l, "after") == gone) {
             let Some(link) = link.as_object_mut() else {
                 continue;
             };
             link.remove("after");
-            for key in ["after", "on", "condition"] {
+            link.remove("branch");
+            for key in ["after", "branch", "on", "condition"] {
                 if let Some(value) = removed.get(key) {
                     link.insert(key.into(), value.clone());
                 }

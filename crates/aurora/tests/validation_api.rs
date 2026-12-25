@@ -289,3 +289,46 @@ fn a_run_cut_off_by_a_killed_server_is_inconclusive_after_the_restart() {
         .count();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn a_workflow_test_block_runs_the_test_and_takes_its_branch() {
+    let world = world();
+    let server = serve(&world);
+    let call = |method: &str, path: &str, body: Option<Value>| {
+        let done = request(
+            &server.addr,
+            &world.owner,
+            method,
+            path,
+            body.as_ref(),
+            None,
+        )
+        .unwrap();
+        assert!(done.status < 300, "{}", done.body);
+        done.json()
+    };
+    for (name, definition) in [("good", "pass"), ("bad", "fail")] {
+        let workflow = json!({"name": name, "links": [
+            {"key": "test", "on": "issue.updated", "settle_seconds": 0,
+             "action": {"kind": "run_test", "definition": definition}},
+            {"key": "yes", "after": "test", "branch": "pass",
+             "action": {"kind": "comment", "text": format!("{name} passed")}},
+            {"key": "no", "after": "test", "branch": "fail",
+             "action": {"kind": "comment", "text": format!("{name} failed")}}
+        ]});
+        let body = json!({ "definition": workflow });
+        call("POST", "/api/v1/projects/TRK/workflows", Some(body));
+        let enable = format!("/api/v1/projects/TRK/workflows/{name}/enable");
+        call("POST", &enable, None);
+    }
+    let task = "/api/v1/projects/TRK/issues/1";
+    call("PATCH", task, Some(json!({"title": "changed"})));
+    let comments = format!("{task}/comments");
+    wait_for("both branches", || {
+        let found = read(&world, &server, &comments).to_string();
+        found.contains("good passed") && found.contains("bad failed")
+    });
+    let found = read(&world, &server, &comments).to_string();
+    assert!(!found.contains("good failed"), "{found}");
+    assert!(!found.contains("bad passed"), "{found}");
+}

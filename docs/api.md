@@ -1044,7 +1044,7 @@ nothing writes no event.
 ### `DELETE /api/v1/projects/{key}/test-definitions/{id}`
 
 Owner only. `200` with what was removed, `403`, `404`, `409` (the validation
-policy uses it).
+policy or a [workflow](workflows.md#running-a-test) uses it).
 
 ### Validation policy
 
@@ -1140,8 +1140,9 @@ most 200 per project.
   `running` after a restart becomes `inconclusive`; a queued one still runs.
 - `definition`: the whole definition as it was when the run was queued.
 - `revision_id`, `revision`, `number`: what was tested and its task.
-- `trigger` (absent for a run started by hand) and `covered` (task numbers,
-  only for an initiative's completion).
+- `trigger` (absent for a run started by hand; `workflow` for a workflow's
+  [test block](workflows.md#running-a-test), which no rule can name) and
+  `covered` (task numbers, only for an initiative's completion).
 - `created`, `started`, `finished`, `duration_ms`, `exit_code`, `note` (why a
   run is inconclusive).
 - `output`: the last 64 KiB of both pipes; `output_cut` when more was printed.

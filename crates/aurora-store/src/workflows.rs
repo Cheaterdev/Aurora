@@ -252,6 +252,12 @@ pub enum LinkAction {
         /// The webhook's name. Its URL and secret are never in a definition.
         webhook: String,
     },
+    /// Blocks only: queues a validation run of a test definition on the card's
+    /// revision. The blocks after it follow by how the run ends.
+    RunTest {
+        /// The definition's name. Its command is never in a workflow.
+        definition: String,
+    },
     /// Blocks only: starts a run of an agent on the card, with no node.
     StartAgent {
         /// The agent's name.
@@ -279,7 +285,8 @@ impl LinkAction {
             LinkAction::StartNode
             | LinkAction::Delegate
             | LinkAction::StartAgent { .. }
-            | LinkAction::SendWebhook { .. } => None,
+            | LinkAction::SendWebhook { .. }
+            | LinkAction::RunTest { .. } => None,
             LinkAction::CreateCard { .. } => Some("issue.created"),
             LinkAction::Comment { .. } => Some("comment.created"),
             LinkAction::Move { .. } => Some("issue.moved"),
@@ -302,6 +309,9 @@ pub struct Link {
     /// The key of the action block this one follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// Which end of the test in `after` this block follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<Branch>,
     #[serde(default = "always")]
     pub condition: Value,
     pub action: LinkAction,
@@ -342,8 +352,20 @@ impl Link {
     /// Whether this block is applied together with the one before it: it comes
     /// after one, and neither waits nor asks a person.
     pub fn joined(&self) -> bool {
-        self.after.is_some() && self.settle_millis() == 0 && !self.requires_confirmation
+        self.after.is_some()
+            && self.branch.is_none()
+            && self.settle_millis() == 0
+            && !self.requires_confirmation
     }
+}
+
+/// How a test ended, as the block after it sees it. A run that gave no verdict
+/// is a `Fail`: only a passing run may take the pass side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Branch {
+    Pass,
+    Fail,
 }
 
 fn always() -> Value {
@@ -410,13 +432,53 @@ impl Definition {
         let mut out: Vec<Link> = Vec::new();
         let mut at = key;
         while out.len() < self.links.len() {
-            let Some(next) = self.links.iter().find(|l| l.after.as_deref() == Some(at)) else {
+            let next = self
+                .links
+                .iter()
+                .find(|l| l.after.as_deref() == Some(at) && l.branch.is_none());
+            let Some(next) = next else {
                 break;
             };
             at = &next.key;
             out.push(next.clone());
         }
         out
+    }
+
+    /// The branches of the test block `key`, each with the blocks after it.
+    pub fn branches(&self, key: &str) -> Vec<Vec<Link>> {
+        self.links
+            .iter()
+            .filter(|l| l.after.as_deref() == Some(key) && l.branch.is_some())
+            .map(|head| {
+                let mut chain = vec![head.clone()];
+                chain.extend(self.followers(&head.key));
+                chain
+            })
+            .collect()
+    }
+
+    /// The link `key` and all that may follow it, through every branch.
+    fn tree(&self, key: &str) -> Vec<&Link> {
+        let mut out: Vec<&Link> = self.links.iter().filter(|l| l.key == key).collect();
+        let mut at = 0;
+        while at < out.len() && out.len() <= self.links.len() {
+            let parent = &out[at].key;
+            out.extend(
+                self.links
+                    .iter()
+                    .filter(|l| l.after.as_ref() == Some(parent)),
+            );
+            at += 1;
+        }
+        out
+    }
+
+    /// Whether following it can make the server run a test's command.
+    pub(crate) fn runs_tests(&self) -> bool {
+        self.links
+            .iter()
+            .any(|l| matches!(l.action, LinkAction::RunTest { .. }))
     }
 }
 
@@ -558,6 +620,8 @@ pub struct World {
     pub users: BTreeSet<i64>,
     /// Names of the project's webhooks, lowercased (ASCII, as they are unique).
     pub webhooks: BTreeSet<String>,
+    /// Names of the project's test definitions, lowercased (ASCII, likewise).
+    pub tests: BTreeSet<String>,
     /// The definition took over an automation rule and is unchanged since.
     pub unbudgeted: bool,
 }
@@ -752,6 +816,12 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         }
         // What set off the chain this link is on.
         let trigger = head_of(def, link).map_or("", |head| head.on.as_str());
+        if link.branch.is_some() && link.after.is_none() {
+            p.add(
+                format!("{at}.branch"),
+                "only a block after a test has a branch",
+            );
+        }
         if link.after.is_some() {
             check_after(&mut p, &at, link, def);
         } else if idea_planner::is_trigger(&link.on) {
@@ -883,6 +953,27 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                     );
                 }
                 check_block_only(&mut p, &at, link);
+            }
+            LinkAction::RunTest { definition } => {
+                if !world
+                    .tests
+                    .contains(&definition.trim().to_ascii_lowercase())
+                {
+                    p.add(
+                        format!("{at}.action.definition"),
+                        format!(
+                            "there is no test definition named {definition:?} in project {}",
+                            world.project
+                        ),
+                    );
+                }
+                check_block_only(&mut p, &at, link);
+                if head_of(def, link).is_some_and(|h| h.on == crate::initiatives::COMPLETED_KIND) {
+                    p.add(
+                        format!("{at}.action"),
+                        "a test cannot be run after a completed initiative",
+                    );
+                }
             }
             LinkAction::StartAgent {
                 agent,
@@ -1057,7 +1148,25 @@ fn check_after(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
         );
         return;
     }
-    let siblings = def.links.iter().filter(|l| l.after.as_ref() == Some(after));
+    let tests = def
+        .links
+        .iter()
+        .any(|l| &l.key == after && matches!(l.action, LinkAction::RunTest { .. }));
+    if tests && link.branch.is_none() {
+        p.add(
+            format!("{at}.branch"),
+            format!("{after:?} runs a test: say which end to follow, \"pass\" or \"fail\""),
+        );
+    } else if !tests && link.branch.is_some() {
+        p.add(
+            format!("{at}.branch"),
+            format!("{after:?} runs no test, so it has no branches"),
+        );
+    }
+    let siblings = def
+        .links
+        .iter()
+        .filter(|l| l.after.as_ref() == Some(after) && l.branch == link.branch);
     if siblings
         .take_while(|l| !std::ptr::eq(*l, link))
         .next()
@@ -1091,7 +1200,7 @@ fn check_after(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
                 "a webhook cannot be sent after a completed initiative",
             );
         }
-        if !link.joined() {
+        if !link.joined() && link.branch.is_none() {
             p.add(
                 format!("{at}.after"),
                 "blocks on a completed initiative cannot wait or ask for confirmation",
@@ -1107,8 +1216,7 @@ fn check_block(p: &mut Problems, at: &str, link: &Link, def: &Definition, world:
     if link.condition.as_object().is_none_or(|c| !c.is_empty()) {
         return;
     }
-    let mut chain = vec![link.clone()];
-    chain.extend(def.followers(&link.key));
+    let chain = def.tree(&link.key);
     if chain
         .iter()
         .any(|l| l.action.writes() == Some(link.on.as_str()))
@@ -1475,6 +1583,12 @@ fn world_of(conn: &Connection, project: &Project) -> Result<World, StoreError> {
             Ok(r.get::<_, String>(0)?.to_ascii_lowercase())
         })?
         .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare("SELECT name FROM test_definition WHERE project_id = ?1")?;
+    world.tests = stmt
+        .query_map([project.id], |r| {
+            Ok(r.get::<_, String>(0)?.to_ascii_lowercase())
+        })?
+        .collect::<Result<_, _>>()?;
     let mut stmt = conn.prepare("SELECT id, user_id FROM agent ORDER BY id")?;
     let ids: Vec<(i64, i64)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1616,6 +1730,20 @@ fn owner_if_sending(actor: &Principal, def: &Definition) -> Result<(), StoreErro
     if sends && !actor.is_owner() {
         return Err(Rejection::Forbidden(
             "only the owner can save a workflow that sends to a webhook".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// A test definition is a command the server executes, so only the owner may
+/// save or start a workflow that runs one. An edit is checked against both the
+/// workflow as it is and as it would be: the rest of it decides when the
+/// command runs.
+fn owner_if_testing(actor: &Principal, defs: &[&Definition]) -> Result<(), StoreError> {
+    if !actor.is_owner() && defs.iter().any(|d| d.runs_tests()) {
+        return Err(Rejection::Forbidden(
+            "only the owner can add, change or turn on a workflow that runs a test".into(),
         )
         .into());
     }
@@ -2017,6 +2145,7 @@ pub fn create_workflow(
     let project = managed(tx, actor, project_key)?;
     let def = accepted(tx, &project, &draft.definition)?;
     owner_if_sending(actor, &def)?;
+    owner_if_testing(actor, &[&def])?;
     free_name(tx, &project, &def.name, 0)?;
     tx.execute(
         "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
@@ -2080,6 +2209,7 @@ pub fn update_workflow(
         return Ok(current);
     }
     owner_if_sending(actor, &def)?;
+    owner_if_testing(actor, &[&current.definition, &def])?;
     free_name(tx, &project, &def.name, current.id)?;
     tx.execute(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
@@ -2132,24 +2262,77 @@ pub(crate) fn rename_webhook(
                AND json_extract(body_json, '$.action.webhook') = ?3 COLLATE NOCASE",
             params![new, current.id, old],
         )?;
-        if changed == 0 {
-            continue;
+        if changed > 0 {
+            renamed(tx, now, actor, project, &current)?;
         }
-        tx.execute(
-            "UPDATE workflow SET version = version + 1, updated_by = ?1, updated = ?2
-             WHERE id = ?3",
-            params![actor.user_id, now, current.id],
-        )?;
-        // Not an edit made here, as an update from a template counts them.
-        tx.execute(
-            "UPDATE workflow_template_origin SET workflow_version = ?1
-             WHERE workflow_id = ?2 AND workflow_version = ?3",
-            params![current.version + 1, current.id, current.version],
-        )?;
-        let workflow = load(tx, project, current.id)?;
-        emit(tx, now, actor, project, &workflow, "workflow.updated")?;
     }
     crate::workflow_engine::rename_webhook(tx, project.id, old, new)
+}
+
+/// Whether a workflow of the project, on or off, runs the definition `name`.
+pub(crate) fn names_test(
+    conn: &Connection,
+    project_id: i64,
+    name: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT w.name FROM workflow_link l JOIN workflow w ON w.id = l.workflow_id
+             WHERE w.project_id = ?1
+               AND json_extract(l.body_json, '$.action.kind') = 'run_test'
+               AND json_extract(l.body_json, '$.action.definition') = ?2 COLLATE NOCASE
+             ORDER BY w.name LIMIT 1",
+            params![project_id, name],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// As [`rename_webhook`], for a test definition the owner renamed.
+pub(crate) fn rename_test(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    old: &str,
+    new: &str,
+) -> Result<(), StoreError> {
+    for current in all(tx, project, false)? {
+        let changed = tx.execute(
+            "UPDATE workflow_link SET body_json = json_set(body_json, '$.action.definition', ?1)
+             WHERE workflow_id = ?2
+               AND json_extract(body_json, '$.action.kind') = 'run_test'
+               AND json_extract(body_json, '$.action.definition') = ?3 COLLATE NOCASE",
+            params![new, current.id, old],
+        )?;
+        if changed > 0 {
+            renamed(tx, now, actor, project, &current)?;
+        }
+    }
+    crate::workflow_engine::rename_test(tx, project.id, old, new)
+}
+
+/// The new version of a workflow a rename wrote into.
+fn renamed(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &Project,
+    current: &Workflow,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE workflow SET version = version + 1, updated_by = ?1, updated = ?2
+         WHERE id = ?3",
+        params![actor.user_id, now, current.id],
+    )?;
+    // Not an edit made here, as an update from a template counts them.
+    tx.execute(
+        "UPDATE workflow_template_origin SET workflow_version = ?1
+         WHERE workflow_id = ?2 AND workflow_version = ?3",
+        params![current.version + 1, current.id, current.version],
+    )?;
+    let workflow = load(tx, project, current.id)?;
+    emit(tx, now, actor, project, &workflow, "workflow.updated")
 }
 
 /// Turns a workflow on or off; the version stays. No change, no event. Turning
@@ -2172,6 +2355,7 @@ pub fn set_enabled(
         return Ok(current);
     }
     if enabled {
+        owner_if_testing(actor, &[&current.definition])?;
         let problems = problems_now(tx, &current)?;
         if !problems.is_empty() {
             return Err(refusal_of(&problems));
@@ -2351,6 +2535,7 @@ pub fn resume(
         )
         .into());
     }
+    owner_if_testing(actor, &[&current.definition])?;
     let after: i64 = tx.query_row(
         "SELECT paused_after FROM workflow WHERE id = ?1",
         [current.id],
@@ -2471,6 +2656,7 @@ mod tests {
                 ("bot".into(), agent),
                 ("stranger".into(), KnownAgent::default()),
             ]),
+            tests: BTreeSet::from(["unit".into()]),
             columns: BTreeSet::from([1]),
             labels: BTreeSet::from([7]),
             documents: BTreeSet::from([3]),

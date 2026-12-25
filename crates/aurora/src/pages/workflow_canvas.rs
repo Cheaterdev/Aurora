@@ -75,6 +75,7 @@ pub fn action_words(kind: &str) -> &str {
         "remove_label" => "remove a label",
         "start_agent" => "start an agent",
         "send_webhook" => "send a webhook",
+        "run_test" => "run a test",
         other => other,
     }
 }
@@ -97,6 +98,7 @@ pub fn action_icon(kind: &str) -> &'static str {
         "move" => listing::ICON_FLOW,
         "assign" => listing::ICON_INBOX,
         "send_webhook" => listing::ICON_HOOK,
+        "run_test" => listing::ICON_FLAG,
         _ => listing::ICON_WRENCH,
     }
 }
@@ -110,6 +112,9 @@ fn block_words(link: &Value) -> String {
         }
         "send_webhook" if !text(action, "webhook").is_empty() => {
             format!("send to {}", text(action, "webhook"))
+        }
+        "run_test" if !text(action, "definition").is_empty() => {
+            format!("run {}", text(action, "definition"))
         }
         kind => action_words(kind).to_string(),
     }
@@ -216,7 +221,10 @@ fn edge_words(link: &Value) -> String {
 fn start_words(link: &Value) -> String {
     match text(link, "after") {
         "" => trigger_words(text(link, "on")).to_string(),
-        after => format!("after {after}"),
+        after => match text(link, "branch") {
+            "" => format!("after {after}"),
+            end => format!("after {after}: {end}"),
+        },
     }
 }
 
@@ -516,7 +524,11 @@ fn chips<'a>(links: &'a [Value], own: &[usize]) -> Vec<(usize, i32, &'a str, i32
     for &i in own {
         let words = match text(&links[i], "after") {
             "" => trigger_words(text(&links[i], "on")).trim_start_matches("card "),
-            _ => "then",
+            _ => match text(&links[i], "branch") {
+                "pass" => "pass",
+                "fail" => "fail",
+                _ => "then",
+            },
         };
         let width = chip_width(words);
         if x + width > NODE_W - 8 {

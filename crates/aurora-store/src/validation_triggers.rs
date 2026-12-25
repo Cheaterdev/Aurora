@@ -250,6 +250,35 @@ fn queue(
     Ok(Some((validation_runs::insert(tx, now, actor, &run)?, true)))
 }
 
+/// The newest revision of a task's change that is not abandoned.
+pub(crate) fn newest_revision(conn: &Connection, issue_id: i64) -> Result<Option<i64>, StoreError> {
+    Ok(newest_work(conn, issue_id)?.map(|work| work.revision_id))
+}
+
+/// Queues a definition for a workflow's test block, or finds the run such a
+/// block queued before for the same revision.
+pub(crate) fn queue_for_workflow(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_id: i64,
+    definition_id: i64,
+    revision_id: i64,
+) -> Result<i64, StoreError> {
+    let trigger = Trigger::Workflow;
+    let found = queue(
+        tx,
+        now,
+        actor,
+        project_id,
+        definition_id,
+        revision_id,
+        trigger,
+        None,
+    )?;
+    Ok(found.ok_or_else(validation_runs::queue_full)?.0)
+}
+
 /// Queues `definitions` for an automatic trigger, covering `covers`.
 #[allow(clippy::too_many_arguments)]
 fn queue_all(

@@ -387,6 +387,13 @@ fn nothing_to_pick(data: &EditorData, field: &Field) -> Option<Markup> {
             format!("/p/{key}/settings/webhooks"),
             "Project settings, Webhooks",
         )
+    } else if field.name.ends_with(".action.definition") {
+        let key = &data.shell.project.key;
+        (
+            "This project has no test definition yet.",
+            format!("/p/{key}/validation"),
+            "Validation, Tests",
+        )
     } else if field.name.ends_with(".agent") {
         (
             "No agent works on this project yet.",
@@ -720,6 +727,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
         "add_label" | "remove_label" => &["action.label_id"],
         "start_agent" => &["action.agent", "action.message", "action.context"],
         "send_webhook" => &["action.webhook"],
+        "run_test" => &["action.definition"],
         _ => &[],
     };
     let what = match (block, trigger) {
@@ -752,6 +760,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
                     }
                     @if let Some(field) = of("on") { (row(data, field, None)) }
                     @if let Some(field) = of("after") { (row(data, field, None)) }
+                    @if let Some(field) = of("branch") { (row(data, field, None)) }
                     (condition_row)
                     @if let Some(field) = of("action.kind") { (row(data, field, None)) }
                     @if completed || matches!(kind, "start_node" | "delegate" | "") {

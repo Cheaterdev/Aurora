@@ -464,6 +464,17 @@ pub(crate) fn by_id(
     find(conn, project_id, id)
 }
 
+/// Whether [`claim_next`] would find a run.
+pub fn claimable(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM validation_run r WHERE r.state = 'queued'
+             AND NOT EXISTS (SELECT 1 FROM validation_run x
+                             WHERE x.state = 'running' AND x.project_id = r.project_id))",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Marks the oldest queued run of a project with nothing running `running` and
 /// says what to execute.
 pub fn claim_next(tx: &Transaction<'_>, now: i64) -> Result<Option<Job>, StoreError> {

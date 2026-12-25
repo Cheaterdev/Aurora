@@ -25,6 +25,7 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::TaskCompletion => "Card completion",
         Trigger::InitiativeCompletion => "Initiative completion",
         Trigger::Manual => "By hand",
+        Trigger::Workflow => "Workflow",
     }
 }
 
@@ -34,6 +35,7 @@ fn trigger_about(trigger: Trigger) -> &'static str {
         Trigger::TaskCompletion => "before the card is done",
         Trigger::InitiativeCompletion => "when its last card is done",
         Trigger::Manual => "Run now",
+        Trigger::Workflow => "a workflow's test block",
     }
 }
 
@@ -43,6 +45,7 @@ fn trigger_icon(trigger: Trigger) -> &'static str {
         Trigger::TaskCompletion => ICON_CHECK,
         Trigger::InitiativeCompletion => listing::ICON_FLAG,
         Trigger::Manual => listing::ICON_HAND,
+        Trigger::Workflow => listing::ICON_FLOW,
     }
 }
 
@@ -686,7 +689,8 @@ fn rule_dialog(
                     "What runs when the last card of an initiative is done."
                 }
                 Some(Trigger::Manual) => "What Run now starts.",
-                None => "Which tests run, and when.",
+                // No rule has it.
+                Some(Trigger::Workflow) | None =>"Which tests run, and when.",
             },
             action: &format!("/p/{key}/validation/rules"),
             busy: "Saving\u{2026}",

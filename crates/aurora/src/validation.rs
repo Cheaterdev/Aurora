@@ -132,6 +132,13 @@ impl Validations {
             if *stop.borrow() {
                 return;
             }
+            // A workflow's test block queues in the engine's transaction and
+            // tells nobody. A failed read is retried at the next pass.
+            if self.inner.slots.available_permits() > 0
+                && matches!(store.read(validation_runs::claimable).await, Ok(true))
+            {
+                self.kick();
+            }
             let passed = match store.read(validation_triggers::pending).await {
                 Ok(true) => {
                     let now = now_millis();

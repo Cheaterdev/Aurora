@@ -198,7 +198,7 @@ by posting the page, and deleting does not ask.
 | `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `initiative.approved` or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
 | `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
-| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`. | required |
+| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`, `{"kind": "run_test", "definition"}`. | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
@@ -229,6 +229,7 @@ thing, and no node is needed for it.
 | `add_label`, `remove_label` | Adds or removes `label_id`, keeping the other labels. |
 | `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
 | `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
+| `run_test` | [Runs](#running-a-test) the test definition `definition` on the card's revision and goes on by how it ends. |
 
 - It runs whether or not `AURORA_WORKFLOW_ENGINE` is set.
 - It acts as the user `automation`, with an agent's authority, as an
@@ -333,6 +334,45 @@ switched on. The agent steps of the workflow are not tried at all.
   refused until edited.
 - It starts no run, so it needs no budget. It cannot follow a completed
   initiative, which has no card.
+
+### Running a test
+
+```json
+{ "name": "check",
+  "links": [
+    { "key": "test", "on": "change.revision_added",
+      "action": { "kind": "run_test", "definition": "unit" } },
+    { "key": "good", "after": "test", "branch": "pass",
+      "action": { "kind": "comment", "text": "{issue} passed" } },
+    { "key": "bad", "after": "test", "branch": "fail",
+      "action": { "kind": "comment", "text": "{issue} failed" } } ] }
+```
+
+- The block queues a [validation run](validation.md) of the definition, on the
+  revision the event is about (`change.revision_added` on this card), else the
+  card's newest. It is refused when the card has no revision, the project no
+  repository, or the queue is full; no branch is taken then.
+- A block after it has a `branch`, `pass` or `fail`, at most one of each, and
+  either may be left out. **`inconclusive` takes the `fail` side**, also for a
+  run a server stop ended: only a passed run takes `pass`.
+- A branch is a firing of its own, so it may wait, ask for confirmation and have
+  a `round_limit`. It is skipped as stale when the card was moved, reassigned or
+  archived while the test ran, or has a newer revision than the tested one.
+- Nothing is followed when the workflow is off as the run ends, or was turned
+  off and on since. A paused workflow records the branch and holds it.
+- The run is one per definition, revision and trigger `workflow`, shared by all
+  workflows. Triggered again for the same revision, the block takes the branch
+  of the run there is, also of an inconclusive one. Starting the test again by
+  hand does not count for the block.
+- **Only the owner** can save, change, turn on or resume a workflow that holds
+  this block, however it is done (create, edit, template import or update), and
+  confirm a link that runs one. Others, agents and extensions included, can
+  still turn it off or pause it. Whoever can cause its event, by moving a card
+  say, causes the test to run, as with the [validation policy](validation.md).
+- Renaming a definition writes the new name into every block that names it. A
+  definition that a workflow names, on or off, cannot be removed.
+- It cannot follow a completed initiative. It starts no agent run, so it needs
+  no budget.
 
 ### Blocks after blocks
 

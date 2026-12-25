@@ -55,7 +55,10 @@ fn action_of(action: &LinkAction) -> Option<Action> {
             type_id,
             in_initiative,
         },
-        LinkAction::StartNode | LinkAction::Delegate | LinkAction::SendWebhook { .. } => {
+        LinkAction::StartNode
+        | LinkAction::Delegate
+        | LinkAction::SendWebhook { .. }
+        | LinkAction::RunTest { .. } => {
             return None;
         }
     })

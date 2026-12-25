@@ -447,6 +447,9 @@ pub fn update(
         ],
     )
     .map_err(|err| refusal(err, || taken(&new.name)))?;
+    if new.name != old.name {
+        crate::workflows::rename_test(tx, now, actor, &project, &old.name, &new.name)?;
+    }
     emit(
         tx,
         now,
@@ -474,6 +477,12 @@ pub fn delete(
     if validation_policy::uses(tx, project.id, id)? {
         return Err(conflict(format!(
             "the validation policy uses {}; take it out of the rules first",
+            old.name
+        )));
+    }
+    if let Some(workflow) = crate::workflows::names_test(tx, project.id, &old.name)? {
+        return Err(conflict(format!(
+            "the workflow {workflow} runs {}; take it out of the workflow first",
             old.name
         )));
     }
