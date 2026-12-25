@@ -428,6 +428,18 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/artifacts/retention` | Owner | - |
 | POST | `/projects/{key}/artifacts/retention/run` | Owner | - |
 
+### Cycles
+
+[Cycles](#cycles)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/projects/{key}/cycles` | Any | - |
+| POST | `/projects/{key}/cycles` | Owner | - |
+| GET | `/projects/{key}/cycles/{id}` | Any | - |
+| PATCH | `/projects/{key}/cycles/{id}` | Owner | - |
+| POST | `/projects/{key}/cycles/{id}/state` | Owner | - |
+
 ### Initiatives and documents
 
 [Initiatives](#initiatives), [Documents](#documents)
@@ -2370,6 +2382,55 @@ decision. Delivery is at least once. An attachment by an agent's run also writes
 lists a card whose newest revision waits for review as a review request. MCP:
 `list_artifacts`, `get_artifact`, `get_artifact_review` (reading) and
 `attach_artifact`, see `docs/mcp.md`.
+
+## Cycles
+
+A cycle is a scope of work of one project: `{id, project_id, name, objective,
+criteria, state, initiative_id, position, created, updated}`. `state` is
+`planned`, `open`, `paused` or `closed`; `initiative_id` is null or an
+initiative of the same project; cycles are listed by `position`, then `id`.
+`name` is 1-200 characters and unique in the project; `objective` and
+`criteria` (the completion criteria) are at most 100000 characters each.
+
+Only the owner creates and changes cycles; members and agents read them
+(`403` on a write). Cards cannot be assigned to a cycle yet, and a cycle gates
+nothing: agent runs behave the same whatever its state.
+
+A project has at most one `open` cycle. The states move `planned` to `open` or
+`closed`, `open` to `paused` or `closed`, and `paused` to `open` or `closed`.
+`closed` is final, and a closed cycle cannot be changed. Deleting an initiative
+takes it off its cycles.
+
+The events `cycle.created`, `cycle.updated` (`{changes: {field: {from, to}}}`)
+and `cycle.state_changed` (`{name, from, to}`) carry who did it and are the
+audit trail.
+
+### `GET /api/v1/projects/{key}/cycles`
+
+`?state=` keeps one state. Returns the cycles.
+
+### `POST /api/v1/projects/{key}/cycles`
+
+Body `{name, objective?, criteria?, initiative_id?, position?}`. The cycle
+starts `planned`, after the last one unless `position` is given. `201` with the
+cycle; `409` when the name is taken, `404` for an initiative that is not of the
+project.
+
+### `GET /api/v1/projects/{key}/cycles/{id}`
+
+The cycle.
+
+### `PATCH /api/v1/projects/{key}/cycles/{id}`
+
+Any of `name`, `objective`, `criteria`, `initiative_id`, `position`; `null`
+clears the two texts and the initiative. `409` for a closed cycle. A patch that
+changes nothing writes no event.
+
+### `POST /api/v1/projects/{key}/cycles/{id}/state`
+
+Body `{state}`. Returns the cycle. Asking for the state it is in changes
+nothing. `409` for a move the list above does not allow, or for opening while
+another cycle of the project is open.
 
 ## Initiatives
 

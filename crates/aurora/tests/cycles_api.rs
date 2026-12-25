@@ -1,0 +1,226 @@
+//! Cycles over HTTP and MCP: who may write, repeated request ids, and a kill
+//! in the middle of a state change. Real binary.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::common;
+use common::harness::{Server, assert_checks_green, bootstrap, count, request};
+
+const READY: Duration = Duration::from_secs(60);
+const STATE: &str = "/api/v1/projects/AA/cycles/1/state";
+
+fn start(db: &Path, failpoint: Option<&str>) -> Server {
+    let mut server = Server::spawn(db, failpoint);
+    server.wait_ready(READY).expect("ready");
+    server
+}
+
+fn call(
+    addr: &str,
+    key: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    id: Option<&str>,
+) -> (u16, Value) {
+    let reply = request(addr, key, method, path, body.as_ref(), id).expect("answered");
+    let json = serde_json::from_str(reply.body.trim()).unwrap_or(Value::Null);
+    (reply.status, json)
+}
+
+fn ok(addr: &str, key: &str, method: &str, path: &str, body: Option<Value>) -> Value {
+    let (status, json) = call(addr, key, method, path, body, None);
+    assert!(
+        (200..300).contains(&status),
+        "{method} {path}: {status} {json}"
+    );
+    json
+}
+
+fn tool(addr: &str, key: &str, name: &str, arguments: Value) -> Value {
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": name, "arguments": arguments}});
+    ok(addr, key, "POST", "/mcp", Some(message))
+}
+
+#[test]
+fn only_the_owner_writes_and_a_repeated_request_id_applies_once() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.clone();
+    let project = json!({"key": "AA", "name": "A"});
+    ok(&addr, &owner, "POST", "/api/v1/projects", Some(project));
+
+    let new = json!({"name": "First", "objective": "Ship", "criteria": "Tests pass"});
+    let path = "/api/v1/projects/AA/cycles";
+    for _ in 0..2 {
+        let (status, made) = call(
+            &addr,
+            &owner,
+            "POST",
+            path,
+            Some(new.clone()),
+            Some("cycle-create-1"),
+        );
+        assert_eq!((status, &made["id"]), (201, &json!(1)), "{made}");
+        assert_eq!(made["state"], "planned");
+    }
+    for _ in 0..2 {
+        let (status, opened) = call(
+            &addr,
+            &owner,
+            "POST",
+            STATE,
+            Some(json!({"state": "open"})),
+            Some("cycle-open-0001"),
+        );
+        assert_eq!((status, &opened["state"]), (200, &json!("open")));
+    }
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM event WHERE kind LIKE 'cycle.%'"),
+        2
+    );
+
+    let user = ok(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/users",
+        Some(json!({"name": "bot"})),
+    );
+    let key = |body: Value| {
+        ok(&addr, &owner, "POST", "/api/v1/keys", Some(body))["key"]
+            .as_str()
+            .expect("key")
+            .to_string()
+    };
+    let agent = key(json!({"name": "bot", "scope": "write", "user_id": user["id"]}));
+    let reader = key(json!({"name": "reader", "scope": "read"}));
+
+    for refused in [&agent, &reader] {
+        for (method, path, body) in [
+            ("POST", path, json!({"name": "Theirs"})),
+            (
+                "PATCH",
+                "/api/v1/projects/AA/cycles/1",
+                json!({"name": "Theirs"}),
+            ),
+            ("POST", STATE, json!({"state": "closed"})),
+        ] {
+            let (status, reply) = call(&addr, refused, method, path, Some(body), None);
+            assert_eq!(status, 403, "{method} {path}: {reply}");
+        }
+        let list = ok(&addr, refused, "GET", path, None);
+        assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    }
+
+    let (status, _) = call(
+        &addr,
+        &owner,
+        "GET",
+        &format!("{path}?state=nope"),
+        None,
+        None,
+    );
+    assert_eq!(status, 422);
+    let changed = ok(
+        &addr,
+        &owner,
+        "PATCH",
+        "/api/v1/projects/AA/cycles/1",
+        Some(json!({"objective": null})),
+    );
+    assert_eq!(changed["objective"], "");
+
+    let listed = tool(
+        &addr,
+        &agent,
+        "list_cycles",
+        json!({"project": "AA", "state": "open"}),
+    );
+    assert_eq!(
+        listed["result"]["structuredContent"]["cycles"][0]["name"], "First",
+        "{listed}"
+    );
+    let one = tool(
+        &addr,
+        &agent,
+        "get_cycle",
+        json!({"project": "AA", "id": 1}),
+    );
+    assert_eq!(
+        one["result"]["structuredContent"]["criteria"], "Tests pass",
+        "{one}"
+    );
+    let missing = tool(
+        &addr,
+        &agent,
+        "get_cycle",
+        json!({"project": "AA", "id": 9}),
+    );
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM cycle WHERE state = 'open'"),
+        1
+    );
+}
+
+#[test]
+fn a_kill_during_a_state_change_leaves_the_cycle_as_it_was() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let mut server = start(&db, Some("cycle_mid_state"));
+    let addr = server.addr.clone();
+    let project = json!({"key": "AA", "name": "A"});
+    ok(&addr, &owner, "POST", "/api/v1/projects", Some(project));
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/projects/AA/cycles",
+        Some(json!({"name": "First"})),
+    );
+
+    let body = json!({"state": "open"});
+    let lost = request(
+        &addr,
+        &owner,
+        "POST",
+        STATE,
+        Some(&body),
+        Some("cycle-crash-0001"),
+    );
+    assert!(lost.is_err(), "the server should have died");
+    assert!(
+        server.wait_exit(READY).is_some(),
+        "the failpoint did not fire"
+    );
+
+    let planned = "SELECT COUNT(*) FROM cycle WHERE state = 'planned'";
+    let changes = "SELECT COUNT(*) FROM event WHERE kind = 'cycle.state_changed'";
+    assert_eq!(count(&db, planned), 1);
+    assert_eq!(count(&db, changes), 0);
+    assert_checks_green(&db, "after the kill");
+
+    let again = start(&db, None);
+    for _ in 0..2 {
+        let (status, opened) = call(
+            &again.addr,
+            &owner,
+            "POST",
+            STATE,
+            Some(body.clone()),
+            Some("cycle-crash-0001"),
+        );
+        assert_eq!((status, &opened["state"]), (200, &json!("open")));
+    }
+    assert_eq!(count(&db, changes), 1);
+    drop(again);
+    assert_checks_green(&db, "after the repeat");
+}

@@ -30,6 +30,7 @@ mod contexts_api;
 mod contrast;
 mod coordinator_restore;
 mod crash_matrix;
+mod cycles_api;
 mod dashboard_api;
 mod dashboards_api;
 mod disk_full_api;

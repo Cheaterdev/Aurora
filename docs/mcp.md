@@ -222,6 +222,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_document` | **project**, **id**, max_body_chars | yes | documents.read |
 | `create_document` | **project**, **title**, body, parent, request_id | no | documents.write |
 | `update_document` | **project**, **id**, title, body, parent, base_revision, request_id | no | documents.write |
+| `list_cycles` | **project**, state | yes | - |
+| `get_cycle` | **project**, **id** | yes | - |
 | `list_initiatives` | **project**, status | yes | - |
 | `get_initiative` | **project**, **id** | yes | - |
 | `create_initiative` | **project**, **name**, description, status, target_date, request_id | no | - |
@@ -740,6 +742,15 @@ overwriting a newer edit. Optional `request_id`.
 ```json
 {"name": "update_document", "arguments": {"project": "DEMO", "id": 3, "body": "# New", "base_revision": 2}}
 ```
+
+### `list_cycles`
+
+`project`; optional `state` (`planned`, `open`, `paused`, `closed`). The cycles
+in their order, as in "Cycles" of `api.md`. There is no tool that writes one.
+
+### `get_cycle`
+
+`project`, `id`. One cycle.
 
 ### `list_initiatives`
 

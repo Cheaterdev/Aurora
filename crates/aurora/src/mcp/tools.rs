@@ -17,6 +17,7 @@ use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
+use aurora_store::cycles::{self, CycleState};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
 use aurora_store::idea_evaluation::{self, EvaluationStatus};
@@ -1226,6 +1227,28 @@ fn build_specs() -> Vec<Spec> {
             ),
             false,
             true,
+        ),
+        read_spec(
+            "list_cycles",
+            "List the cycles of a project in their order, each with objective, completion criteria, state and initiative. Reading only: the owner creates cycles and changes their state.",
+            object(
+                vec![
+                    project(),
+                    (
+                        "state",
+                        json!({"type": "string", "enum": ["planned", "open", "paused", "closed"], "description": "Only this state"}),
+                    ),
+                ],
+                &["project"],
+            ),
+        ),
+        read_spec(
+            "get_cycle",
+            "Read one cycle: its objective, completion criteria, state and initiative.",
+            object(
+                vec![project(), ("id", integer("Cycle id"))],
+                &["project", "id"],
+            ),
         ),
         read_spec(
             "list_initiatives",
@@ -2893,6 +2916,8 @@ async fn run(
         "get_document" => get_document(store, args).await,
         "create_document" => create_document(store, p, args, key).await,
         "update_document" => update_document(store, p, args, key).await,
+        "list_cycles" => list_cycles(store, args).await,
+        "get_cycle" => get_cycle(store, args).await,
         "list_initiatives" => list_initiatives(store, args).await,
         "get_initiative" => get_initiative(store, args).await,
         "create_initiative"
@@ -3151,6 +3176,40 @@ async fn get_project(store: &Store, mut args: Args) -> Outcome {
             "labels": labels,
             "initiatives": initiatives.iter().map(compact_initiative).collect::<Vec<_>>(),
         }),
+    )
+}
+
+async fn list_cycles(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let state = args
+        .opt_str("state")?
+        .map(|text| {
+            CycleState::parse(&text)
+                .ok_or_else(|| format!("unknown state {text}; use planned, open, paused or closed"))
+        })
+        .transpose()?;
+    args.finish()?;
+    let list = store
+        .read(move |c| cycles::list_cycles(c, &key, state))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("{} cycle(s)", list.len()),
+        json!({ "cycles": list }),
+    )
+}
+
+async fn get_cycle(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    let cycle = store
+        .read(move |c| cycles::get_cycle(c, &key, id))
+        .await
+        .map_err(describe)?;
+    done(
+        format!("Cycle {id} [{}]: {}", cycle.state.as_str(), cycle.name),
+        js(&cycle),
     )
 }
 

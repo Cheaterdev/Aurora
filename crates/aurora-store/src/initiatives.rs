@@ -932,6 +932,7 @@ pub fn delete_initiative(
         )?;
     }
     unlink_initiative(tx, now, actor, project.id, id)?;
+    crate::cycles::unlink_initiative(tx, now, actor, project.id, id)?;
     tx.execute("DELETE FROM initiative WHERE id = ?1", [id])?;
     emit(
         tx,

@@ -25,6 +25,7 @@ pub mod completion;
 pub mod confirmation;
 pub mod contexts;
 pub mod copies;
+pub mod cycles;
 pub mod dashboard;
 pub mod dashboards;
 pub mod documents;
@@ -1273,6 +1274,8 @@ mod tests_comments;
 mod tests_contexts;
 #[cfg(test)]
 mod tests_coordinator;
+#[cfg(test)]
+mod tests_cycles;
 #[cfg(test)]
 mod tests_dashboard;
 #[cfg(test)]

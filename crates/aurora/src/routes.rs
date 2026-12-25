@@ -9,6 +9,7 @@ use std::path::Path as FsPath;
 
 use aurora_store::auth::{Principal, Role};
 use aurora_store::comments::{self, NewComment};
+use aurora_store::cycles::{self, CyclePatch, CycleState, NewCycle};
 use aurora_store::documents::{self, DocumentMove, DocumentPatch, DocumentTarget, NewDocument};
 use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::graph::{self, GraphFilter};
@@ -819,6 +820,21 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/comments/{id}",
             &["GET", "PATCH", "DELETE"],
             get(get_comment).patch(edit_comment).delete(delete_comment),
+        )
+        .route(
+            "/projects/{key}/cycles",
+            &["GET", "POST"],
+            get(list_cycles).post(create_cycle),
+        )
+        .route(
+            "/projects/{key}/cycles/{id}",
+            &["GET", "PATCH"],
+            get(get_cycle).patch(update_cycle),
+        )
+        .route(
+            "/projects/{key}/cycles/{id}/state",
+            &["POST"],
+            post(set_cycle_state),
         )
         .route(
             "/projects/{key}/initiatives",
@@ -2895,6 +2911,86 @@ async fn delete_comment(
 ) -> ApiResult<Response> {
     idem::empty(&store, move |tx| {
         comments::delete_comment(tx, now_millis(), &actor, &key, id)
+    })
+    .await
+}
+
+// ---- cycles ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CycleQuery {
+    state: Option<String>,
+}
+
+async fn list_cycles(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+    ApiQuery(query): ApiQuery<CycleQuery>,
+) -> ApiResult<Response> {
+    let state = query
+        .state
+        .as_deref()
+        .map(|text| {
+            CycleState::parse(text).ok_or_else(|| {
+                invalid(format!(
+                    "unknown state {text}; use planned, open, paused or closed"
+                ))
+            })
+        })
+        .transpose()?;
+    let list = store
+        .read(move |c| cycles::list_cycles(c, &key, state))
+        .await?;
+    Ok(Json(list).into_response())
+}
+
+async fn create_cycle(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<NewCycle>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        cycles::create_cycle(tx, now_millis(), &actor, &key, body)
+    })
+    .await
+}
+
+async fn get_cycle(
+    State(store): State<Store>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let cycle = store.read(move |c| cycles::get_cycle(c, &key, id)).await?;
+    Ok(Json(cycle).into_response())
+}
+
+async fn update_cycle(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<CyclePatch>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        cycles::update_cycle(tx, now_millis(), &actor, &key, id, body)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CycleStateBody {
+    state: CycleState,
+}
+
+async fn set_cycle_state(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<CycleStateBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        cycles::set_cycle_state(tx, now_millis(), &actor, &key, id, body.state)
     })
     .await
 }

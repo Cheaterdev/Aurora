@@ -200,6 +200,8 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "search"
         | "list_documents"
         | "get_document"
+        | "list_cycles"
+        | "get_cycle"
         | "list_initiatives"
         | "get_initiative"
         | "list_ideas"

@@ -67,6 +67,8 @@ pub struct Snapshot {
     pub labels: BTreeMap<i64, (i64, String, String)>,
     /// issue id -> issue
     pub issues: BTreeMap<i64, IssueSnap>,
+    /// cycle id -> (project id, name, state, initiative, position)
+    pub cycles: BTreeMap<i64, (i64, String, String, Option<i64>, i64)>,
     /// initiative id -> initiative
     pub initiatives: BTreeMap<i64, InitiativeSnap>,
     /// requirement id -> (initiative id, text, kind, status)
@@ -602,6 +604,35 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                     archived: false,
                 },
             );
+        }
+        "cycle.created" => {
+            s.cycles.insert(
+                e.entity_id,
+                (
+                    pid,
+                    text(&p["name"])?,
+                    text(&p["state"])?,
+                    p["initiative_id"].as_i64(),
+                    int(&p["position"])?,
+                ),
+            );
+        }
+        "cycle.updated" => {
+            let cycle = entry(&mut s.cycles, e.entity_id, "cycle")?;
+            for (field, change) in p["changes"].as_object().ok_or("no changes")? {
+                let to = &change["to"];
+                match field.as_str() {
+                    "name" => cycle.1 = text(to)?,
+                    "initiative_id" => cycle.3 = to.as_i64(),
+                    "position" => cycle.4 = int(to)?,
+                    // The texts are in the log for the audit trail only.
+                    "objective" | "criteria" => {}
+                    other => return Err(format!("unknown cycle field {other}")),
+                }
+            }
+        }
+        "cycle.state_changed" => {
+            entry(&mut s.cycles, e.entity_id, "cycle")?.2 = text(&p["to"])?;
         }
         "initiative.created" => {
             s.initiatives.insert(
@@ -1246,6 +1277,19 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
     }
 
     let mut stmt =
+        conn.prepare("SELECT id, project_id, name, state, initiative_id, position FROM cycle")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
+        ))
+    })?;
+    for row in rows {
+        let (id, cycle) = row?;
+        s.cycles.insert(id, cycle);
+    }
+
+    let mut stmt =
         conn.prepare("SELECT id, project_id, name, stage, target_date FROM initiative")?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -1659,6 +1703,7 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
     diff_map("issue type", &from_log.types, &from_tables.types, &mut out);
     diff_map("label", &from_log.labels, &from_tables.labels, &mut out);
     diff_map("issue", &from_log.issues, &from_tables.issues, &mut out);
+    diff_map("cycle", &from_log.cycles, &from_tables.cycles, &mut out);
     diff_map(
         "initiative",
         &from_log.initiatives,
