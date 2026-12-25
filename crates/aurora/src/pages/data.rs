@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use aurora_store::agents::{self, Agent};
 use aurora_store::auth::{self, ApiKey, Principal, User};
 use aurora_store::comments::{self, Comment};
+use aurora_store::cycles::{self, Cycle};
 use aurora_store::dashboard::{self, Dashboard};
 use aurora_store::documents::{self, DocumentDetail, DocumentSummary, Revision, RevisionSummary};
 use aurora_store::events::{self, Event};
@@ -40,6 +41,7 @@ pub struct BoardData {
     pub labels: Vec<Label>,
     pub users: Vec<User>,
     pub initiatives: Vec<Initiative>,
+    pub cycles: Vec<Cycle>,
     /// Open blockers of the blocked issues, by issue id.
     pub blockers: HashMap<i64, Vec<Blocker>>,
     /// What the cards stopped at a workflow limit wait for, by issue number.
@@ -69,6 +71,9 @@ pub struct IssueData {
     pub labels: Vec<Label>,
     pub users: Vec<User>,
     pub initiatives: Vec<Initiative>,
+    pub cycles: Vec<Cycle>,
+    /// The closed cycles that hold the card.
+    pub earlier_cycles: Vec<i64>,
     pub activity: Vec<Event>,
     pub comments: Vec<Comment>,
     pub runs: Vec<Run>,
@@ -594,6 +599,7 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         labels: projects::list_labels(conn, key)?,
         users: auth::list_users(conn)?,
         initiatives: project_initiatives(conn, key)?,
+        cycles: cycles::list_cycles(conn, key, None)?,
         blockers: links::open_blockers(conn, key)?,
         limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
         triage: aurora_store::intake::board_statuses(conn, key)?,
@@ -955,8 +961,11 @@ pub fn load_issue(
     };
     let project_id = projects::get_project(conn, key)?.id;
     let integrates_here = integrates_here(conn, project_id, key, number)?;
+    let earlier_cycles = cycles::closed_cycles_of(conn, detail.issue.id)?;
     Ok(IssueData {
         integrates_here,
+        cycles: cycles::list_cycles(conn, key, None)?,
+        earlier_cycles,
         contexts: aurora_store::project_contexts::list(conn, key)?,
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
@@ -1090,6 +1099,7 @@ pub struct ActivityData {
     pub labels: Vec<Label>,
     pub users: Vec<User>,
     pub initiatives: Vec<Initiative>,
+    pub cycles: Vec<Cycle>,
     pub activity: Vec<Event>,
 }
 
@@ -1105,6 +1115,7 @@ pub fn load_activity(
         labels: projects::list_labels(conn, key)?,
         users: auth::list_users(conn)?,
         initiatives: project_initiatives(conn, key)?,
+        cycles: cycles::list_cycles(conn, key, None)?,
         activity: events::issue_activity(conn, detail.issue.id, ACTIVITY_LIMIT)?,
     })
 }

@@ -67,6 +67,7 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
         &data.labels,
         &data.users,
         &data.initiatives,
+        &data.cycles,
     );
     html! {
         div.window-box data-issue-id=(issue.id) data-issue-number=(issue.number)

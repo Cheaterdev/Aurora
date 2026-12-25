@@ -1125,6 +1125,22 @@ fn build_specs() -> Vec<Spec> {
             true,
         ),
         write_spec(
+            "set_card_cycle",
+            "Put a card in a cycle that is not closed, or take it out with cycle null. The card leaves the cycle it was in; closed cycles keep it. Only the owner may.",
+            object(
+                with(
+                    issue_props(),
+                    vec![(
+                        "cycle",
+                        json!({"type": ["integer", "null"], "description": "Cycle id from list_cycles; null takes the card out"}),
+                    )],
+                ),
+                &["cycle"],
+            ),
+            false,
+            true,
+        ),
+        write_spec(
             "unlink_issues",
             "Remove a link by its link id (shown by get_issue as link_id).",
             object(
@@ -1230,7 +1246,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "list_cycles",
-            "List the cycles of a project in their order, each with objective, completion criteria, state and initiative. Reading only: the owner creates cycles and changes their state.",
+            "List the cycles of a project in their order, each with objective, completion criteria, state and initiative. The owner creates cycles and changes their state.",
             object(
                 vec![
                     project(),
@@ -2904,6 +2920,7 @@ async fn run(
         "get_blocks" => get_blocks(store, access, args).await,
         "get_inbox" => get_inbox(store, p, access, args).await,
         "set_issue_areas" => set_issue_areas(store, p, args, key).await,
+        "set_card_cycle" => set_card_cycle(store, p, args, key).await,
         "get_area_map" => get_area_map(store, args).await,
         "list_project_contexts" => list_project_contexts(store, args).await,
         "save_project_context" => save_project_context(store, p, args, key).await,
@@ -4852,6 +4869,35 @@ async fn set_issue_areas(
         let check = aurora_store::areas::check_issue(tx, &key, number)?;
         let (text, data) = areas_outcome(&check);
         Ok(made(text, data))
+    })
+    .await
+}
+
+async fn set_card_cycle(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    let (key, number) = (target.key, target.number);
+    let bad = || expected("cycle", "a cycle id or null");
+    let cycle = match args.take("cycle") {
+        Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64().ok_or_else(bad)?),
+        None => return Err(bad()),
+    };
+    args.finish()?;
+    write_tool(store, request, move |tx| {
+        let card = cycles::set_card_cycle(tx, now_millis(), &p, &key, number, cycle)?;
+        let summary = match card.issue.cycle_id {
+            Some(id) => format!("{} is in cycle {id}", card.issue.identifier),
+            None => format!("{} is in no cycle", card.issue.identifier),
+        };
+        Ok(made(
+            summary,
+            json!({ "issue": card.issue.identifier, "cycle_id": card.issue.cycle_id }),
+        ))
     })
     .await
 }

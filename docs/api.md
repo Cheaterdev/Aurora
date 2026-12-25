@@ -437,6 +437,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/cycles/{id}` | Any | - |
 | PATCH | `/projects/{key}/cycles/{id}` | Owner | - |
 | POST | `/projects/{key}/cycles/{id}/state` | Owner | - |
+| PUT | `/projects/{key}/issues/{number}/cycle` | Owner | - |
 
 ### Initiatives and documents
 
@@ -1574,9 +1575,10 @@ Body `{"name"?, "color"?}`, at least one. Applied in one transaction. `200`.
 ## Issues
 
 An issue is `{id, project_id, number, identifier, type_id, column_id, title,
-description, assignee_id, parent, initiative_id, priority, position, created,
-updated, archived, labels, blocked, blocker_count}`. `parent` is an issue
-number; `labels` are label ids; `priority` is `urgent`, `high`, `medium`,
+description, assignee_id, parent, initiative_id, cycle_id, priority, position,
+created, updated, archived, labels, blocked, blocker_count}`. `parent` is an
+issue number; `cycle_id` is the [cycle](#cycles) that is not closed and holds
+the card, or null; `labels` are label ids; `priority` is `urgent`, `high`, `medium`,
 `low` or `null`; `blocked` is true while an open blocker exists.
 
 ### `GET /api/v1/projects/{key}/issues`
@@ -2377,9 +2379,14 @@ initiative of the same project; cycles are listed by `position`, then `id`.
 `name` is 1-200 characters and unique in the project; `objective` and
 `criteria` (the completion criteria) are at most 100000 characters each.
 
-Only the owner creates and changes cycles; members and agents read them
-(`403` on a write). Cards cannot be assigned to a cycle yet, and a cycle gates
-nothing: agent runs behave the same whatever its state.
+Only the owner creates and changes cycles and says which cards are in them;
+members and agents read (`403` on a write). A cycle gates nothing: agent runs
+behave the same whatever its state.
+
+A card is in at most one cycle that is not closed, and stays listed in the
+closed cycles it was in. The card's page names them, the board shows the cycle
+that is not closed and filters by it, and putting a card in or out is an
+`issue.updated` event with `changes.cycle`.
 
 A project has at most one `open` cycle. The states move `planned` to `open` or
 `closed`, `open` to `paused` or `closed`, and `paused` to `open` or `closed`.
@@ -2416,6 +2423,13 @@ changes nothing writes no event.
 Body `{state}`. Returns the cycle. Asking for the state it is in changes
 nothing. `409` for a move the list above does not allow, or for opening while
 another cycle of the project is open.
+
+### `PUT /api/v1/projects/{key}/issues/{number}/cycle`
+
+Body `{cycle_id}`: a cycle of the project that is not closed, or `null` to take
+the card out. The field must be there. The card leaves the cycle it was in.
+Returns the issue as `GET` does; asking for what is already so writes no event.
+`404` for a cycle that is not of the project, `409` for a closed one.
 
 ## Initiatives
 

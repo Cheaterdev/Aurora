@@ -69,6 +69,8 @@ pub struct Snapshot {
     pub issues: BTreeMap<i64, IssueSnap>,
     /// cycle id -> (project id, name, state, initiative, position)
     pub cycles: BTreeMap<i64, (i64, String, String, Option<i64>, i64)>,
+    /// (cycle id, issue id) of every card a cycle holds
+    pub cycle_cards: BTreeMap<(i64, i64), ()>,
     /// initiative id -> initiative
     pub initiatives: BTreeMap<i64, InitiativeSnap>,
     /// requirement id -> (initiative id, text, kind, status)
@@ -730,6 +732,14 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
             }
         }
         "issue.updated" => {
+            if let Some(change) = changes(p)?.get("cycle") {
+                if let Some(from) = change["from"].as_i64() {
+                    s.cycle_cards.remove(&(from, e.entity_id));
+                }
+                if let Some(to) = change["to"].as_i64() {
+                    s.cycle_cards.insert((to, e.entity_id), ());
+                }
+            }
             let issue = entry(&mut s.issues, e.entity_id, "issue")?;
             for (field, change) in changes(p)? {
                 let to = &change["to"];
@@ -745,6 +755,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
                     "description" => {}
                     // Project contexts are not modelled here.
                     "context_id" => {}
+                    // Applied above, to the cycle's cards.
+                    "cycle" => {}
                     other => return Err(format!("unknown issue field {other}")),
                 }
             }
@@ -1289,6 +1301,12 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         s.cycles.insert(id, cycle);
     }
 
+    let mut stmt = conn.prepare("SELECT cycle_id, issue_id FROM cycle_card")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        s.cycle_cards.insert(row?, ());
+    }
+
     let mut stmt =
         conn.prepare("SELECT id, project_id, name, stage, target_date FROM initiative")?;
     let rows = stmt.query_map([], |r| {
@@ -1704,6 +1722,12 @@ pub fn diff(from_log: &Snapshot, from_tables: &Snapshot) -> Vec<String> {
     diff_map("label", &from_log.labels, &from_tables.labels, &mut out);
     diff_map("issue", &from_log.issues, &from_tables.issues, &mut out);
     diff_map("cycle", &from_log.cycles, &from_tables.cycles, &mut out);
+    diff_map(
+        "cycle card",
+        &from_log.cycle_cards,
+        &from_tables.cycle_cards,
+        &mut out,
+    );
     diff_map(
         "initiative",
         &from_log.initiatives,

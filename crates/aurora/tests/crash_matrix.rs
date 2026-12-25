@@ -787,6 +787,12 @@ fn kills_during_the_switch_to_workflows_handle_each_waiting_event_once() {
                     title: "one".into(),
                     ..Default::default()
                 };
+                // Reading a card asks for its cycle, which this schema cannot
+                // say: stand-ins with no cycle, dropped before the upgrade.
+                tx.execute_batch(
+                    "CREATE VIEW cycle AS SELECT 0 AS id, '' AS state;
+                     CREATE VIEW cycle_card AS SELECT 0 AS cycle_id, 0 AS issue_id;",
+                )?;
                 aurora_store::issues::create_issue(tx, 2, &owner, "TRK", issue)?;
                 aurora_store::events::register_consumer(
                     tx,
@@ -815,6 +821,7 @@ fn kills_during_the_switch_to_workflows_handle_each_waiting_event_once() {
                     };
                     aurora_store::issues::update_issue(tx, now, &owner, "TRK", 1, patch)?;
                 }
+                tx.execute_batch("DROP VIEW cycle_card; DROP VIEW cycle")?;
                 Ok(())
             })
             .await

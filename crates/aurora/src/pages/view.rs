@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use aurora_store::agents::Agent;
 use aurora_store::auth::{Role, User};
 use aurora_store::comments::{Comment, mention_ranges};
+use aurora_store::cycles::{Cycle, CycleState};
 use aurora_store::documents::{Document, DocumentDetail, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
 use aurora_store::idea_tracing::Served;
@@ -733,6 +734,7 @@ struct Lookup<'a> {
     /// The users that are not people.
     agents: Vec<i64>,
     initiatives: HashMap<i64, &'a str>,
+    cycles: HashMap<i64, &'a str>,
 }
 
 impl<'a> Lookup<'a> {
@@ -742,6 +744,7 @@ impl<'a> Lookup<'a> {
         labels: &'a [Label],
         users: &'a [User],
         initiatives: &'a [Initiative],
+        cycles: &'a [Cycle],
     ) -> Self {
         Lookup {
             columns: columns.iter().map(|c| (c.id, c.name.as_str())).collect(),
@@ -757,7 +760,14 @@ impl<'a> Lookup<'a> {
                 .iter()
                 .map(|i| (i.id, i.name.as_str()))
                 .collect(),
+            cycles: cycles.iter().map(|c| (c.id, c.name.as_str())).collect(),
         }
+    }
+
+    fn cycle(&self, id: i64) -> String {
+        self.cycles
+            .get(&id)
+            .map_or_else(|| format!("cycle {id}"), |n| (*n).to_string())
     }
 
     fn initiative(&self, id: i64) -> String {
@@ -917,8 +927,14 @@ fn check_item(rule: &str, value: &str, body: Markup) -> Markup {
     }
 }
 
-/// Labels, assignee and initiative. Ticks in one group widen the match, ticks
-/// in different groups narrow it; the script does the matching.
+/// A closed cycle takes no cards, so it is neither offered nor shown as the
+/// card's cycle.
+fn unclosed(cycle: &Cycle) -> bool {
+    cycle.state != CycleState::Closed
+}
+
+/// Labels, assignee, initiative and cycle. Ticks in one group widen the match,
+/// ticks in different groups narrow it; the script does the matching.
 fn filter_menu(data: &BoardData) -> Markup {
     html! {
         div.dropdown-menu.board-filter {
@@ -969,6 +985,18 @@ fn filter_menu(data: &BoardData) -> Markup {
                         (check_item("initiative", "", html! { (shell::icon(ICON_FLAG_OFF)) "No initiative" }))
                     }
                     hr role="separator";
+                    @if data.cycles.iter().any(unclosed) {
+                        div role="group" aria-labelledby="filter-cycle" {
+                            div role="heading" #filter-cycle { "Cycle" }
+                            @for cycle in data.cycles.iter().filter(|c| unclosed(c)) {
+                                (check_item("cycle", &cycle.id.to_string(), html! {
+                                    (cycle.name) " (" (cycle.state.as_str()) ")"
+                                }))
+                            }
+                            (check_item("cycle", "", html! { "No cycle" }))
+                        }
+                        hr role="separator";
+                    }
                     div role="menuitem" data-action="clear-board-filter" { (shell::icon(ICON_CLOSE)) "Clear filters" }
                 }
             }
@@ -1376,7 +1404,8 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             data-labels=(issue.labels.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))
             data-assignee=(issue.assignee_id.map(|id| id.to_string()).unwrap_or_default())
             data-context=(issue.context_id.map(|id| id.to_string()).unwrap_or_default())
-            data-initiative=(issue.initiative_id.map(|id| id.to_string()).unwrap_or_default()) {
+            data-initiative=(issue.initiative_id.map(|id| id.to_string()).unwrap_or_default())
+            data-cycle=(issue.cycle_id.map(|id| id.to_string()).unwrap_or_default()) {
             a.card-link href={ "/p/" (key) "/" (issue.number) } draggable="false" {
                 span.ident { (issue.identifier) }
                 " "
@@ -1414,6 +1443,9 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                         (lookup.initiative(initiative))
                     }
                 }
+                @if let Some(cycle) = issue.cycle_id {
+                    span.chip.chip-type { "Cycle: " (lookup.cycle(cycle)) }
+                }
             }
             @for run in &running {
                 (work_block(run, key, data.now))
@@ -1439,6 +1471,7 @@ pub fn board_fragment(data: &BoardData) -> Markup {
         &data.labels,
         &data.users,
         &data.initiatives,
+        &data.cycles,
     );
     let key = data.project.key.as_str();
     html! {
@@ -3608,6 +3641,7 @@ fn json_label(field: &str, value: &Value, lookup: &Lookup<'_>) -> String {
         ("assignee_id", v) => v.as_i64().map_or_else(none, |id| lookup.user(id)),
         ("parent", v) => v.as_i64().map_or_else(none, |n| format!("#{n}")),
         ("initiative", v) => v.as_i64().map_or_else(none, |id| lookup.initiative(id)),
+        ("cycle", v) => v.as_i64().map_or_else(none, |id| lookup.cycle(id)),
         ("labels", Value::Array(ids)) => {
             let names: Vec<String> = ids
                 .iter()
@@ -4328,6 +4362,7 @@ pub fn activity_fragment(data: &ActivityData) -> Markup {
         &data.labels,
         &data.users,
         &data.initiatives,
+        &data.cycles,
     );
     activity_list(&data.activity, &lookup)
 }
@@ -5572,6 +5607,7 @@ pub fn card_page(data: &IssueData, tab: CardTab, panel: Markup) -> Markup {
         &data.labels,
         &data.users,
         &data.initiatives,
+        &data.cycles,
     );
     let title = tab.title(issue);
     let mut frame = Frame::new(&title, "issue");
@@ -5661,6 +5697,50 @@ fn card_tabs(base: &str, current: CardTab, issue: &Issue, artifacts: i64) -> Mar
     }
 }
 
+/// The owner picks the card's cycle; everyone else reads it. Left out while
+/// there is nothing to pick or to say.
+fn cycle_field(data: &IssueData) -> Markup {
+    let current = data.detail.issue.cycle_id;
+    let offered: Vec<&Cycle> = data.cycles.iter().filter(|c| unclosed(c)).collect();
+    let earlier: Vec<&str> = data
+        .cycles
+        .iter()
+        .filter(|c| data.earlier_cycles.contains(&c.id))
+        .map(|c| c.name.as_str())
+        .collect();
+    if offered.is_empty() && earlier.is_empty() {
+        return html! {};
+    }
+    let picks = data.user.role == Role::Owner && !offered.is_empty();
+    html! {
+        div.field {
+            @if picks {
+                label for="f-cycle" { "Cycle" }
+                select.select #f-cycle data-field="cycle" {
+                    option value="" selected[current.is_none()] { "None" }
+                    @for cycle in &offered {
+                        option value=(cycle.id) selected[Some(cycle.id) == current] {
+                            (cycle.name) " (" (cycle.state.as_str()) ")"
+                        }
+                    }
+                }
+                p.field-msg role="alert" {}
+            } @else {
+                span.label { "Cycle" }
+                p {
+                    @match offered.iter().find(|c| Some(c.id) == current) {
+                        Some(cycle) => { (cycle.name) " (" (cycle.state.as_str()) ")" }
+                        None => { "None" }
+                    }
+                }
+            }
+            @if !earlier.is_empty() {
+                p.meta { "Closed: " (earlier.join(", ")) }
+            }
+        }
+    }
+}
+
 /// The card's properties, each saved as it is changed. In the window
 /// (`compact`) only the labels the card has are shown until one is added.
 fn fields(data: &IssueData, compact: bool) -> Markup {
@@ -5737,6 +5817,7 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                 }
                 p.field-msg role="alert" {}
             }
+            (cycle_field(data))
             div.field {
                 label for="f-parent" { "Parent" span.sr-only { " card number" } }
                 input.input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"

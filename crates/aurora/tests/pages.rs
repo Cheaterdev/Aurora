@@ -3472,3 +3472,76 @@ async fn graph_api_returns_nodes_and_edges() {
     assert_eq!(status, 422);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_card_picks_its_cycle_and_the_board_shows_and_filters_by_it() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    let numbers = seed(&server, &cookie).await;
+    let page = async |path: &str| get(server.addr, path, Some(&cookie)).await.body;
+
+    // A project without cycles shows nothing about them.
+    assert!(!page("/p/WEB/1").await.contains("f-cycle"));
+    assert!(!page("/p/WEB").await.contains("filter-cycle"));
+
+    let mut ids = Vec::new();
+    for name in ["Alpha <1>", "Beta"] {
+        let (status, made) = server
+            .api(
+                &cookie,
+                "POST",
+                "/projects/WEB/cycles",
+                json!({"name": name}),
+            )
+            .await;
+        assert_eq!(status, 201, "{made}");
+        ids.push(made["id"].as_i64().unwrap());
+    }
+    let first = ids[0];
+    let card = page("/p/WEB/1").await;
+    assert!(
+        card.contains(r#"<label for="f-cycle">Cycle</label>"#),
+        "{card}"
+    );
+    assert!(card.contains(r#"data-field="cycle""#));
+    assert!(card.contains(&format!(
+        r#"<option value="{first}">Alpha &lt;1&gt; (planned)</option>"#
+    )));
+
+    let (status, issue) = server
+        .api(
+            &cookie,
+            "PUT",
+            &format!("/projects/WEB/issues/{}/cycle", numbers[0]),
+            json!({ "cycle_id": first }),
+        )
+        .await;
+    assert_eq!(status, 200, "{issue}");
+    let card = page("/p/WEB/1").await;
+    assert!(card.contains(&format!(r#"<option value="{first}" selected>"#)));
+    assert!(card.contains("cycle: none → Alpha &lt;1&gt;"), "{card}");
+    let board = page("/p/WEB").await;
+    assert!(board.contains(&format!(r#"data-cycle="{first}""#)));
+    assert!(board.contains("Cycle: Alpha &lt;1&gt;"));
+    assert!(board.contains(r#"id="filter-cycle""#));
+    assert!(board.contains(&format!(r#"data-rule="cycle" data-value="{first}""#)));
+    assert!(board.contains(r#"data-rule="cycle" data-value="""#));
+
+    // A closed cycle is named on the card and no longer offered.
+    let (status, closed) = server
+        .api(
+            &cookie,
+            "POST",
+            &format!("/projects/WEB/cycles/{first}/state"),
+            json!({"state": "closed"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{closed}");
+    let card = page("/p/WEB/1").await;
+    assert!(card.contains("Closed: Alpha &lt;1&gt;"), "{card}");
+    assert!(!card.contains("Alpha &lt;1&gt; ("));
+    let board = page("/p/WEB").await;
+    assert!(!board.contains("Cycle: Alpha"));
+    assert!(!board.contains(&format!(r#"data-rule="cycle" data-value="{first}""#)));
+    server.shutdown().await;
+}

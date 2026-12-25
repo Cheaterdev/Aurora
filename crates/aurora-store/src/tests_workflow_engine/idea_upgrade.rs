@@ -6,7 +6,7 @@ use super::*;
 use crate::automations;
 use crate::events::{self, Start};
 use crate::initiatives::{self, InitiativePatch, InitiativeStatus};
-use crate::tests_idea_conversion::{BEFORE, old_database};
+use crate::tests_idea_conversion::{BEFORE, DROP_NO_CYCLES, NO_CYCLES, old_database};
 
 const COMPLETED: &str = "SELECT COUNT(*) FROM event WHERE kind = 'initiative.completed'";
 const CARDS: &str = "SELECT COUNT(*) FROM issue";
@@ -24,6 +24,7 @@ async fn served(
         .write(|tx| {
             // As in `old_database`: this schema cannot say which are ideas.
             tx.execute_batch("CREATE VIEW idea_record AS SELECT 0 AS id, 0 AS initiative_id")?;
+            tx.execute_batch(NO_CYCLES)?;
             tx.execute_batch(
                 "INSERT INTO user (id, name, kind, role) VALUES
                      (1, 'owner', 'human', 'owner'),
@@ -43,6 +44,7 @@ async fn served(
             add(tx)?;
             engine::register_consumer(tx, 23)?;
             tx.execute_batch("DROP VIEW idea_record")?;
+            tx.execute_batch(DROP_NO_CYCLES)?;
             Ok(())
         })
         .await

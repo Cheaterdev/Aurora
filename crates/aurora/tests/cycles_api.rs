@@ -224,3 +224,86 @@ fn a_kill_during_a_state_change_leaves_the_cycle_as_it_was() {
     drop(again);
     assert_checks_green(&db, "after the repeat");
 }
+
+#[test]
+fn the_owner_puts_cards_in_cycles_over_http_and_mcp() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.clone();
+    let project = json!({"key": "AA", "name": "A"});
+    ok(&addr, &owner, "POST", "/api/v1/projects", Some(project));
+    let types = "/api/v1/projects/AA/issue-types";
+    ok(&addr, &owner, "POST", types, Some(json!({"name": "Task"})));
+    let issues = "/api/v1/projects/AA/issues";
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        issues,
+        Some(json!({"title": "Card"})),
+    );
+    let cycles = "/api/v1/projects/AA/cycles";
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        cycles,
+        Some(json!({"name": "First"})),
+    );
+
+    let path = "/api/v1/projects/AA/issues/1/cycle";
+    for _ in 0..2 {
+        let (status, card) = call(
+            &addr,
+            &owner,
+            "PUT",
+            path,
+            Some(json!({"cycle_id": 1})),
+            Some("card-cycle-0001"),
+        );
+        assert_eq!((status, &card["cycle_id"]), (200, &json!(1)), "{card}");
+    }
+    let changes = "SELECT COUNT(*) FROM event WHERE kind = 'issue.updated'";
+    assert_eq!(count(&db, changes), 1);
+    let (status, _) = call(&addr, &owner, "PUT", path, Some(json!({})), None);
+    assert_eq!(status, 422, "an empty body must not take the card out");
+
+    let user = ok(
+        &addr,
+        &owner,
+        "POST",
+        "/api/v1/users",
+        Some(json!({"name": "bot"})),
+    );
+    let body = json!({"name": "bot", "scope": "write", "user_id": user["id"]});
+    let agent = ok(&addr, &owner, "POST", "/api/v1/keys", Some(body))["key"]
+        .as_str()
+        .expect("key")
+        .to_string();
+    let (status, reply) = call(
+        &addr,
+        &agent,
+        "PUT",
+        path,
+        Some(json!({"cycle_id": null})),
+        None,
+    );
+    assert_eq!(status, 403, "{reply}");
+    let out = json!({"issue": "AA-1", "cycle": null});
+    let refused = tool(&addr, &agent, "set_card_cycle", out.clone());
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let read = tool(&addr, &agent, "get_issue", json!({"issue": "AA-1"}));
+    assert_eq!(read["result"]["structuredContent"]["cycle_id"], 1, "{read}");
+
+    let taken = tool(&addr, &owner, "set_card_cycle", out);
+    assert_eq!(
+        taken["result"]["structuredContent"]["cycle_id"],
+        Value::Null,
+        "{taken}"
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM cycle_card"), 0);
+    drop(server);
+    assert_checks_green(&db, "after the assignments");
+}

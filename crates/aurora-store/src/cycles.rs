@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::failpoints::{self, Point};
-use crate::issues::present;
+use crate::issues::{self, IssueDetail, present};
 use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found, refusal};
 
 pub const MAX_NAME_CHARS: usize = 200;
@@ -403,6 +403,72 @@ pub fn set_cycle_state(
         &json!({ "name": current.name, "from": from, "to": to }),
     )?;
     find(tx, project.id, id)
+}
+
+/// Puts a card in a cycle that is not closed, or takes it out (`None`). The
+/// card leaves the cycle it was in; its closed cycles keep it. Asking for what
+/// is already so changes nothing and emits no event.
+pub fn set_card_cycle(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    cycle: Option<i64>,
+) -> Result<IssueDetail, StoreError> {
+    require_owner(actor)?;
+    let project = get_project(tx, project_key)?;
+    let card = issues::get_issue(tx, project_key, number)?;
+    let (card_id, current) = (card.issue.id, card.issue.cycle_id);
+    if let Some(id) = cycle
+        && find(tx, project.id, id)?.state == CycleState::Closed
+    {
+        return Err(conflict("a closed cycle cannot be changed"));
+    }
+    if current == cycle {
+        return Ok(card);
+    }
+    if let Some(from) = current {
+        tx.execute(
+            "DELETE FROM cycle_card WHERE cycle_id = ?1 AND issue_id = ?2",
+            [from, card_id],
+        )?;
+    }
+    if let Some(to) = cycle {
+        tx.execute(
+            "INSERT INTO cycle_card (cycle_id, issue_id, added) VALUES (?1, ?2, ?3)",
+            params![to, card_id, now],
+        )?;
+    }
+    tx.execute(
+        "UPDATE issue SET updated = ?1 WHERE id = ?2",
+        [now, card_id],
+    )?;
+    // An update of the card, so its history, the live pages and every consumer
+    // of card changes see it.
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "issue",
+        card_id,
+        "issue.updated",
+        &json!({ "changes": { "cycle": { "from": current, "to": cycle } } }),
+    )?;
+    issues::get_issue(tx, project_key, number)
+}
+
+/// The closed cycles that hold the card, in the order of the list.
+pub fn closed_cycles_of(conn: &Connection, issue_id: i64) -> Result<Vec<i64>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT c.id FROM cycle_card m JOIN cycle c ON c.id = m.cycle_id
+         WHERE m.issue_id = ?1 AND c.state = 'closed' ORDER BY c.position, c.id",
+    )?;
+    let ids = stmt
+        .query_map([issue_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
 }
 
 /// Takes the initiative off every cycle that names it, before it is deleted.

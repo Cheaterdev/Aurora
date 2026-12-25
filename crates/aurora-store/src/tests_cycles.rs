@@ -301,3 +301,74 @@ async fn the_schema_keeps_a_card_in_one_cycle_that_is_not_closed() {
     w.state(first, CycleState::Closed).await.unwrap();
     add(second, card).await.unwrap();
 }
+
+#[tokio::test]
+async fn the_owner_moves_a_card_between_cycles_and_closed_ones_keep_it() {
+    let w = world().await;
+    let first = w.made("First").await;
+    let second = w.made("Second").await;
+    let owner = w.owner;
+    let number = w
+        .store
+        .write(move |tx| {
+            let card = NewIssue {
+                title: "here".into(),
+                ..NewIssue::default()
+            };
+            Ok(create_issue(tx, 3, "TRK", card)?.issue.number)
+        })
+        .await
+        .unwrap();
+    let set = async |actor: Principal, cycle: Option<i64>| {
+        w.store
+            .write(move |tx| cycles::set_card_cycle(tx, 7, &actor, "TRK", number, cycle))
+            .await
+            .map(|card| card.issue.cycle_id)
+    };
+    let events = async || {
+        w.store
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM event WHERE kind = 'issue.updated'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+
+    let member = Principal {
+        role: Role::Member,
+        ..owner
+    };
+    let err = set(member, Some(first)).await.unwrap_err();
+    assert!(matches!(rejection(err), Rejection::Forbidden(_)));
+
+    assert_eq!(set(owner, Some(first)).await.unwrap(), Some(first));
+    assert_eq!(set(owner, Some(first)).await.unwrap(), Some(first));
+    assert_eq!(events().await, 1);
+    assert_eq!(set(owner, Some(second)).await.unwrap(), Some(second));
+    assert_eq!(set(owner, None).await.unwrap(), None);
+    assert!(set(owner, Some(second + 100)).await.is_err());
+
+    set(owner, Some(first)).await.unwrap();
+    w.state(first, CycleState::Closed).await.unwrap();
+    let err = set(owner, Some(first)).await.unwrap_err();
+    assert!(matches!(rejection(err), Rejection::Conflict(_)));
+    // Nothing to take it out of: the closed cycle keeps the card.
+    assert_eq!(set(owner, None).await.unwrap(), None);
+    assert_eq!(set(owner, Some(second)).await.unwrap(), Some(second));
+    let closed = w
+        .store
+        .read(|c| {
+            let id = c.query_row("SELECT id FROM issue WHERE title = 'here'", [], |row| {
+                row.get(0)
+            })?;
+            cycles::closed_cycles_of(c, id)
+        })
+        .await
+        .unwrap();
+    assert_eq!(closed, [first]);
+    w.invariants_hold().await;
+}

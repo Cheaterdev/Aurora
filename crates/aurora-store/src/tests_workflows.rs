@@ -489,6 +489,7 @@ async fn upgrade_switches_off_block_workflows_only_when_the_engine_is_off() {
         let old = Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..100])
             .unwrap();
         old.write(|tx| {
+            tx.execute_batch(crate::tests_idea_conversion::NO_CYCLES)?;
             tx.execute_batch(
                 r#"INSERT INTO user (id, name, kind, role) VALUES (1, 'owner', 'human', 'owner');"#,
             )?;
@@ -554,6 +555,7 @@ async fn upgrade_switches_off_block_workflows_only_when_the_engine_is_off() {
                     ],
                 )?;
             }
+            tx.execute_batch(crate::tests_idea_conversion::DROP_NO_CYCLES)?;
             Ok(())
         })
         .await
@@ -602,6 +604,7 @@ async fn upgrade_switches_off_workflows_whose_node_less_links_would_start_acting
     let old =
         Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..98]).unwrap();
     old.write(|tx| {
+        tx.execute_batch(crate::tests_idea_conversion::NO_CYCLES)?;
         tx.execute_batch(
             r#"INSERT INTO user (id, name, kind, role) VALUES (1, 'owner', 'human', 'owner');"#,
         )?;
@@ -683,6 +686,7 @@ async fn upgrade_switches_off_workflows_whose_node_less_links_would_start_acting
                 rusqlite::params![id, name, links[0]["key"].as_str(), issue, column],
             )?;
         }
+        tx.execute_batch(crate::tests_idea_conversion::DROP_NO_CYCLES)?;
         Ok(())
     })
     .await

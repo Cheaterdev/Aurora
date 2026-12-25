@@ -738,6 +738,11 @@ fn api_tables() -> (Table, Table) {
             &["GET", "PUT"],
             get(areas::get_areas).put(areas::put_areas),
         )
+        .route(
+            "/projects/{key}/issues/{number}/cycle",
+            &["PUT"],
+            put(set_card_cycle),
+        )
         .route("/projects/{key}/areas", &["GET"], get(areas::get_map))
         .route(
             "/projects/{key}/notes",
@@ -2991,6 +2996,26 @@ async fn set_cycle_state(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
         cycles::set_cycle_state(tx, now_millis(), &actor, &key, id, body.state)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardCycleBody {
+    // Required, so an empty body does not take the card out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    cycle_id: Option<i64>,
+}
+
+async fn set_card_cycle(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<CardCycleBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        cycles::set_card_cycle(tx, now_millis(), &actor, &key, number, body.cycle_id)
     })
     .await
 }

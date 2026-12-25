@@ -294,6 +294,8 @@ fn id(value: &Value) -> i64 {
 
 /// The ids of the entities the samples act on.
 struct World {
+    /// A cycle of TRK for the card assignment samples.
+    cycle: i64,
     /// Idea number and proposal id of the two planned ideas.
     proposals: [(i64, i64); 2],
     /// Two approved ideas nothing was proposed for: number, requirement id and
@@ -1220,7 +1222,17 @@ async fn build_world(s: &Server) -> World {
     let int_repo = integration_world(s).await;
     let (review, reviewers, commented_review, review_thread) = review_world(s).await;
     let (copy_repo, kept_run) = kept_copy_world(s).await;
+    let cycle = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/cycles",
+            Some(json!({"name": "Sample"})),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap();
     World {
+        cycle,
         _copy_repo: copy_repo,
         kept_run,
         _int_repo: int_repo,
@@ -2160,6 +2172,34 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"areas": ["docs", "@store"]}),
             json!({"areas": ["crates"]}),
         ),
+        sample(
+            "POST",
+            "/projects/{key}/cycles",
+            &format!("{p}/cycles"),
+            201,
+        )
+        .body(json!({"name": "New cycle"}), json!({"name": "Other cycle"})),
+        sample(
+            "PATCH",
+            "/projects/{key}/cycles/{id}",
+            &format!("{p}/cycles/{}", w.cycle),
+            200,
+        )
+        .body(json!({"objective": "Ship"}), json!({"objective": "Wait"})),
+        sample(
+            "POST",
+            "/projects/{key}/cycles/{id}/state",
+            &format!("{p}/cycles/{}/state", w.cycle),
+            200,
+        )
+        .body(json!({"state": "open"}), json!({"state": "closed"})),
+        sample(
+            "PUT",
+            "/projects/{key}/issues/{number}/cycle",
+            &format!("{p}/issues/9/cycle"),
+            200,
+        )
+        .body(json!({"cycle_id": w.cycle}), json!({"cycle_id": null})),
         sample("PUT", "/projects/{key}/notes", &format!("{p}/notes"), 200).body(
             json!({"document_id": d(0)}),
             json!({"document_id": d(1)}),
@@ -3773,6 +3813,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "set_issue_areas",
             json!({"issue": "TRK-5", "areas": ["docs"]}),
             json!({"issue": "TRK-5", "areas": ["crates"]}),
+        ),
+        (
+            "set_card_cycle",
+            json!({"issue": "TRK-5", "cycle": w.cycle}),
+            json!({"issue": "TRK-5", "cycle": null}),
         ),
         (
             "pin_coordinator_notes",

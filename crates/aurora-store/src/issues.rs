@@ -99,6 +99,8 @@ pub struct Issue {
     pub parent: Option<i64>,
     /// The initiative of the same project this issue counts towards.
     pub initiative_id: Option<i64>,
+    /// The cycle that is not closed and holds the card.
+    pub cycle_id: Option<i64>,
     pub priority: Option<Priority>,
     pub position: f64,
     pub created: i64,
@@ -261,7 +263,9 @@ const ISSUE_COLUMNS: &str = concat!(
                JOIN \"column\" bc ON bc.id = b.column_id
               WHERE l.kind = 'blocks' AND l.to_issue_id = i.id AND ",
     open_blocker!(),
-    "), i.initiative_id, i.context_id"
+    "), i.initiative_id, i.context_id,
+            (SELECT m.cycle_id FROM cycle_card m JOIN cycle y ON y.id = m.cycle_id
+              WHERE m.issue_id = i.id AND y.state <> 'closed')"
 );
 
 const ISSUE_ORDER: &str = "ORDER BY c.position, i.position, i.id";
@@ -283,6 +287,7 @@ fn issue_row(row: &Row<'_>) -> rusqlite::Result<Issue> {
         context_id: row.get(18)?,
         parent: row.get(9)?,
         initiative_id: row.get(17)?,
+        cycle_id: row.get(19)?,
         priority: row.get(10)?,
         position: row.get(11)?,
         created: row.get(12)?,

@@ -14,6 +14,12 @@ use crate::{Store, documents, invariants};
 
 pub(crate) const BEFORE: usize = 103;
 
+/// Reading a card asks for its cycle, which an old schema cannot say: stand-ins
+/// with no cycle, to drop again before the upgrade.
+pub(crate) const NO_CYCLES: &str = "CREATE VIEW cycle AS SELECT 0 AS id, '' AS state;
+     CREATE VIEW cycle_card AS SELECT 0 AS cycle_id, 0 AS issue_id";
+pub(crate) const DROP_NO_CYCLES: &str = "DROP VIEW cycle_card; DROP VIEW cycle";
+
 const STAGES: [(Stage, &str); 9] = [
     (Stage::Draft, "proposed"),
     (Stage::Proposed, "proposed"),
@@ -37,6 +43,7 @@ pub(crate) async fn old_database(path: &Path) {
             // The writes below ask which initiatives are ideas, which this
             // schema cannot say yet: none are.
             tx.execute_batch("CREATE VIEW idea_record AS SELECT 0 AS id, 0 AS initiative_id")?;
+            tx.execute_batch(NO_CYCLES)?;
             create_project(tx, 1, "TRK", "Tracker", None)?;
             let named = |name: &str| NewInitiative {
                 name: name.into(),
@@ -130,6 +137,7 @@ pub(crate) async fn old_database(path: &Path) {
                 [planning],
             )?;
             tx.execute_batch("DROP VIEW idea_record")?;
+            tx.execute_batch(DROP_NO_CYCLES)?;
             Ok(())
         })
         .await

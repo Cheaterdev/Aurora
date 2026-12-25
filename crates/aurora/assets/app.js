@@ -786,7 +786,7 @@
     ticked.forEach(function (item) {
       (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
     });
-    var field = { label: 'labels', assignee: 'assignee', initiative: 'initiative', context: 'context' };
+    var field = { label: 'labels', assignee: 'assignee', initiative: 'initiative', context: 'context', cycle: 'cycle' };
     $$('.card', board).forEach(function (card) {
       var shown = !words || (card.dataset.text || '').indexOf(words) !== -1;
       Object.keys(rules).forEach(function (rule) {
@@ -2583,6 +2583,9 @@
     }
     if (field === 'column') {
       return api('POST', issuePath() + '/move', { column_id: Number(value) });
+    }
+    if (field === 'cycle') {
+      return api('PUT', issuePath() + '/cycle', { cycle_id: nullableNumber(value) });
     }
     var payload = {};
     if (field === 'title' || field === 'description') {

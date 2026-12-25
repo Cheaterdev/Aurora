@@ -213,6 +213,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_blocks` | ISSUE, or **run** | yes | - |
 | `get_inbox` | project, kind | yes | - |
 | `set_issue_areas` | ISSUE, **areas**, request_id | no | - |
+| `set_card_cycle` | ISSUE, **cycle**, request_id | no | - |
 | `get_area_map` | **project** | yes | - |
 | `get_coordinator_notes` | **project** | yes | - |
 | `pin_coordinator_notes` | **project**, **document**, request_id | no | - |
@@ -746,11 +747,19 @@ overwriting a newer edit. Optional `request_id`.
 ### `list_cycles`
 
 `project`; optional `state` (`planned`, `open`, `paused`, `closed`). The cycles
-in their order, as in "Cycles" of `api.md`. There is no tool that writes one.
+in their order, as in "Cycles" of `api.md`. There is no tool that creates a
+cycle or changes its state.
 
 ### `get_cycle`
 
 `project`, `id`. One cycle.
+
+### `set_card_cycle`
+
+`cycle` (the id of a cycle that is not closed, or `null` to take the card out),
+`issue` or `project` and `number`; optional `request_id`. Owner keys only. The
+card leaves the cycle it was in. Answers `{issue, cycle_id}`; `get_issue` and
+`list_issues` show `cycle_id` too.
 
 ### `list_initiatives`
 

@@ -327,6 +327,7 @@ async fn tools_list_describes_every_tool() {
         "create_follow_up",
         "get_issue_areas",
         "set_issue_areas",
+        "set_card_cycle",
         "search",
         "list_documents",
         "get_document",
