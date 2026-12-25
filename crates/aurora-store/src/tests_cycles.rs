@@ -372,3 +372,251 @@ async fn the_owner_moves_a_card_between_cycles_and_closed_ones_keep_it() {
     assert_eq!(closed, [first]);
     w.invariants_hold().await;
 }
+
+mod hold {
+    use serde_json::json;
+
+    use super::{World, world};
+    use crate::agents::{self, NewAgent};
+    use crate::areas;
+    use crate::cycles::{self, CycleState};
+    use crate::events::{self, EventFilter};
+    use crate::runs::{self, Limits, NewRun, RunReason, RunStatus};
+    use crate::tests_support::issues::{NewIssue, create_issue};
+    use crate::{Store, why_blocked};
+
+    fn limits() -> Limits {
+        Limits {
+            max_runs: 10,
+            max_queued_per_agent: 1,
+            max_queue_wait_ms: 100,
+        }
+    }
+
+    /// Cards TRK-1 to TRK-3 and an agent that may run them all at once.
+    async fn setup(w: &World) -> i64 {
+        let actor = w.owner;
+        w.store
+            .write(move |tx| {
+                for n in 0..3 {
+                    let card = NewIssue {
+                        title: format!("card {n}"),
+                        ..NewIssue::default()
+                    };
+                    create_issue(tx, 2, "TRK", card)?;
+                }
+                let new = NewAgent {
+                    name: Some("builder".into()),
+                    command: "x".into(),
+                    projects: vec!["TRK".into()],
+                    max_concurrent: Some(10),
+                    ..NewAgent::default()
+                };
+                Ok(agents::create_agent(tx, 3, &actor, new)?.id)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn start(
+        store: &Store,
+        agent: i64,
+        number: i64,
+        reason: RunReason,
+        at: i64,
+    ) -> runs::Run {
+        store
+            .write(move |tx| {
+                let new = NewRun {
+                    agent_id: agent,
+                    project: "TRK".into(),
+                    number,
+                    reason,
+                    trigger_event_id: None,
+                    message: Some("hello".into()),
+                    template_source: Some("inline".into()),
+                    template_id: None,
+                    edited: true,
+                    boot_id: "boot-1".into(),
+                    failed: None,
+                    worktree_root: None,
+                    base_branch: None,
+                    comment_id: None,
+                    limits: Some(limits()),
+                };
+                Ok(runs::create_run(tx, at, None, new)?.run)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// How many runs a scheduler pass started, and how many it canceled.
+    async fn pass(store: &Store, at: i64) -> (usize, usize) {
+        let done = store
+            .write(move |tx| runs::schedule(tx, at, "boot-2", None, &limits(), true))
+            .await
+            .unwrap();
+        (done.promoted.len(), done.canceled.len())
+    }
+
+    async fn require(w: &World, on: bool) -> bool {
+        let actor = w.owner;
+        w.store
+            .write(move |tx| cycles::set_required(tx, 4, &actor, "TRK", on))
+            .await
+            .unwrap()
+    }
+
+    async fn assign(w: &World, number: i64, cycle: Option<i64>) {
+        let actor = w.owner;
+        w.store
+            .write(move |tx| cycles::set_card_cycle(tx, 5, &actor, "TRK", number, cycle))
+            .await
+            .unwrap();
+    }
+
+    async fn waiting(store: &Store) -> Vec<(&'static str, String)> {
+        store
+            .read(|c| runs::queue_view(c, None, None))
+            .await
+            .unwrap()
+            .queued
+            .into_iter()
+            .map(|e| (e.waiting_on, e.reason))
+            .collect()
+    }
+
+    fn held(why: &str) -> (&'static str, String) {
+        (
+            "cycle",
+            format!("{why}; only cards of the open cycle start"),
+        )
+    }
+
+    #[tokio::test]
+    async fn it_is_off_by_default_and_only_the_owner_turns_it_on() {
+        let w = world().await;
+        let agent = setup(&w).await;
+        let run = start(&w.store, agent, 1, RunReason::Assigned, 10).await;
+        assert_eq!(run.status, RunStatus::Starting);
+
+        let member = crate::auth::Principal {
+            role: crate::auth::Role::Member,
+            ..w.owner
+        };
+        let refused = w
+            .store
+            .write(move |tx| cycles::set_required(tx, 11, &member, "TRK", true))
+            .await;
+        assert!(refused.is_err());
+        assert!(require(&w, true).await);
+        assert!(!require(&w, true).await);
+    }
+
+    #[tokio::test]
+    async fn a_run_outside_the_open_cycle_waits_and_the_reason_is_shown() {
+        let w = world().await;
+        let agent = setup(&w).await;
+        require(&w, true).await;
+        let cycle = w.made("First").await;
+        assign(&w, 1, Some(cycle)).await;
+
+        // Held runs do not fill the queue, and a mention is held too.
+        let first = start(&w.store, agent, 1, RunReason::Mentioned, 10).await;
+        let second = start(&w.store, agent, 2, RunReason::Assigned, 10).await;
+        assert_eq!(first.status, RunStatus::Queued);
+        assert_eq!(second.status, RunStatus::Queued);
+        assert_eq!(
+            waiting(&w.store).await,
+            [
+                held("the card's cycle \"First\" is planned"),
+                held("the card is in no cycle")
+            ]
+        );
+        let why = w
+            .store
+            .read(|c| why_blocked::for_issue(c, "TRK", 1))
+            .await
+            .unwrap();
+        assert_eq!(why.blocks.len(), 1);
+        assert_eq!(why.blocks[0].gate, cycles::CYCLE_HOLD_GATE);
+
+        // "Run anyway" does not lift it.
+        let (actor, id) = (w.owner, first.id);
+        let released = w
+            .store
+            .write(move |tx| areas::override_hold(tx, 11, &actor, id))
+            .await;
+        assert!(released.is_err());
+        // Nor does the queue-wait limit run out while it is held.
+        assert_eq!(pass(&w.store, 1000).await, (0, 0));
+
+        w.state(cycle, CycleState::Open).await.unwrap();
+        assert_eq!(pass(&w.store, 1001).await, (1, 0));
+        assert_eq!(waiting(&w.store).await, [held("the card is in no cycle")]);
+        require(&w, false).await;
+        assert_eq!(pass(&w.store, 1002).await, (1, 0));
+    }
+
+    #[tokio::test]
+    async fn pausing_leaves_running_runs_alone_and_the_hold_survives_a_restart() {
+        let w = world().await;
+        let agent = setup(&w).await;
+        require(&w, true).await;
+        let cycle = w.made("First").await;
+        assign(&w, 1, Some(cycle)).await;
+        assign(&w, 2, Some(cycle)).await;
+        w.state(cycle, CycleState::Open).await.unwrap();
+        let running = start(&w.store, agent, 1, RunReason::Assigned, 10).await;
+        assert_eq!(running.status, RunStatus::Starting);
+
+        w.state(cycle, CycleState::Paused).await.unwrap();
+        let next = start(&w.store, agent, 2, RunReason::Assigned, 11).await;
+        assert_eq!(next.status, RunStatus::Queued);
+        assert_eq!(pass(&w.store, 12).await, (0, 0));
+        let id = running.id;
+        let still = w.store.read(move |c| runs::get_run(c, id)).await.unwrap();
+        assert_eq!(still.run.status, RunStatus::Starting);
+
+        let World { store, owner, _dir } = w;
+        drop(store);
+        let store = Store::open(_dir.path().join("test.db")).unwrap();
+        let w = World { store, owner, _dir };
+        assert_eq!(pass(&w.store, 500).await, (0, 0));
+        assert_eq!(
+            waiting(&w.store).await,
+            [held("the card's cycle \"First\" is paused")]
+        );
+        w.state(cycle, CycleState::Open).await.unwrap();
+        assert_eq!(pass(&w.store, 501).await, (1, 0));
+
+        w.state(cycle, CycleState::Closed).await.unwrap();
+        let last = start(&w.store, agent, 3, RunReason::Assigned, 502).await;
+        assert_eq!(last.status, RunStatus::Queued);
+        w.invariants_hold().await;
+    }
+
+    #[tokio::test]
+    async fn a_condition_can_ask_whether_the_card_is_in_the_open_cycle() {
+        let w = world().await;
+        setup(&w).await;
+        let cycle = w.made("First").await;
+        assign(&w, 1, Some(cycle)).await;
+        let holds = async |value: bool| {
+            w.store
+                .read(move |c| {
+                    let created = events::read_events(c, 0, None, &EventFilter::default())?
+                        .into_iter()
+                        .find(|e| e.kind == "issue.created")
+                        .unwrap();
+                    let condition = json!({"field": "in_open_cycle", "op": "eq", "value": value});
+                    crate::automations::condition_holds(c, &condition, &created)
+                })
+                .await
+                .unwrap()
+        };
+        assert!(holds(false).await);
+        w.state(cycle, CycleState::Open).await.unwrap();
+        assert!(holds(true).await);
+    }
+}

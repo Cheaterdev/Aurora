@@ -17,7 +17,7 @@ pub const MAX_LINES: usize = 10;
 /// What a field list offers for a payload field; its name is typed beside it.
 pub const PAYLOAD: &str = "payload.";
 
-pub const FIELDS: [(&str, &str); 16] = [
+pub const FIELDS: [(&str, &str); 17] = [
     ("run_outcome", "Run outcome"),
     ("run_agent", "Run's agent"),
     ("run_agent_id", "Run's agent id"),
@@ -33,6 +33,7 @@ pub const FIELDS: [(&str, &str); 16] = [
     ("assignee_id", "Assignee"),
     ("actor_id", "Who caused it"),
     ("title", "Title"),
+    ("in_open_cycle", "In the open cycle"),
     (PAYLOAD, "Field of the event\u{2026}"),
 ];
 
@@ -171,6 +172,7 @@ pub fn values(field: &str, choices: &Choices) -> Vec<(String, String)> {
             all.push(("null".into(), "none".into()));
             all
         }
+        "in_open_cycle" => vec![("true".into(), "yes".into()), ("false".into(), "no".into())],
         "column_id" | "from_column_id" | "to_column_id" => by_id(&choices.columns),
         "labels" => by_id(&choices.labels),
         "type_id" => by_id(&choices.types),
@@ -200,6 +202,10 @@ fn typed(field: &str, text: &str) -> Value {
                 .map_or_else(|_| Value::from(text), Value::from),
         },
         "priority" if text == "null" => Value::Null,
+        "in_open_cycle" => text
+            .trim()
+            .parse::<bool>()
+            .map_or_else(|_| Value::from(text), Value::from),
         PAYLOAD => match serde_json::from_str::<Value>(text) {
             Ok(v @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_))) => v,
             _ => Value::from(text),

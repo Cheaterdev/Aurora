@@ -67,6 +67,7 @@ pub const OVERRIDDEN_EVENT: &str = "gate.overridden";
 pub static REGISTRY: &[&dyn Gate] = &[
     &crate::areas::AreaHold,
     &crate::blocker_hold::BlockerHold,
+    &crate::cycles::CycleHold,
     &crate::workflow_engine::WorkflowPause,
     &crate::workflow_engine::WorkflowLimit::NOW,
     &crate::workflow_engine::CreationCap::NOW,
@@ -197,6 +198,8 @@ pub enum Owner {
     Review,
     /// Validation: the checks integration waits for.
     Validation,
+    /// Cycles: the project starts only cards of its open cycle.
+    Cycles,
 }
 
 /// Whether a block clears by itself.

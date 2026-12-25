@@ -60,7 +60,8 @@ pub(super) enum Save {
 
 /// What a section draws from.
 pub(super) enum Section {
-    General,
+    /// The open-cycle switch, for the owner.
+    General(Option<bool>),
     Columns(Vec<Column>, IssueCounts),
     Types(Vec<IssueType>, IssueCounts),
     Labels(Vec<Label>, IssueCounts),
@@ -154,7 +155,12 @@ fn load(
         return Err(Rejection::NotFound("section".into()).into());
     }
     Ok(match name {
-        "general" => Section::General,
+        "general" => Section::General(
+            actor
+                .is_owner()
+                .then(|| aurora_store::cycles::required(conn, project.id))
+                .transpose()?,
+        ),
         "columns" => Section::Columns(
             projects::list_columns(conn, key)?,
             projects::issue_counts(conn, project.id)?,

@@ -704,6 +704,11 @@ fn api_tables() -> (Table, Table) {
             post(override_review),
         )
         .route(
+            "/projects/{key}/cycle-requirement",
+            &["GET", "PUT"],
+            get(get_cycle_requirement).put(put_cycle_requirement),
+        )
+        .route(
             "/projects/{key}/validation-requirement",
             &["GET", "PUT"],
             get(get_validation_requirement).put(put_validation_requirement),
@@ -2224,6 +2229,40 @@ async fn put_integration_setting(
     idem::json(&store, StatusCode::OK, move |tx| {
         aurora_store::integration::set_allowed(tx, now_millis(), &actor, &key, body.allowed)?;
         Ok(json!({ "allowed": body.allowed }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CycleRequirement {
+    required: bool,
+}
+
+/// Whether agents start only cards of the project's open cycle: `{required}`.
+async fn get_cycle_requirement(
+    State(store): State<Store>,
+    Path(key): Path<String>,
+) -> ApiResult<Response> {
+    let required = store
+        .read(move |c| {
+            let project = projects::get_project(c, &key)?;
+            aurora_store::cycles::required(c, project.id)
+        })
+        .await?;
+    Ok(Json(json!({ "required": required })).into_response())
+}
+
+/// Turns that requirement on or off (the owner only); answers `{required}`.
+async fn put_cycle_requirement(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<CycleRequirement>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::cycles::set_required(tx, now_millis(), &actor, &key, body.required)?;
+        Ok(json!({ "required": body.required }))
     })
     .await
 }

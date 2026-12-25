@@ -3512,7 +3512,7 @@ fn queue_panel(data: &AgentData) -> Markup {
                             span.meta {
                                 @if entry.waiting_on == "context" {
                                     (aurora_store::runs::CONTEXT_BUSY)
-                                } @else if matches!(entry.waiting_on, "area" | "blocked") {
+                                } @else if matches!(entry.waiting_on, "area" | "blocked" | "cycle") {
                                     (entry.reason)
                                 } @else if entry.waiting_on == "agent" {
                                     "waiting for this agent's limit"
@@ -4842,7 +4842,7 @@ fn run_alerts(data: &RunPageData) -> Markup {
                         }
                     }
                 }
-            } @else if run.status == RunStatus::Queued && !data.hold_blocked {
+            } @else if run.status == RunStatus::Queued && !data.hold_blocked && !data.hold_cycle {
                 div.alert.queue-note role="status" {
                     (shell::icon(listing::ICON_CLOCK))
                     h2 { "Waiting for a free slot" }
@@ -4860,13 +4860,16 @@ fn run_alerts(data: &RunPageData) -> Markup {
                     h2 { "Held: " (hold) }
                     section {
                         p {
-                            @if data.hold_blocked {
+                            @if data.hold_cycle {
+                                "It starts by itself once its card is in the open cycle."
+                            } @else if data.hold_blocked {
                                 "It starts by itself when its blockers are done."
                             } @else {
                                 "It starts when that run is done."
                             }
                         }
-                        @if data.user.kind == "human" {
+                        // "Run anyway" does not lift a cycle hold.
+                        @if data.user.kind == "human" && !data.hold_cycle {
                             button.btn data-variant="outline" data-size="sm" type="button" data-action="override-hold" data-run-id=(run.id) {
                                 "Run anyway"
                             }

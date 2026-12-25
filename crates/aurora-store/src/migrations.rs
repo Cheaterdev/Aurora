@@ -562,6 +562,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: VALIDATION_RULES_INTO_WORKFLOWS,
         sql: include_str!("../migrations/0110_validation_rules_into_workflows.sql"),
     },
+    Migration {
+        version: 111,
+        name: "require_open_cycle",
+        sql: include_str!("../migrations/0111_require_open_cycle.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].

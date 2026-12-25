@@ -5,6 +5,12 @@
 //! [`crate::initiatives`]. Every write appends its event in the same
 //! transaction. Only an owner writes; anyone who sees the project reads. A
 //! project has at most one `open` cycle, and `closed` is final.
+//!
+//! A project may ask that agents start only cards of its open cycle (off by
+//! default). Its runs of other cards then wait in the queue, held by the gate
+//! [`CycleHold`]; runs that already started are left alone. Nothing about the
+//! wait is stored, so it survives a restart. The same membership is the
+//! workflow condition field `in_open_cycle` ([`in_open_cycle`]).
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -14,6 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::failpoints::{self, Point};
+use crate::gates::{Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, present};
 use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found, refusal};
 
@@ -469,6 +476,158 @@ pub fn closed_cycles_of(conn: &Connection, issue_id: i64) -> Result<Vec<i64>, St
         .query_map([issue_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(ids)
+}
+
+/// Whether the card is in its project's open cycle.
+pub fn in_open_cycle(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM cycle_card m JOIN cycle c ON c.id = m.cycle_id
+                        WHERE m.issue_id = ?1 AND c.state = 'open')",
+        [issue_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether agents start only cards of the project's open cycle.
+pub fn required(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+    let on: Option<bool> = conn
+        .query_row(
+            "SELECT require_open_cycle <> 0 FROM project WHERE id = ?1",
+            [project_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    on.ok_or_else(|| not_found("project"))
+}
+
+/// Turns the requirement on or off; the owner only. One `project.updated`
+/// event `{require_open_cycle}` when it changed; `false` and nothing written
+/// when it was so already.
+pub fn set_required(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    key: &str,
+    on: bool,
+) -> Result<bool, StoreError> {
+    require_owner(actor)?;
+    let project = get_project(tx, key)?;
+    if required(tx, project.id)? == on {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE project SET require_open_cycle = ?1 WHERE id = ?2",
+        params![on, project.id],
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "project",
+        project.id,
+        "project.updated",
+        &json!({ "require_open_cycle": on }),
+    )?;
+    Ok(true)
+}
+
+/// A condition on a run `q`: it is queued and waits for its card to be in the
+/// open cycle.
+pub(crate) const WAITS: &str = "(q.status = 'queued'
+      AND EXISTS (SELECT 1 FROM project cp
+                  WHERE cp.id = q.project_id AND cp.require_open_cycle <> 0)
+      AND NOT EXISTS (SELECT 1 FROM cycle_card cm JOIN cycle cc ON cc.id = cm.cycle_id
+                      WHERE cm.issue_id = q.issue_id AND cc.state = 'open'))";
+
+/// The name of [`CycleHold`] in decision events.
+pub const CYCLE_HOLD_GATE: &str = "cycle";
+
+/// Whether this queued run waits for the open cycle now.
+pub(crate) fn queued_waits(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM run q WHERE q.id = ?1 AND {WAITS})"),
+        [run_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The block on starting a run of the card, if the project's requirement holds
+/// it back.
+fn hold_on(conn: &Connection, issue_id: i64) -> Result<Option<Block>, StoreError> {
+    let asked: bool = conn.query_row(
+        "SELECT p.require_open_cycle <> 0 FROM issue i JOIN project p ON p.id = i.project_id
+         WHERE i.id = ?1",
+        [issue_id],
+        |row| row.get(0),
+    )?;
+    if !asked || in_open_cycle(conn, issue_id)? {
+        return Ok(None);
+    }
+    let own: Option<(String, CycleState)> = conn
+        .query_row(
+            "SELECT c.name, c.state FROM cycle_card m JOIN cycle c ON c.id = m.cycle_id
+             WHERE m.issue_id = ?1 AND c.state <> 'closed'",
+            [issue_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (why, lasting) = match own {
+        Some((name, state)) => (
+            format!("the card's cycle \"{name}\" is {}", state.as_str()),
+            Lasting::Temporary,
+        ),
+        None => ("the card is in no cycle".to_string(), Lasting::Permanent),
+    };
+    Ok(Some(Block {
+        reason: format!("{why}; only cards of the open cycle start"),
+        owner: Owner::Cycles,
+        lasting,
+        lift: Lift::Nobody,
+    }))
+}
+
+/// The requirement as an execution gate, guarding the start of a run. No run
+/// is exempt and "Run anyway" does not lift it: the card joins the open cycle,
+/// or the owner changes the cycle or the setting.
+pub struct CycleHold;
+
+impl Gate for CycleHold {
+    fn name(&self) -> &'static str {
+        CYCLE_HOLD_GATE
+    }
+
+    fn guards(&self, operation: Operation) -> bool {
+        operation == Operation::StartRun
+    }
+
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &["cycle.state_changed", "issue.updated", "project.updated"]
+    }
+
+    fn check(
+        &self,
+        conn: &Connection,
+        _: Operation,
+        subject: &Subject,
+    ) -> Result<Verdict, StoreError> {
+        let issue = match *subject {
+            Subject::Issue { issue_id, .. } => Some(issue_id),
+            Subject::Run { run_id, .. } => conn
+                .query_row(
+                    "SELECT issue_id FROM run WHERE id = ?1 AND status = 'queued'",
+                    [run_id],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            Subject::Firing { .. } | Subject::Move { .. } | Subject::Change { .. } => None,
+        };
+        let block = match issue {
+            Some(issue) => hold_on(conn, issue)?,
+            None => None,
+        };
+        Ok(block.map_or(Verdict::Allow, Verdict::Block))
+    }
 }
 
 /// Takes the initiative off every cycle that names it, before it is deleted.

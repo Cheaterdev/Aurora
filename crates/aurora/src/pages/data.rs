@@ -143,6 +143,8 @@ pub struct RunPageData {
     pub hold: Option<String>,
     /// The hold includes unfinished blockers.
     pub hold_blocked: bool,
+    /// The hold includes the open cycle.
+    pub hold_cycle: bool,
     /// Every block the execution gates hold on starting the run now.
     pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
     /// The title of the run's issue; empty when it can no longer be read.
@@ -187,6 +189,9 @@ pub fn load_run(
     let hold_blocked = blocks
         .iter()
         .any(|b| b.gate == aurora_store::blocker_hold::BLOCKER_HOLD_GATE);
+    let hold_cycle = blocks
+        .iter()
+        .any(|b| b.gate == aurora_store::cycles::CYCLE_HOLD_GATE);
     let issue_title = issues::get_issue(conn, key, detail.run.issue_number)
         .map(|found| found.issue.title)
         .unwrap_or_default();
@@ -219,6 +224,7 @@ pub fn load_run(
         last_event,
         hold,
         hold_blocked,
+        hold_cycle,
         blocks,
         issue_title,
         remote_copy: aurora_store::remote_runs::remote_copy(conn, id)?,

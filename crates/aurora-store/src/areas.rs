@@ -500,19 +500,20 @@ fn claims(
     issue_id: i64,
     before: Option<(i64, i64)>,
 ) -> Result<Vec<Claim>, StoreError> {
-    // A run waiting for its blockers occupies no code: counted, it could hold
-    // back its own blocker.
+    // A run waiting for its blockers or for a cycle occupies no code: counted,
+    // it could hold back its own blocker, or a card of the open cycle.
     let mut stmt = conn.prepare(&format!(
         "SELECT q.issue_id, p.key, i.number, q.status, q.queued_at, q.id, q.project_id
          FROM run q
          JOIN project p ON p.id = q.project_id
          JOIN issue i ON i.id = q.issue_id
          WHERE q.status IN ('queued', 'starting', 'running') AND q.issue_id <> ?1
-           AND NOT {}
+           AND NOT {} AND NOT {}
            AND p.repo_path IS NOT NULL
            AND p.repo_path = (SELECT repo_path FROM project WHERE id = ?2)
          ORDER BY q.id",
-        crate::blocker_hold::WAITS
+        crate::blocker_hold::WAITS,
+        crate::cycles::WAITS
     ))?;
     let rows = stmt
         .query_map(params![issue_id, project_id], |row| {
@@ -710,6 +711,11 @@ pub fn override_hold(
             .iter()
             .map(|b| b.gate)
             .collect();
+        if blocking == [crate::cycles::CYCLE_HOLD_GATE] {
+            return Err(conflict(
+                "the run waits for the open cycle; \"Run anyway\" does not lift that",
+            ));
+        }
         let mut lifted = Vec::new();
         if blocking.contains(&crate::blocker_hold::BLOCKER_HOLD_GATE) {
             lifted.push(crate::blocker_hold::BLOCKER_HOLD_GATE);

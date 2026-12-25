@@ -140,6 +140,7 @@ use crate::blocker_hold;
 use crate::changes;
 use crate::comments::{self, NewComment};
 use crate::contexts;
+use crate::cycles;
 use crate::gates;
 use crate::issues::{self, MoveTarget};
 use crate::notifications;
@@ -1128,19 +1129,20 @@ pub fn create_run_choosing(
         // claim it (see `crate::remote_runs`).
         let remote = agent.placement == agents::PLACEMENT_WORKER;
         if context_busy || full || hold.is_some() || remote {
-            // Runs waiting for blockers do not fill the queue: a chain of
-            // blocked cards can be assigned at once.
-            let blocked = gate_blocks
-                .iter()
-                .any(|b| b.gate == blocker_hold::BLOCKER_HOLD_GATE);
+            // Runs waiting for blockers or for a cycle do not fill the queue: a
+            // chain of blocked cards, or a planned cycle, can be assigned at once.
+            let blocked = gate_blocks.iter().any(|b| {
+                b.gate == blocker_hold::BLOCKER_HOLD_GATE || b.gate == cycles::CYCLE_HOLD_GATE
+            });
             if let Some(limits) = &new.limits
                 && !blocked
             {
                 let waiting: i64 = tx.query_row(
                     &format!(
                         "SELECT COUNT(*) FROM run q WHERE q.agent_id = ?1
-                           AND q.status = 'queued' AND NOT {}",
-                        blocker_hold::WAITS
+                           AND q.status = 'queued' AND NOT {} AND NOT {}",
+                        blocker_hold::WAITS,
+                        cycles::WAITS
                     ),
                     [agent.id],
                     |row| row.get(0),
@@ -1671,6 +1673,7 @@ pub fn schedule(
         let why = if limits.max_queue_wait_ms > 0
             && now - queued_at >= limits.max_queue_wait_ms
             && !held_back(tx, id)?
+            && !cycles::queued_waits(tx, id)?
             && blocker_hold::queue_age_from(tx, id, queued_at)?
                 .is_some_and(|from| now - from >= limits.max_queue_wait_ms)
         {
@@ -1850,7 +1853,8 @@ pub struct QueueEntry {
     /// at a time per context rule); `agent`: its agent is at its own limit;
     /// `global`: the overall limit (or an older run that goes first) holds it
     /// back; `worker`: its agent is placed on a worker and none may take it
-    /// now; `blocked`: its card's blockers are not done.
+    /// now; `blocked`: its card's blockers are not done; `cycle`: its card is
+    /// not in the open cycle and the project asks for that.
     pub waiting_on: &'static str,
     /// The same in words: `blocked by TRK-n` (waiting on `blocked`),
     /// `context busy`, `touches the same code as TRK-n`
@@ -1918,7 +1922,13 @@ pub fn queue_view(
                 .blocks
                 .iter()
                 .any(|b| b.gate == blocker_hold::BLOCKER_HOLD_GATE);
-            let (waiting_on, reason) = if let Some(hold) = hold.as_ref().filter(|_| blocked) {
+            let cycle = decision
+                .blocks
+                .iter()
+                .any(|b| b.gate == cycles::CYCLE_HOLD_GATE);
+            let (waiting_on, reason) = if let Some(hold) = hold.as_ref().filter(|_| cycle) {
+                ("cycle", hold.clone())
+            } else if let Some(hold) = hold.as_ref().filter(|_| blocked) {
                 ("blocked", hold.clone())
             } else if context_busy {
                 ("context", CONTEXT_BUSY.to_string())

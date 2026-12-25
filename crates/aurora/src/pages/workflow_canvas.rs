@@ -172,6 +172,8 @@ fn condition_words(condition: &Value, depth: usize) -> String {
         ("payload.intake", "eq", "entered") => return "it enters the intake".into(),
         ("payload.intake", "eq", "edited") => return "it is edited in the intake".into(),
         ("to_state_type", "eq", state) => return format!("it goes to a {state} column"),
+        ("in_open_cycle", "eq", "true") => return "it is in the open cycle".into(),
+        ("in_open_cycle", "eq", "false") => return "it is not in the open cycle".into(),
         _ => {}
     }
     let op = match op {

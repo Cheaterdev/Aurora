@@ -106,8 +106,8 @@ fn queued_reason(conn: &Connection, run_id: i64) -> Result<Option<String>, Store
 }
 
 /// From when the queue-wait limit counts for a queued run; `None` while it
-/// does not run out. Time spent waiting for blockers does not count: the age
-/// starts again at the decision that followed the wait.
+/// does not run out. Time spent waiting for blockers or for a cycle does not
+/// count: the age starts again at the decision that followed the wait.
 pub(crate) fn queue_age_from(
     conn: &Connection,
     run_id: i64,
@@ -115,19 +115,24 @@ pub(crate) fn queue_age_from(
 ) -> Result<Option<i64>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT e.time, EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.blocks') j
-                                WHERE json_extract(j.value, '$.gate') = ?2)
+                                WHERE json_extract(j.value, '$.gate') IN (?2, ?4))
          FROM event e
          WHERE e.entity_kind = 'run' AND e.entity_id = ?1 AND e.kind = ?3
          ORDER BY e.id DESC",
     )?;
     let decisions = stmt
         .query_map(
-            params![run_id, BLOCKER_HOLD_GATE, crate::gates::DECIDED_EVENT],
+            params![
+                run_id,
+                BLOCKER_HOLD_GATE,
+                crate::gates::DECIDED_EVENT,
+                crate::cycles::CYCLE_HOLD_GATE
+            ],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    // The newest decision still names the blockers: either they hold the run,
-    // or they have just cleared and this pass is about to write that down.
+    // The newest decision still names a hold: either it holds the run, or it
+    // has just cleared and this pass is about to write that down.
     Ok(match decisions.first() {
         Some(&(_, true)) => None,
         Some(&(at, false)) if decisions.iter().any(|d| d.1) => Some(at.max(queued_at)),

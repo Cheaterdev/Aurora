@@ -10,6 +10,9 @@ Rules moved so far:
   gate `areas`, and "Run anyway" lifts it (see [The area hold](#the-area-hold));
 - a run of a blocked card waits: the gate `blockers`, also lifted by "Run
   anyway" (see [The blocker hold](#the-blocker-hold));
+- where the project asks for it, a run of a card outside the open cycle waits:
+  the gate `cycle`, which nobody lifts (see [The cycle
+  hold](#the-cycle-hold));
 - a paused workflow, round limits and budgets, and creation caps are the gates
   `workflow_pause`, `workflow_limits` and `creation_caps`; the "Waiting for a
   person" marker's Dismiss is the override of a limit (see [Workflow limits,
@@ -62,6 +65,7 @@ anyway.
 | Queue wait exceeded (`max_queue_wait_ms`) | `runs::schedule` | The queued run is canceled | runner | permanent | nobody |
 | Area hold: a run that touches the same code goes ahead | gate `areas` (`areas::AreaHold`, over `areas::hold_for` and `areas::queued_hold`), asked through `gates::evaluate` by `runs::create_run_choosing`, `runs::next_startable` and the queue view | Queued with the hold text | areas | temporary (the other run ends) | a person: "Run anyway" (`areas::override_hold`, `run.hold_overridden`) |
 | Blocker hold: the card's blockers are not done or not integrated | gate `blockers` (`blocker_hold::BlockerHold`), asked like the area hold | Queued `blocked by KEY-n` | runner | temporary (the blockers finish) | a person: "Run anyway" |
+| Cycle hold: the project starts only cards of its open cycle (off by default) | gate `cycle` (`cycles::CycleHold`), asked like the area hold | Queued, saying why the card is outside | cycles | temporary (its cycle is planned or paused) or permanent (the card is in no cycle) | nobody |
 | The run's workflow is paused, or the card carries the workflow's `hold_label` | `runs::next_startable`, `runs::held_back` | The queued run stays queued | workflow | temporary | whoever may resume the pause, or edit the card's labels |
 | Server stopping | `runs::schedule` (`start` false) | Nothing is promoted | runner | temporary | nobody |
 | Agent trigger off (`on_assign`, `on_mention`) or card outside the agent's projects | `agents::triggers_for_event` | No run is created | agent | permanent | a person editing the agent |
@@ -124,8 +128,8 @@ The interface lives in `crates/aurora-store/src/gates.rs`.
   task's change, each with its project.
 - **Output:** *allow*, or *block* with:
   - `reason`: one plain sentence for the person looking at the card or run;
-  - `owner`: `runner`, `areas`, `workflow`, `intake`, `completion`, `agent`
-    or `version_control`;
+  - `owner`: `runner`, `areas`, `workflow`, `intake`, `completion`, `agent`,
+    `version_control` or `cycles`;
   - `lasting`: `temporary` (clears by itself) or `permanent`;
   - `lift`: `nobody`, `person`, or a person or an agent holding a named right.
 - A gate implements the `Gate` trait (`name`, `guards`, `check`). It only
@@ -221,6 +225,28 @@ an agent with `on_assign` off gets no run.
 A card that has a waiting run has an active run: canceling it is the way to
 start another. "Run anyway" releases the run from this hold and from the area
 hold, now and later.
+
+## The cycle hold
+
+The gate `cycle` guards `start_run` in a project whose owner turned on "Agents
+work only on the open cycle" (`PUT /api/v1/projects/{key}/cycle-requirement`;
+off by default). A run of a card that is not in the open cycle is created
+`queued` and the scheduler starts it once the card is in it. Its block says:
+
+- `reason`: `the card is in no cycle; only cards of the open cycle start`, or
+  `the card's cycle "First" is planned` (or `paused`) with the same ending;
+- `owner`: `cycles`; `lasting`: `temporary` for a card of a planned or paused
+  cycle, else `permanent`; `lift`: `nobody`.
+
+No run is exempt: mentions, restarts and workflow runs wait too. "Run anyway"
+does not lift it; the card joins the open cycle, or the owner changes the cycle
+or the setting. Pausing or closing a cycle leaves runs that already started
+alone and stops new starts.
+
+As for the blocker hold, nothing about the wait is stored, so it survives a
+restart, and waiting runs do not count towards `max_queued_per_agent`, hold back
+no other run for touching the same code and do not use up the longest queue
+wait.
 
 ## Workflow limits, budgets and pauses
 
@@ -381,6 +407,7 @@ with that event as `cause_event_id` and no actor:
 |---|---|---|
 | `areas` | `run.finished`, `issue.areas_changed`, `project_context.created`, `project_context.updated` | every queued run (`start_run`) |
 | `blockers` | `issue.moved`, `issue.archived`, `link.removed`, `change.state_changed`, `run.finished`, `project.updated` | every queued run (`start_run`) |
+| `cycle` | `cycle.state_changed`, `issue.updated`, `project.updated` | every queued run (`start_run`) |
 | `workflow_limits`, `creation_caps` | `workflow.updated` | every firing of the event's project whose last recorded decision is a block (`follow_link`) |
 
 Moves are never recorded, so nothing of theirs is asked again; the pause

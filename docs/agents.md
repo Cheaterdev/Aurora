@@ -404,7 +404,9 @@ curl -s -H "Authorization: Bearer $KEY" $AURORA/queue
 
 `waiting_on` is `agent` (the agent is at `max_concurrent`), `global` (the server
 limit), `context` (another run of the same context is going), `area` (the
-task touches the same code as a run that is going; see below) or `blocked`.
+task touches the same code as a run that is going; see below), `blocked` or
+`cycle` (the project starts only cards of its open cycle; see
+[The cycle hold](gates.md#the-cycle-hold)).
 
 ### Blocked tasks wait
 
@@ -866,7 +868,7 @@ succeeded in 38 ms, the card had the comment, and `GET /usage` showed
 | Symptom | Likely cause and what to do |
 |---|---|
 | Assigning a card starts nothing | The card's project is not in the agent's `projects` (an empty list means none); the agent is disabled; `on_assign` is off; or the card already has an active run. Look at `GET /api/v1/runs?issue=DEMO-5`. |
-| A run stays `queued` | `GET /api/v1/queue` says why: `waiting_on` is `agent`, `global`, `context`, `area` or `blocked` (finish the blocker, or "Run anyway"). Raise `max_concurrent` or `--max-runs`, or cancel the run in front. The scheduler checks every 5 seconds. |
+| A run stays `queued` | `GET /api/v1/queue` says why: `waiting_on` is `agent`, `global`, `context`, `area`, `blocked` (finish the blocker, or "Run anyway") or `cycle` (put the card in the open cycle). Raise `max_concurrent` or `--max-runs`, or cancel the run in front. The scheduler checks every 5 seconds. |
 | A run fails at once with `could not create worktree` | The project's `repo_path` is not a git repository with a commit, or `git` is not on `PATH`. The message names the reason. |
 | `failed` with the command not found | The `command` is not on the server's `PATH`. Use an absolute path. On Windows a `.cmd` shim cannot take `{prompt}`; use standard input. |
 | `failed` with `timed out after N s` | Raise `timeout_seconds`, or the agent is stuck. The transcript ends with `run timed out`. |

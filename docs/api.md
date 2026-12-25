@@ -438,6 +438,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}/cycles/{id}` | Owner | - |
 | POST | `/projects/{key}/cycles/{id}/state` | Owner | - |
 | PUT | `/projects/{key}/issues/{number}/cycle` | Owner | - |
+| GET | `/projects/{key}/cycle-requirement` | Any | - |
+| PUT | `/projects/{key}/cycle-requirement` | Owner | - |
 
 ### Initiatives and documents
 
@@ -2380,8 +2382,9 @@ initiative of the same project; cycles are listed by `position`, then `id`.
 `criteria` (the completion criteria) are at most 100000 characters each.
 
 Only the owner creates and changes cycles and says which cards are in them;
-members and agents read (`403` on a write). A cycle gates nothing: agent runs
-behave the same whatever its state.
+members and agents read (`403` on a write). A cycle gates nothing unless the
+project asks for it (see [Agents start only cards of the open
+cycle](#get-apiv1projectskeycycle-requirement)).
 
 A card is in at most one cycle that is not closed, and stays listed in the
 closed cycles it was in. The card's page names them, the board shows the cycle
@@ -2430,6 +2433,22 @@ Body `{cycle_id}`: a cycle of the project that is not closed, or `null` to take
 the card out. The field must be there. The card leaves the cycle it was in.
 Returns the issue as `GET` does; asking for what is already so writes no event.
 `404` for a cycle that is not of the project, `409` for a closed one.
+
+### `GET /api/v1/projects/{key}/cycle-requirement`
+
+`{"required": bool}`: whether agents start only cards of the project's open
+cycle. Off by default. While it is on, a run of any other card waits in the
+queue (`waiting_on: "cycle"`) and starts by itself once its card is in the open
+cycle. Runs already going are left alone, also when their cycle is paused or
+closed. "Run anyway" does not lift the wait. The same membership is the
+condition field `in_open_cycle` of workflows and automations. See
+`docs/gates.md`.
+
+### `PUT /api/v1/projects/{key}/cycle-requirement`
+
+Owner only (`403` otherwise). Body `{"required": bool}`; `200` with
+`{"required"}`. A change writes `project.updated` `{require_open_cycle}`; the
+same value again writes nothing. It takes a request id.
 
 ## Initiatives
 
@@ -4415,7 +4434,8 @@ Read scope. The run queue and the limits: `{"running": n, "limit": n, "queued":
 "waiting_on", "reason"}], "queue_full_drops": n}`. `running` is the number of runs
 `starting` or `running`, `limit` the overall limit (`AURORA_MAX_RUNS`). `queued`
 is oldest first; `position` is the 1-based place among all queued runs and
-`waiting_on` is `blocked` when the card's blockers are not done (`reason` is
+`waiting_on` is `cycle` when the project starts only cards of its open cycle and
+this card is not in it, else `blocked` when the card's blockers are not done (`reason` is
 `blocked by DEMO-n`; see `docs/gates.md`), else `context` when another run of the run's agent context is going
 (`reason` is then `context busy`), else `area` when it touches the same code as
 an active run or an older queued run of the same repository (`reason` is

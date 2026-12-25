@@ -36,6 +36,7 @@
 //! | `assignee_id` | user id, `null` when unassigned |
 //! | `type_id`, `priority` (`null` when none), `title`, `labels` (list of ids) | the issue now |
 //! | `actor_id` | the user who caused the event |
+//! | `in_open_cycle` | `true` while the issue is in its project's open cycle, whatever the project's cycle setting |
 //! | `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's outcome (`success`, `failed`, `interrupted`, `canceled`, `stopped_by_budget`, `needs_person`, `limit_reached`; `succeeded` is accepted for `success`) |
 //! | `payload.<name>[.<name>...]` | a field of the event's payload (at most 5 names) |
 //!
@@ -309,6 +310,7 @@ enum Field {
     RunAgent,
     RunAgentId,
     RunOutcome,
+    InOpenCycle,
     Payload(Vec<String>),
 }
 
@@ -329,6 +331,7 @@ fn parse_field(name: &str) -> Result<Field, String> {
         "run_agent" => Field::RunAgent,
         "run_agent_id" => Field::RunAgentId,
         "run_outcome" => Field::RunOutcome,
+        "in_open_cycle" => Field::InOpenCycle,
         _ => {
             let Some(path) = name.strip_prefix("payload.") else {
                 return Err(format!(
@@ -387,6 +390,7 @@ pub(crate) fn card_field_in(value: &Value) -> Option<String> {
                 Field::Priority => Some("priority"),
                 Field::Title => Some("title"),
                 Field::Labels => Some("labels"),
+                Field::InOpenCycle => Some("in_open_cycle"),
                 _ => None,
             }
             .map(String::from),
@@ -606,6 +610,7 @@ struct IssueFacts {
     type_id: i64,
     priority: Option<String>,
     labels: Vec<i64>,
+    in_open_cycle: bool,
 }
 
 impl Facts {
@@ -619,6 +624,7 @@ impl Facts {
             Field::Priority => issue.map(|i| json!(i.priority)),
             Field::Title => issue.map(|i| json!(i.title)),
             Field::Labels => issue.map(|i| json!(i.labels)),
+            Field::InOpenCycle => issue.map(|i| json!(i.in_open_cycle)),
             Field::FromColumnId => self.payload["from"]
                 .get("column_id")
                 .filter(|v| v.is_i64())
@@ -738,6 +744,7 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
                     type_id: r.get(6)?,
                     priority: r.get(7)?,
                     labels: Vec::new(),
+                    in_open_cycle: false,
                 })
             },
         )
@@ -753,6 +760,7 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
             issue.labels = stmt
                 .query_map([issue.id], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
+            issue.in_open_cycle = crate::cycles::in_open_cycle(conn, issue.id)?;
             Some(issue)
         }
         None => None,

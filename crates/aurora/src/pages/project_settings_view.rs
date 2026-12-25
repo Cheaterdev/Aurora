@@ -342,7 +342,11 @@ fn row_menu(
 
 pub(super) fn section(shell: &Shell, section: &Section) -> Shown {
     let (name, body, save) = match section {
-        Section::General => ("general", general(shell), Some(Save::Changes)),
+        Section::General(open_cycle_only) => (
+            "general",
+            general(shell, *open_cycle_only),
+            Some(Save::Changes),
+        ),
         Section::Columns(columns, counts) => {
             ("columns", columns_body(shell, columns, counts), None)
         }
@@ -368,7 +372,8 @@ pub(super) fn section(shell: &Shell, section: &Section) -> Shown {
     }
 }
 
-fn general(shell: &Shell) -> Markup {
+/// `open_cycle_only` is the owner's switch; `None` for everyone else.
+fn general(shell: &Shell, open_cycle_only: Option<bool>) -> Markup {
     let project = &shell.project;
     html! {
         (head(&project.key, "General", "What this project is called and what every agent in it must follow.", html! {}))
@@ -391,6 +396,19 @@ fn general(shell: &Shell) -> Markup {
                     (project.rules)
                 }
             }))
+        }
+        @if let Some(on) = open_cycle_only {
+            div.window-switches {
+                label {
+                    span {
+                        strong { "Agents work only on the open cycle" }
+                        span.meta {
+                            "A run of any other card waits in the queue. Runs already going are left alone. Saves at once."
+                        }
+                    }
+                    input.input type="checkbox" role="switch" name="required" data-setting="/cycle-requirement" checked[on];
+                }
+            }
         }
     }
 }
