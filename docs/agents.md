@@ -108,8 +108,8 @@ line the arguments below make it read standard input and print JSON lines
 writes a file that points the program at Aurora's MCP endpoint with the run's
 key, and adds `--mcp-config <that file>` itself:
 
-To edit files and use Aurora's tools without asking, `args` are these, one per
-line (the form's defaults for a new agent):
+To edit files, use Aurora's tools and commit without asking, `args` are these,
+one per line (the form's defaults for a new agent):
 
 ```text
 -p
@@ -121,12 +121,15 @@ acceptEdits
 --strict-mcp-config
 --allowedTools
 mcp__aurora
+Bash(git add *)
+Bash(git commit *)
 ```
 
 `-p` is print mode. A run has nobody to answer a permission question, so without
 `--permission-mode acceptEdits` the program cannot edit files, and without
-`--allowedTools mcp__aurora` it cannot use Aurora's tools. Running commands needs
-its own `Bash(...)` patterns (see below).
+`--allowedTools mcp__aurora` it cannot use Aurora's tools, and without the two git
+patterns it cannot commit. Running other commands needs its own `Bash(...)`
+patterns (see below).
 
 ```json
 {
@@ -134,7 +137,7 @@ its own `Bash(...)` patterns (see below).
   "command": "claude",
   "args": ["-p", "--output-format", "stream-json", "--verbose",
     "--permission-mode", "acceptEdits", "--strict-mcp-config",
-    "--allowedTools", "mcp__aurora"],
+    "--allowedTools", "mcp__aurora", "Bash(git add *)", "Bash(git commit *)"],
   "projects": ["DEMO"],
   "max_run_seconds": 3600
 }
@@ -161,6 +164,7 @@ version 2.1.337.
 | Edit files without asking | `--permission-mode acceptEdits` | on |
 | Use Aurora's tools without asking | `--allowedTools mcp__aurora` | on |
 | Use only Aurora's tool connection | `--strict-mcp-config` | on |
+| Commit its work | `--allowedTools "Bash(git add *)" "Bash(git commit *)"` | on |
 | Run commands, with one pattern per line | `--allowedTools "Bash(<pattern>)"` | off |
 | Extra folders | `--add-dir <folder>...` | none |
 | Pass the Model field | `--model <model>` | on |
@@ -168,6 +172,11 @@ version 2.1.337.
 | Extra arguments | as written, placed before the others | none |
 
 There is no setting that skips all permission checks.
+
+**Commit its work** allows no push. `git commit` runs the repository's hooks, so
+in a repository whose hooks are files the agent may edit, committing can run
+what the agent wrote; turn the setting off there. Agents registered earlier keep
+their arguments: tick the setting (or add the two patterns) to let them commit.
 
 - **Existing agents** are read into the settings only where a flag and its values
   mean exactly what a setting means; everything else stays in the extra
@@ -314,6 +323,15 @@ a command that cannot start), `canceled` (a person, a budget or a usage limit)
 or `interrupted` (the server stopped or crashed while it was active).
 
 ## The first message
+
+Aurora makes revisions from commits only, so for a run with a branch of its own
+the built-in message asks the agent to commit there and never to push; a run
+without one is told not to commit. Aurora does not commit for the agent: it
+could not tell the task's files from scraps and build output. A template of your
+own should ask for the commit too. What a successful run leaves uncommitted is
+listed in the inbox under "Needs a person", also when the card is already
+completed, until a person comments on the card, a newer run starts, or the card
+is archived or canceled. The files stay in the run's kept working copy.
 
 The first message is made from a template, so an agent starts with the card,
 why it was started, the recent comments, the open blockers and the project's
@@ -510,7 +528,8 @@ A run that exits with code 0 and either of these is `needs_person`.
 **The repository.** For a run with a working copy, `outcome_detail.repo` says
 where it started, whether the head moved, the commits made and what is still
 uncommitted. A `success` with uncommitted changes stays `success`, has
-`uncommitted: true` and is shown as "Finished with uncommitted changes".
+`uncommitted: true`, is shown as "Finished with uncommitted changes" and waits
+in the inbox (see "The first message").
 
 **Notifications.** A run that ends `needs_person` or `limit_reached` notifies
 every owner and member (the **Notifications** page).

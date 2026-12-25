@@ -67,6 +67,7 @@ pub fn fields(agent: Option<&Agent>, default_context: Option<&str>) -> Markup {
                 }
                 (check("claude_edit", found.edit_files, "Edit files without asking"))
                 (check("claude_aurora", found.aurora_tools, "Use Aurora's tools without asking"))
+                (check("claude_commit", found.commit, "Commit its work (git add and git commit)"))
                 (check("claude_run", found.run_commands, "Run commands"))
                 label.label.switch-line {
                     input.input type="checkbox" role="switch" name="claude_session"

@@ -1459,6 +1459,7 @@
       edit_files: e.claude_edit.checked,
       aurora_tools: e.claude_aurora.checked,
       strict_mcp: e.claude_strict.checked,
+      commit: e.claude_commit.checked,
       run_commands: e.claude_run.checked,
       patterns: lines(e.claude_patterns.value, true),
       folders: lines(e.claude_folders.value, true),

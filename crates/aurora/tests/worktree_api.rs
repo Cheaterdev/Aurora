@@ -453,6 +453,27 @@ async fn a_commit_and_uncommitted_changes_are_both_reported() {
     assert!(issue.body.contains("data-outcome=\"uncommitted\""));
     let notified = server.owner("GET", "/notifications", None).await;
     assert_eq!(notified["unread"], 0, "success tells nobody");
+
+    // The built-in message asked for the commit, which made the revision.
+    let message = run["message"].as_str().unwrap();
+    let branch = run["branch"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("commit them on your branch {branch}")),
+        "{message}"
+    );
+    let change = server
+        .owner("GET", "/projects/AA/issues/1/change", None)
+        .await;
+    let revisions = change["change"]["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 1, "{change}");
+
+    // What was left over waits for a person.
+    let inbox = server.owner("GET", "/inbox", None).await;
+    assert_eq!(inbox["items"][0]["kind"], "needs_person", "{inbox}");
+    assert_eq!(
+        inbox["items"][0]["reason"],
+        "the run of bot succeeded but left 1 file(s) uncommitted in its working copy"
+    );
     assert_consistent(&server);
 }
 

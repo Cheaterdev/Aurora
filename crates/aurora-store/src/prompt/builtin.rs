@@ -229,7 +229,11 @@ Before you start, check whether they really prevent the work. If they do, say so
 1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({{server.url}}): get_issue, list_comments, update_issue, move_issue, add_comment and the others. Once you know the steps, keep a short plan with update_plan and send it again as each step starts and ends.
 2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type "started". When the Done-when conditions are met, move it to a column of state type "completed".
 3. Add a comment only for what is left undone or for a decision the next person needs: one short handoff comment. It is not a diary.
+{{#if run.branch}}
+4. Only committed work can be reviewed. If you changed files, commit them on your branch {{run.branch}} before you finish, unless the task or the project rules say not to: run `git add` for the files that belong to the task, then `git commit -m "<summary>"`, both from your working copy. Never push, and do not otherwise change branches or git history unless the task explicitly asks you to. If you cannot commit, say so and ask for a person.
+{{else}}
 4. Never commit, push or change git history unless the task explicitly asks you to.
+{{/if}}
 5. Do not touch other issues than this one, except to link or comment where the task requires it.
 6. If something is unclear or too big for one session, say so in a comment on this issue instead of guessing.
 7. If the result is something to look at or try by hand, a person confirms it: say exactly what to look at and leave the card for confirmation.

@@ -315,6 +315,59 @@ async fn a_card_ready_for_confirmation_waits_until_a_person_settles_it() {
 }
 
 #[tokio::test]
+async fn a_successful_run_that_left_files_uncommitted_waits_even_on_a_completed_card() {
+    let w = world(5).await;
+    let mut runs = Vec::new();
+    for n in 1..=5 {
+        runs.push(w.ask_person(n, 20).await);
+    }
+    // The same runs, ended well instead: 1 to 4 left two files, 5 nothing.
+    let clean = runs[4];
+    w.write(move |tx, _, _| {
+        tx.execute(
+            "UPDATE run SET outcome = 'success',
+                 repo_evidence = json_object('uncommitted_count',
+                                             CASE WHEN id = ?1 THEN 0 ELSE 2 END)",
+            [clean],
+        )?;
+        Ok(())
+    })
+    .await;
+    assert!(w.card(5).await.is_empty());
+
+    w.move_to(1, w.done).await;
+    let first = w.items().await.into_iter().find(|i| i.number == 1).unwrap();
+    assert_eq!(first.kind, Kind::NeedsPerson);
+    assert_eq!(first.signals[0].run_id, Some(runs[0]));
+    assert!(first.reason.contains("left 2 file(s) uncommitted"));
+
+    w.write(|tx, owner, _| {
+        comments::add_comment(
+            tx,
+            30,
+            owner,
+            KEY,
+            1,
+            NewComment {
+                body: "Not needed.".into(),
+                parent: None,
+            },
+        )
+    })
+    .await;
+    assert!(w.card(1).await.is_empty());
+
+    w.move_to(2, w.canceled).await;
+    assert!(w.card(2).await.is_empty());
+    w.archive(3).await;
+    assert!(w.card(3).await.is_empty());
+    w.ask_person(4, 40).await;
+    let again = w.items().await;
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].signals.len(), 1, "the newer run supersedes");
+}
+
+#[tokio::test]
 async fn a_run_that_needs_a_person_waits_until_answered_or_superseded() {
     let w = world(4).await;
     for n in 1..=4 {
@@ -828,6 +881,12 @@ async fn the_query_stays_cheap_and_indexed_on_a_large_board() {
             assert!(!scanned, "full scan of {table}: {plan:#?}");
         }
     }
+
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("run_left_uncommitted")),
+        "{plan:#?}"
+    );
 
     let started = Instant::now();
     let items = w

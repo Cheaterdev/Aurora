@@ -537,6 +537,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: RULES_INTO_WORKFLOWS,
         sql: include_str!("../migrations/0105_rules_into_workflows.sql"),
     },
+    Migration {
+        version: 106,
+        name: "uncommitted_runs",
+        sql: include_str!("../migrations/0106_uncommitted_runs.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].

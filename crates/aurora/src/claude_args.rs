@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// The permission rule for every tool of the MCP server the runner configures.
 const AURORA_TOOLS: &str = "mcp__aurora";
 
+/// What an agent needs to commit its work, and nothing that sends it anywhere.
+const COMMIT_PATTERNS: [&str; 2] = ["git add *", "git commit *"];
+
 /// Replaced by the runner with the run's working copy.
 pub const WORKDIR: &str = aurora_exec::spawn::WORKDIR;
 
@@ -21,6 +24,8 @@ pub struct Settings {
     pub edit_files: bool,
     pub aurora_tools: bool,
     pub strict_mcp: bool,
+    /// Allow [`COMMIT_PATTERNS`].
+    pub commit: bool,
     pub run_commands: bool,
     /// Command patterns, without the surrounding `Bash(...)`.
     pub patterns: Vec<String>,
@@ -39,6 +44,7 @@ impl Settings {
             edit_files: true,
             aurora_tools: true,
             strict_mcp: true,
+            commit: true,
             pass_model: true,
             ..Self::default()
         }
@@ -148,6 +154,17 @@ pub fn parse(args: &[String], model: Option<&str>) -> Settings {
             found.extra.extend_from_slice(group);
         }
     }
+    // Both or neither: one of the two alone stays an ordinary pattern.
+    if COMMIT_PATTERNS
+        .iter()
+        .all(|c| found.patterns.iter().any(|p| p == c))
+    {
+        found.commit = true;
+        found
+            .patterns
+            .retain(|p| !COMMIT_PATTERNS.contains(&p.as_str()));
+        found.run_commands = !found.patterns.is_empty();
+    }
     found
 }
 
@@ -168,6 +185,9 @@ pub fn build(settings: &Settings, model: Option<&str>) -> Result<Vec<String>, St
     if settings.aurora_tools {
         allowed.push(AURORA_TOOLS.to_string());
     }
+    if settings.commit {
+        allowed.extend(COMMIT_PATTERNS.map(|p| format!("Bash({p})")));
+    }
     if settings.run_commands {
         if settings.patterns.is_empty() {
             return Err("\"Run commands\" is on: list at least one command pattern.".into());
@@ -178,6 +198,9 @@ pub fn build(settings: &Settings, model: Option<&str>) -> Result<Vec<String>, St
                     "The command pattern \"{pattern}\" cannot be used: write one per line, \
                      without brackets or spaces around it."
                 ));
+            }
+            if settings.commit && COMMIT_PATTERNS.contains(&pattern.as_str()) {
+                continue;
             }
             allowed.push(format!("Bash({pattern})"));
         }
@@ -289,6 +312,8 @@ mod tests {
                 "--strict-mcp-config",
                 "--allowedTools",
                 "mcp__aurora",
+                "Bash(git add *)",
+                "Bash(git commit *)",
                 "Bash(cargo test *)",
                 "Bash(git status)",
                 "--add-dir",
@@ -300,6 +325,29 @@ mod tests {
         );
         let built = build(&settings, Some("opus")).unwrap();
         assert_eq!(parse(&built, Some("opus")), settings);
+    }
+
+    #[test]
+    fn a_new_agent_may_add_and_commit_and_nothing_more_in_git() {
+        let built = build(&Settings::for_new_agent(), None).unwrap();
+        let git: Vec<_> = built.iter().filter(|a| a.contains("git")).collect();
+        assert_eq!(git, ["Bash(git add *)", "Bash(git commit *)"]);
+        assert_eq!(parse(&built, None), Settings::for_new_agent());
+
+        // One of the two alone is an ordinary pattern.
+        let one = strings(&["--allowedTools", "Bash(git commit *)"]);
+        let found = parse(&one, None);
+        assert!(!found.commit && found.run_commands);
+        assert_eq!(found.patterns, strings(&["git commit *"]));
+
+        // Listed by hand as well, they are not passed twice.
+        let both = Settings {
+            run_commands: true,
+            patterns: strings(&["git add *"]),
+            ..Settings::for_new_agent()
+        };
+        let again = build(&both, None).unwrap();
+        assert_eq!(again, built);
     }
 
     #[test]

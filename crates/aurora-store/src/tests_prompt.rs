@@ -2036,6 +2036,23 @@ fn the_default_template_is_valid_and_uses_only_known_variables() {
     assert!(DEFAULT_TEMPLATE.chars().count() < MAX_TEMPLATE_CHARS);
 }
 
+#[tokio::test]
+async fn a_run_with_a_branch_of_its_own_is_told_to_commit_on_it_and_never_push() {
+    let (fx, minimal, _) = golden_fixture().await;
+    let without = fx.render(base(fx.plain, minimal)).await.text;
+    assert!(without.contains("4. Never commit, push or change git history"));
+    let request = PromptRequest {
+        workdir: Some("/work/41"),
+        branch: Some("aurora/TRK-1-run41"),
+        ..base(fx.plain, minimal)
+    };
+    let with = fx.render(request).await.text;
+    assert!(with.contains("commit them on your branch aurora/TRK-1-run41"));
+    assert!(with.contains("Never push"));
+    assert!(!with.contains("Never commit"));
+    fx.store.close().await;
+}
+
 /// The closing rules of the default template; only the MCP address differs.
 fn how_to_work(mcp: &str) -> String {
     format!(

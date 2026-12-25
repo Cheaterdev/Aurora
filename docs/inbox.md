@@ -105,6 +105,7 @@ refused.
 |---|---|---|
 | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
+| `needs_person` (uncommitted work) | a successful run left files uncommitted in its working copy and is still the card's newest run; also on a completed card | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
 | `review_request` | the viewer, a person, was asked to review the newest revision of the card's change and has not decided on it | their decision, a newer revision (its review asks again, as one item), the review rejected, the change integrated or abandoned |
 | `validation_failed` | a validation run failed on the card's change; also on a completed card | a later run of the same definition on the card passing; archiving or canceling the card |
 | `outside_paths` | the newest revision of the card's change has files outside its context's paths; also on a completed card | the owner allowing that revision, the change integrated or abandoned; archiving or canceling the card |
@@ -114,8 +115,8 @@ refused.
 | `idea_questions` | the idea is at `needs_answers` | answering the questions, dropping the idea |
 | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, dropping the idea |
 
-Every card kind but `validation_failed` and `outside_paths` also ends when the
-card is archived or enters a completed or canceled column.
+Every card source also ends when the card is archived or enters a completed or
+canceled column, except those marked "also on a completed card".
 
 `review_request` is personal: only the requested person sees it, in the list
 and in the navigation's number. An agent asked to review gets no item. A
