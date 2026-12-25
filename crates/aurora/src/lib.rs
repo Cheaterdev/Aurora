@@ -252,6 +252,7 @@ pub async fn serve_secure(
     // shutdown starts, and its request is answered "repeat it".
     let checks = Checks::default();
     // Before anything is served: what a previous server left is settled first.
+    checks.clean_up(&store).await;
     let validations = Validations::default();
     validations
         .start(&store)

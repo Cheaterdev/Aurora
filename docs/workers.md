@@ -474,7 +474,8 @@ cannot do" in [security.md](security.md#what-agents-can-and-cannot-do).
   per-user Scheduled Task exists; `install`, `uninstall` and `status` are
   Windows only.
 * **Completion-policy checks on the worker.** A project's `check_command` runs
-  on the server and cannot see the worker's working copy.
+  on the server and cannot see the worker's working copy, so where the check is
+  required a remote run's move to Done is refused and a person moves the card.
 * **Returning a lost claim to the queue.** A run whose claim answer was lost
   ends `interrupted`.
 * **Placement on the agent form.** Set `placement` and `tool` through the API.

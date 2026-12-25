@@ -4,16 +4,21 @@
 //! The "build check" is the `fake_agent` example built next to the test
 //! binaries: it exists on every platform and exits with the code it is given.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aurora_store::Store;
+use aurora_store::agents::{self, NewAgent};
+use aurora_store::auth::{Principal, Role, Scope};
+use aurora_store::projects::{self, ProjectPatch};
+use aurora_store::runs::{self, NewRun, RunReason};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use crate::common;
+use crate::common::change::{git, repository, seed, tip};
 
 fn fake_agent() -> String {
     let bin = PathBuf::from(common::harness::BIN);
@@ -418,6 +423,150 @@ async fn a_failing_check_keeps_the_card_and_says_why_once() {
     assert_eq!(events[0]["payload"]["exit_code"], 3);
     assert!(events[0]["payload"].get("output_tail").is_none());
     assert!(api.events(1, "issue.moved").await.is_empty());
+}
+
+/// Fails on any commit whose files differ from `base`, passes on `base`.
+async fn require_unchanged(api: &Api, repo: &Path, base: &str) {
+    api.set_policy(json!({
+        "require_check": true,
+        "check_command": ["git", "diff", "--quiet", base, "HEAD"],
+        "check_dir": repo.display().to_string(),
+    }))
+    .await;
+}
+
+fn assert_refused_on(reply: &Reply, revision: &str) {
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert_eq!(reply.body["refusal"]["outcome"], "failed", "{}", reply.body);
+    let output = reply.body["refusal"]["output_tail"].as_str().unwrap();
+    assert!(output.contains(revision), "{output}");
+}
+
+/// Starts a run of a new agent on card 1 and returns its key and working copy.
+async fn running_run(server: &Server, repo: &Path) -> (String, PathBuf) {
+    let owner = server.api.owner("GET", "/api/v1/auth/me", None).await.body["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let repo_text = repo.display().to_string();
+    let (key, copy) = server
+        .store
+        .write(move |tx| {
+            let owner = Principal {
+                user_id: owner,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let now = aurora_store::now_millis();
+            let agent = agents::create_agent(
+                tx,
+                now,
+                &owner,
+                NewAgent {
+                    name: Some("builder".into()),
+                    command: "x".into(),
+                    projects: vec!["TRK".into()],
+                    ..NewAgent::default()
+                },
+            )?;
+            projects::update_project(
+                tx,
+                now,
+                &owner,
+                "TRK",
+                ProjectPatch {
+                    repo_path: Some(Some(repo_text.clone())),
+                    base_branch: Some(Some("main".into())),
+                    ..ProjectPatch::default()
+                },
+            )?;
+            let made = runs::create_run(
+                tx,
+                now,
+                None,
+                NewRun {
+                    agent_id: agent.id,
+                    project: "TRK".into(),
+                    number: 1,
+                    reason: RunReason::Manual,
+                    trigger_event_id: None,
+                    message: Some("hello".into()),
+                    template_source: Some("inline".into()),
+                    template_id: None,
+                    edited: true,
+                    boot_id: "boot-1".into(),
+                    failed: None,
+                    worktree_root: Some(format!("{repo_text}-worktrees")),
+                    base_branch: None,
+                    comment_id: None,
+                    limits: None,
+                },
+            )?;
+            runs::mark_running(tx, now, made.run.id, 5)?;
+            Ok((made.key.unwrap(), made.run.worktree_path.unwrap()))
+        })
+        .await
+        .unwrap();
+    git(repo, &["worktree", "add", "-q", "-b", "run", &copy, "main"]);
+    (key, PathBuf::from(copy))
+}
+
+#[tokio::test]
+async fn the_check_judges_the_commit_of_the_run_that_asks() {
+    let server = start().await;
+    let api = &server.api;
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _) = repository(&dir.path().join("repo"), "work", false);
+    let base = tip(&repo);
+    let (key, copy) = running_run(&server, &repo).await;
+    require_unchanged(api, &repo, &base).await;
+    // The configured folder, where the base branch is, passes.
+    git(&repo, &["diff", "--quiet", &base, "HEAD"]);
+    std::fs::write(copy.join("broken.txt"), "broken\n").unwrap();
+    git(&copy, &["add", "-A"]);
+    git(&copy, &["commit", "-q", "-m", "break it"]);
+    let broken = git(&copy, &["rev-parse", "HEAD"]);
+    let done = api.column("completed").await;
+    let before = api.column_of(1).await;
+
+    assert_refused_on(&api.move_to(&key, 1, done, None).await, &broken);
+    assert_eq!(api.column_of(1).await, before);
+
+    git(&copy, &["rm", "-q", "broken.txt"]);
+    git(&copy, &["commit", "-q", "-m", "fix it"]);
+    let moved = api.move_to(&key, 1, done, None).await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    let left = std::fs::read_dir(server._dir.path().join("checks"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 0, "the copy was not removed");
+}
+
+#[tokio::test]
+async fn without_a_run_the_check_judges_the_recorded_revision_of_the_card() {
+    let server = start().await;
+    let api = &server.api;
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) = repository(&dir.path().join("repo"), "work", false);
+    let base = tip(&repo);
+    let owner = api.owner("GET", "/api/v1/auth/me", None).await.body["user"]["id"]
+        .as_i64()
+        .unwrap();
+    seed(
+        &server.store,
+        owner,
+        "TRK",
+        1,
+        "builder",
+        &repo,
+        work.clone(),
+    )
+    .await;
+    require_unchanged(api, &repo, &base).await;
+    let done = api.column("completed").await;
+    assert_refused_on(&api.move_to(&api.agent, 1, done, None).await, &work);
+    // A card with no work of its own is checked in the configured folder.
+    let moved = api.move_to(&api.agent, 2, done, None).await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
 }
 
 #[tokio::test]

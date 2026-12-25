@@ -757,6 +757,29 @@ move unless it exits with 0. The refusal carries the exit code and the end of
 the output. The move leaves the card where it was, adds one comment and one
 event, and a repeat with the same request id gives the same answer.
 
+**What the check tests.** The card's newest work, in a fresh detached copy of
+the repository under `<data folder>/checks`, removed after the check:
+
+1. the commit at the head of the working copy of the run that asks for the move;
+2. if that run committed nothing, or the agent asking has no run on the card
+   with a working copy, the newest recorded revision of the card's change that is
+   not yet integrated;
+3. a card with neither is checked in `check_dir` itself.
+
+So **agents must commit before they move a card**: uncommitted and ignored
+files are not in the copy, and neither is anything built before (dependencies,
+`.env` files, build folders), so the command has to work from a clean checkout
+within its time limit. Commits made while the check runs are not seen.
+
+In the copy, a `check_dir` inside the repository means the same folder of the
+copy, and an empty one means its top. A `check_dir` outside the repository
+cannot test the work, so the move is refused. A program given with a relative
+path (`./check.sh`) is taken from that folder of the copy; one given with an
+absolute path runs from where it is.
+
+A run on a remote worker cannot be checked, because its working copy is on
+another machine: its move is refused and a person has to move the card.
+
 **Human confirmation** is for results a person must look at. A person marks the
 card (`PUT .../confirmation {"required": true}`). The agent must then send a
 `note` with its move saying exactly what to look at; without it the move is

@@ -974,12 +974,16 @@ required.
   refusal names the artifacts and their state. The policy also lists it in
   the answer of `GET`.
 - `require_check` (bool): an agent may do so only when the project's check
-  passes. It needs a `check_command` (`422` otherwise).
+  passes. It needs a `check_command` (`422` otherwise). The check runs on a
+  copy of the card's newest commit, not on the folder's current contents; see
+  [agents.md](agents.md#completion-policy-and-confirmation).
 - `check_command`: the program followed by its arguments, an array of 1-64
   strings, never a shell string. `null` clears it (only while `require_check`
   is off).
 - `check_dir`: the folder the command runs in; `null` or blank means the
-  server's own folder.
+  server's own folder. For a card with work in the project's repository it is
+  the matching folder of the copy (blank: its top) and must lie inside the
+  repository.
 - `check_timeout_seconds`: 1-3600, default 600.
 
 `200` with the policy, `403`, `404`, `422`. A request that changes nothing

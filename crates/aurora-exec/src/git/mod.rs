@@ -237,7 +237,8 @@ pub fn is_run_worktree(path: &Path) -> bool {
     name_ok && parent_ok
 }
 
-/// A validation checkout is `<root>/validation/<digits>`.
+/// A throwaway checkout is `<root>/validation/<digits>` or
+/// `<root>/checks/<digits>`.
 fn is_validation_checkout(path: &Path) -> bool {
     let name_ok = path
         .file_name()
@@ -247,7 +248,7 @@ fn is_validation_checkout(path: &Path) -> bool {
         && path
             .parent()
             .and_then(Path::file_name)
-            .is_some_and(|name| name == "validation")
+            .is_some_and(|name| name == "validation" || name == "checks")
 }
 
 /// The number of changed files in `git status --porcelain=v1 -z` output.

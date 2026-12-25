@@ -8,9 +8,10 @@
 //! * `require_artifacts_approved`: the newest revision of every artifact of the
 //!   card is approved ([`crate::artifact_review`]); the refusal names them.
 //! * `require_check`: a command configured on the project (an argument list, a
-//!   working folder and a time limit) exits 0. The store never runs it: the
-//!   server does, outside the writer, and hands the result to
-//!   [`settle_move`], which writes the final move in one short transaction.
+//!   working folder and a time limit) exits 0 on the card's newest work
+//!   ([`Work`]). The store never runs it: the server does, outside the writer,
+//!   and hands the result to [`settle_move`], which writes the final move in
+//!   one short transaction.
 //!
 //! The rules bind agents only. A person can always move a card; when a rule
 //! was on, the move event says `policy.bypassed`. Refused moves change nothing
@@ -98,6 +99,19 @@ pub struct PolicyPatch {
     #[serde(default, deserialize_with = "present")]
     pub check_dir: Option<Option<String>>,
     pub check_timeout_seconds: Option<i64>,
+}
+
+/// The repository of the project of an issue.
+pub fn repository_of(conn: &Connection, issue_id: i64) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT p.repo_path FROM issue i JOIN project p ON p.id = i.project_id
+             WHERE i.id = ?1",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub fn get_policy(conn: &Connection, project_key: &str) -> Result<Policy, StoreError> {
@@ -288,6 +302,87 @@ pub struct CheckSpec {
     pub command: Vec<String>,
     pub dir: Option<String>,
     pub timeout_seconds: i64,
+    /// The card's work in a repository; `None` when it has none, and the
+    /// command then runs in the configured folder.
+    pub work: Option<Work>,
+}
+
+/// Where the newest work of a card is, for the check to run on a copy of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    /// The run asking for the move works on another machine.
+    Elsewhere,
+    Here {
+        issue_id: i64,
+        repo: String,
+        /// The working copy of the run asking for the move, and the commit it
+        /// started from.
+        run: Option<(String, Option<String>)>,
+        /// The newest revision of the card's change that is not integrated.
+        recorded: Option<String>,
+    },
+}
+
+fn work_of(
+    conn: &Connection,
+    actor: &Principal,
+    project: &Project,
+    issue_id: i64,
+) -> Result<Option<Work>, StoreError> {
+    let configured: Option<String> = conn.query_row(
+        "SELECT repo_path FROM project WHERE id = ?1",
+        [project.id],
+        |row| row.get(0),
+    )?;
+    let asking = conn
+        .query_row(
+            "SELECT r.worker_id IS NOT NULL, r.worktree_state, r.worktree_repo,
+                    r.worktree_path, r.base_commit
+             FROM run r JOIN agent a ON a.id = r.agent_id
+             WHERE r.issue_id = ?1 AND a.user_id = ?2 AND r.status IN ('starting', 'running')",
+            [issue_id, actor.user_id],
+            |row| {
+                Ok((
+                    row.get::<_, bool>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let mut run = None;
+    let mut run_repo = None;
+    if let Some((remote, state, repo, path, base)) = asking {
+        if remote && (repo.is_some() || configured.is_some()) {
+            return Ok(Some(Work::Elsewhere));
+        }
+        if state == "created"
+            && let (Some(repo), Some(path)) = (repo, path)
+        {
+            run = Some((path, base));
+            run_repo = Some(repo);
+        }
+    }
+    let recorded: Option<String> = conn
+        .query_row(
+            "SELECT r.revision FROM change c JOIN change_revision r ON r.change_id = c.id
+             WHERE c.issue_id = ?1 AND c.state IN ('open', 'published')
+             ORDER BY r.id DESC LIMIT 1",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if run.is_none() && recorded.is_none() {
+        return Ok(None);
+    }
+    Ok(run_repo.or(configured).map(|repo| Work::Here {
+        issue_id,
+        repo,
+        run,
+        recorded,
+    }))
 }
 
 /// A blocker that is not done.
@@ -574,6 +669,7 @@ fn plan(
             command,
             dir: policy.check_dir,
             timeout_seconds: policy.check_timeout_seconds,
+            work: work_of(conn, actor, project, issue_id)?,
         }));
     }
     if confirmation::stops_move(conn, actor, project.id, issue_id, from_column, to_column)? {

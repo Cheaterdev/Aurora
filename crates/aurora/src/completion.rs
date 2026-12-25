@@ -11,13 +11,16 @@
 //! under the id like a success.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use aurora_exec::vcs::{Provider, RevisionId};
 use aurora_store::auth::Principal;
 use aurora_store::completion::{
     self, CheckOutcome, CheckResult, CheckSpec, Evidence, MAX_OUTPUT_TAIL_BYTES, Plan, Settled,
+    Work,
 };
 use aurora_store::issues::{IssueDetail, MoveTarget};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
@@ -27,10 +30,13 @@ use tokio::process::Command;
 use tokio::sync::{Semaphore, watch};
 
 use crate::contained::{self, End};
-use crate::runner;
+use crate::gitwork::{self, Git};
+use crate::{runner, transcript, validation};
 
 /// How many checks run at once unless told otherwise.
 pub const DEFAULT_CONCURRENT_CHECKS: usize = 2;
+/// The limit for making or removing a copy.
+const GIT_LIMIT: Duration = Duration::from_secs(300);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -106,8 +112,9 @@ impl Checks {
         }
     }
 
-    /// Runs the check to its end. `Err` only when the server is stopping.
-    async fn run(&self, spec: &CheckSpec) -> Result<CheckResult, Stopped> {
+    /// Runs the check to its end, on a fresh copy of the card's newest work
+    /// when it has some. `Err` only when the server is stopping.
+    async fn run(&self, store: &Store, spec: &CheckSpec) -> Result<CheckResult, Stopped> {
         if self.inner.stopping.load(Ordering::SeqCst) {
             return Err(Stopped);
         }
@@ -116,60 +123,202 @@ impl Checks {
             slot = self.inner.slots.acquire() => slot.map_err(|_| Stopped)?,
             _ = stop.wait_for(|stopping| *stopping) => return Err(Stopped),
         };
-        let not_started = |why: String| CheckResult {
-            outcome: CheckOutcome::NotStarted(why),
-            tail: String::new(),
-            truncated: false,
+        let (issue_id, repo, run, recorded) = match &spec.work {
+            None => return run_command(spec, Place::Configured, &mut stop).await,
+            Some(Work::Elsewhere) => {
+                return Ok(not_started(
+                    "the run works on another machine, so its work cannot be checked here; \
+                     a person has to move the card"
+                        .into(),
+                ));
+            }
+            Some(Work::Here {
+                issue_id,
+                repo,
+                run,
+                recorded,
+            }) => (*issue_id, Path::new(repo), run, recorded),
         };
-        let Some((program, args)) = spec.command.split_first() else {
-            return Ok(not_started("the check has no command".into()));
-        };
-        let resolved = match runner::resolve_command(
-            program,
-            std::env::var_os("PATH"),
-            std::env::var("PATHEXT").ok(),
-        ) {
-            Ok(resolved) => resolved,
+        let revision = match newest_revision(run.as_ref(), recorded.as_deref()).await {
+            Ok(revision) => revision,
             Err(why) => return Ok(not_started(why)),
         };
-        let mut command = Command::new(&resolved.path);
-        command.args(args);
-        if let Some(dir) = &spec.dir {
-            if !std::path::Path::new(dir).is_dir() {
+        let copy = copies(store).join(issue_id.to_string());
+        // A request that was dropped while its check ran can leave one behind.
+        discard(repo, &copy).await;
+        if let Err(err) = Git::system()
+            .checkout(repo, &copy, &revision, GIT_LIMIT)
+            .await
+        {
+            discard(repo, &copy).await;
+            return Ok(not_started(format!(
+                "no copy of revision {revision}: {}",
+                gitwork::scrub(&err.to_string(), &repo.display().to_string())
+            )));
+        }
+        let place = Place::Copy { repo, copy: &copy };
+        let finished = run_command(spec, place, &mut stop).await;
+        discard(repo, &copy).await;
+        let mut result = finished?;
+        if result.outcome != CheckOutcome::Passed {
+            result.tail = format!(
+                "Checked revision {revision}; uncommitted changes are not part of it.\n{}",
+                result.tail
+            );
+        }
+        Ok(result)
+    }
+
+    /// Removes the copies a previous server left.
+    pub(crate) async fn clean_up(&self, store: &Store) {
+        let Ok(entries) = std::fs::read_dir(copies(store)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(id) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            let repo = store
+                .read(move |conn| completion::repository_of(conn, id))
+                .await;
+            if let Ok(Some(repo)) = repo {
+                discard(Path::new(&repo), &entry.path()).await;
+            }
+        }
+    }
+}
+
+fn copies(store: &Store) -> PathBuf {
+    transcript::data_dir(store).join("checks")
+}
+
+async fn discard(repo: &Path, copy: &Path) {
+    if let Err(err) = Git::system().discard(repo, copy, GIT_LIMIT).await {
+        tracing::warn!(error = %err, copy = %copy.display(), "could not remove a check copy");
+    }
+}
+
+/// The commit of the asking run's working copy. A run that committed nothing
+/// (a reviewer, say) leaves the card's recorded revision the newest.
+async fn newest_revision(
+    run: Option<&(String, Option<String>)>,
+    recorded: Option<&str>,
+) -> Result<RevisionId, String> {
+    let revision = match (run, recorded) {
+        (Some((path, base)), recorded) => {
+            let head = Git::system()
+                .head_of(Path::new(path))
+                .await
+                .ok_or("the run's working copy could not be read")?;
+            match recorded {
+                Some(recorded) if base.as_deref() == Some(head.as_str()) => recorded.to_string(),
+                _ => head,
+            }
+        }
+        (None, Some(recorded)) => recorded.to_string(),
+        (None, None) => return Err("the card has no revision to check".into()),
+    };
+    RevisionId::new(revision).map_err(|_| "the revision is not a commit id".into())
+}
+
+enum Place<'a> {
+    Configured,
+    Copy { repo: &'a Path, copy: &'a Path },
+}
+
+fn not_started(why: String) -> CheckResult {
+    CheckResult {
+        outcome: CheckOutcome::NotStarted(why),
+        tail: String::new(),
+        truncated: false,
+    }
+}
+
+/// The check folder inside the copy: the same place the configured folder has
+/// in the repository. A relative one is taken from the repository's top.
+fn folder_in_copy(repo: &Path, copy: &Path, dir: Option<&str>) -> Result<PathBuf, String> {
+    let dir = Path::new(dir.unwrap_or(""));
+    let relative = if dir.is_absolute() {
+        let outside = || {
+            format!(
+                "the check folder {} is not inside the repository, so it cannot test the card's work",
+                dir.display()
+            )
+        };
+        let real = dir.canonicalize().map_err(|_| outside())?;
+        let root = repo.canonicalize().map_err(|_| outside())?;
+        real.strip_prefix(&root)
+            .map_err(|_| outside())?
+            .to_path_buf()
+    } else {
+        dir.to_path_buf()
+    };
+    validation::working_dir(copy, &relative.to_string_lossy())
+}
+
+async fn run_command(
+    spec: &CheckSpec,
+    place: Place<'_>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<CheckResult, Stopped> {
+    let Some((program, args)) = spec.command.split_first() else {
+        return Ok(not_started("the check has no command".into()));
+    };
+    let mut program = program.clone();
+    let dir = match place {
+        Place::Configured => match &spec.dir {
+            Some(dir) if !Path::new(dir).is_dir() => {
                 return Ok(not_started(format!(
                     "the check folder {dir} does not exist"
                 )));
             }
-            command.current_dir(dir);
-        }
-        contained::inherit_env(&mut command);
-        let limit = Duration::from_secs(u64::try_from(spec.timeout_seconds).unwrap_or(600));
-        let finished = contained::run(
-            command,
-            limit,
-            &mut stop,
-            MAX_OUTPUT_TAIL_BYTES,
-            |_| async {},
-        )
-        .await;
-        let outcome = match finished.end {
-            End::NotStarted(why) => return Ok(not_started(why)),
-            End::Exited(Ok(status)) if status.success() => CheckOutcome::Passed,
-            End::Exited(Ok(status)) => CheckOutcome::Failed {
-                exit_code: status.code().map(i64::from),
-            },
-            End::Exited(Err(err)) => {
-                return Ok(not_started(format!("could not wait for it: {err}")));
+            dir => dir.as_ref().map(PathBuf::from),
+        },
+        Place::Copy { repo, copy } => {
+            let dir = match folder_in_copy(repo, copy, spec.dir.as_deref()) {
+                Ok(dir) => dir,
+                Err(why) => return Ok(not_started(why)),
+            };
+            // A program named with a folder is looked for from the working folder.
+            if program.contains(['/', '\\']) && Path::new(&program).is_relative() {
+                program = dir.join(&program).to_string_lossy().into_owned();
             }
-            End::TimedOut => CheckOutcome::TimedOut,
-            End::Stopped => return Err(Stopped),
-        };
-        Ok(CheckResult {
-            outcome,
-            tail: finished.tail,
-            truncated: finished.truncated,
-        })
+            Some(dir)
+        }
+    };
+    let resolved = match runner::resolve_command(
+        &program,
+        std::env::var_os("PATH"),
+        std::env::var("PATHEXT").ok(),
+    ) {
+        Ok(resolved) => resolved,
+        Err(why) => return Ok(not_started(why)),
+    };
+    let mut command = Command::new(&resolved.path);
+    command.args(args);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
     }
+    contained::inherit_env(&mut command);
+    let limit = Duration::from_secs(u64::try_from(spec.timeout_seconds).unwrap_or(600));
+    let finished = contained::run(command, limit, stop, MAX_OUTPUT_TAIL_BYTES, |_| async {}).await;
+    let outcome = match finished.end {
+        End::NotStarted(why) => return Ok(not_started(why)),
+        End::Exited(Ok(status)) if status.success() => CheckOutcome::Passed,
+        End::Exited(Ok(status)) => CheckOutcome::Failed {
+            exit_code: status.code().map(i64::from),
+        },
+        End::Exited(Err(err)) => {
+            return Ok(not_started(format!("could not wait for it: {err}")));
+        }
+        End::TimedOut => CheckOutcome::TimedOut,
+        End::Stopped => return Err(Stopped),
+    };
+    Ok(CheckResult {
+        outcome,
+        tail: finished.tail,
+        truncated: finished.truncated,
+    })
 }
 
 /// The card to move and where.
@@ -220,7 +369,7 @@ pub async fn move_issue(
             }
         }
         _claim = Some(checks.claim(&project, number)?);
-        let result = checks.run(&spec).await.map_err(|Stopped| {
+        let result = checks.run(store, &spec).await.map_err(|Stopped| {
             StoreError::from(Rejection::Conflict(
                 "the server is stopping, so the check did not finish; repeat the request".into(),
             ))

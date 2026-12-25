@@ -276,7 +276,7 @@ async fn execute(store: Store, job: Job, mut stop: watch::Receiver<bool>) -> Fin
 
 /// The definition's working folder inside the copy. The store refuses a path
 /// that leaves it as text; a symbolic link in the repository is checked here.
-fn working_dir(copy: &Path, dir: &str) -> Result<PathBuf, String> {
+pub(crate) fn working_dir(copy: &Path, dir: &str) -> Result<PathBuf, String> {
     let wanted = copy.join(dir);
     let missing = || format!("the working folder {dir:?} is not in the revision");
     let real = wanted.canonicalize().map_err(|_| missing())?;
