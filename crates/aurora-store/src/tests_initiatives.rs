@@ -545,6 +545,42 @@ impl S {
 }
 
 #[tokio::test]
+async fn the_status_filter_matches_the_shown_status() {
+    use InitiativeStatus::{Active, Canceled, Completed, Paused, Planned, Proposed};
+    let s = setup().await;
+    let statuses = [Proposed, Planned, Active, Paused, Completed, Canceled];
+    for status in statuses {
+        let new = NewInitiative {
+            status: Some(status),
+            ..named(status.as_str())
+        };
+        s.create("TRK", new).await.unwrap();
+    }
+    let new = NewInitiative {
+        status: Some(Proposed),
+        ..named("dropped sketch")
+    };
+    let dropped = s.create("TRK", new).await.unwrap().initiative.id;
+    let patch = InitiativePatch {
+        status: Some(Canceled),
+        ..InitiativePatch::default()
+    };
+    s.update("TRK", dropped, patch).await.unwrap();
+
+    for status in statuses {
+        let found = s.list(Some(status)).await;
+        let names: Vec<_> = found.iter().map(|v| v.initiative.name.as_str()).collect();
+        let mut expected = vec![status.as_str()];
+        if status == Canceled {
+            expected.push("dropped sketch");
+        }
+        assert_eq!(names, expected);
+        assert!(found.iter().all(|v| v.initiative.status == status));
+    }
+    s.store.close().await;
+}
+
+#[tokio::test]
 async fn create_and_read_with_defaults_and_all_fields() {
     let s = setup().await;
     let made = s.create("TRK", named("  Launch  ")).await.unwrap();

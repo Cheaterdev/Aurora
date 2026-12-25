@@ -480,7 +480,7 @@ pub fn list_initiatives(
 ) -> Result<Vec<InitiativeView>, StoreError> {
     let project = get_project(conn, project_key)?;
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE project_id = ?1 AND (?2 IS NULL OR status = ?2) ORDER BY id"
+        "{SELECT} WHERE project_id = ?1 AND (?2 IS NULL OR stage = ?2) ORDER BY id"
     ))?;
     let found = stmt
         .query_map(params![project.id, status], initiative_row)?
