@@ -331,6 +331,64 @@ async fn a_failed_creation_has_no_key_and_events_never_carry_text() {
 }
 
 #[tokio::test]
+async fn an_interrupted_run_ends_although_a_move_rule_keeps_its_card() {
+    let (_dir, store, agent) = world().await;
+    let run = store
+        .write(move |tx| create_run(tx, 10, None, new_run(agent, 1, None)))
+        .await
+        .unwrap()
+        .run
+        .id;
+    store
+        .write(move |tx| {
+            mark_running(tx, 11, run, 5)?;
+            tx.execute(
+                "UPDATE issue SET column_id = (SELECT id FROM \"column\"
+                     WHERE project_id = issue.project_id AND state_type = 'started' LIMIT 1)
+                 WHERE number = 1",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO workflow (project_id, name, description, budget_json, caps_json,
+                                       created_by, updated_by, created, updated, enabled)
+                 SELECT project_id, 'guard', '', '{}', '{}', (SELECT MIN(id) FROM user),
+                        (SELECT MIN(id) FROM user), 1, 1, 1
+                 FROM issue WHERE number = 1",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO workflow_link (workflow_id, position, link_key, trigger_kind,
+                                            body_json)
+                 VALUES (last_insert_rowid(), 0, 'stay', 'issue.moving', ?1)",
+                [r#"{"key":"stay","on":"issue.moving",
+                     "action":{"kind":"refuse_move","message":"stays"}}"#],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let done = store
+        .write(|tx| runs::reconcile_startup(tx, 20, "boot-2"))
+        .await
+        .unwrap();
+    assert_eq!(done, [run]);
+    let kept: (String, i64) = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT c.state_type,
+                        (SELECT COUNT(*) FROM comment WHERE body LIKE '%move refused%')
+                 FROM issue i JOIN \"column\" c ON c.id = i.column_id WHERE i.number = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, ("started".to_string(), 1));
+    store.close().await;
+}
+
+#[tokio::test]
 async fn reconcile_interrupts_runs_of_another_boot_only() {
     let (_dir, store, agent) = world().await;
     let old = store

@@ -33,6 +33,7 @@ use crate::comments::{self, NewComment};
 use crate::confirmation;
 use crate::intake::{self, Gate, Hold};
 use crate::issues::{self, IssueDetail, MoveTarget, present};
+use crate::move_rules::{self, Refused};
 use crate::projects::{Project, StateType, conflict, emit, get_project, invalid};
 
 pub const DEFAULT_TIMEOUT_SECONDS: i64 = 600;
@@ -432,6 +433,8 @@ pub enum Refusal {
     },
     /// The intake gate of the project held the card back.
     Readiness(Hold),
+    /// `refuse_move` blocks of workflows that are on. They bind people too.
+    Workflow(Vec<Refused>),
 }
 
 impl Refusal {
@@ -442,6 +445,7 @@ impl Refusal {
             Refusal::Check { .. } => "check",
             Refusal::Confirmation { .. } => "confirmation",
             Refusal::Readiness(_) => "readiness",
+            Refusal::Workflow(_) => "workflow",
         }
     }
 
@@ -458,6 +462,11 @@ impl Refusal {
                 "refused": true,
                 "rule": self.rule(),
                 "artifacts": artifacts,
+            }),
+            Refusal::Workflow(blocks) => json!({
+                "refused": true,
+                "rule": self.rule(),
+                "blocks": blocks,
             }),
             Refusal::Confirmation { note } => json!({
                 "refused": true,
@@ -492,6 +501,7 @@ impl Refusal {
     fn summary(&self) -> String {
         match self {
             Refusal::Readiness(hold) => hold.message(),
+            Refusal::Workflow(blocks) => move_rules::words(blocks),
             Refusal::Blockers(blockers) => {
                 let list: Vec<String> = blockers
                     .iter()
@@ -529,6 +539,7 @@ impl Refusal {
     pub fn message(&self) -> String {
         match self {
             Refusal::Readiness(hold) => hold.message(),
+            Refusal::Workflow(_) => format!("move refused: {}", self.summary()),
             _ => format!("completion refused: {}", self.summary()),
         }
     }
@@ -638,6 +649,19 @@ fn plan(
     else {
         return Ok(Plan::Free);
     };
+    // First, so that no check is run and no person is asked for a move a
+    // workflow refuses anyway.
+    let refused = move_rules::refusing_move(
+        conn,
+        project.id,
+        issue_id,
+        from_column,
+        to_column,
+        actor.user_id,
+    )?;
+    if !refused.is_empty() {
+        return Ok(Plan::Refuse(Refusal::Workflow(refused)));
+    }
     if to.state != StateType::Completed || from.state == StateType::Completed {
         return Ok(Plan::Free);
     }
@@ -938,17 +962,20 @@ fn record_refusal(
 ) -> Result<(), StoreError> {
     let column = column_of(tx, to_column)?.map_or_else(String::new, |c| c.name);
     let identifier = format!("{}-{number}", project.key);
-    comments::add_comment(
-        tx,
-        now,
-        actor,
-        &project.key,
-        number,
-        NewComment {
-            body: refusal.comment(&identifier, &column),
-            parent: None,
-        },
-    )?;
+    // A person is told in the answer; only an agent leaves a comment.
+    if !matches!(refusal, Refusal::Workflow(_)) || actor.role == Role::Agent {
+        comments::add_comment(
+            tx,
+            now,
+            actor,
+            &project.key,
+            number,
+            NewComment {
+                body: refusal.comment(&identifier, &column),
+                parent: None,
+            },
+        )?;
+    }
     let mut payload = refusal.to_json();
     if let Some(map) = payload.as_object_mut() {
         // The output is in the comment; the log keeps the facts.
@@ -964,6 +991,7 @@ fn record_refusal(
         issue_id,
         match refusal {
             Refusal::Confirmation { .. } => "issue.ready_for_confirmation",
+            Refusal::Workflow(_) => "issue.move_refused",
             _ => "issue.completion_refused",
         },
         &payload,

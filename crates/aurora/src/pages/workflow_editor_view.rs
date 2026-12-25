@@ -87,6 +87,18 @@ fn pause_state(workflow: &Workflow) -> Markup {
                 ": " (pause.reason)
             }
         }
+        @let rules = workflow.definition.move_rules();
+        @if workflow.enabled && !rules.is_empty() {
+            p.wf-paused role="note" {
+                "Refuses moves: "
+                @for (i, (key, message)) in rules.iter().enumerate() {
+                    @if i > 0 { "; " }
+                    strong { (key) } " (" (message) ")"
+                }
+                ". Turning it off or deleting it removes these rules; pausing does not. \
+                 Only the owner can do either."
+            }
+        }
     }
 }
 
@@ -766,6 +778,7 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
         "start_agent" => &["action.agent", "action.message", "action.context"],
         "send_webhook" => &["action.webhook"],
         "run_test" => &["action.definition"],
+        "refuse_move" => &["action.message"],
         "require_tests" => &[
             "action.definitions",
             "action.replace",
@@ -786,6 +799,12 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
             (panel_head(&group, art, &title, text(link, "key")))
             div.wf-panel-body {
                 (panel_problems(data, &group.id))
+                @if kind == "refuse_move" {
+                    p.hint {
+                        "Asked before a card enters a column, also when it is created there. While \
+                         the condition holds, the move is refused, for people and agents."
+                    }
+                }
                 @if kind == "require_tests" {
                     p.hint {
                         "Says which tests are due, as a validation rule does. It does not act by \

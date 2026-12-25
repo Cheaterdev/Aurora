@@ -231,6 +231,7 @@ thing, and no node is needed for it.
 | `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
 | `run_test` | [Runs](#running-a-test) the test definition `definition` on the card's revision and goes on by how it ends. |
 | `require_tests` | [Says](#requiring-tests) which tests are due. It does not act by itself. |
+| `refuse_move` | [Refuses](#refusing-a-move) a move before it happens. It does not act by itself. |
 
 - It runs whether or not `AURORA_WORKFLOW_ENGINE` is set.
 - It acts as the user `automation`, with an agent's authority, as an
@@ -426,6 +427,47 @@ workflows that are on and queues what they require, with their
 - The canvas editor adds it from the **Action** menu and has a field for each
   row of the table above; the tests are ticked from the project's definitions.
   A template keeps `area` and cannot carry `issue`.
+
+### Refusing a move
+
+A `refuse_move` block is a rule asked before a card enters a column. It is never
+fired: the move itself reads it, in the transaction that would write the move.
+
+```json
+{ "name": "guard",
+  "links": [ { "key": "urgent", "on": "issue.moving",
+               "condition": { "all": [
+                 { "field": "to_state_type", "op": "eq", "value": "completed" },
+                 { "field": "priority", "op": "eq", "value": "urgent" } ] },
+               "action": { "kind": "refuse_move",
+                           "message": "urgent work is closed in review" } } ] }
+```
+
+- While the [condition](automations.md#conditions) holds, the move is refused,
+  for people and agents alike, over the pages, REST and MCP, and also when a
+  workflow link, an automation or Aurora itself makes it. Creating a card in a
+  column is a move into it. Changing a card's place within its column is not.
+- `{}` always holds: no card moves or is created at all.
+- The condition may use `column_id` and `state_type` (where the card is going),
+  `from_column_id`, `from_state_type` (`null` for a new card), `to_column_id`,
+  `to_state_type`, `actor_id` (who moves) and the card's `assignee_id`,
+  `type_id`, `priority`, `title` and `labels` as they are when it moves. It can
+  be no narrower than those fields: whoever may change them may change the
+  answer.
+- It fails closed: a rule that cannot be read or decided refuses the move.
+- `message` is 1-500 characters. The block takes only `on`, `condition` and its
+  action, and no block follows it.
+- The refusal is `move refused: workflow "guard" (block "urgent"): <message>`
+  (`409`), with `refusal.rule` `workflow` and `refusal.blocks` on a move. A
+  refused move writes `issue.move_refused` and, for an agent, a comment on the
+  card. A refused creation writes nothing.
+- A card whose run was interrupted stays where it is when a rule refuses moving
+  it back; the run's comment says why.
+- A pause and the hold label do **not** lift the rule. Turning the workflow off,
+  editing the block or deleting the workflow does, and the `workflow.disabled`,
+  `.updated` or `.deleted` event lists the block keys in `removed_move_rules`.
+- **Only the owner** can save, change, turn on, turn off, pause or delete a
+  workflow with this block.
 
 ### Blocks after blocks
 

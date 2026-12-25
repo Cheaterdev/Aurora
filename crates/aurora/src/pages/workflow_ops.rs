@@ -85,6 +85,15 @@ fn add_link(def: &mut Value, sent: &HashMap<String, String>) -> bool {
     true
 }
 
+/// A block which is read where its rule applies: it neither follows a block
+/// nor is followed.
+pub fn declares(link: &Value) -> bool {
+    matches!(
+        link["action"]["kind"].as_str(),
+        Some("require_tests" | "refuse_move")
+    )
+}
+
 /// Makes the block `then` follow the block `first` instead of its event.
 fn chain(def: &mut Value, first: &str, then: &str) -> bool {
     if first == then {
@@ -98,11 +107,10 @@ fn chain(def: &mut Value, first: &str, then: &str) -> bool {
     let passes_taken = links
         .iter()
         .any(|l| text(l, "after") == first && text(l, "key") != then && l["branch"] == "pass");
-    let requires = links.iter().any(|l| {
-        (text(l, "key") == first || text(l, "key") == then)
-            && l["action"]["kind"] == "require_tests"
-    });
-    if requires {
+    let declares = links
+        .iter()
+        .any(|l| (text(l, "key") == first || text(l, "key") == then) && declares(l));
+    if declares {
         return false;
     }
     let link = def
@@ -151,12 +159,13 @@ pub fn default_action(kind: &str, choices: &Choices) -> Value {
             let tests: Vec<&String> = choices.tests.iter().take(1).collect();
             json!({ "kind": kind, "definitions": tests })
         }
+        "refuse_move" => json!({ "kind": kind, "message": "" }),
         _ => json!({ "kind": kind }),
     }
 }
 
 /// The kinds a block can do, in the order of the menu.
-pub const BLOCK_KINDS: [&str; 10] = [
+pub const BLOCK_KINDS: [&str; 11] = [
     "move",
     "comment",
     "create_card",
@@ -167,6 +176,7 @@ pub const BLOCK_KINDS: [&str; 10] = [
     "send_webhook",
     "run_test",
     "require_tests",
+    "refuse_move",
 ];
 
 fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
@@ -177,10 +187,10 @@ fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
         return false;
     };
     let key = unused(links, &kind.replace('_', "-"));
-    let on = if kind == "require_tests" {
-        "change.revision_added"
-    } else {
-        "issue.moved"
+    let on = match kind {
+        "require_tests" => "change.revision_added",
+        "refuse_move" => "issue.moving",
+        _ => "issue.moved",
     };
     links.push(json!({ "key": key, "on": on, "action": default_action(kind, choices) }));
     true

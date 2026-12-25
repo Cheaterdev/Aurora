@@ -704,6 +704,26 @@ pub fn create_issue(
         check_initiative(tx, &project, id)?;
     }
     let labels = resolve_labels(tx, &project, &new.labels)?;
+    let refused = crate::move_rules::refusing(
+        tx,
+        project.id,
+        &crate::automations::MoveFacts {
+            title: title.clone(),
+            from_column: None,
+            to_column: column_id,
+            type_id,
+            assignee: new.assignee_id,
+            priority: new.priority.map(|p| p.as_str().to_string()),
+            labels: labels.clone(),
+            mover: actor.user_id,
+        },
+    )?;
+    if !refused.is_empty() {
+        return Err(conflict(format!(
+            "move refused: {}",
+            crate::move_rules::words(&refused)
+        )));
+    }
 
     let number: i64 = tx.query_row(
         "SELECT next_issue_number FROM project WHERE id = ?1",

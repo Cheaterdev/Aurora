@@ -133,6 +133,7 @@ async fn the_registry_holds_the_moved_rules_and_a_card_without_areas_is_allowed(
             "creation_caps",
             "intake_readiness",
             "confirmation",
+            "workflow_move_rule",
             "integration_setting",
             "review_approval",
             "validation_required",

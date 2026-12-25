@@ -59,7 +59,8 @@ fn action_of(action: &LinkAction) -> Option<Action> {
         | LinkAction::Delegate
         | LinkAction::SendWebhook { .. }
         | LinkAction::RunTest { .. }
-        | LinkAction::RequireTests { .. } => {
+        | LinkAction::RequireTests { .. }
+        | LinkAction::RefuseMove { .. } => {
             return None;
         }
     })

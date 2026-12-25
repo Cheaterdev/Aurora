@@ -60,6 +60,7 @@ pub mod issues;
 pub mod links;
 mod location;
 mod migrations;
+pub mod move_rules;
 pub mod notes;
 pub mod notifications;
 pub mod outcome;
@@ -1322,6 +1323,8 @@ mod tests_issues;
 mod tests_links;
 #[cfg(test)]
 mod tests_move_gates;
+#[cfg(test)]
+mod tests_move_rules;
 #[cfg(test)]
 mod tests_notes;
 #[cfg(test)]

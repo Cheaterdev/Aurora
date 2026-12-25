@@ -3277,7 +3277,7 @@ pub(crate) fn explain_interruption(
             .optional()?;
         match target {
             Some((column_id, name)) => {
-                issues::move_issue(
+                let moved = issues::move_issue(
                     tx,
                     now,
                     &actor,
@@ -3287,8 +3287,18 @@ pub(crate) fn explain_interruption(
                         column_id,
                         ..MoveTarget::default()
                     },
-                )?;
-                body.push_str(&format!(" The card was moved back to {name}."));
+                );
+                match moved {
+                    Ok(_) => body.push_str(&format!(" The card was moved back to {name}.")),
+                    // A workflow's rule keeps the card; the run still ends. The
+                    // refusal comes before the move writes anything.
+                    Err(StoreError::Rejected(crate::projects::Rejection::Conflict(why)))
+                        if why.starts_with("move refused:") =>
+                    {
+                        body.push_str(&format!(" The card stays where it is: {why}."));
+                    }
+                    Err(err) => return Err(err),
+                }
             }
             None => body.push_str(
                 " The card stays where it is: the project has no column of the unstarted kind.",

@@ -62,6 +62,7 @@ pub fn trigger_words(on: &str) -> &str {
         "change.revision_added" => "revision added",
         "issue.completed" => "task completed",
         "validation.requested" => "Run now",
+        "issue.moving" => "card about to move",
         other => other,
     }
 }
@@ -80,6 +81,7 @@ pub fn action_words(kind: &str) -> &str {
         "send_webhook" => "send a webhook",
         "run_test" => "run a test",
         "require_tests" => "require tests",
+        "refuse_move" => "refuse the move",
         other => other,
     }
 }
@@ -102,7 +104,7 @@ pub fn action_icon(kind: &str) -> &'static str {
         "move" => listing::ICON_FLOW,
         "assign" => listing::ICON_INBOX,
         "send_webhook" => listing::ICON_HOOK,
-        "run_test" | "require_tests" => listing::ICON_FLAG,
+        "run_test" | "require_tests" | "refuse_move" => listing::ICON_FLAG,
         _ => listing::ICON_WRENCH,
     }
 }

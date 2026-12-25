@@ -72,6 +72,7 @@ pub static REGISTRY: &[&dyn Gate] = &[
     &crate::workflow_engine::CreationCap::NOW,
     &crate::intake::IntakeReadiness,
     &crate::confirmation::NeedsPerson,
+    &crate::move_rules::MoveRule,
     &crate::integration::IntegrationSetting,
     &crate::review_gate::ReviewApproval,
     &crate::validation_gate::ValidationRequired,

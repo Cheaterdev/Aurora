@@ -11,7 +11,7 @@ use aurora_store::workflows::{Problem, RIGHTS};
 use serde_json::{Map, Value, json};
 
 use super::workflow_canvas::{action_words, capital, is_block, items, text, trigger_words};
-use super::workflow_ops::{BLOCK_KINDS, carry_renames, default_action};
+use super::workflow_ops::{BLOCK_KINDS, carry_renames, declares, default_action};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -194,7 +194,9 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             .any(|l| !text(link, "key").is_empty() && text(l, "after") == text(link, "key"));
     let actions = if block {
         let mut offered = words(&BLOCK_KINDS, action_words);
-        offered.retain(|(v, _)| v != "require_tests" || !chained || kind == "require_tests");
+        offered.retain(|(v, _)| {
+            !matches!(v.as_str(), "require_tests" | "refuse_move") || !chained || kind == v
+        });
         offered
     } else {
         words(
@@ -235,11 +237,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
     if block {
         let others: Vec<String> = items(def, "links")
             .iter()
-            .filter(|l| {
-                is_block(l)
-                    && text(l, "key") != text(link, "key")
-                    && l["action"]["kind"] != "require_tests"
-            })
+            .filter(|l| is_block(l) && text(l, "key") != text(link, "key") && !declares(l))
             .map(|l| text(l, "key").to_string())
             .collect();
         group.title = format!("Action {}", text(link, "key"));
@@ -283,6 +281,23 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         group
             .fields
             .extend(requirement_fields(&prefix, link, choices));
+    }
+    // An event of its own, a condition and what the refused mover is told.
+    if kind == "refuse_move" {
+        let own = ["key", "action.kind", "condition", "after"].map(|key| format!("{prefix}{key}"));
+        group.fields.retain(|field| {
+            own.contains(&field.name) && (field.name != own[3] || !text(link, "after").is_empty())
+        });
+        group.fields.extend([
+            labelled(
+                f("on", "Event", Required),
+                vec![(
+                    "issue.moving".to_string(),
+                    capital(trigger_words("issue.moving")),
+                )],
+            ),
+            f("action.message", "What the refused mover is told", Long),
+        ]);
     }
     // A block after another has none of these, and a list would pick one.
     if !text(link, "after").is_empty() {
@@ -614,6 +629,7 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 "start_agent" => &["kind", "agent", "context", "message"],
                 "send_webhook" => &["kind", "webhook"],
                 "run_test" => &["kind", "definition"],
+                "refuse_move" => &["kind", "message"],
                 "require_tests" => &[
                     "kind",
                     "definitions",
@@ -686,7 +702,20 @@ fn fit_event(def: &mut Value, link: &str) {
         ] {
             put(def, &format!("{link}.{key}"), None);
         }
-    } else if its && !TRIGGERS.contains(&on) {
+    } else if at["action"]["kind"] == "refuse_move" {
+        put(def, &format!("{link}.on"), Some("issue.moving".into()));
+        for key in [
+            "from",
+            "to",
+            "after",
+            "branch",
+            "settle_seconds",
+            "round_limit",
+            "requires_confirmation",
+        ] {
+            put(def, &format!("{link}.{key}"), None);
+        }
+    } else if (its || on == "issue.moving") && !TRIGGERS.contains(&on) {
         put(def, &format!("{link}.on"), Some("issue.moved".into()));
     }
 }

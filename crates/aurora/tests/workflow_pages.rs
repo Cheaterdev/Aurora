@@ -8,12 +8,14 @@ use aurora_store::Store;
 use aurora_store::auth::{Principal, Role, Scope};
 use aurora_store::test_definitions::{self, NewTestDefinition};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const PASSWORD: &str = "Correct-Horse-Battery-9";
+const MEMBER_KEY: &str = "aur_member_of_the_move_rule_test_only";
 
 struct Resp {
     status: u16,
@@ -1294,5 +1296,144 @@ async fn a_block_that_requires_tests_is_added_and_edited_from_its_fields() {
         json!({ "kind": "require_tests", "definitions": ["lint, fast", "unit"],
                 "replace": true, "postpone_to": "task_completion", "area": "docs" })
     );
+    server.shutdown().await;
+}
+
+async fn as_key(server: &Server, key: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let text = if body.is_null() {
+        String::new()
+    } else {
+        body.to_string()
+    };
+    let bearer = format!("Bearer {key}");
+    let headers = [
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let resp = send(server.addr, method, path, &headers, &text).await;
+    (
+        resp.status,
+        serde_json::from_str(&resp.body).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn a_move_rule_refuses_over_pages_rest_and_mcp_and_only_the_owner_lifts_it() {
+    let server = Server::start().await;
+    let (status, made) = server
+        .api(
+            "POST",
+            "/agents",
+            json!({"name": "mover", "command": "x", "projects": ["WEB"], "create_key": true,
+                   "on_assign": false, "on_mention": false}),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let agent = made["key"].as_str().unwrap().to_string();
+    server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind, role) VALUES (90, 'mel', 'human', 'member')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO api_key (user_id, name, prefix, key_hash, scope, created)
+                 VALUES (90, 'tests', 'aur_memb', ?1, 'write', 1)",
+                [format!("{:x}", Sha256::digest(MEMBER_KEY.as_bytes()))],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    new_issue(&server, "first").await;
+    let (_, columns) = server
+        .api("GET", "/projects/WEB/columns", Value::Null)
+        .await;
+    let done = columns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["state_type"] == "completed")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let rule = json!({"definition": {"name": "guard", "links": [{
+        "key": "closed", "on": "issue.moving",
+        "condition": {"field": "to_state_type", "op": "eq", "value": "completed"},
+        "action": {"kind": "refuse_move", "message": "nothing is closed today"}}]}});
+    let (status, body) = server.api("POST", "/projects/WEB/workflows", rule).await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = server
+        .api("POST", "/projects/WEB/workflows/guard/enable", Value::Null)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let why = "move refused: workflow \"guard\" (block \"closed\"): nothing is closed today";
+
+    // The board page moves and creates over the API with the session.
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/issues/1/move",
+            json!({ "column_id": done }),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], why);
+    assert_eq!(body["refusal"]["rule"], "workflow");
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/issues",
+            json!({"title": "late", "column_id": done}),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], why);
+
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "move_issue",
+        "arguments": {"project": "WEB", "number": 1, "column_id": done}}});
+    let (_, reply) = as_key(&server, &agent, "POST", "/mcp", call).await;
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(
+        reply.to_string().contains("nothing is closed today"),
+        "{reply}"
+    );
+
+    let (status, body) = as_key(
+        &server,
+        MEMBER_KEY,
+        "POST",
+        "/api/v1/projects/WEB/workflows/guard/disable",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(
+        body.to_string().contains("nothing is closed today"),
+        "{body}"
+    );
+    let off = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "disable_workflow", "arguments": {"project": "WEB", "name": "guard"}}});
+    let (_, reply) = as_key(&server, MEMBER_KEY, "POST", "/mcp", off).await;
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+
+    let page = server.page("/p/WEB/workflows/guard").await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("Refuses moves:"), "{}", page.body);
+    assert!(page.body.contains("What the refused mover is told"));
+    let off = server
+        .post("/p/WEB/workflows/guard/toggle", &[("enabled", "no")])
+        .await;
+    assert_eq!(off.status, 303, "{}", off.body);
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/issues/1/move",
+            json!({ "column_id": done }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
     server.shutdown().await;
 }

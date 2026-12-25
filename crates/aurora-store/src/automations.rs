@@ -512,6 +512,82 @@ struct Facts {
     /// The name of the initiative of an initiative event.
     initiative: Option<String>,
     payload: Value,
+    /// A move that is about to happen: a field with no value is `null`.
+    moving: bool,
+}
+
+/// A card about to enter a column, as [`move_holds`] judges it: its column and
+/// state are the ones it is going to.
+pub(crate) struct MoveFacts {
+    pub title: String,
+    /// `None` for a card being created.
+    pub from_column: Option<i64>,
+    pub to_column: i64,
+    pub type_id: i64,
+    pub assignee: Option<i64>,
+    pub priority: Option<String>,
+    pub labels: Vec<i64>,
+    pub mover: i64,
+}
+
+/// The first field of `value` that a move cannot answer, if any.
+pub(crate) fn field_no_move_has(value: &Value) -> Option<&'static str> {
+    fn walk(cond: &Cond) -> Option<&'static str> {
+        match cond {
+            Cond::All(parts) | Cond::Any(parts) => parts.iter().find_map(walk),
+            Cond::Not(inner) => walk(inner),
+            Cond::Leaf { field, .. } => match field {
+                Field::RunAgent => Some("run_agent"),
+                Field::RunAgentId => Some("run_agent_id"),
+                Field::RunOutcome => Some("run_outcome"),
+                Field::Payload(_) => Some("payload"),
+                _ => None,
+            },
+        }
+    }
+    parse_condition(value).ok().as_ref().and_then(walk)
+}
+
+/// Whether `condition` holds for the move. An error means it cannot be decided.
+pub(crate) fn move_holds(
+    conn: &Connection,
+    condition: &Value,
+    facts: &MoveFacts,
+) -> Result<bool, String> {
+    let cond = parse_condition(condition)?;
+    if let Some(name) = field_no_move_has(condition) {
+        return Err(format!("a move has no {name}"));
+    }
+    let state = |id: i64| state_of_column(conn, id).map_err(|e| e.to_string());
+    let to_state = state(facts.to_column)?.ok_or("the column is not there")?;
+    let from_state = match facts.from_column {
+        Some(id) => state(id)?,
+        None => None,
+    };
+    Ok(Facts {
+        issue: Some(IssueFacts {
+            id: 0,
+            identifier: String::new(),
+            title: facts.title.clone(),
+            column_id: facts.to_column,
+            state: to_state.clone(),
+            assignee: facts.assignee,
+            type_id: facts.type_id,
+            priority: facts.priority.clone(),
+            labels: facts.labels.clone(),
+        }),
+        from_state,
+        to_state: Some(to_state),
+        actor: Some(facts.mover),
+        run: None,
+        initiative: None,
+        payload: json!({
+            "from": { "column_id": facts.from_column },
+            "to": { "column_id": facts.to_column },
+        }),
+        moving: true,
+    }
+    .holds(&cond))
 }
 
 struct RunFacts {
@@ -573,7 +649,7 @@ impl Facts {
             Cond::Any(parts) => parts.iter().any(|c| self.holds(c)),
             Cond::Not(inner) => !self.holds(inner),
             Cond::Leaf { field, op, value } => {
-                let Some(actual) = self.field(field) else {
+                let Some(actual) = self.field(field).or(self.moving.then_some(Value::Null)) else {
                     return false;
                 };
                 match op {
@@ -704,6 +780,7 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
             None
         },
         payload: event.payload.clone(),
+        moving: false,
     })
 }
 

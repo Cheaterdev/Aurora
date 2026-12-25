@@ -1278,7 +1278,7 @@ fn match_event(
                 .definition
                 .links
                 .iter()
-                .any(|l| l.is_block() && !l.requires_tests()))
+                .any(|l| l.is_block() && !l.declares()))
             && !workflow.unbudgeted()
         {
             workflow_auto_pause::check(tx, now, &workflow, event)?;
@@ -1346,7 +1346,7 @@ fn match_event(
             .iter()
             .filter(|l| l.on == on || planning && idea_planner::is_trigger(&l.on))
             // Read by the validation triggers, not fired.
-            .filter(|l| !l.requires_tests())
+            .filter(|l| !l.declares())
             .filter(|l| !batch::is_failed_link(&workflow, l))
             .filter(|l| agent_steps || l.is_block())
         {
@@ -1406,7 +1406,7 @@ fn match_completed(
             .definition
             .links
             .iter()
-            .filter(|l| l.on == crate::initiatives::COMPLETED_KIND && !l.requires_tests())
+            .filter(|l| l.on == crate::initiatives::COMPLETED_KIND && !l.declares())
             .filter(|l| agent_steps || l.is_block())
         {
             // A condition that cannot be read is left to the check when due,
@@ -3104,6 +3104,7 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
         | LinkAction::SendWebhook { .. }
         | LinkAction::RunTest { .. }
         | LinkAction::RequireTests { .. }
+        | LinkAction::RefuseMove { .. }
         | LinkAction::StartAgent { .. } => None,
     }
 }
@@ -3239,7 +3240,8 @@ fn board_action(
         | LinkAction::CreateCard { .. }
         | LinkAction::StartAgent { .. }
         | LinkAction::RunTest { .. }
-        | LinkAction::RequireTests { .. } => {
+        | LinkAction::RequireTests { .. }
+        | LinkAction::RefuseMove { .. } => {
             return Ok(Err(No::Refused("not a board action".into())));
         }
         LinkAction::Delegate => {
@@ -3547,6 +3549,7 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
             LinkAction::StartAgent { agent, .. } => format!("start a run of agent {agent}"),
             LinkAction::RunTest { definition } => format!("run the test {definition}"),
             LinkAction::RequireTests { .. } => "require tests".to_string(),
+            LinkAction::RefuseMove { .. } => "refuse a move".to_string(),
         })
     };
     // Whoever confirms sees everything they let happen.

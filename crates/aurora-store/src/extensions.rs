@@ -366,6 +366,7 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "issue.archived",
     "issue.unarchived",
     "issue.completion_refused",
+    "issue.move_refused",
     "issue.confirmation_required",
     "issue.ready_for_confirmation",
     "issue.confirmed",

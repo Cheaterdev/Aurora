@@ -279,6 +279,12 @@ pub enum LinkAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<i64>,
     },
+    /// Blocks only, and never fired: while its condition holds, a card may not
+    /// enter the column it is going to. See [`crate::move_rules`].
+    RefuseMove {
+        /// What the person or agent refused is told.
+        message: String,
+    },
     /// Blocks only: starts a run of an agent on the card, with no node.
     StartAgent {
         /// The agent's name.
@@ -308,7 +314,8 @@ impl LinkAction {
             | LinkAction::StartAgent { .. }
             | LinkAction::SendWebhook { .. }
             | LinkAction::RunTest { .. }
-            | LinkAction::RequireTests { .. } => None,
+            | LinkAction::RequireTests { .. }
+            | LinkAction::RefuseMove { .. } => None,
             LinkAction::CreateCard { .. } => Some("issue.created"),
             LinkAction::Comment { .. } => Some("comment.created"),
             LinkAction::Move { .. } => Some("issue.moved"),
@@ -374,6 +381,16 @@ impl Link {
     /// Whether it only states which tests are due: the engine never fires it.
     pub fn requires_tests(&self) -> bool {
         matches!(self.action, LinkAction::RequireTests { .. })
+    }
+
+    /// Whether it only states a rule about moves: the engine never fires it.
+    pub fn refuses_moves(&self) -> bool {
+        matches!(self.action, LinkAction::RefuseMove { .. })
+    }
+
+    /// Whether it is read where its rule applies instead of being followed.
+    pub fn declares(&self) -> bool {
+        self.requires_tests() || self.refuses_moves()
     }
 
     /// Whether this block is applied together with the one before it: it comes
@@ -514,7 +531,23 @@ impl Definition {
     pub(crate) fn requires_tests(&self) -> bool {
         self.links.iter().any(Link::requires_tests)
     }
+
+    /// The keys and messages of the rules about moves it holds, which turning
+    /// it off or deleting it removes.
+    pub fn move_rules(&self) -> Vec<(&str, &str)> {
+        self.links
+            .iter()
+            .filter_map(|l| match &l.action {
+                LinkAction::RefuseMove { message } => Some((l.key.as_str(), message.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
 }
+
+/// The event a `refuse_move` block is on. It is never written to the log: the
+/// move asks the block before it happens.
+pub const MOVING: &str = "issue.moving";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Workflow {
@@ -858,6 +891,8 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
         }
         if link.requires_tests() {
             check_requirement(&mut p, &at, link, world);
+        } else if link.refuses_moves() {
+            check_refusal(&mut p, &at, link);
         } else if link.after.is_some() {
             check_after(&mut p, &at, link, def);
         } else if idea_planner::is_trigger(&link.on) {
@@ -1012,7 +1047,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 }
             }
             // Checked whole above.
-            LinkAction::RequireTests { .. } => {}
+            LinkAction::RequireTests { .. } | LinkAction::RefuseMove { .. } => {}
             LinkAction::StartAgent {
                 agent,
                 context,
@@ -1045,6 +1080,48 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
 
     check_graph(&mut p, def);
     p.0
+}
+
+const MAX_REFUSAL_CHARS: usize = 500;
+
+/// A `refuse_move` block is asked inside the move itself, so it takes nothing
+/// that would wait, ask or follow, and only fields a move has.
+fn check_refusal(p: &mut Problems, at: &str, link: &Link) {
+    let LinkAction::RefuseMove { message } = &link.action else {
+        return;
+    };
+    if link.on != MOVING {
+        p.add(format!("{at}.on"), format!("a move is refused on {MOVING}"));
+    }
+    let extra = [
+        ("from", link.from.is_some()),
+        ("to", link.to.is_some()),
+        ("after", link.after.is_some()),
+        ("branch", link.branch.is_some()),
+        ("requires_confirmation", link.requires_confirmation),
+        ("round_limit", link.round_limit.is_some()),
+        ("settle_seconds", link.settle_seconds.is_some()),
+    ];
+    for (field, set) in extra {
+        if set {
+            p.add(
+                format!("{at}.{field}"),
+                "a block that refuses a move takes only an event, a condition and its message",
+            );
+        }
+    }
+    p.text(
+        format!("{at}.action.message"),
+        message,
+        1,
+        MAX_REFUSAL_CHARS,
+    );
+    if let Some(name) = crate::automations::field_no_move_has(&link.condition) {
+        p.add(
+            format!("{at}.condition"),
+            format!("a move has no {name}: use the card's fields, from_*, to_* or actor_id"),
+        );
+    }
 }
 
 /// A `require_tests` block says what one validation rule says, and nothing a
@@ -1271,7 +1348,7 @@ fn check_after(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
     if !def
         .links
         .iter()
-        .any(|l| &l.key == after && l.is_block() && !l.requires_tests())
+        .any(|l| &l.key == after && l.is_block() && !l.declares())
     {
         p.add(
             format!("{at}.after"),
@@ -1881,9 +1958,35 @@ fn owner_if_testing(actor: &Principal, defs: &[&Definition]) -> Result<(), Store
     Ok(())
 }
 
+/// A rule that refuses moves binds everyone, people included, so only the owner
+/// may put one in force or change what is in force. The refusal names the rules
+/// at stake, which an edit or turning it off would remove.
+fn owner_if_refusing(actor: &Principal, defs: &[&Definition]) -> Result<(), StoreError> {
+    if actor.is_owner() {
+        return Ok(());
+    }
+    let rules: Vec<String> = defs
+        .iter()
+        .flat_map(|d| d.move_rules())
+        .map(|(key, message)| format!("\"{key}\" ({message})"))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if rules.is_empty() {
+        return Ok(());
+    }
+    Err(Rejection::Forbidden(format!(
+        "only the owner can add, change, turn on, turn off, pause or delete a workflow that \
+         refuses moves; its rules: {}",
+        rules.join(", ")
+    ))
+    .into())
+}
+
 /// Turning off or deleting a workflow that runs or requires tests drops checks,
 /// which only the owner may do with a rule.
 fn owner_if_dropping(actor: &Principal, def: &Definition) -> Result<(), StoreError> {
+    owner_if_refusing(actor, &[def])?;
     if !actor.is_owner() && def.runs_tests() {
         return Err(Rejection::Forbidden(
             "only the owner can turn off or delete a workflow that runs or requires tests".into(),
@@ -2289,6 +2392,7 @@ pub fn create_workflow(
     let def = accepted(tx, &project, &draft.definition)?;
     owner_if_sending(actor, &def)?;
     owner_if_testing(actor, &[&def])?;
+    owner_if_refusing(actor, &[&def])?;
     free_name(tx, &project, &def.name, 0)?;
     tx.execute(
         "INSERT INTO workflow (project_id, name, description, round_limit, budget_json,
@@ -2353,6 +2457,7 @@ pub fn update_workflow(
     }
     owner_if_sending(actor, &def)?;
     owner_if_testing(actor, &[&current.definition, &def])?;
+    owner_if_refusing(actor, &[&current.definition, &def])?;
     free_name(tx, &project, &def.name, current.id)?;
     tx.execute(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
@@ -2383,7 +2488,28 @@ pub fn update_workflow(
         crate::workflow_engine::resolve_markers(tx, current.id)?;
     }
     let workflow = load(tx, &project, current.id)?;
-    emit(tx, now, actor, &project, &workflow, "workflow.updated")?;
+    let mut said = payload(&workflow);
+    let kept = workflow.definition.move_rules();
+    let removed: Vec<&str> = current
+        .definition
+        .move_rules()
+        .into_iter()
+        .filter(|rule| !kept.contains(rule))
+        .map(|(key, _)| key)
+        .collect();
+    if !removed.is_empty() {
+        said["removed_move_rules"] = json!(removed);
+    }
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        workflow.id,
+        "workflow.updated",
+        &said,
+    )?;
     Ok(workflow)
 }
 
@@ -2519,6 +2645,7 @@ pub fn set_enabled(
     }
     if enabled {
         owner_if_testing(actor, &[&current.definition])?;
+        owner_if_refusing(actor, &[&current.definition])?;
         let problems = problems_now(tx, &current)?;
         if !problems.is_empty() {
             return Err(refusal_of(&problems));
@@ -2545,7 +2672,20 @@ pub fn set_enabled(
     } else {
         "workflow.disabled"
     };
-    emit(tx, now, actor, &project, &workflow, kind)?;
+    let mut said = payload(&workflow);
+    if !enabled {
+        say_removed(&mut said, &workflow.definition);
+    }
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        workflow.id,
+        kind,
+        &said,
+    )?;
     let plans_ideas = workflow
         .definition
         .links
@@ -2578,7 +2718,29 @@ pub fn delete_workflow(
     }
     crate::workflow_engine::resolve_markers(tx, current.id)?;
     tx.execute("DELETE FROM workflow WHERE id = ?1", [current.id])?;
-    emit(tx, now, actor, &project, &current, "workflow.deleted")
+    let mut said = payload(&current);
+    if current.enabled {
+        say_removed(&mut said, &current.definition);
+    }
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(project.id),
+        "workflow",
+        current.id,
+        "workflow.deleted",
+        &said,
+    )?;
+    Ok(())
+}
+
+/// Names in an event the rules about moves which stop applying.
+fn say_removed(said: &mut Value, def: &Definition) {
+    let removed: Vec<&str> = def.move_rules().into_iter().map(|(key, _)| key).collect();
+    if !removed.is_empty() {
+        said["removed_move_rules"] = json!(removed);
+    }
 }
 
 // ---- pausing ----
@@ -2633,6 +2795,7 @@ pub fn pause(
         )
         .into());
     }
+    owner_if_refusing(actor, &[&current.definition])?;
     if !current.enabled {
         return Err(conflict("the workflow is off"));
     }

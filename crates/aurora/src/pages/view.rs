@@ -3785,6 +3785,7 @@ fn event_words(kind: &str) -> String {
         "issue.confirmation_required" => "asked for a confirmation",
         "issue.confirmed" => "confirmed the result",
         "issue.completion_refused" => "was refused completion",
+        "issue.move_refused" => "was refused a move",
         "issue.comments_moved" => "moved comments",
         "issue.areas_changed" => "changed the declared paths",
         "issue.removal_requested" => "asked to remove the card",

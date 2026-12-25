@@ -1134,6 +1134,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // comment is its own `comment.created` event).
         "completion_policy.updated"
         | "issue.completion_refused"
+        | "issue.move_refused"
         | "issue.confirmation_required"
         | "issue.ready_for_confirmation"
         | "issue.confirmed"
