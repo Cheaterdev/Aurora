@@ -1661,7 +1661,7 @@ pub(super) fn health_text(health: Health) -> &'static str {
 const INITIATIVE_ABOUT: &str = "A goal that groups cards, from a first sketch on.";
 
 /// The status as the board draws a column's state, with a shape of its own for paused.
-fn status_icon(status: InitiativeStatus) -> Markup {
+pub(super) fn status_icon(status: InitiativeStatus) -> Markup {
     // A sketch keeps the dashed ring; planned has a whole one.
     let state = match status {
         InitiativeStatus::Proposed => "backlog",

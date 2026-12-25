@@ -2994,7 +2994,7 @@ async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() 
         .await;
     assert_eq!(status, 200, "{moved}");
 
-    let counts = "2 cards · 1 implemented · 0 validated";
+    let counts = "1 of 2 cards done";
     let listed = page(list, cookie.clone()).await.body;
     assert!(listed.contains(r#"href="/p/WEB/cycles/1""#), "{listed}");
     assert!(listed.contains(counts), "{listed}");
@@ -3006,8 +3006,12 @@ async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() 
         "First</a>",
         "Second</a>",
         counts,
+        r#"data-part="done" x="0" y="0" width="1""#,
         r#"data-state="open""#,
         r#"data-state="closed""#,
+        r#"data-form="cycle-edit""#,
+        r#"data-form="cycle-add-cards""#,
+        r#"data-form="add-issue""#,
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
@@ -3021,9 +3025,29 @@ async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() 
     let shown = page(one, cookie.clone()).await.body;
     assert!(shown.contains(r#"data-state="paused""#), "{shown}");
 
+    // Only one cycle is open at a time: the other one says which to close.
+    let (status, _) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/cycles",
+            json!({"name": "Second"}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    let blocked = page("/p/WEB/cycles/2", cookie.clone()).await.body;
+    assert!(blocked.contains("Pause or close it first."), "{blocked}");
+    assert!(!blocked.contains(r#"data-state="open""#), "{blocked}");
+
     let theirs = page(one, member.clone()).await.body;
     assert!(theirs.contains("Ship it"), "{theirs}");
-    assert!(!theirs.contains(r#"data-action="cycle-state""#), "{theirs}");
+    for change in [
+        r#"data-action="cycle-state""#,
+        "data-form=\"cycle-",
+        r#"data-form="add-issue""#,
+    ] {
+        assert!(!theirs.contains(change), "{change}: {theirs}");
+    }
     assert!(!page(list, member).await.body.contains("new-cycle"));
 
     server

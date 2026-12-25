@@ -2324,8 +2324,16 @@
       var labels = $$('#ni-labels-menu [aria-checked="true"]').map(function (item) { return Number(item.dataset.value); });
       if (labels.length) { payload.labels = labels; }
       return api('POST', '/projects/' + encodeURIComponent(project) + '/issues', payload).then(function (made) {
-        // An initiative's page follows the event stream while the dialog stays open.
-        var onInitiative = page === 'initiative';
+        if (page !== 'cycle') { return made; }
+        return putInCycle(made.number).then(function () { return made; }, function (err) {
+          // Sending the form again would make a second card.
+          form.closest('dialog').close();
+          message($('#page-msg'), made.identifier + ' was created but is not in this cycle: ' + err.message, 'error');
+        });
+      }).then(function (made) {
+        if (!made) { return; }
+        // These pages follow the event stream while the dialog stays open.
+        var onInitiative = page === 'initiative' || page === 'cycle';
         if (el.again.checked) {
           // The rest stays as it was, for the next issue of the same kind.
           el.title.value = '';
@@ -2374,9 +2382,24 @@
       var payload = { name: form.elements.name.value.trim() };
       if (form.elements.objective.value.trim()) { payload.objective = form.elements.objective.value; }
       if (form.elements.criteria.value.trim()) { payload.criteria = form.elements.criteria.value; }
+      var initiative = form.elements.initiative_id;
+      if (initiative && initiative.value) { payload.initiative_id = Number(initiative.value); }
       return api('POST', cyclesApi(), payload).then(function (made) {
         location.href = '/p/' + encodeURIComponent(project) + '/cycles/' + made.id;
       });
+    },
+    'cycle-edit': function (form) {
+      var payload = {
+        name: form.elements.name.value.trim(),
+        objective: form.elements.objective.value,
+        criteria: form.elements.criteria.value
+      };
+      var initiative = form.elements.initiative_id;
+      if (initiative) { payload.initiative_id = nullableNumber(initiative.value); }
+      return api('PATCH', cyclesApi() + '/' + $('#cycle-content').dataset.cycleId, payload).then(showInitiative);
+    },
+    'cycle-add-cards': function (form) {
+      return addTicked(form, 'issue', 'Tick at least one card.', putInCycle);
     },
     'new-initiative': function (form) {
       var payload = { name: form.elements.name.value.trim(), status: form.elements.status.value };
@@ -2564,6 +2587,12 @@
 
   function cyclesApi() { return '/projects/' + encodeURIComponent(project) + '/cycles'; }
 
+  // The cycle whose page this is.
+  function putInCycle(number) {
+    return api('PUT', '/projects/' + encodeURIComponent(project) + '/issues/' + number + '/cycle',
+      { cycle_id: Number($('#cycle-content').dataset.cycleId) });
+  }
+
   // Closing is final, so it asks first.
   function setCycleState(button) {
     var state = button.dataset.state;
@@ -2574,9 +2603,7 @@
       if (!yes) { return; }
       button.disabled = true;
       message($('#page-msg'), '');
-      return api('POST', cyclesApi() + '/' + button.dataset.id + '/state', { state: state }).then(function () {
-        location.reload();
-      }, function (err) {
+      return api('POST', cyclesApi() + '/' + button.dataset.id + '/state', { state: state }).then(showInitiative).catch(function (err) {
         button.disabled = false;
         message($('#page-msg'), err.message, 'error');
       });
@@ -3241,9 +3268,10 @@
     });
   }
 
-  // Swaps the parts `ids` of the initiative's page for fresh ones.
+  // The page of an initiative, and the cycle pages in the same way: swaps the
+  // parts `ids` for fresh ones.
   function swapInitiative(ids, own) {
-    return fetchFragment(initiativesPath() + '/' + body.dataset.initiativeId).then(function (html) {
+    return fetchFragment(location.pathname).then(function (html) {
       if (!html) { return; }
       var fresh = new DOMParser().parseFromString(html, 'text/html');
       // A person may have begun something while the page was on its way.
@@ -3271,18 +3299,19 @@
     });
   }
 
-  var INITIATIVE_FACTS = ['initiative-health', 'initiative-progress'];
+  var INITIATIVE_FACTS = ['initiative-health', 'initiative-progress', 'cycle-progress'];
+  var INITIATIVE_ALL = ['initiative-content', 'cycle-content'];
 
   // After the person's own change: what they had open is done with.
   function showInitiative() {
     $$('dialog[open]').forEach(function (dialog) { dialog.close(); });
     if (document.activeElement) { document.activeElement.blur(); }
-    return swapInitiative(['initiative-content'], true);
+    return swapInitiative(INITIATIVE_ALL, true);
   }
 
   // An open dialog or menu, a form on its way, or a field in use.
   function initiativeBusy() {
-    var content = $('#initiative-content');
+    var content = $('#initiative-content, #cycle-content');
     if (!content) { return false; }
     return !!$('dialog[open], [aria-expanded="true"], form[data-sending]', content) ||
       !!(content.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'));
@@ -3291,14 +3320,14 @@
   // While the person is busy only the read-only facts follow; the rest is
   // tried again until they are done.
   function followInitiative() {
-    if (!initiativeBusy()) { return swapInitiative(['initiative-content']); }
+    if (!initiativeBusy()) { return swapInitiative(INITIATIVE_ALL); }
     initiativeTimer = setTimeout(followInitiative, 5000);
     return swapInitiative(INITIATIVE_FACTS);
   }
 
   function scheduleInitiativeRefresh() {
     clearTimeout(initiativeTimer);
-    initiativeTimer = setTimeout(page === 'initiative' ? followInitiative : refreshInitiative, 150);
+    initiativeTimer = setTimeout(page === 'initiatives' ? refreshInitiative : followInitiative, 150);
   }
 
   // ---- documents ----
@@ -3719,6 +3748,8 @@
         // A workflow event can raise or take down a card's waiting marker.
         scheduleInitiativeRefresh();
       }
+    } else if (page === 'cycles' || page === 'cycle') {
+      if (data.entity_kind === 'cycle' || data.entity_kind === 'issue') { scheduleInitiativeRefresh(); }
     } else if (page === 'documents') {
       if (data.entity_kind === 'document') { scheduleDocumentRefresh(); }
     } else if (page === 'document') {
@@ -3730,7 +3761,7 @@
 
   function connect() {
     var live = page === 'board' || page === 'issue' || page === 'run' || page === 'initiatives' || page === 'initiative' ||
-      page === 'documents' || page === 'document' || page === 'dashboard' || page === 'runs';
+      page === 'cycles' || page === 'cycle' || page === 'documents' || page === 'document' || page === 'dashboard' || page === 'runs';
     if (!window.EventSource || !live || (!project && page !== 'dashboard' && page !== 'runs')) { return; }
     var url = '/events/stream?after=' + lastEvent;
     if (project) { url += '&project=' + encodeURIComponent(project); }

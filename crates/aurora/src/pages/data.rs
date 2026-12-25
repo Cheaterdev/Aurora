@@ -358,7 +358,10 @@ pub struct RevisionData {
 }
 
 /// The project's initiatives without their progress, to name them.
-fn project_initiatives(conn: &Connection, key: &str) -> Result<Vec<Initiative>, StoreError> {
+pub(super) fn project_initiatives(
+    conn: &Connection,
+    key: &str,
+) -> Result<Vec<Initiative>, StoreError> {
     Ok(
         initiatives::list_initiatives(conn, now_millis(), key, None)?
             .into_iter()
@@ -576,7 +579,7 @@ pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<Agen
 }
 
 /// Every open issue of the project (the API pages at 200).
-fn all_issues(conn: &Connection, key: &str) -> Result<Vec<Issue>, StoreError> {
+pub(super) fn all_issues(conn: &Connection, key: &str) -> Result<Vec<Issue>, StoreError> {
     let mut found = Vec::new();
     loop {
         let filter = IssueFilter {

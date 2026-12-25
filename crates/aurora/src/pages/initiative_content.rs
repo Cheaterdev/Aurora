@@ -653,10 +653,9 @@ fn author(data: &InitiativeData, id: i64) -> &str {
         .map_or("an agent", String::as_str)
 }
 
-/// One stacked bar and its legend: the issues by how far they are.
-fn issue_bar(data: &InitiativeData) -> Markup {
-    let progress = &data.detail.view.progress;
-    let parts: Vec<(i64, &str, &str)> = [
+/// The cards by how far they are: how many, the part of the bar, the words.
+fn bar_parts(progress: &Progress) -> Vec<(i64, &'static str, String)> {
+    [
         (progress.completed, "done", "done"),
         (progress.started, "started", "in progress"),
         (progress.open, "open", "not started"),
@@ -664,8 +663,14 @@ fn issue_bar(data: &InitiativeData) -> Markup {
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
-    .collect();
-    let words: Vec<String> = parts.iter().map(|(n, _, w)| format!("{n} {w}")).collect();
+    .map(|(n, part, words)| (n, part, format!("{n} {words}")))
+    .collect()
+}
+
+/// One stacked bar of the cards by how far they are.
+pub(super) fn bar(progress: &Progress) -> Markup {
+    let parts = bar_parts(progress);
+    let words: Vec<&str> = parts.iter().map(|(.., words)| words.as_str()).collect();
     let mut at = 0;
     let placed: Vec<(i64, i64, &str)> = parts
         .iter()
@@ -682,8 +687,19 @@ fn issue_bar(data: &InitiativeData) -> Markup {
                 rect data-part=(part) x=(x) y="0" width=(width) height="1" {}
             }
         }
+    }
+}
+
+/// The words of a bar, with how many of the done cards are validated.
+pub(super) fn legend(progress: &Progress, validated: usize) -> Markup {
+    html! {
         ul.ini-legend aria-hidden="true" {
-            @for ((_, part, _), words) in parts.iter().zip(&words) { li data-part=(part) { (words) } }
+            @for (_, part, words) in bar_parts(progress) {
+                li data-part=(part) {
+                    (words)
+                    @if part == "done" && validated > 0 { ", " (validated) " validated" }
+                }
+            }
         }
     }
 }
@@ -734,7 +750,8 @@ fn issues_card(data: &InitiativeData) -> Markup {
                             }
                         }, html! {}))
                     } @else {
-                        (issue_bar(data))
+                        (bar(progress))
+                        (legend(progress, 0))
                         ul.val-rows.ini-issues {
                             @for issue in &data.detail.issues {
                                 li {
@@ -1064,7 +1081,7 @@ fn requirement_dialog(data: &InitiativeData) -> Markup {
 }
 
 /// A dialog with a filter over tickable lines; the script adds what is ticked.
-fn pick_dialog(
+pub(super) fn pick_dialog(
     id: &str,
     form: &str,
     title: &str,

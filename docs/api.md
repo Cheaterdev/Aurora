@@ -2375,11 +2375,11 @@ lists a card whose newest revision waits for review as a review request. MCP:
 ## Cycles
 
 In the web interface, **Cycles** in a project's sidebar (`/p/{key}/cycles`)
-lists the cycles and opens one (`/p/{key}/cycles/{id}`) with its objective,
-completion criteria and cards, and how many cards are implemented (in a
-completed column) and validated (their required checks passed on the newest
-revision); canceled cards are not counted. The owner creates, opens, pauses and
-closes cycles there.
+lists the cycles and opens one (`/p/{key}/cycles/{id}`) with its goal (the
+objective), "Done when" (the criteria) and cards, and how many cards are done
+(in a completed column) and validated (their required checks passed on the newest
+revision); canceled cards are not counted. The owner creates, edits, opens,
+pauses and closes cycles there, and makes or adds their cards.
 
 A cycle is a scope of work of one project: `{id, project_id, name, objective,
 criteria, state, initiative_id, position, created, updated}`. `state` is

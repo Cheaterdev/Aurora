@@ -200,6 +200,11 @@ and an evaluation are edited in dialogs. The page follows changes made elsewhere
 without a reload; while a dialog or menu is open or a field is in use only the
 health and the issues follow.
 
+The page of a cycle is built the same way from the same parts: Planned, Open,
+Closed with the next step, then the goal and the cards, and the facts on the
+right. While another cycle is open its button is off and the text names that
+one. The list of cycles shows the open one large, then the others as rows.
+
 A "Not found" page shown to a signed-in person keeps the sidebar and the top bar.
 That includes an address that no page route matches, and one a route cannot read
 (a word where a number belongs). Under `/api` and `/mcp` an unknown address keeps
