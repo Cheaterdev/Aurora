@@ -563,6 +563,12 @@ pub fn export(
                 ));
             }
             LinkAction::StartAgent { agent, .. } => Some(agent.clone()),
+            LinkAction::RequireTests { issue: Some(_), .. } => {
+                return Err(refused(
+                    &format!("links[{i}].action.issue"),
+                    "a single card cannot be carried to another project; remove it first",
+                ));
+            }
             LinkAction::Assign {
                 assignee_id: Some(id),
             } => conn

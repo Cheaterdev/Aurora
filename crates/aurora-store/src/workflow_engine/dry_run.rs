@@ -84,7 +84,7 @@ pub fn dry_run(
     let mut heads: Vec<&Link> = definition
         .links
         .iter()
-        .filter(|l| l.is_block() && l.after.is_none())
+        .filter(|l| l.is_block() && !l.requires_tests() && l.after.is_none())
         .collect();
     if let Some(key) = &request.link {
         if !definition.links.iter().any(|l| &l.key == key) {

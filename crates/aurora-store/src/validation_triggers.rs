@@ -16,7 +16,10 @@
 //! was proven. A task whose newest revision is not in it (never integrated) is
 //! tested on its own revision instead, so its checks are not dropped.
 //!
-//! The policy and the definitions are the owner's, which is what lets these
+//! [Workflows](crate::workflow_checks) can require definitions too; a trigger
+//! queues what either asks for.
+//!
+//! The policy, such workflows and the definitions are the owner's, which is what lets these
 //! runs execute without the owner starting each one. When a project's queue is
 //! full the run is not queued and the task gets a `validation_run.skipped`
 //! event `{definition, revision_id, trigger}`.
@@ -32,6 +35,7 @@ use crate::projects::{Rejection, emit, get_project, invalid, not_found};
 use crate::test_definitions;
 use crate::validation_policy::{self, Trigger};
 use crate::validation_runs::{self, Queued, ValidationRun};
+use crate::workflow_checks;
 
 pub const CONSUMER: &str = "validation";
 /// The most events one pass handles.
@@ -110,7 +114,10 @@ pub fn handle(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<usize, St
         "initiative.completed" => Trigger::InitiativeCompletion,
         _ => return Ok(0),
     };
-    if !can_run(tx, project_id)? {
+    if !can_run(tx, project_id)?
+        && !(has_repository(tx, project_id)?
+            && workflow_checks::any(tx, project_id, Some(event.id))?)
+    {
         return Ok(0);
     }
     match trigger {
@@ -120,17 +127,21 @@ pub fn handle(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<usize, St
     }
 }
 
-/// A project without rules or without a repository has nothing to run.
+/// A project without rules or without a repository has nothing the rules could
+/// run.
 pub(crate) fn can_run(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
-    let repo: bool = conn
+    Ok(has_repository(conn, project_id)? && validation_policy::has_rules(conn, project_id)?)
+}
+
+fn has_repository(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+    Ok(conn
         .query_row(
             "SELECT repo_path IS NOT NULL FROM project WHERE id = ?1",
             [project_id],
             |row| row.get(0),
         )
         .optional()?
-        .unwrap_or(false);
-    Ok(repo && validation_policy::has_rules(conn, project_id)?)
+        .unwrap_or(false))
 }
 
 /// One revision of a task's change and what it touched.
@@ -183,6 +194,44 @@ pub(crate) fn due_for(
     id: i64,
     trigger: Trigger,
 ) -> Result<Vec<i64>, StoreError> {
+    due_with(conn, issue_id, column, id, |paths| {
+        validation_policy::due(conn, project_id, issue_id, paths, trigger)
+    })
+}
+
+/// What the rules ask for, and after them what the workflows that were on at
+/// `event` require beyond that.
+fn due_from_both(
+    conn: &Connection,
+    project_id: i64,
+    issue_id: i64,
+    column: &str,
+    id: i64,
+    trigger: Trigger,
+    event: Option<i64>,
+) -> Result<Vec<i64>, StoreError> {
+    let mut due = due_for(conn, project_id, issue_id, column, id, trigger)?;
+    if let Some(layers) = workflow_checks::layers(conn, project_id, issue_id, event)? {
+        let more = due_with(conn, issue_id, column, id, |paths| {
+            validation_policy::due_in(conn, project_id, &layers, paths, trigger)
+        })?;
+        for definition in more {
+            if !due.contains(&definition) {
+                due.push(definition);
+            }
+        }
+    }
+    Ok(due)
+}
+
+/// Asks `due` about the paths of the revisions matched by `column` = `id`.
+fn due_with(
+    conn: &Connection,
+    issue_id: i64,
+    column: &str,
+    id: i64,
+    ask: impl Fn(&[String]) -> Result<Vec<i64>, StoreError>,
+) -> Result<Vec<i64>, StoreError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT files, files_cut FROM change_revision WHERE {column} = ?1"
     ))?;
@@ -205,9 +254,9 @@ pub(crate) fn due_for(
     if partial {
         paths.extend(areas::effective_of_issue(conn, issue_id)?);
     }
-    let mut due = validation_policy::due(conn, project_id, issue_id, &paths, trigger)?;
+    let mut due = ask(&paths)?;
     if partial && !paths.is_empty() {
-        for more in validation_policy::due(conn, project_id, issue_id, &[], trigger)? {
+        for more in ask(&[])? {
             if !due.contains(&more) {
                 due.push(more);
             }
@@ -356,13 +405,14 @@ fn on_revision(
     let Some(work) = work_of(tx, revision_id)? else {
         return Ok(0);
     };
-    let due = due_for(
+    let due = due_from_both(
         tx,
         project_id,
         work.issue_id,
         "id",
         work.revision_id,
         Trigger::Revision,
+        Some(event.id),
     )?;
     queue_all(
         tx,
@@ -405,13 +455,14 @@ fn on_move(
         return Ok(0);
     };
     let trigger = Trigger::TaskCompletion;
-    let due = due_for(
+    let due = due_from_both(
         tx,
         project_id,
         work.issue_id,
         "change_id",
         work.change_id,
         trigger,
+        Some(event.id),
     )?;
     queue_all(tx, now, project_id, &due, &work, trigger, None, &[])
 }
@@ -476,13 +527,14 @@ fn on_initiative(
     let mut covered = Vec::new();
     let mut batch = Vec::new();
     for (work, merged) in &tasks {
-        let due = due_for(
+        let due = due_from_both(
             tx,
             project_id,
             work.issue_id,
             "change_id",
             work.change_id,
             trigger,
+            Some(event.id),
         )?;
         let in_batch = newest
             .is_some_and(|(_, head)| merged.as_ref().is_some_and(|m| m.target == head.target));
@@ -574,13 +626,14 @@ pub fn run_manual(
         ));
     }
     let work = newest_work(tx, issue)?.ok_or_else(|| invalid("the task has no revision"))?;
-    let due = due_for(
+    let due = due_from_both(
         tx,
         project.id,
         issue,
         "change_id",
         work.change_id,
         Trigger::Manual,
+        None,
     )?;
     let mut runs = Vec::new();
     for definition in due {

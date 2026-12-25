@@ -257,6 +257,12 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             ));
         }
     }
+    // There are no fields for what such a block says, and the lists above
+    // would pick something else for it: it is edited as text.
+    if link["action"]["kind"] == "require_tests" {
+        let key = format!("{prefix}key");
+        group.fields.retain(|field| field.name == key);
+    }
     // A block after another has none of these, and a list would pick one.
     if !text(link, "after").is_empty() {
         let none = ["from", "on", "condition", "to"].map(|key| format!("{prefix}{key}"));

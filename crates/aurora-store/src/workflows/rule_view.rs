@@ -58,7 +58,8 @@ fn action_of(action: &LinkAction) -> Option<Action> {
         LinkAction::StartNode
         | LinkAction::Delegate
         | LinkAction::SendWebhook { .. }
-        | LinkAction::RunTest { .. } => {
+        | LinkAction::RunTest { .. }
+        | LinkAction::RequireTests { .. } => {
             return None;
         }
     })

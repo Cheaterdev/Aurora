@@ -59,6 +59,8 @@ pub fn trigger_words(on: &str) -> &str {
         "run.finished" => "run finished",
         "run.limit_hit" => "run hit a limit",
         "initiative.completed" => "initiative completed",
+        "issue.completed" => "task completed",
+        "validation.requested" => "Run now",
         other => other,
     }
 }
@@ -76,6 +78,7 @@ pub fn action_words(kind: &str) -> &str {
         "start_agent" => "start an agent",
         "send_webhook" => "send a webhook",
         "run_test" => "run a test",
+        "require_tests" => "require tests",
         other => other,
     }
 }
@@ -98,7 +101,7 @@ pub fn action_icon(kind: &str) -> &'static str {
         "move" => listing::ICON_FLOW,
         "assign" => listing::ICON_INBOX,
         "send_webhook" => listing::ICON_HOOK,
-        "run_test" => listing::ICON_FLAG,
+        "run_test" | "require_tests" => listing::ICON_FLAG,
         _ => listing::ICON_WRENCH,
     }
 }
@@ -116,6 +119,12 @@ fn block_words(link: &Value) -> String {
         "run_test" if !text(action, "definition").is_empty() => {
             format!("run {}", text(action, "definition"))
         }
+        "require_tests" => match action.get("definitions") {
+            Some(names @ Value::Array(list)) if !list.is_empty() => {
+                format!("require {}", plain(names))
+            }
+            _ => "require no tests".to_string(),
+        },
         kind => action_words(kind).to_string(),
     }
 }

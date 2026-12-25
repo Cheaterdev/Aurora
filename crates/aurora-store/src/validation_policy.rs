@@ -246,12 +246,13 @@ fn reach(map: &[NamedArea], scope: &str, task: &str) -> (bool, bool) {
 }
 
 /// One area's rules, by the area's text.
-type Scope = (String, Vec<Rule<i64>>);
+pub(crate) type Scope = (String, Vec<Rule<i64>>);
 
-struct Layers {
-    project: Vec<Rule<i64>>,
-    areas: Vec<Scope>,
-    task: Vec<Rule<i64>>,
+/// The rules that bear on one task, broadest first.
+pub(crate) struct Layers {
+    pub(crate) project: Vec<Rule<i64>>,
+    pub(crate) areas: Vec<Scope>,
+    pub(crate) task: Vec<Rule<i64>>,
 }
 
 fn resolve_trigger(
@@ -515,8 +516,19 @@ pub(crate) fn due(
         areas: stored_areas(conn, project_id)?,
         task: stored(conn, project_id, Some(issue), "")?,
     };
+    due_in(conn, project_id, &layers, areas, trigger)
+}
+
+/// As [`due`], for rules that need not be the stored ones.
+pub(crate) fn due_in(
+    conn: &Connection,
+    project_id: i64,
+    layers: &Layers,
+    areas: &[String],
+    trigger: Trigger,
+) -> Result<Vec<i64>, StoreError> {
     let names = definition_names(conn, project_id)?;
-    let effective = resolve(&layers, &areas::get_map(conn, project_id)?, areas, &names);
+    let effective = resolve(layers, &areas::get_map(conn, project_id)?, areas, &names);
     let due = effective.triggers.iter().filter(|t| t.trigger == trigger);
     Ok(due
         .flat_map(|t| &t.run)

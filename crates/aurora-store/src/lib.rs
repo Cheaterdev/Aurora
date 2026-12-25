@@ -94,6 +94,7 @@ pub mod why_blocked;
 pub mod workers;
 pub mod workflow_auto_pause;
 pub(crate) mod workflow_check;
+pub mod workflow_checks;
 pub mod workflow_engine;
 pub mod workflow_layout;
 pub mod workflow_limits;
@@ -1368,6 +1369,8 @@ mod tests_validation_triggers;
 mod tests_webhooks;
 #[cfg(test)]
 mod tests_workers;
+#[cfg(test)]
+mod tests_workflow_checks;
 #[cfg(test)]
 mod tests_workflow_engine;
 #[cfg(test)]

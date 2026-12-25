@@ -51,6 +51,8 @@ use crate::auth::{Principal, Role};
 use crate::automations::{TRIGGERS, check_condition};
 use crate::idea_planner;
 use crate::projects::{Project, Rejection, conflict, emit_as, get_project, invalid, not_found};
+use crate::validation_policy::Trigger;
+use crate::workflow_checks;
 
 mod convert;
 pub mod rule_view;
@@ -258,6 +260,24 @@ pub enum LinkAction {
         /// The definition's name. Its command is never in a workflow.
         definition: String,
     },
+    /// Blocks only, and never fired: says which tests are due at the block's
+    /// event, as a validation rule does. See [`crate::workflow_checks`].
+    RequireTests {
+        /// Names; empty only to replace with nothing.
+        #[serde(default)]
+        definitions: Vec<String>,
+        /// Drops what broader scopes require at this event.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        postpone_to: Option<Trigger>,
+        /// A path or `@name`; absent with `issue` absent: the whole project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<String>,
+        /// The number of the one task it is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<i64>,
+    },
     /// Blocks only: starts a run of an agent on the card, with no node.
     StartAgent {
         /// The agent's name.
@@ -286,7 +306,8 @@ impl LinkAction {
             | LinkAction::Delegate
             | LinkAction::StartAgent { .. }
             | LinkAction::SendWebhook { .. }
-            | LinkAction::RunTest { .. } => None,
+            | LinkAction::RunTest { .. }
+            | LinkAction::RequireTests { .. } => None,
             LinkAction::CreateCard { .. } => Some("issue.created"),
             LinkAction::Comment { .. } => Some("comment.created"),
             LinkAction::Move { .. } => Some("issue.moved"),
@@ -347,6 +368,11 @@ impl Link {
             .unwrap_or(unset)
             .clamp(0, MAX_SETTLE_SECONDS)
             * 1000
+    }
+
+    /// Whether it only states which tests are due: the engine never fires it.
+    pub fn requires_tests(&self) -> bool {
+        matches!(self.action, LinkAction::RequireTests { .. })
     }
 
     /// Whether this block is applied together with the one before it: it comes
@@ -476,9 +502,16 @@ impl Definition {
 
     /// Whether following it can make the server run a test's command.
     pub(crate) fn runs_tests(&self) -> bool {
-        self.links
-            .iter()
-            .any(|l| matches!(l.action, LinkAction::RunTest { .. }))
+        self.requires_tests()
+            || self
+                .links
+                .iter()
+                .any(|l| matches!(l.action, LinkAction::RunTest { .. }))
+    }
+
+    /// Whether it says which tests are due, as the validation policy does.
+    pub(crate) fn requires_tests(&self) -> bool {
+        self.links.iter().any(Link::requires_tests)
     }
 }
 
@@ -822,7 +855,9 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                 "only a block after a test has a branch",
             );
         }
-        if link.after.is_some() {
+        if link.requires_tests() {
+            check_requirement(&mut p, &at, link, world);
+        } else if link.after.is_some() {
             check_after(&mut p, &at, link, def);
         } else if idea_planner::is_trigger(&link.on) {
             check_planner_link(&mut p, &at, link, def);
@@ -975,6 +1010,8 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
                     );
                 }
             }
+            // Checked whole above.
+            LinkAction::RequireTests { .. } => {}
             LinkAction::StartAgent {
                 agent,
                 context,
@@ -1007,6 +1044,95 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
 
     check_graph(&mut p, def);
     p.0
+}
+
+/// A `require_tests` block says what one validation rule says, and nothing a
+/// rule cannot: a condition or a wait would let fewer checks run.
+fn check_requirement(p: &mut Problems, at: &str, link: &Link, world: &World) {
+    let LinkAction::RequireTests {
+        definitions,
+        replace,
+        postpone_to,
+        area,
+        issue,
+    } = &link.action
+    else {
+        return;
+    };
+    let trigger = workflow_checks::trigger_of(&link.on);
+    if trigger.is_none() {
+        let events = workflow_checks::EVENTS.map(|(name, _)| name);
+        p.add(
+            format!("{at}.on"),
+            format!("required tests are due on one of {}", events.join(", ")),
+        );
+    }
+    let extra = [
+        ("from", link.from.is_some()),
+        ("to", link.to.is_some()),
+        ("after", link.after.is_some()),
+        ("branch", link.branch.is_some()),
+        (
+            "condition",
+            link.condition.as_object().is_none_or(|c| !c.is_empty()),
+        ),
+        ("requires_confirmation", link.requires_confirmation),
+        ("round_limit", link.round_limit.is_some()),
+        ("settle_seconds", link.settle_seconds.is_some()),
+    ];
+    for (field, set) in extra {
+        if set {
+            p.add(
+                format!("{at}.{field}"),
+                "a block that requires tests takes only an event and its action",
+            );
+        }
+    }
+    if definitions.is_empty() && (!replace || postpone_to.is_some()) {
+        p.add(
+            format!("{at}.action.definitions"),
+            "name a test definition, or replace with nothing to switch the event off",
+        );
+    }
+    if definitions.len() > MAX_LINKS {
+        p.add(
+            format!("{at}.action.definitions"),
+            format!("at most {MAX_LINKS} definitions"),
+        );
+    }
+    for name in definitions {
+        if !world.tests.contains(&name.trim().to_ascii_lowercase()) {
+            p.add(
+                format!("{at}.action.definitions"),
+                format!(
+                    "there is no test definition named {name:?} in project {}",
+                    world.project
+                ),
+            );
+        }
+    }
+    if let (Some(from), Some(to)) = (trigger, postpone_to)
+        && (*to <= from || matches!(to, Trigger::Manual | Trigger::Workflow))
+    {
+        p.add(
+            format!("{at}.action.postpone_to"),
+            "must be a later trigger: revision, task_completion, initiative_completion",
+        );
+    }
+    if let Some(area) = area {
+        if let Err(why) = crate::areas::normalize(area) {
+            p.add(format!("{at}.action.area"), why);
+        }
+        if issue.is_some() {
+            p.add(
+                format!("{at}.action.issue"),
+                "give an area or a task, not both",
+            );
+        }
+    }
+    if issue.is_some_and(|number| number < 1) {
+        p.add(format!("{at}.action.issue"), "card numbers start at 1");
+    }
 }
 
 /// Whether following a link with this action starts an agent's run: by itself,
@@ -1141,7 +1267,11 @@ fn check_after(p: &mut Problems, at: &str, link: &Link, def: &Definition) {
             "a block after another takes no condition: set it on the first block",
         );
     }
-    if !def.links.iter().any(|l| &l.key == after && l.is_block()) {
+    if !def
+        .links
+        .iter()
+        .any(|l| &l.key == after && l.is_block() && !l.requires_tests())
+    {
         p.add(
             format!("{at}.after"),
             format!("{after:?} is not an action block of this workflow"),
@@ -1750,6 +1880,18 @@ fn owner_if_testing(actor: &Principal, defs: &[&Definition]) -> Result<(), Store
     Ok(())
 }
 
+/// Turning off or deleting a workflow that requires tests drops checks, which
+/// only the owner may do with a rule.
+fn owner_if_requiring(actor: &Principal, def: &Definition) -> Result<(), StoreError> {
+    if !actor.is_owner() && def.requires_tests() {
+        return Err(Rejection::Forbidden(
+            "only the owner can turn off or delete a workflow that requires tests".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 // ---- reading ----
 
 fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, StoreError> {
@@ -2233,6 +2375,9 @@ pub fn update_workflow(
         ],
     )?;
     write_parts(tx, current.id, &def)?;
+    if current.enabled && def.requires_tests() {
+        crate::validation_triggers::register_consumer(tx, now)?;
+    }
     if !is_agent(actor) {
         crate::workflow_engine::resolve_markers(tx, current.id)?;
     }
@@ -2279,8 +2424,11 @@ pub(crate) fn names_test(
         .query_row(
             "SELECT w.name FROM workflow_link l JOIN workflow w ON w.id = l.workflow_id
              WHERE w.project_id = ?1
-               AND json_extract(l.body_json, '$.action.kind') = 'run_test'
-               AND json_extract(l.body_json, '$.action.definition') = ?2 COLLATE NOCASE
+               AND (json_extract(l.body_json, '$.action.kind') = 'run_test'
+                    AND json_extract(l.body_json, '$.action.definition') = ?2 COLLATE NOCASE
+                 OR json_extract(l.body_json, '$.action.kind') = 'require_tests'
+                    AND EXISTS (SELECT 1 FROM json_each(l.body_json, '$.action.definitions') d
+                                WHERE d.value = ?2 COLLATE NOCASE))
              ORDER BY w.name LIMIT 1",
             params![project_id, name],
             |r| r.get(0),
@@ -2305,7 +2453,18 @@ pub(crate) fn rename_test(
                AND json_extract(body_json, '$.action.definition') = ?3 COLLATE NOCASE",
             params![new, current.id, old],
         )?;
-        if changed > 0 {
+        let listed = tx.execute(
+            "UPDATE workflow_link SET body_json = json_set(body_json, '$.action.definitions',
+                 json((SELECT json_group_array(
+                           CASE WHEN value = ?3 COLLATE NOCASE THEN ?1 ELSE value END)
+                       FROM json_each(body_json, '$.action.definitions'))))
+             WHERE workflow_id = ?2
+               AND json_extract(body_json, '$.action.kind') = 'require_tests'
+               AND EXISTS (SELECT 1 FROM json_each(body_json, '$.action.definitions')
+                           WHERE value = ?3 COLLATE NOCASE)",
+            params![new, current.id, old],
+        )?;
+        if changed + listed > 0 {
             renamed(tx, now, actor, project, &current)?;
         }
     }
@@ -2354,6 +2513,9 @@ pub fn set_enabled(
     if current.enabled == enabled {
         return Ok(current);
     }
+    if !enabled {
+        owner_if_requiring(actor, &current.definition)?;
+    }
     if enabled {
         owner_if_testing(actor, &[&current.definition])?;
         let problems = problems_now(tx, &current)?;
@@ -2366,6 +2528,9 @@ pub fn set_enabled(
          WHERE id = ?4",
         params![enabled, actor.user_id, now, current.id],
     )?;
+    if enabled && current.definition.requires_tests() {
+        crate::validation_triggers::register_consumer(tx, now)?;
+    }
     if enabled {
         // The engine never replays history to a workflow.
         tx.execute(
@@ -2405,6 +2570,7 @@ pub fn delete_workflow(
     if current.enabled && is_agent(actor) {
         return Err(person_only("delete a workflow that is on"));
     }
+    owner_if_requiring(actor, &current.definition)?;
     if current.paused.is_some() {
         // Deleting would let the runs it holds start.
         return Err(conflict("the workflow is paused; resume it first"));

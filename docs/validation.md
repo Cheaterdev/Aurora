@@ -117,6 +117,11 @@ A scope has at most 50 rules, and a project has rules for at most 100 areas. The
 effective policy (on the page, or `GET .../validation-policy` of a task) names
 the rule each definition comes from.
 
+A workflow can require definitions in the same terms, with its
+[`require_tests` blocks](workflows.md#requiring-tests). A trigger queues what
+the rules and those blocks ask for together. The state of a task and the gate
+below count the rules only.
+
 ## Triggers
 
 | Trigger | When | What is tested |

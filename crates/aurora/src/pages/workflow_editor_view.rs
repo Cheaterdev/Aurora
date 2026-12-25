@@ -741,6 +741,12 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
             (panel_head(&group, art, &title, text(link, "key")))
             div.wf-panel-body {
                 (panel_problems(data, &group.id))
+                @if kind == "require_tests" {
+                    p.hint {
+                        "Says which tests are due, as a validation rule does. Edit it as text \
+                         under Advanced."
+                    }
+                }
                 div.wf-sentence {
                     // A completed initiative has no step it follows; a `from`
                     // left in a draft stays visible so that it can be cleared.

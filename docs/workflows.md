@@ -198,7 +198,7 @@ by posting the page, and deleting does not ask.
 | `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `initiative.approved` or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
 | `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
-| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`, `{"kind": "run_test", "definition"}`. | required |
+| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`, `{"kind": "run_test", "definition"}`, `{"kind": "require_tests", "definitions", "replace"?, "postpone_to"?, "area"?, "issue"?}` ([Requiring tests](#requiring-tests)). | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
@@ -230,6 +230,7 @@ thing, and no node is needed for it.
 | `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
 | `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
 | `run_test` | [Runs](#running-a-test) the test definition `definition` on the card's revision and goes on by how it ends. |
+| `require_tests` | [Says](#requiring-tests) which tests are due, as a validation rule does. It does not act by itself. |
 
 - It runs whether or not `AURORA_WORKFLOW_ENGINE` is set.
 - It acts as the user `automation`, with an agent's authority, as an
@@ -373,6 +374,55 @@ switched on. The agent steps of the workflow are not tried at all.
   definition that a workflow names, on or off, cannot be removed.
 - It cannot follow a completed initiative. It starts no agent run, so it needs
   no budget.
+
+### Requiring tests
+
+A `require_tests` block says what one [validation rule](validation.md#policy)
+says. It is never fired: when its event happens, Aurora reads all such blocks of
+the workflows that are on and queues what they require, with the same
+inheritance as rules.
+
+```json
+{ "name": "checks",
+  "links": [
+    { "key": "compile", "on": "change.revision_added",
+      "action": { "kind": "require_tests", "definitions": ["compile"] } },
+    { "key": "store", "on": "change.revision_added",
+      "action": { "kind": "require_tests", "definitions": ["test-store"],
+                  "area": "crates/aurora-store" } },
+    { "key": "all", "on": "initiative.completed",
+      "action": { "kind": "require_tests", "definitions": ["test-all"] } } ] }
+```
+
+| `on` | A rule's trigger |
+|---|---|
+| `change.revision_added` | `revision` |
+| `issue.completed` (a card enters a completed column) | `task_completion` |
+| `initiative.completed`, with the same batch and covered tasks | `initiative_completion` |
+| `validation.requested` (**Run now** with what is listed by hand) | `manual` |
+
+| Field of the action | Meaning | Default |
+|---|---|---|
+| `definitions` | Names of test definitions. Empty only with `replace`, to switch the event off | empty |
+| `replace` | `true` is a rule's `"mode": "replace"` | `false` |
+| `postpone_to` | As in a [rule](validation.md#levels-and-inheritance) | none |
+| `area` | A path or `@name` | the project |
+| `issue` | The number of one task; not with `area` | the project |
+
+- The block takes nothing else: no `condition`, `from`, `to`, settle time,
+  confirmation or round limit, and no block follows it.
+- Within one workflow a later block about the same definition and scope wins.
+  Between workflows, running a definition wins over postponing it.
+- Workflows and the validation policy are read apart and both apply. A `replace`
+  in a workflow drops nothing that a rule asks for, and the reverse.
+- A pause and the hold label do **not** stop these checks. Turning the workflow
+  off does; events from before it was turned on are not replayed.
+- **Only the owner** can save, change, turn on, turn off or delete a workflow
+  with this block.
+- The task's validation state, **Validation first** and what agents are told
+  still follow the validation policy only, not these blocks.
+- The canvas editor shows the block but has no fields for it: edit it as text.
+  A template keeps `area` and cannot carry `issue`.
 
 ### Blocks after blocks
 
