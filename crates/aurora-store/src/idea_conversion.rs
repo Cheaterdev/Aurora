@@ -154,19 +154,24 @@ fn create(tx: &Transaction<'_>, now: i64, idea: &Old) -> Result<(), StoreError> 
 }
 
 /// The initiative keeps its name and gets the idea's text, with what it said
-/// before below.
+/// before below. A status of paused, completed or canceled was set by a person
+/// and stays, whatever the idea's stage says; any other follows the stage.
 fn merge(tx: &Transaction<'_>, now: i64, idea: &Old, id: i64) -> Result<(), StoreError> {
-    let (name, old, stage): (String, String, String) = tx.query_row(
-        "SELECT name, description, stage FROM initiative WHERE id = ?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let (name, old, stage, held, held_sketch): (String, String, String, String, bool) = tx
+        .query_row(
+            "SELECT name, description, stage, status, sketch FROM initiative WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
     let body = match (idea.body.is_empty(), old.is_empty()) {
         (_, true) => idea.body.clone(),
         (true, false) => old.clone(),
         (false, false) => format!("{}\n\n{old}", idea.body),
     };
-    let (status, sketch) = initiative_state(idea.stage, idea.approved_version.is_some());
+    let (status, sketch) = match held.as_str() {
+        "paused" | "completed" | "canceled" => (held.as_str(), held_sketch),
+        _ => initiative_state(idea.stage, idea.approved_version.is_some()),
+    };
     tx.execute(
         "UPDATE initiative SET description = ?1, status = ?2, sketch = ?3, version = ?4,
              approved_version = ?5, updated = ?6

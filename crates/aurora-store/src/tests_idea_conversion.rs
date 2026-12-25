@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::ideas::{self, LinkKind, NewRequirement, RequirementKind, Stage};
 use crate::initiative_content;
-use crate::initiatives::{self, NewInitiative};
+use crate::initiatives::{self, InitiativePatch, InitiativeStatus, NewInitiative};
 use crate::issues::{self, NewIssue};
 use crate::tests_support::projects::create_project;
 use crate::tests_support::test_actor;
@@ -234,6 +234,64 @@ async fn ideas_in_every_stage_become_initiatives_without_loss() {
     assert_eq!(context, "idea-TRK-4");
     assert!(brief.contains("Text of planning"), "{brief}");
     store.close().await;
+}
+
+#[tokio::test]
+async fn a_status_a_person_set_survives() {
+    for status in [
+        InitiativeStatus::Paused,
+        InitiativeStatus::Completed,
+        InitiativeStatus::Canceled,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        old_database(&path).await;
+        let store = Store::open_at_version(&path, BEFORE).unwrap();
+        let id = store
+            .write(move |tx| {
+                let id: i64 = tx.query_row(
+                    "SELECT id FROM initiative WHERE name = 'Had one'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                tx.execute_batch("CREATE VIEW idea_record AS SELECT 0 AS id, 0 AS initiative_id")?;
+                let patch = InitiativePatch {
+                    status: Some(status),
+                    ..InitiativePatch::default()
+                };
+                initiatives::update_initiative(tx, 16, &test_actor(tx), "TRK", id, patch)?;
+                tx.execute_batch("DROP VIEW idea_record")?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        store.close().await;
+
+        let store = Store::open(&path).unwrap();
+        let report = store.read(|c| Ok(invariants::check(c))).await.unwrap();
+        assert!(report.ok(), "{status:?}: {:#?}", report.failed());
+        let (found, reported, completions): (String, bool, i64) = store
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT stage, completion_reported,
+                            (SELECT COUNT(*) FROM event WHERE kind = 'initiative.completed')
+                     FROM initiative WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        let completed = status == InitiativeStatus::Completed;
+        assert_eq!(
+            (found.as_str(), reported, completions),
+            (status.as_str(), completed, i64::from(completed))
+        );
+        let idea = store.read(|c| ideas::get_idea(c, "TRK", 7)).await.unwrap();
+        assert_eq!(idea.idea.stage, Stage::InDelivery);
+        assert_eq!(idea.idea.body, "Text of in_delivery\n\nOld words");
+        store.close().await;
+    }
 }
 
 #[tokio::test]
