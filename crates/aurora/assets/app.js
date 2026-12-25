@@ -496,10 +496,10 @@
     var columnWidth = parseFloat(style.getPropertyValue('--board-column-width'));
     var gap = parseFloat(style.columnGap);
     var fits = Math.floor((available - padding + gap) / (columnWidth + gap));
-    var perRow = Math.max(1, Math.min(columns.length, fits));
-    var boardWidth = padding + perRow * columnWidth + (perRow - 1) * gap;
+    var compact = columns.length > 1 && fits <= 1;
+    var shown = compact ? 1 : Math.max(1, columns.length);
+    var boardWidth = padding + shown * columnWidth + (shown - 1) * gap;
     page.style.setProperty('--board-content-width', Math.min(available, boardWidth) + 'px');
-    var compact = columns.length > 1 && perRow === 1;
     if (compact && !board.classList.contains('board-single-status')) {
       var focused = document.activeElement.closest('#board .column');
       if (focused) { picker.value = focused.dataset.columnId; }
@@ -541,8 +541,12 @@
       var tops = {};
       $$('.cards', current).forEach(function (list) { tops[list.dataset.columnId] = list.scrollTop; });
       var places = cardPlaces();
+      var left = current.scrollLeft;
       current.replaceWith(fresh);
       layoutBoard(fresh);
+      fresh.scrollLeft = left;
+      var summary = $('#board-summary');
+      if (summary) { summary.textContent = fresh.dataset.summary; }
       $$('.cards', fresh).forEach(function (list) { list.scrollTop = tops[list.dataset.columnId] || 0; });
       var link = focused && $('.card[data-number="' + focused + '"] .card-link', fresh);
       if (link && !link.closest('.column').hidden) { link.focus({ preventScroll: true }); }
@@ -1877,7 +1881,7 @@
     };
     var source = button.dataset.source;
     if (!payload.project || !payload.number) {
-      message(out, 'Choose a project and an issue number.', 'error');
+      message(out, 'Choose a project and a card number.', 'error');
       return;
     }
     if (source !== 'stored') {
@@ -1912,7 +1916,7 @@
     var out = $('.field-msg', form);
     var payload = { project: form.elements.project.value, number: Number(form.elements.number.value) };
     if (!payload.project || !payload.number) {
-      message(out, 'Choose a project and an issue number.', 'error');
+      message(out, 'Choose a project and a card number.', 'error');
       return;
     }
     button.disabled = true;
@@ -2408,7 +2412,7 @@
     },
     'initiative-add-issues': function (form) {
       var initiative = Number(body.dataset.initiativeId);
-      return addTicked(form, 'issue', 'Tick at least one issue.', function (number) {
+      return addTicked(form, 'issue', 'Tick at least one card.', function (number) {
         return api('PATCH', '/projects/' + encodeURIComponent(project) + '/issues/' + number, { initiative: initiative });
       });
     },
@@ -2446,7 +2450,7 @@
       } else if (/^\d+$/.test(typed)) {
         payload.issue = Number(typed);
       } else {
-        return Promise.reject(new Error('Choose an issue or an initiative, or type an issue number.'));
+        return Promise.reject(new Error('Choose a card or an initiative, or type a card number.'));
       }
       return api('POST', documentApi(body.dataset.documentId) + '/links', payload).then(function () {
         location.reload();
@@ -2888,7 +2892,7 @@
   }
 
   function deleteInitiativeRow(button) {
-    ask('Delete ' + button.dataset.name + '? Its issues stay, but leave the initiative.', 'Delete')
+    ask('Delete ' + button.dataset.name + '? Its cards stay, but leave the initiative.', 'Delete')
       .then(function (ok) {
         if (!ok) { return; }
         api('DELETE', '/projects/' + encodeURIComponent(project) + '/initiatives/' + button.dataset.initiativeId)
@@ -5003,7 +5007,7 @@
         var n = nodes.filter(function (node) {
           return node.dataset.x === name.dataset.x && !(svg.classList.contains('solo') && !node.classList.contains('keep'));
         }).length;
-        $('span', name).textContent = n + (n === 1 ? ' issue' : ' issues');
+        $('span', name).textContent = n + (n === 1 ? ' card' : ' cards');
         name.classList.toggle('none', !n);
       });
     }

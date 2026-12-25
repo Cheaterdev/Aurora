@@ -74,7 +74,7 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
             nav.window-nav aria-label="Sections" {
                 (window::about(mark, &issue.identifier, html! { (data.project.name) }))
                 (window::group("Card", &[
-                    Entry::new(TASK, "Task", listing::ICON_DOC),
+                    Entry::new(TASK, "Details", listing::ICON_DOC),
                     Entry::new("comments", "Comments", ICON_COMMENTS).counting(comment_count(&data.comments)),
                     Entry::new("activity", "Activity", listing::ICON_LOG),
                 ], TASK))
@@ -103,7 +103,7 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
             }
             div.window-main {
                 div.window-body tabindex="-1" {
-                    (part(TASK, "Task", &issue.identifier, task(data)))
+                    (part(TASK, "Details", &issue.identifier, task(data)))
                     (part("comments", "Comments", &issue.identifier, html! {
                         (head_text("Comments", html! {}, html! {}))
                         (comments_list(&data.comments, &data.user))

@@ -314,22 +314,22 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
     ];
     world.done(RULES, &add).await;
     let shown = world.get(&format!("{PAGE}?task=TRK-1")).await;
-    assert!(shown.contains("Task completion: version"));
+    assert!(shown.contains("Card completion: version"));
     assert!(shown.contains("from the project"));
-    assert!(shown.contains("Rules of this task"));
+    assert!(shown.contains("Rules of this card"));
     assert!(
         shown.contains("id=\"tab-rules\" aria-controls=\"panel-rules\" aria-selected=\"true\"")
     );
     // The one field of "Check a task" takes a task or an area.
     let checked = world.get(&format!("{PAGE}?check=trk-1")).await;
-    assert!(checked.contains("Rules of this task"));
+    assert!(checked.contains("Rules of this card"));
     let checked = world.get(&format!("{PAGE}?check=src-1")).await;
-    assert!(checked.contains("Work in") && !checked.contains("Rules of this task"));
+    assert!(checked.contains("Work in") && !checked.contains("Rules of this card"));
     assert!(
         world
             .get(&format!("{PAGE}?task=99"))
             .await
-            .contains("There is no task 99.")
+            .contains("There is no card 99.")
     );
 
     let used = world.post(&format!("{DEFINITIONS}/1/remove"), &[]).await;
@@ -372,7 +372,7 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         .await;
     let docs = world.get(&format!("{PAGE}?area=docs")).await;
     assert!(docs.contains("Work in"));
-    assert!(docs.contains("Task completion: nothing only"));
+    assert!(docs.contains("Card completion: nothing only"));
     let of_task = world
         .done(
             RULES,
@@ -394,7 +394,7 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         world
             .get(&format!("{PAGE}?task=1"))
             .await
-            .contains("from this task")
+            .contains("from this card")
     );
 
     for (id, fields) in [

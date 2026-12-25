@@ -467,7 +467,7 @@ async fn a_planned_initiative_shows_stage_next_actor_and_progress() {
     assert!(page.contains(ESCAPED));
     assert!(!page.contains("<script>"));
     assert!(page.contains("Next: approve this sketch"), "{page}");
-    assert!(page.contains("No issues yet"));
+    assert!(page.contains("No cards yet"));
 
     // Another site cannot send a form.
     let foreign = send(

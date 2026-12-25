@@ -451,7 +451,7 @@ fn right_words(right: &str) -> &str {
         "manage_contexts" => "Manage contexts",
         "manage_automations" => "Manage automations",
         "manage_workflows" => "Manage workflows",
-        "plan_ideas" => "Plan ideas",
+        "plan_ideas" => "Plan initiatives",
         other => other,
     }
 }

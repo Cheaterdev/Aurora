@@ -42,8 +42,8 @@ fn kind_parts(n: &Notification) -> (&'static str, &'static str, &'static str, us
         "confirmation" => ("workflow", "Confirmation", listing::ICON_HAND, 2),
         "triage_stuck" => ("card", "Waiting for triage", listing::ICON_INBOX, 6),
         "removal_reminder" => ("card", "Removal request", listing::ICON_TRASH, 6),
-        "idea_questions" => ("idea", "Idea questions", listing::ICON_IDEA, 4),
-        "idea_breakdown" => ("idea", "Idea breakdown", listing::ICON_IDEA, 4),
+        "idea_questions" => ("idea", "Planning questions", listing::ICON_IDEA, 4),
+        "idea_breakdown" => ("idea", "Initiative breakdown", listing::ICON_IDEA, 4),
         "review_comment" => ("card", "Review comment", listing::ICON_EYE, 4),
         _ => {
             let hue = match n.outcome.map(|o| run_variant(o.as_str())) {
@@ -131,7 +131,11 @@ fn filter_menu() -> Markup {
                         icon(listing::ICON_FLOW, "Workflows"),
                     ),
                     ("kind", "card".into(), icon(listing::ICON_INBOX, "Cards")),
-                    ("kind", "idea".into(), icon(listing::ICON_IDEA, "Ideas")),
+                    (
+                        "kind",
+                        "idea".into(),
+                        icon(listing::ICON_IDEA, "Initiatives"),
+                    ),
                 ],
             ),
         ],
@@ -147,7 +151,7 @@ fn view(user: &User, list: &[Notification]) -> Markup {
         (!list.is_empty()).then(|| html! { (unread) " unread · " (list.len()) " in all" });
     let tools = html! {
         @if !list.is_empty() {
-            (listing::filter("Filter notifications", "Filter notifications by issue or text"))
+            (listing::filter("Filter notifications", "Filter notifications by card or text"))
             (filter_menu())
         }
         @if let Some(up_to) = newest_unread {

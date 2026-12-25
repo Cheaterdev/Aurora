@@ -229,7 +229,9 @@ pub(super) async fn act(
     };
     let text = normalize(&form.text).trim().to_string();
     if action.needs_text() && text.is_empty() {
-        let result = Err(bad("write a few words first: they go to the card or idea"));
+        let result = Err(bad(
+            "write a few words first: they go to the card or initiative",
+        ));
         return answer(store, principal, back, result, "").await;
     }
     let (key, number) = (form.project.trim().to_string(), form.number);
@@ -292,7 +294,7 @@ pub(super) async fn assign(
 ) -> Result<Response, ApiError> {
     let back = Back::of(&form.filter_project, &form.filter_kind);
     let Some(subject) = SubjectKind::parse(&form.subject) else {
-        let result = Err(bad("an inbox item is about a card or an idea"));
+        let result = Err(bad("an inbox item is about a card or an initiative"));
         return answer(store, principal, back, result, "").await;
     };
     let assignee = match form.assignee.trim() {
@@ -348,7 +350,7 @@ pub(super) async fn defer(
 ) -> Result<Response, ApiError> {
     let back = Back::of(&form.filter_project, &form.filter_kind);
     let Some(subject) = SubjectKind::parse(&form.subject) else {
-        let result = Err(bad("an inbox item is about a card or an idea"));
+        let result = Err(bad("an inbox item is about a card or an initiative"));
         return answer(store, principal, back, result, "").await;
     };
     let until = Some(form.until.trim().to_string()).filter(|day| !day.is_empty());

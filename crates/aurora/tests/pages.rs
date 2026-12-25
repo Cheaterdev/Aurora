@@ -705,7 +705,7 @@ async fn issue_page_shows_fields_children_and_activity() {
     assert!(body.contains("Some text\nwith a break</textarea>"));
     assert!(body.contains(r#"data-field="priority""#));
     assert!(
-        body.contains(r#"<option value="high" selected>high</option>"#),
+        body.contains(r#"<option value="high" selected>High</option>"#),
         "{body}"
     );
     assert!(body.contains(r#"<option value="3" selected>In Progress (started)</option>"#));
@@ -719,8 +719,8 @@ async fn issue_page_shows_fields_children_and_activity() {
     assert!(body.contains(r#"data-issue-number="1""#));
 
     // Activity: created, updated (changed fields), moved; actor and time.
-    assert!(body.contains("created the issue"));
-    assert!(body.contains("updated the issue"));
+    assert!(body.contains("created the card"));
+    assert!(body.contains("updated the card"));
     assert!(
         body.contains("title: First \u{2192} First, renamed"),
         "{body}"
@@ -728,7 +728,7 @@ async fn issue_page_shows_fields_children_and_activity() {
     assert!(body.contains("priority: none \u{2192} high"));
     assert!(body.contains("labels: none \u{2192} urgent-ish"));
     assert!(body.contains("description edited"));
-    assert!(body.contains("moved the issue from Backlog to In Progress"));
+    assert!(body.contains("moved the card from Backlog to In Progress"));
     assert!(body.contains("<strong>owner</strong>"));
     assert!(body.contains(r#"<time class="when" datetime=""#));
     assert!(
@@ -736,7 +736,7 @@ async fn issue_page_shows_fields_children_and_activity() {
         "the exact time is in the title"
     );
     assert!(
-        body.find("moved the issue").unwrap() < body.find("created the issue").unwrap(),
+        body.find("moved the card").unwrap() < body.find("created the card").unwrap(),
         "newest first"
     );
 
@@ -754,7 +754,7 @@ async fn issue_page_shows_fields_children_and_activity() {
         .await;
     let resp = get(server.addr, "/p/WEB/4", Some(&cookie)).await;
     assert!(resp.body.contains(r#"data-action="unarchive""#));
-    assert!(resp.body.contains("archived the issue"));
+    assert!(resp.body.contains("archived the card"));
 
     let resp = get(server.addr, "/p/WEB/1/activity", Some(&cookie)).await;
     assert!(
@@ -1078,7 +1078,7 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
         )
         .await;
     let lonely = get(server.addr, "/p/WEB/5", Some(&cookie)).await.body;
-    assert!(lonely.contains("No parent or child issues, links, areas or documents."));
+    assert!(lonely.contains("No parent or child cards, links, paths or documents."));
     assert!(lonely.contains(r#"data-form="add-link""#));
     assert!(!lonely.contains("chip-blocked"));
 
@@ -1091,6 +1091,14 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
         .await
         .body;
     assert!(activity.contains("added the link WEB-1 blocks WEB-2"));
+    // A link made from another card is in this card's activity too.
+    let target = get(server.addr, "/p/WEB/3/activity", Some(&cookie))
+        .await
+        .body;
+    assert!(
+        target.contains("added the link WEB-2 relates to WEB-3"),
+        "{target}"
+    );
 
     // The script posts to the API and reports errors inline.
     let js = get(server.addr, "/assets/app.js", None).await.body;
@@ -1140,7 +1148,7 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
     assert!(page.contains(r#"<details class="collapsed" id="areas">"#));
     assert!(page.contains(r#"<section class="runs empty-section" id="runs""#));
     assert!(page.contains(r#"data-size="sm">"#) && page.contains("Add a link</summary>"));
-    assert!(page.contains("Declare areas</summary>"));
+    assert!(page.contains("Declare paths</summary>"));
     assert!(!page.contains("No description."));
 
     let js = get(server.addr, "/assets/app.js", None).await.body;
@@ -1715,9 +1723,9 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     let body = &resp.body;
     assert_eq!(resp.header("cache-control"), Some("no-store"));
     assert!(body.contains(&format!(r#"href="/p/WEB/initiatives/{launch}""#)));
-    assert!(body.contains("1 of 2 issues"), "{body}");
+    assert!(body.contains("1 of 2 cards"), "{body}");
     assert!(body.contains(r#"aria-valuenow="50" data-value="50""#));
-    assert!(body.contains("0 of 0 issues"));
+    assert!(body.contains("0 of 0 cards"));
     assert!(body.contains("Target 2999-01-01"));
     assert!(body.contains("No target date"));
     // Health is in words, not only a colour.
@@ -1743,7 +1751,7 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
     assert_eq!(frag.status, 200);
     assert!(frag.body.starts_with("<section"), "{}", frag.body);
     assert!(frag.body.contains(r#"id="initiative-list""#));
-    assert!(frag.body.contains("1 of 2 issues"));
+    assert!(frag.body.contains("1 of 2 cards"));
     assert!(!frag.body.contains("<html"));
     assert_eq!(
         get(server.addr, "/p/WEB/initiatives/list", None)
@@ -1811,7 +1819,7 @@ async fn initiative_page_adds_issues_and_documents_and_its_states_agree() {
 
     // The step after approval is taken on the page.
     let body = get(server.addr, &path, Some(&cookie)).await.body;
-    assert!(body.contains("Next: add issues"), "{body}");
+    assert!(body.contains("Next: add cards"), "{body}");
     for wanted in [
         r#"data-action="new-issue""#,
         r#"data-form="add-issue""#,
@@ -1928,7 +1936,7 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
         Some(&cookie),
     )
     .await;
-    assert!(resp.body.contains("No issues yet"));
+    assert!(resp.body.contains("No cards yet"));
     assert!(!resp.body.contains("ini-bar"));
 
     // Unknown ids, and ids of other projects, are 404 pages.
@@ -2493,7 +2501,7 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
     assert!(
         found
             .body
-            .contains(r#"<span class="badge" data-variant="secondary">Issue</span>"#)
+            .contains(r#"<span class="badge" data-variant="secondary">Card</span>"#)
     );
     assert!(
         found
@@ -2536,7 +2544,7 @@ async fn search_page_marks_matches_escapes_text_and_links_to_the_content() {
     )
     .await;
     assert!(docs.body.contains(&format!("/p/WEB/documents/{doc}")));
-    assert!(!docs.body.contains(">Issue</span>"));
+    assert!(!docs.body.contains(">Card</span>"));
     assert!(docs.body.contains(r#"<option value="document" selected>"#));
     let project = get(server.addr, "/search?q=flicker&project=WEB", Some(&cookie)).await;
     assert!(project.body.contains(r#"<option value="WEB" selected>"#));
@@ -3243,7 +3251,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     let body = resp.body;
     assert!(body.contains(r#"<svg class="dg""#), "{body}");
     assert!(
-        body.contains("3 issues · 2 links · <b class=\"dg-ready-count\">1 ready to start</b>"),
+        body.contains("3 cards · 2 links · <b class=\"dg-ready-count\">1 ready to start</b>"),
         "{body}"
     );
     let (a, b, c) = (
@@ -3264,10 +3272,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     assert_eq!(body.matches("data-kind=\"open\"").count(), 2);
     assert!(body.contains("WEB-1 blocks WEB-2"));
     assert!(body.contains("Can start first"));
-    assert!(
-        body.contains("id=\"graph-issue\""),
-        "the window of an issue"
-    );
+    assert!(body.contains("id=\"graph-issue\""), "the window of a card");
     assert!(body.contains("aria-current=\"page\""));
     assert!(!body.contains(" style="), "no inline style in the page");
 
@@ -3303,7 +3308,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     let body = get(server.addr, "/p/WEB/graph?open=1", Some(&cookie))
         .await
         .body;
-    assert!(!body.contains("href=\"/p/WEB/1\" transform") && body.contains("2 issues"));
+    assert!(!body.contains("href=\"/p/WEB/1\" transform") && body.contains("2 cards"));
     let body = get(
         server.addr,
         "/p/WEB/graph?q=nothing-like-this",
@@ -3311,7 +3316,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     )
     .await
     .body;
-    assert!(body.contains("No issues match"));
+    assert!(body.contains("No cards match"));
     assert!(body.contains("Clear filters"));
     let resp = get(server.addr, "/p/WEB/graph?initiative=abc", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
@@ -3351,7 +3356,7 @@ async fn graph_page_escapes_titles_and_handles_empty_projects() {
     assert_eq!(status, 201);
     let resp = get(server.addr, "/p/EMP/graph", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
-    assert!(resp.body.contains("No issues yet"));
+    assert!(resp.body.contains("No cards yet"));
     // The sidebar has icons of its own; no graph is drawn.
     assert!(!resp.body.contains(r#"<svg class="dg""#));
     let (status, graph) = server
@@ -3401,7 +3406,7 @@ async fn graph_page_shows_a_cycle_instead_of_breaking() {
     assert_eq!(resp.status, 200, "{}", resp.body);
     assert!(
         resp.body
-            .contains("3 issues wait for each other, so none can start")
+            .contains("3 cards wait for each other, so none can start")
     );
     assert!(resp.body.contains("data-kind=\"loop\""));
     assert!(gnode(&resp.body, "WEB", 2).contains("data-s=\"loop\""));

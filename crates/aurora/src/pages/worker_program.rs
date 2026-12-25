@@ -37,7 +37,8 @@ pub(super) async fn download(
     Extension(principal): Extension<Principal>,
     Extension(program): Extension<WorkerProgram>,
 ) -> Response {
-    let refuse = |status, title, text| html_response(status, view::message(title, text, None));
+    let refuse =
+        |status, title, text| html_response(status, view::message(title, text, None, None));
     if !principal.is_owner() {
         return refuse(
             StatusCode::FORBIDDEN,

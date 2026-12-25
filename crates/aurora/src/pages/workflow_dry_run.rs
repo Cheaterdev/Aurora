@@ -90,10 +90,10 @@ pub(super) async fn page(
                 definition: None,
                 link: None,
                 event_id: number(query.event(), "The event")?,
-                issue: number(issue, "The issue")?,
+                issue: number(issue, "The card")?,
             };
             if request.event_id.is_none() && request.issue.is_none() {
-                return Err(invalid("Give an issue number to try.".into()));
+                return Err(invalid("Give a card number to try.".into()));
             }
             let at = key.clone();
             Ok::<_, ApiError>(
@@ -122,9 +122,9 @@ fn refusal(err: &ApiError, query: &TryQuery, key: &str) -> String {
     }
     if query.event().is_empty() {
         let number = issue_number(query.issue(), key);
-        format!("There is no issue {key}-{number}.")
+        format!("There is no card {key}-{number}.")
     } else {
-        "No such event or issue in this project.".to_string()
+        "No such event or card in this project.".to_string()
     }
 }
 
@@ -184,12 +184,12 @@ fn view(data: &Data, query: &TryQuery, refused: Option<&str>, run: Option<&DryRu
                     section.card.dash-card.set-card {
                         section {
                             div.field {
-                                label.label for="dry-issue" { "Issue number" }
+                                label.label for="dry-issue" { "Card number" }
                                 input.input #dry-issue type="text" name="issue"
                                     value=(query.issue()) aria-describedby="dry-issue-hint";
                                 p.hint #dry-issue-hint {
                                     "Such as 12 or " (key) "-12. Each action is tried as if its \
-                                     event had just happened to this issue."
+                                     event had just happened to this card."
                                 }
                             }
                             details open[!query.event().is_empty()] {

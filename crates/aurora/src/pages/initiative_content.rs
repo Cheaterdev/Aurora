@@ -108,14 +108,14 @@ fn other_documents(data: &InitiativeData) -> impl Iterator<Item = &DocumentSumma
         .filter(|d| !data.detail.documents.iter().any(|linked| linked.id == d.id))
 }
 
-/// "New issue" and "Add existing", each only when it has something to offer.
+/// "New card" and "Add existing", each only when it has something to offer.
 fn issue_buttons(data: &InitiativeData, first: &str, size: Option<&str>) -> Markup {
     let column = data.columns.first().filter(|_| !data.types.is_empty());
     html! {
         @if let Some(column) = column {
             button.btn data-variant=(first) data-size=[size] type="button" data-action="new-issue"
                 data-column-id=(column.id) aria-controls="new-issue" {
-                (shell::icon(listing::ICON_PLUS)) "New issue"
+                (shell::icon(listing::ICON_PLUS)) "New card"
             }
         }
         @if other_issues(data).next().is_some() {
@@ -274,8 +274,8 @@ fn next_step(data: &InitiativeData) -> Next {
         _ if progress.total == 0 => next(
             0,
             listing::ICON_PLUS,
-            "Next: add issues",
-            html! { "Create one here, or add issues that exist already." },
+            "Next: add cards",
+            html! { "Create one here, or add cards that exist already." },
             issue_buttons(data, "primary", None),
         ),
         _ if progress.done == progress.total => next(
@@ -283,7 +283,7 @@ fn next_step(data: &InitiativeData) -> Next {
             listing::ICON_HAND,
             "Next: mark it done",
             html! {
-                "Every issue is finished."
+                "Every card is finished."
                 @if let Some(open) = still_open(data) { " Still open: " (open) "." }
             },
             set(InitiativeStatus::Completed, "Mark done"),
@@ -292,13 +292,13 @@ fn next_step(data: &InitiativeData) -> Next {
             0,
             listing::ICON_PLAY,
             "Next: start the work",
-            html! { (progress.total - progress.done) " of its issues are not finished." },
+            html! { (progress.total - progress.done) " of its cards are not finished." },
             set(InitiativeStatus::Active, "Mark in progress"),
         ),
         _ => next(
             0,
             listing::ICON_PLAY,
-            "Next: finish the issues",
+            "Next: finish the cards",
             left(data),
             html! {},
         ),
@@ -318,8 +318,8 @@ fn still_open(data: &InitiativeData) -> Option<String> {
     let parts: Vec<String> = [
         (
             usize::try_from(progress.total - progress.done).unwrap_or(0),
-            "issue",
-            "issues",
+            "card",
+            "cards",
         ),
         (requirements, "requirement", "requirements"),
         (questions, "question", "questions"),
@@ -721,16 +721,16 @@ fn issues_card(data: &InitiativeData) -> Markup {
     let count = usize::try_from(data.detail.total).unwrap_or(0);
     html! {
         div #initiative-progress {
-            (card("issues-h", "Issues", (!empty).then_some(count), &about,
+            (card("issues-h", "Cards", (!empty).then_some(count), &about,
                 issue_buttons(data, "outline", Some("sm")), html! {
                 section {
                     @if empty {
                         (quiet(listing::ICON_LOG, html! {
-                            strong { "No issues yet" }
+                            strong { "No cards yet" }
                             @if data.idea.is_some() {
                                 "They appear when the plan is accepted, or when you add them here."
                             } @else {
-                                "Create one here, or add issues that exist already."
+                                "Create one here, or add cards that exist already."
                             }
                         }, html! {}))
                     } @else {
@@ -751,7 +751,7 @@ fn issues_card(data: &InitiativeData) -> Markup {
                             }
                         }
                         @if data.detail.total > shown {
-                            p.hint { "Showing the first " (shown) " of " (data.detail.total) " issues." }
+                            p.hint { "Showing the first " (shown) " of " (data.detail.total) " cards." }
                         }
                     }
                 }
@@ -1099,9 +1099,9 @@ fn add_issues_dialog(data: &InitiativeData) -> Markup {
     pick_dialog(
         ADD_ISSUES,
         "initiative-add-issues",
-        "Add issues",
-        "An issue belongs to one initiative: adding it moves it here.",
-        "issues",
+        "Add cards",
+        "A card belongs to one initiative: adding it moves it here.",
+        "cards",
         html! {
             @for issue in other_issues(data) {
                 label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
@@ -1184,7 +1184,7 @@ fn delete_dialog() -> Markup {
         html! {
             div {
                 (listing::dialog_parts(DELETE, "Delete this initiative?",
-                    "Its issues stay, but leave the initiative.", html! {
+                    "Its cards stay, but leave the initiative.", html! {
                     footer {
                         (listing::cancel())
                         button.btn data-variant="destructive" type="button" data-action="delete-initiative" {
@@ -1208,11 +1208,11 @@ fn how_dialog() -> Markup {
             listing::ICON_BRAIN,
             "It gets a plan",
             "A planner agent, if the project has one, asks questions and proposes cards. You accept \
-             the plan or send it back. Or pick the initiative on issues yourself.",
+             the plan or send it back. Or pick the initiative on cards yourself.",
         ),
         (
             listing::ICON_PLAY,
-            "The issues are worked on",
+            "The cards are worked on",
             "Progress and health come from them.",
         ),
         (
@@ -1292,8 +1292,8 @@ fn head(data: &InitiativeData) -> Markup {
                 div.page-title {
                     h1 #initiative-title { (initiative.name) }
                     p.meta {
-                        @if view.progress.total == 0 { "No issues yet" }
-                        @else { (view.progress.done) " of " (view.progress.total) " issues " (closed_word(&view.progress)) }
+                        @if view.progress.total == 0 { "No cards yet" }
+                        @else { (view.progress.done) " of " (view.progress.total) " cards " (closed_word(&view.progress)) }
                         @if let Some(date) = &initiative.target_date { " \u{b7} target " (date) }
                     }
                 }

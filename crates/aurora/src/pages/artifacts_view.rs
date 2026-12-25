@@ -81,7 +81,7 @@ fn list_part(data: &ArtifactsData) -> Markup {
     let chosen = data.selected.as_ref().map(|a| a.id);
     html! {
         section.window-section.artifact-index aria-label="Artifacts" {
-            (head_text("Artifacts", html! { "Files the agents and people made for this card." }, html! {}))
+            (head_text("Artifacts", html! { "Files attached to this card." }, html! {}))
             ul.window-rows.rows-artifacts {
                 @for artifact in &data.artifacts {
                     @let picture = artifact.latest.as_ref().is_some_and(artifact_images::is_picture);
@@ -370,7 +370,7 @@ pub fn part(data: &ArtifactsData) -> Markup {
         div.window-section.artifacts-part data-part data-one[data.picked] {
             @if data.artifacts.is_empty() {
                 (head_text("Artifacts", html! {
-                    "No artifacts yet. Files a run or a person attaches to this task show here."
+                    "No artifacts yet. Files that runs attach to this card show here."
                 }, html! {}))
             } @else {
                 (list_part(data))

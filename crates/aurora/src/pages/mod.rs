@@ -443,7 +443,12 @@ impl IntoResponse for PageError {
             PageError::NotFound => not_found(None),
             PageError::Failed => html_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                view::message("Something went wrong", "The page could not be built.", None),
+                view::message(
+                    "Something went wrong",
+                    "The page could not be built.",
+                    None,
+                    None,
+                ),
             ),
         }
     }
@@ -456,22 +461,50 @@ type PageResult = Result<Response, PageError>;
 struct Missing;
 
 fn not_found(user: Option<&store_auth::User>) -> Response {
+    not_found_on(user, None)
+}
+
+fn not_found_on(user: Option<&store_auth::User>, board: Option<&str>) -> Response {
     let mut response = html_response(
         StatusCode::NOT_FOUND,
-        view::message("Not found", "There is nothing at this address.", user),
+        view::message(
+            "Not found",
+            "There is nothing at this address.",
+            user,
+            board,
+        ),
     );
     response.extensions_mut().insert(Missing);
     response
 }
 
+/// The project of an address under one of its cards, `/p/{key}/{number}…`.
+fn card_project(path: &str) -> Option<String> {
+    let mut parts = path.strip_prefix("/p/")?.split('/');
+    let key = parts.next()?;
+    parts.next()?.parse::<i64>().ok()?;
+    Some(key.to_string())
+}
+
 /// Draws a "Not found" page again for the signed-in person, so it keeps the
 /// sidebar. It must run inside the scopes that hold their look and unread count.
-async fn in_their_shell(store: &Store, user_id: i64, response: Response) -> Response {
+async fn in_their_shell(
+    store: &Store,
+    user_id: i64,
+    card_of: Option<String>,
+    response: Response,
+) -> Response {
     if response.extensions().get::<Missing>().is_none() {
         return response;
     }
-    match store.read(move |c| store_auth::get_user(c, user_id)).await {
-        Ok(user) => not_found(Some(&user)),
+    let read = store.read(move |c| {
+        let user = store_auth::get_user(c, user_id)?;
+        // A missing project has no board to lead back to.
+        let board = card_of.filter(|key| aurora_store::projects::get_project(c, key).is_ok());
+        Ok((user, board))
+    });
+    match read.await {
+        Ok((user, board)) => not_found_on(Some(&user), board.as_deref()),
         Err(err) => {
             tracing::warn!(error = %err, "the person could not be read");
             response
@@ -519,7 +552,12 @@ fn same_origin(headers: &HeaderMap) -> bool {
 fn forbidden_origin() -> Response {
     html_response(
         StatusCode::FORBIDDEN,
-        view::message("Refused", "This request came from another site.", None),
+        view::message(
+            "Refused",
+            "This request came from another site.",
+            None,
+            None,
+        ),
     )
 }
 
@@ -564,6 +602,7 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
                 "Not allowed",
                 "A registered agent's key cannot be used for the web pages.",
                 None,
+                None,
             ),
         ),
         Ok((principal, via, _))
@@ -575,6 +614,7 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
                     "Not allowed",
                     "This page needs a signed-in session that may change data.",
                     None,
+                    None,
                 ),
             )
         }
@@ -582,6 +622,7 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
             let user_id = principal.user_id;
             req.extensions_mut().insert(principal);
             req.extensions_mut().insert(via);
+            let card_of = card_project(uri.path());
             let page = async {
                 let response = next.run(req).await;
                 // An address a page route cannot read, such as a word where a
@@ -592,7 +633,7 @@ async fn page_auth(store: Store, mut req: Request, next: Next, form: bool) -> Re
                     response
                 }
             };
-            in_their_frame(&store, user_id, page).await
+            in_their_frame(&store, user_id, card_of, page).await
         }
         Err(err)
             if matches!(
@@ -620,6 +661,7 @@ fn unreadable(response: &Response) -> bool {
 async fn in_their_frame(
     store: &Store,
     user_id: i64,
+    card_of: Option<String>,
     page: impl Future<Output = Response>,
 ) -> Response {
     // A look is no reason to refuse a page.
@@ -647,7 +689,7 @@ async fn in_their_frame(
         });
     let page = async {
         let response = page.await;
-        in_their_shell(store, user_id, response).await
+        in_their_shell(store, user_id, card_of, response).await
     };
     notifications::with(unread, inbox::with(waiting, theme::with(chosen, page))).await
 }
@@ -668,7 +710,7 @@ async fn unknown_address(State(store): State<Store>, req: Request) -> Response {
     let guard = Guard::of(req.extensions(), &headers);
     match auth::authenticate(&store, &guard, &method, &headers).await {
         Ok((principal, auth::Via::Session, access)) if access.is_open() => {
-            in_their_frame(&store, principal.user_id, async { not_found(None) }).await
+            in_their_frame(&store, principal.user_id, None, async { not_found(None) }).await
         }
         _ => not_found(None),
     }
@@ -705,6 +747,8 @@ struct SignInForm {
 struct SetupForm {
     name: String,
     password: String,
+    /// The second typing, which the page always sends.
+    confirm: Option<String>,
 }
 
 fn signed_in(location: &str, cookie: HeaderValue) -> Response {
@@ -778,7 +822,17 @@ async fn setup_submit(
     if !same_origin(&headers) {
         return Ok(forbidden_origin());
     }
-    let SetupForm { name, password } = form;
+    let SetupForm {
+        name,
+        password,
+        confirm,
+    } = form;
+    if confirm.is_some_and(|confirm| confirm != password) {
+        return Ok(html_response(
+            StatusCode::BAD_REQUEST,
+            view::setup(Some("The two passwords are not the same."), &name),
+        ));
+    }
     if let Err(err) = auth::create_owner_account(&store, name.clone(), password.clone()).await {
         return Ok(html_response(
             err.status(),

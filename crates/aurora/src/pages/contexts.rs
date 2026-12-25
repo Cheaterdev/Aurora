@@ -154,7 +154,10 @@ fn people_only(principal: &Principal) -> Result<(), ApiError> {
 }
 
 fn refusal_page(user: Option<&User>, err: ApiError) -> Response {
-    html_response(err.status(), view::message("Refused", err.message(), user))
+    html_response(
+        err.status(),
+        view::message("Refused", err.message(), user, None),
+    )
 }
 
 // ---- loading ----

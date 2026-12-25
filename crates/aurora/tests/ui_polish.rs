@@ -465,7 +465,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         .count();
     assert!(columns >= 3, "{}", board.body);
     assert_eq!(board.body.matches("column-empty").count(), columns);
-    assert!(board.body.contains("No issues in Backlog."));
+    assert!(board.body.contains("No cards in Backlog."));
     server.shutdown().await;
 }
 

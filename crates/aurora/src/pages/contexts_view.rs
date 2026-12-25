@@ -180,7 +180,7 @@ fn rules_section(data: &ListData) -> Markup {
             summary { "Routing rules" }
             p.hint {
                 "Which context a run uses when nobody picks one. The first rule that matches "
-                "the issue wins; otherwise the default. A name that does not exist is created "
+                "the card wins; otherwise the default. A name that does not exist is created "
                 "empty the first time a run needs it."
             }
             form.context-form method="post" action={ "/agents/" (agent_id) "/context-rules" } data-busy="Saving\u{2026}" {
@@ -191,7 +191,7 @@ fn rules_section(data: &ListData) -> Markup {
                         thead {
                             tr {
                                 th scope="col" { "Order" }
-                                th scope="col" { "When the issue has" }
+                                th scope="col" { "When the card has" }
                                 th scope="col" { "Named" }
                                 th scope="col" { "Use the context" }
                                 th scope="col" { "State" }
@@ -329,7 +329,7 @@ fn context_row(row: &Row, now: i64) -> Markup {
                             (author_text(&context.created_by.name, &context.created_by.kind))
                             @if context.created_by_rule { " (created by rule)" }
                         }
-                        dt { "Tasks" } dd { (tasks_cell(&row.usage)) }
+                        dt { "Cards" } dd { (tasks_cell(&row.usage)) }
                         dt { "Restarts" }
                         dd {
                             (context.restarts)
@@ -452,7 +452,7 @@ pub fn edit(data: &EditData) -> Markup {
                             } @else { "never" }
                         }
                         dt { "Runs" } dd { (data.row.usage.runs) }
-                        dt { "Tasks" } dd { (tasks_cell(&data.row.usage)) }
+                        dt { "Cards" } dd { (tasks_cell(&data.row.usage)) }
                         dt { "Restarts" }
                         dd {
                             (context.restarts)

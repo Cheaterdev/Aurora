@@ -187,10 +187,10 @@ pub fn list_page(data: &ListData) -> Markup {
     let mut frame = Frame::new("Dashboards", "dashboards");
     frame.user = Some(&data.user);
     let summary = if data.dashboards.is_empty() {
-        "Numbers, charts and tables over issues and runs".to_string()
+        "Numbers, charts and tables over cards and runs".to_string()
     } else {
         format!(
-            "{} \u{b7} numbers, charts and tables over issues and runs",
+            "{} \u{b7} numbers, charts and tables over cards and runs",
             plural(data.dashboards.len(), "dashboard", "dashboards")
         )
     };

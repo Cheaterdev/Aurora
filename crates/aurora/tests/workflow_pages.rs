@@ -1129,13 +1129,13 @@ async fn a_dry_run_says_what_the_blocks_would_do_and_changes_nothing() {
         .page("/p/WEB/workflows/rules/test?issue=99&event=")
         .await;
     assert_eq!(missing.status, 404);
-    assert!(missing.body.contains("There is no issue WEB-99."));
+    assert!(missing.body.contains("There is no card WEB-99."));
     assert!(missing.body.contains("value=\"99\""), "{}", missing.body);
     let blank = server
         .page("/p/WEB/workflows/rules/test?issue=&event=")
         .await;
     assert_eq!(blank.status, 422);
-    assert!(blank.body.contains("Give an issue number to try."));
+    assert!(blank.body.contains("Give a card number to try."));
     let by_key = server.page("/p/WEB/workflows/rules/test?issue=web-1").await;
     assert!(by_key.body.contains("would act"), "{}", by_key.body);
 

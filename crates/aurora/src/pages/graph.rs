@@ -352,7 +352,7 @@ fn drawing(data: &GraphPage) -> Markup {
     };
     let at = |number: i64| graph.nodes.iter().position(|n| n.number == number);
     let label = format!(
-        "Dependency graph of {key}: {} issues, {} blocking links",
+        "Dependency graph of {key}: {} cards, {} blocking links",
         graph.nodes.len(),
         graph.edges.len()
     );
@@ -417,7 +417,7 @@ fn step_names(graph: &Graph) -> Markup {
                 @let n = graph.nodes.iter().filter(|node| node.layer == column).count();
                 div data-x=(PAD + column as i64 * (BOX_W + GAP_X)) data-w=(BOX_W) {
                     b { @if column == 0 && !first_has_loop { "Can start first" } @else { "Step " (column + 1) } }
-                    span { (listing::count(n, "issue", "issues")) }
+                    span { (listing::count(n, "card", "cards")) }
                 }
             }
         }
@@ -434,8 +434,8 @@ fn filters(data: &GraphPage) -> Markup {
         )
     }));
     let shown = [
-        (String::new(), html! { "All issues" }),
-        ("1".to_string(), html! { "Open issues only" }),
+        (String::new(), html! { "All cards" }),
+        ("1".to_string(), html! { "Open cards only" }),
     ];
     html! {
         // A choice redraws the graph at once (the script sends the form); the
@@ -463,7 +463,7 @@ fn filters(data: &GraphPage) -> Markup {
 fn summary(graph: &Graph) -> Markup {
     let ready = graph.nodes.iter().filter(|n| n.ready && !n.cyclic).count();
     html! {
-        (listing::count(graph.nodes.len(), "issue", "issues")) " · "
+        (listing::count(graph.nodes.len(), "card", "cards")) " · "
         (listing::count(graph.edges.len(), "link", "links"))
         @if !graph.cycles.is_empty() {
             " · " b.dg-loop-count { (listing::count(graph.cycles.len(), "loop", "loops")) }
@@ -482,7 +482,7 @@ fn loop_alert(data: &GraphPage) -> Markup {
         div.alert data-variant="destructive" role="alert" {
             (shell::icon(listing::ICON_WARN))
             h2 {
-                (issues) " issues wait for each other, so "
+                (issues) " cards wait for each other, so "
                 (if issues == 2 { "neither" } else { "none" }) " can start"
             }
             section {
@@ -494,7 +494,7 @@ fn loop_alert(data: &GraphPage) -> Markup {
                         }
                     }
                 }
-                p { "Remove one of the red, dashed links on an issue page." }
+                p { "Remove one of the red, dashed links on a card." }
             }
         }
     }
@@ -524,7 +524,7 @@ fn how_dialog() -> Markup {
         (
             listing::ICON_GRAPH,
             "Left to right.",
-            "An arrow goes from an issue to the one that waits for it. The first column can start now.",
+            "An arrow goes from a card to the one that waits for it. The first column can start now.",
         ),
         (
             listing::ICON_HAND,
@@ -533,7 +533,7 @@ fn how_dialog() -> Markup {
         ),
         (
             listing::ICON_EYE,
-            "Point at an issue",
+            "Point at a card",
             "to light up what it waits for and what waits for it. Click it for its links.",
         ),
     ];
@@ -543,7 +543,7 @@ fn how_dialog() -> Markup {
         html! {
             div {
                 (listing::dialog_parts("graph-how", "How the graph works",
-                    "Which issues hold up which", html! {
+                    "Which cards hold up which", html! {
                     section {
                         ul.val-steps {
                             @for (icon, about, rest) in steps {
@@ -566,7 +566,7 @@ fn how_dialog() -> Markup {
 fn issue_window() -> Markup {
     listing::glance(
         "graph-issue",
-        "Issue",
+        "Card",
         "",
         html! {
             section.dg-around {
@@ -576,7 +576,7 @@ fn issue_window() -> Markup {
                 }
                 (shell::icon(ICON_NEXT))
                 div {
-                    h3 { "This issue" }
+                    h3 { "This card" }
                     ul.dg-links #graph-this {}
                 }
                 (shell::icon(ICON_NEXT))
@@ -589,7 +589,7 @@ fn issue_window() -> Markup {
                 button.btn data-variant="outline" type="button" #graph-issue-focus {
                     (shell::icon(ICON_TARGET)) "Show only its chain"
                 }
-                a.btn #graph-issue-open href="#" { "Open issue" }
+                a.btn #graph-issue-open href="#" { "Open card" }
             }
         },
     )
@@ -617,7 +617,7 @@ fn graph_card(data: &GraphPage) -> Markup {
             @if graph.nodes.is_empty() {
                 div.dg-nothing {
                     (listing::tile(6, listing::ICON_SEARCH))
-                    p { strong { "No issues match" } "Try other words or another initiative." }
+                    p { strong { "No cards match" } "Try other words or another initiative." }
                     a.btn data-variant="outline" data-size="sm" href={ "/p/" (data.project.key) "/graph" } {
                         "Clear filters"
                     }
@@ -641,7 +641,7 @@ pub(super) fn view(data: &GraphPage) -> Markup {
     let summary = if !nothing {
         summary(graph)
     } else if data.filtered() {
-        html! { "0 issues match" }
+        html! { "0 cards match" }
     } else {
         html! { "What waits for what" }
     };
@@ -660,7 +660,7 @@ pub(super) fn view(data: &GraphPage) -> Markup {
                     div.alert role="status" {
                         (shell::icon(listing::ICON_INFO))
                         h2 { "Only part of the graph is drawn" }
-                        section { p { "The project has too many issues to draw at once, so only the first ones by number are shown. Narrow it with a filter." } }
+                        section { p { "The project has too many cards to draw at once, so only the first ones by number are shown. Narrow it with a filter." } }
                     }
                 }
                 @if !graph.cycles.is_empty() { (loop_alert(data)) }
@@ -668,8 +668,8 @@ pub(super) fn view(data: &GraphPage) -> Markup {
                     div.empty {
                         header {
                             figure { (shell::icon(listing::ICON_GRAPH)) }
-                            h2 { "No issues yet" }
-                            p { "Issues show up here as boxes, with an arrow from each to what waits for it." }
+                            h2 { "No cards yet" }
+                            p { "Cards show up here as boxes, with an arrow from each to what waits for it." }
                         }
                         section { a.btn href={ "/p/" (key) } { "Go to the board" } }
                     }

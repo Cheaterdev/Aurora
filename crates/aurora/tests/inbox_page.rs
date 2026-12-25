@@ -283,8 +283,8 @@ async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
         "Workflow links to confirm (1)",
         "Workflows waiting at a limit (1)",
         "Held cards (1)",
-        "Ideas with open questions (1)",
-        "Ideas with a proposed breakdown (1)",
+        "Initiatives with open questions (1)",
+        "Initiatives with a proposed breakdown (1)",
     ];
     let places: Vec<usize> = groups.iter().map(|g| at(&body, g)).collect();
     assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");

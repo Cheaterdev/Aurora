@@ -214,7 +214,7 @@ fn working(d: &Dashboard) -> Markup {
                 @if d.active.is_empty() {
                     (quiet(listing::ICON_BOT, html! {
                         strong { "No agent is running right now." }
-                        " Start a run from an issue or an "
+                        " Start a run from a card or an "
                         a href="/settings/agents" { "agent's page" } "."
                     }))
                 } @else {

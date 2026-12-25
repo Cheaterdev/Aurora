@@ -125,7 +125,7 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "saved" => "Saved.",
         "removed" => "Removed.",
         "queued" => "The run was queued. Reload to follow it.",
-        "nothing" => "No rule lists anything to run by hand for that task.",
+        "nothing" => "No rule lists anything to run by hand for that card.",
         _ => return None,
     })
 }
@@ -172,11 +172,11 @@ fn load(
                     });
                 }
                 Err(StoreError::Rejected(Rejection::NotFound(_))) => {
-                    lookup_error = Some(format!("There is no task {asked_task}."));
+                    lookup_error = Some(format!("There is no card {asked_task}."));
                 }
                 Err(err) => return Err(err),
             },
-            Err(_) => lookup_error = Some("A task is given by its number.".to_string()),
+            Err(_) => lookup_error = Some("A card is given by its number.".to_string()),
         }
     } else if !asked_area.is_empty() {
         match validation_policy::effective_for_areas(conn, key, std::slice::from_ref(&asked_area)) {
@@ -516,7 +516,7 @@ fn edit_rules(
     let task = match fields.get("task") {
         Some(text) => Some(
             text.parse::<i64>()
-                .map_err(|_| invalid("a task is given by its number"))?,
+                .map_err(|_| invalid("a card is given by its number"))?,
         ),
         None => None,
     };
@@ -634,7 +634,7 @@ pub(super) async fn run_now(
                 .next()
                 .unwrap_or_default()
                 .parse()
-                .map_err(|_| invalid("a task is given by its number"))?;
+                .map_err(|_| invalid("a card is given by its number"))?;
             match posted.text("definition") {
                 "manual" => {
                     let runs = validation_triggers::run_manual(tx, now, &principal, &at, number)?;

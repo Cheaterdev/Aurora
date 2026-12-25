@@ -411,7 +411,7 @@ pub fn load_search(
     let refused = |message: String, status| SearchOutcome::Refused { message, status };
     let outcome = if kind_text.is_some() && kind.is_none() {
         refused(
-            "Look in issues, comments or documents.".to_string(),
+            "Look in cards, comments or documents.".to_string(),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
     } else if q.trim().is_empty() {

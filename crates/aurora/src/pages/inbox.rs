@@ -89,14 +89,14 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
         ),
         Kind::Held => ("Held", "Held cards", listing::ICON_PAUSE, 1),
         Kind::IdeaQuestions => (
-            "Idea questions",
-            "Ideas with open questions",
+            "Planning questions",
+            "Initiatives with open questions",
             listing::ICON_IDEA,
             4,
         ),
         Kind::IdeaBreakdown => (
-            "Idea breakdown",
-            "Ideas with a proposed breakdown",
+            "Initiative breakdown",
+            "Initiatives with a proposed breakdown",
             listing::ICON_IDEA,
             4,
         ),
@@ -399,7 +399,7 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                                     "primary", "Accept breakdown"))
                                 (text_form(item, filter, "refuse", hidden("proposal", *proposal),
                                     &format!("{base}-refuse"), "Refuse",
-                                    "Why (the idea goes back to planning with it)", "Refuse breakdown"))
+                                    "Why (the initiative goes back to planning with it)", "Refuse breakdown"))
                             }
                             Some(IdeaParts { proposal: Some(_), .. }) => {
                                 p.hint { "Only the owner or an approver of this project can accept or refuse the breakdown." }
@@ -673,8 +673,8 @@ fn view(data: &Data) -> Markup {
                 @if !anything {
                     (empty_box(html! {
                         "Nothing waits for a person. Cards to confirm, runs that need an "
-                        "answer, workflow stops, held cards and ideas with questions or a "
-                        "proposed breakdown show up here."
+                        "answer, workflow stops, held cards and planned initiatives with "
+                        "questions or a proposed breakdown show up here."
                     }))
                 } @else {
                     (filters(data))

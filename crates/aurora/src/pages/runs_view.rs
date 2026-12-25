@@ -83,7 +83,7 @@ fn filters(data: &RunListData) -> Markup {
             .map(|(key, name)| (key.clone(), html! { span.ident { (key) } " " (name) })),
     );
     html! {
-        (listing::filter("Filter runs", "Filter the runs shown by issue, title or agent"))
+        (listing::filter("Filter runs", "Filter the runs shown by card, title or agent"))
         // A choice reloads the list at once (the script sends the form).
         form.run-filters method="get" action="/runs" data-autosubmit {
             (filter_picker("runs-status", "status", "Status",
@@ -423,7 +423,7 @@ pub fn fragment(data: &RunListData) -> Markup {
                         figure { (shell::icon(listing::ICON_PLAY)) }
                         h2 { "No runs yet." }
                         p {
-                            "Start one from an issue or an "
+                            "Start one from a card or an "
                             a href="/settings/agents" { "agent's page" }
                             ". Runs show up here as they start."
                         }

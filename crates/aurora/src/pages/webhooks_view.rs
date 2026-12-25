@@ -26,7 +26,7 @@ fn state_chip(state: &str) -> Markup {
 
 /// The families the form offers as toggles; anything else is typed as an exact kind.
 const FAMILIES: [(&str, &str); 6] = [
-    ("issue.*", "Issues"),
+    ("issue.*", "Cards"),
     ("comment.*", "Comments"),
     ("run.*", "Agent runs"),
     ("document.*", "Documents"),

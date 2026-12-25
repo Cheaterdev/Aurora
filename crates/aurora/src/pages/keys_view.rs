@@ -134,7 +134,7 @@ pub(super) fn scope_choice(chosen: Scope) -> Markup {
             Scope::Read,
             listing::ICON_EYE,
             "Only read",
-            "Look at projects and issues",
+            "Look at projects and cards",
         ),
     ];
     html! {

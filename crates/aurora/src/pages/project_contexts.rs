@@ -195,7 +195,7 @@ fn list(
         }
     };
     html! {
-        (head(key, "Contexts", "What an agent should know about one part of the project. A task can name one that has paths, as in @store.", html! {
+        (head(key, "Contexts", "What an agent should know about one part of the project. A card can name one that has paths, as in @store.", html! {
             div.window-tools {
                 @if !legacy.is_empty() {
                     button.btn type="button" data-variant="outline" data-size="sm" data-action="open-dialog"
@@ -206,7 +206,7 @@ fn list(
         }))
         @if contexts.is_empty() {
             (quiet(listing::ICON_BRAIN, "No contexts yet",
-                "A context holds instructions and folders for one kind of work. Give it to an issue and its agent gets them.",
+                "A context holds instructions and folders for one kind of work. Give it to a card and its agent gets them.",
                 html! { @if owner { (new("sm")) } }))
         } @else {
             ul.window-rows.rows-contexts {
@@ -259,9 +259,9 @@ fn context_body(
             "Not used yet."
         } @else {
             "Used by " (listing::count(context.agents.len(), "agent", "agents"))
-            " and " (issues) @if issues == 1 { " issue." } @else { " issues." }
+            " and " (issues) @if issues == 1 { " card." } @else { " cards." }
         }
-        @if context.archived { " Archived: no new issue can use it." }
+        @if context.archived { " Archived: no new card can use it." }
     };
     html! {
         (sub_head(base, "Contexts", &context.name, about))
@@ -281,7 +281,7 @@ fn context_body(
         @if owner {
             (block(
                 if context.archived { "Restore" } else { "Archive" },
-                if context.archived { "Issues can use it again." } else { "No new issue can use it. Issues that have it keep it." },
+                if context.archived { "Cards can use it again." } else { "No new card can use it. Cards that have it keep it." },
                 html! {
                     div {
                         button.btn type="submit" form="window-form" data-variant="outline" data-size="sm"
@@ -314,7 +314,7 @@ fn context_form(context: Option<&ProjectContext>) -> Markup {
             div.field {
                 label.label for="context-paths" { "Paths, one per line" }
                 textarea.textarea.mono #context-paths name="paths" rows="3" spellcheck="false"
-                    placeholder="Folders or files every task in this context touches" {
+                    placeholder="Folders or files every card in this context touches" {
                     @if let Some(context) = context { (context.paths.join("\n")) }
                 }
             }
@@ -470,7 +470,7 @@ fn import_dialog(key: &str, legacy: &[LegacySource]) -> Markup {
         false,
         html! {
             div {
-                (listing::dialog_parts("context-import", "Import from an agent", "Copies instructions an agent already has and suggests the issues they fit.", html! {
+                (listing::dialog_parts("context-import", "Import from an agent", "Copies instructions an agent already has and suggests the cards they fit.", html! {
                     section {
                         @for source in legacy {
                             details.context-source {
@@ -482,7 +482,7 @@ fn import_dialog(key: &str, legacy: &[LegacySource]) -> Markup {
                                     }
                                     @if !source.suggestions.is_empty() {
                                         fieldset {
-                                            legend { "Issues to give it to" }
+                                            legend { "Cards to give it to" }
                                             @for suggestion in &source.suggestions {
                                                 label { input type="checkbox" name="issue" value=(suggestion.number);
                                                     " " (key) "-" (suggestion.number) " " (suggestion.title) }

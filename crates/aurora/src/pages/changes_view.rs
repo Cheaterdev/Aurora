@@ -176,7 +176,7 @@ fn outside_paths_part(data: &ChangesData, change: &Change) -> Markup {
                     input type="hidden" name="gate" value="paths";
                     p.hint {
                         "Confirming lets revision " (n) " be approved and integrated with these "
-                        "files and records this on the task under your name."
+                        "files and records this on the card under your name."
                     }
                     div.field {
                         label for="paths-override-reason" { "Reason (optional)" }
@@ -268,7 +268,7 @@ fn validation_override_part(data: &ChangesData, change: &Change) -> Markup {
                 p.hint {
                     "Revision " (n) " (" code { (short(&newest.revision)) } ") has not passed "
                     "validation. Confirming lets it be integrated anyway and records this on the "
-                    "task under your name. It does not integrate it: press Integrate afterwards."
+                    "card under your name. It does not integrate it: press Integrate afterwards."
                 }
                 div.field {
                     label for="validation-override-reason" { "Reason (optional)" }
@@ -305,7 +305,7 @@ fn override_part(data: &ChangesData, change: &Change) -> Markup {
                     input type="hidden" name="revision" value=(newest.revision);
                     p.hint {
                         "Revision " (n) " (" code { (short(&newest.revision)) } ") has no approval. "
-                        "Confirming lets it be integrated anyway and records this on the task "
+                        "Confirming lets it be integrated anyway and records this on the card "
                         "under your name. It does not integrate it: press Integrate afterwards."
                     }
                     div.field {
@@ -405,7 +405,7 @@ pub fn part(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) ->
         return html! {
             div.window-section data-part {
                 (head_text("Changes", html! {
-                    "No change yet. When a run on this task commits work, its revision shows here."
+                    "No change yet. When a run on this card commits work, its revision shows here."
                 }, html! {}))
             }
         };

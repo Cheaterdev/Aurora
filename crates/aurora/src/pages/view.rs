@@ -183,6 +183,16 @@ fn account_fields(error: Option<&str>, bad: &str, name: &str, new_password: bool
                 aria-invalid=[(error.is_some() && bad == "password").then_some("true")]
                 aria-describedby=[(error.is_some() && bad == "password").then_some("password-error")];
             (field_error("password", error.filter(|_| bad == "password")))
+            @if new_password {
+                p.hint { "At least " (aurora_store::auth::MIN_PASSWORD_CHARS) " characters." }
+            }
+        }
+        @if new_password {
+            div.field {
+                label.label for="confirm" { (label_text("Password again", true)) }
+                input.input #confirm name="confirm" type="password" required
+                    autocomplete="new-password";
+            }
         }
     }
 }
@@ -233,7 +243,8 @@ pub fn setup(error: Option<&str>, name: &str) -> Markup {
     )
 }
 
-pub fn message(title: &str, text: &str, user: Option<&User>) -> Markup {
+/// `board` is the project whose board the page leads back to.
+pub fn message(title: &str, text: &str, user: Option<&User>, board: Option<&str>) -> Markup {
     let mut frame = Frame::new(title, "message");
     frame.user = user;
     layout(
@@ -242,7 +253,13 @@ pub fn message(title: &str, text: &str, user: Option<&User>) -> Markup {
             section.card-form.surface-card {
                 h1 { (title) }
                 p { (text) }
-                p { a.btn data-variant="outline" href="/" { "Back to the projects" } }
+                p {
+                    @if let Some(key) = board {
+                        a.btn data-variant="outline" href={ "/p/" (key) } { "Back to the board" }
+                    } @else {
+                        a.btn data-variant="outline" href="/" { "Back to the projects" }
+                    }
+                }
             }
         },
     )
@@ -278,10 +295,10 @@ fn search_url(data: &SearchData, page: i64) -> String {
 
 fn kind_label(kind: Kind) -> &'static str {
     match kind {
-        Kind::Issue => "Issue",
+        Kind::Issue => "Card",
         Kind::Comment => "Comment",
         Kind::Document => "Document",
-        Kind::Idea => "Idea",
+        Kind::Idea => "Initiative",
     }
 }
 
@@ -328,7 +345,7 @@ pub fn search_page(data: &SearchData) -> Markup {
     frame.user = Some(&data.user);
     let kinds = [
         (None, "Everything"),
-        (Some(Kind::Issue), "Issues"),
+        (Some(Kind::Issue), "Cards"),
         (Some(Kind::Comment), "Comments"),
         (Some(Kind::Document), "Documents"),
     ];
@@ -378,8 +395,8 @@ pub fn search_page(data: &SearchData) -> Markup {
                             header {
                                 h2 { "Nothing searched yet." }
                                 p {
-                                    "Type words to find issues, comments and documents. "
-                                    "An identifier such as TRK-12 jumps to that issue."
+                                    "Type words to find cards, comments and documents. "
+                                    "An identifier such as TRK-12 jumps to that card."
                                 }
                             }
                         }
@@ -426,7 +443,7 @@ pub fn search_page(data: &SearchData) -> Markup {
 
 // ---- home ----
 
-const PROJECT_ABOUT: &str = "A project holds the issues of one piece of work.";
+const PROJECT_ABOUT: &str = "A project holds the cards of one piece of work.";
 
 pub fn home(data: &HomeData) -> Markup {
     let mut frame = Frame::new("Projects", "home");
@@ -689,7 +706,7 @@ fn new_project_dialog() -> Markup {
                             aria-describedby="project-key-hint"
                             title="2-10 characters: an uppercase letter, then uppercase letters or digits";
                         p #project-key-hint {
-                            "Starts every issue number, as in TRK-12. 2–10 capital letters or digits, starting with a letter."
+                            "Starts every card number, as in TRK-12. 2–10 capital letters or digits, starting with a letter."
                         }
                     }
                     p.field-msg role="alert" {}
@@ -802,7 +819,7 @@ fn board_summary(data: &BoardData) -> String {
     agents.sort_unstable();
     agents.dedup();
     let mut parts = vec![
-        format!("{total} {}", if total == 1 { "issue" } else { "issues" }),
+        format!("{total} {}", if total == 1 { "card" } else { "cards" }),
         format!("{in_progress} in progress"),
     ];
     match agents.as_slice() {
@@ -1041,7 +1058,7 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
         dialog.dialog #new-issue aria-labelledby="new-issue-title" aria-describedby="new-issue-about" {
             form data-form="add-issue" {
                 header {
-                    h2 #new-issue-title { "New issue" }
+                    h2 #new-issue-title { "New card" }
                     p #new-issue-about { (project.name) " · " (project.key) }
                 }
                 section {
@@ -1102,7 +1119,7 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
                                 &data.initiative.map(|id| id.to_string()).unwrap_or_default()))
                         }
                         div.field {
-                            label for="ni-parent" { "Parent issue" }
+                            label for="ni-parent" { "Parent card" }
                             input.input #ni-parent name="parent" type="number" min="1" inputmode="numeric"
                                 placeholder="Number, such as 4";
                         }
@@ -1115,7 +1132,7 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
                         "Create another"
                     }
                     button.btn data-variant="outline" type="button" data-action="close-dialog" { "Cancel" }
-                    button.btn data-variant="primary" type="submit" { "Create issue" }
+                    button.btn data-variant="primary" type="submit" { "Create card" }
                 }
                 button type="button" data-action="close-dialog" aria-label="Close" {
                     (shell::icon(ICON_CLOSE))
@@ -1389,7 +1406,7 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                     }
                 }
                 @if let Some(context) = data.contexts.iter().find(|context| Some(context.id) == issue.context_id) {
-                    span.chip.chip-type title="Task context" { (context.name) }
+                    span.chip.chip-type title="Card context" { (context.name) }
                 }
                 @if let Some(initiative) = issue.initiative_id {
                     span.chip.chip-initiative {
@@ -1425,7 +1442,7 @@ pub fn board_fragment(data: &BoardData) -> Markup {
     );
     let key = data.project.key.as_str();
     html! {
-        div #board.board data-project=(key) data-now=(data.now) {
+        div #board.board data-project=(key) data-now=(data.now) data-summary=(board_summary(data)) {
             @for column in &data.columns {
                 @let cards: Vec<&Issue> =
                     data.issues.iter().filter(|i| i.column_id == column.id).collect();
@@ -1439,9 +1456,9 @@ pub fn board_fragment(data: &BoardData) -> Markup {
                         @if !data.types.is_empty() {
                             button.btn.column-add data-variant="ghost" data-size="icon-sm" type="button"
                                 data-action="new-issue" data-column-id=(column.id) aria-controls="new-issue"
-                                title={ "Add an issue to " (column.name) } {
+                                title={ "Add a card to " (column.name) } {
                                 (shell::icon(ICON_PLUS))
-                                span.sr-only { "Add an issue to " (column.name) }
+                                span.sr-only { "Add a card to " (column.name) }
                             }
                         }
                     }
@@ -1451,7 +1468,7 @@ pub fn board_fragment(data: &BoardData) -> Markup {
                         }
                     }
                     @if cards.is_empty() {
-                        p.empty.column-empty { "No issues in " (column.name) "." }
+                        p.empty.column-empty { "No cards in " (column.name) "." }
                     }
                 }
             }
@@ -1540,7 +1557,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                             }
                             (data.project.name)
                         }
-                        p.meta { (board_summary(data)) }
+                        p.meta #board-summary { (board_summary(data)) }
                     }
                     div.board-tools {
                         label.board-status-picker hidden {
@@ -1563,7 +1580,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                 (coordinator_notes_line(data))
                 @if data.types.is_empty() {
                     p.notice {
-                        "This project has no issue types yet, and issues need one. "
+                        "This project has no card types yet, and cards need one. "
                         a href={ "/p/" (key) "/settings/types" } { "Add one" } "."
                     }
                 }
@@ -1608,7 +1625,7 @@ pub(super) fn health_text(health: Health) -> &'static str {
     }
 }
 
-const INITIATIVE_ABOUT: &str = "A sketch of an idea, or a goal that groups issues.";
+const INITIATIVE_ABOUT: &str = "A goal that groups cards, from a first sketch on.";
 
 /// The status as the board draws a column's state, with a shape of its own for paused.
 fn status_icon(status: InitiativeStatus) -> Markup {
@@ -1767,7 +1784,7 @@ fn initiative_card(data: &InitiativesData, view: &InitiativeView) -> Markup {
             section {
                 p.bar-label {
                     span { "Done" }
-                    span { (progress.done) " of " (listing::count(usize::try_from(progress.total).unwrap_or(0), "issue", "issues")) }
+                    span { (progress.done) " of " (listing::count(usize::try_from(progress.total).unwrap_or(0), "card", "cards")) }
                 }
                 (percent_bar(&format!("Progress of {}", initiative.name), progress.percent))
             }
@@ -1955,7 +1972,7 @@ pub fn initiative_page(data: &InitiativeData) -> Markup {
 /// The documents linked to an issue or an initiative.
 fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
     html! {
-        section #documents.surface-card.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
+        section #documents.related.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
             h2 #documents-heading { "Documents" }
             @if documents.is_empty() {
                 p.empty { "No linked documents. Link one from the document's page." }
@@ -2264,7 +2281,7 @@ fn doc_side(data: &DocumentData) -> Markup {
                 @if !doc.archived {
                     button.btn.side-add data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
                         data-dialog="doc-link" {
-                        (shell::icon(ICON_LINK)) "Link an issue or initiative"
+                        (shell::icon(ICON_LINK)) "Link a card or initiative"
                     }
                 }
             }
@@ -2277,7 +2294,7 @@ fn doc_side(data: &DocumentData) -> Markup {
 fn doc_link_dialog(data: &DocumentData) -> Markup {
     let links = &data.detail.links;
     let tabs = [
-        ("issue", "Issue", ICON_ISSUE),
+        ("issue", "Card", ICON_ISSUE),
         ("initiative", "Initiative", ICON_FLAG),
     ];
     listing::dialog(
@@ -2302,9 +2319,9 @@ fn doc_link_dialog(data: &DocumentData) -> Markup {
                                 label.input-group {
                                     (shell::icon(ICON_SEARCH))
                                     input.input #doc-link-filter type="search" autocomplete="off" data-pick-filter
-                                        placeholder="Filter by number or title" aria-label="Filter issues";
+                                        placeholder="Filter by number or title" aria-label="Filter cards";
                                 }
-                                div.pick-list role="radiogroup" aria-label="Issues" {
+                                div.pick-list role="radiogroup" aria-label="Cards" {
                                     @for issue in &data.issues {
                                         @let linked = links.issues.iter().any(|l| l.number == issue.number);
                                         label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
@@ -2315,7 +2332,7 @@ fn doc_link_dialog(data: &DocumentData) -> Markup {
                                         }
                                     }
                                 }
-                                p.hint { "Not in the list? Type the issue's number and press Link." }
+                                p.hint { "Not in the list? Type the card's number and press Link." }
                             }
                             div role="tabpanel" #doc-link-panel-initiative aria-labelledby="doc-link-tab-initiative" hidden {
                                 @if data.initiatives.is_empty() {
@@ -2687,7 +2704,7 @@ fn agent_fields(
             p.hint { "A run can always be started by hand or by a schedule. Also start one:" }
             label.label.switch-line {
                 input.input type="checkbox" role="switch" name="on_assign" checked[on_assign];
-                "When an issue is assigned to it"
+                "When a card is assigned to it"
             }
             label.label.switch-line {
                 input.input type="checkbox" role="switch" name="on_mention" checked[on_mention];
@@ -3130,7 +3147,7 @@ fn source_label(source: TemplateSource) -> &'static str {
         TemplateSource::Builtin => "the built-in default",
         TemplateSource::Agent => "the instructions of this agent",
         TemplateSource::Project => "an override for the project",
-        TemplateSource::ProjectType => "an override for the project and issue type",
+        TemplateSource::ProjectType => "an override for the project and card type",
         TemplateSource::Inline => "the text you typed",
     }
 }
@@ -3159,9 +3176,9 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                 " unless an override below applies."
             }
             p.hint {
-                "The most specific text wins: an override for a project and issue type, then "
+                "The most specific text wins: an override for a project and card type, then "
                 "one for the project, then the Instructions field above (when it is not empty), "
-                "then the built-in default. Use the variables below to put the issue, the "
+                "then the built-in default. Use the variables below to put the card, the "
                 "comments and the trigger into the message."
             }
 
@@ -3177,7 +3194,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                                 @if let Some(name) = &template.issue_type {
                                     ", " (name)
                                 } @else {
-                                    ", any issue type"
+                                    ", any card type"
                                 }
                             }
                             " "
@@ -3203,9 +3220,9 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                     }
                 }
                 div.field {
-                    label.label for="t-type" { "Issue type" }
+                    label.label for="t-type" { "Card type" }
                     select.select #t-type name="issue_type_id" {
-                        option value="" { "Any issue type" }
+                        option value="" { "Any card type" }
                         @for (key, types) in &prompt.issue_types {
                             @for kind in types {
                                 option value=(kind.id) data-project=(key) { (key) ": " (kind.name) }
@@ -3230,7 +3247,7 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
 
             h3 { "Preview" }
             p.hint {
-                "Shows the exact message a run would start with, for one issue. Nothing is "
+                "Shows the exact message a run would start with, for one card. Nothing is"
                 "started or saved. The working copy and the run id are empty in a preview."
             }
             div.prompt-preview {
@@ -3243,14 +3260,14 @@ fn prompt_section(projects: &[Project], prompt: &PromptData) -> Markup {
                     }
                 }
                 div.field {
-                    label.label for="pv-number" { "Issue number" }
+                    label.label for="pv-number" { "Card number" }
                     input.input #pv-number type="number" min="1" value="1" inputmode="numeric";
                 }
                 div.field {
                     label.label for="pv-trigger" { "Started because" }
                     select.select #pv-trigger {
                         option value="manual" { "a person started it" }
-                        option value="assigned" { "the issue was assigned" }
+                        option value="assigned" { "the card was assigned" }
                         option value="mentioned" { "the agent was mentioned" }
                         option value="schedule" { "a schedule" }
                     }
@@ -3495,7 +3512,7 @@ fn queue_panel(data: &AgentData) -> Markup {
 fn run_now_section(agent: &Agent) -> Markup {
     html! {
         section.run-now.surface-card aria-labelledby="run-now-heading" {
-            h2 #run-now-heading { "Run on an issue now" }
+            h2 #run-now-heading { "Run on a card now" }
             @if !agent.enabled {
                 p.hint { "The agent is disabled. Enable it to start a run." }
             } @else if agent.projects.is_empty() {
@@ -3509,7 +3526,7 @@ fn run_now_section(agent: &Agent) -> Markup {
                         }
                     }
                     div.field {
-                        label.label for="rn-number" { "Issue number" }
+                        label.label for="rn-number" { "Card number" }
                         input.input #rn-number name="number" type="number" min="1"
                             inputmode="numeric" required;
                     }
@@ -3620,7 +3637,7 @@ fn field_name(field: &str) -> &str {
 fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
     let payload = &event.payload;
     match event.kind.as_str() {
-        "issue.created" => ("created the issue".to_string(), Vec::new()),
+        "issue.created" => ("created the card".to_string(), Vec::new()),
         "issue.moved" => {
             let column = |side: &str| {
                 payload[side]["column_id"]
@@ -3630,9 +3647,9 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
             let from = column("from");
             let to = column("to");
             if from == to {
-                ("reordered the issue".to_string(), Vec::new())
+                ("reordered the card".to_string(), Vec::new())
             } else {
-                (format!("moved the issue from {from} to {to}"), Vec::new())
+                (format!("moved the card from {from} to {to}"), Vec::new())
             }
         }
         "link.added" | "link.removed" => {
@@ -3666,8 +3683,8 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
         }
         "comment.edited" => ("edited a comment".to_string(), Vec::new()),
         "comment.deleted" => ("deleted a comment".to_string(), Vec::new()),
-        "issue.archived" => ("archived the issue".to_string(), Vec::new()),
-        "issue.unarchived" => ("restored the issue".to_string(), Vec::new()),
+        "issue.archived" => ("archived the card".to_string(), Vec::new()),
+        "issue.unarchived" => ("restored the card".to_string(), Vec::new()),
         "issue.updated" => {
             let lines = payload["changes"]
                 .as_object()
@@ -3689,7 +3706,7 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
                         .collect()
                 })
                 .unwrap_or_default();
-            ("updated the issue".to_string(), lines)
+            ("updated the card".to_string(), lines)
         }
         "review.decision_recorded" => {
             let what = match payload["decision"].as_str() {
@@ -3723,23 +3740,23 @@ fn describe(event: &Event, lookup: &Lookup<'_>) -> (String, Vec<String>) {
 /// its stored name.
 fn event_words(kind: &str) -> String {
     let words = match kind {
-        "issue.readiness_marked" => "marked the issue ready",
-        "issue.readiness_passed" => "found the issue ready",
-        "issue.readiness_refused" => "found the issue not ready",
+        "issue.readiness_marked" => "marked the card ready",
+        "issue.readiness_passed" => "found the card ready",
+        "issue.readiness_refused" => "found the card not ready",
         "issue.readiness_skipped" => "skipped the readiness check",
-        "issue.triaged" => "triaged the issue",
-        "issue.triage_stuck" => "could not triage the issue",
-        "issue.sent_back" => "sent the issue back",
+        "issue.triaged" => "triaged the card",
+        "issue.triage_stuck" => "could not triage the card",
+        "issue.sent_back" => "sent the card back",
         "issue.ready_for_confirmation" => "asked for the result to be confirmed",
         "issue.confirmation_required" => "asked for a confirmation",
         "issue.confirmed" => "confirmed the result",
         "issue.completion_refused" => "was refused completion",
         "issue.comments_moved" => "moved comments",
-        "issue.areas_changed" => "changed the declared areas",
-        "issue.removal_requested" => "asked to remove the issue",
+        "issue.areas_changed" => "changed the declared paths",
+        "issue.removal_requested" => "asked to remove the card",
         "issue.removal_withdrawn" => "withdrew the removal request",
         "issue.removal_decided" => "decided on the removal",
-        "issue.removal_restored" => "restored the issue",
+        "issue.removal_restored" => "restored the card",
         "document.link_added" => "linked a document",
         "document.link_removed" => "unlinked a document",
         // Any other: its name without the prefix, as words.
@@ -3909,13 +3926,13 @@ fn areas_section(
     let form = areas_form(&check.areas);
     html! {
         section #areas.empty-section[empty] aria-labelledby="areas-heading" {
-            h2 #areas-heading { "Areas" }
+            h2 #areas-heading { "Paths" }
             @match check.state {
                 CheckState::Mismatch => {
                     p.blocked-note #areas-mismatch role="status" {
                         strong { "Mismatch." }
                         " Run " (check.run_id.unwrap_or_default())
-                        " changed " (check.outside.len()) " file(s) outside the declared areas:"
+                        " changed " (check.outside.len()) " file(s) outside the declared paths:"
                     }
                     ul.areas-outside {
                         @for file in check.outside.iter().take(20) { li { code { (file) } } }
@@ -3926,21 +3943,21 @@ fn areas_section(
                 }
                 CheckState::Match => {
                     p.meta #areas-match {
-                        "Run " (check.run_id.unwrap_or_default()) " stayed inside the declared areas ("
+                        "Run " (check.run_id.unwrap_or_default()) " stayed inside the declared paths ("
                         (check.changed_files.len()) " file(s))."
                     }
                 }
                 CheckState::Unchecked => {
                     @if check.effective.is_empty() && check.run_id.is_some() {
                         p.blocked-note #areas-suggest role="status" {
-                            "No areas are declared, so nothing is held back for this task. Run "
+                            "No paths are declared, so nothing is held back for this card. Run "
                             (check.run_id.unwrap_or_default()) " changed these files; declare the folders they are in:"
                         }
                         ul.areas-outside {
                             @for folder in suggested_areas(&check.changed_files) { li { code { (folder) } } }
                         }
                     } @else if check.run_id.is_some() {
-                        p.meta { "The changed files cannot be checked against these areas." }
+                        p.meta { "The changed files cannot be checked against these paths." }
                     }
                 }
             }
@@ -3949,11 +3966,11 @@ fn areas_section(
             }
             @if !check.context_paths.is_empty() {
                 p.meta #areas-context {
-                    "From the context: " (check.context_paths.join(", ")) ". Add more for this task below."
+                    "From the context: " (check.context_paths.join(", ")) ". Add more for this card below."
                 }
             }
             @if empty {
-                (folded("Declare areas", None, form))
+                (folded("Declare paths", None, form))
             } @else {
                 (form)
             }
@@ -4028,7 +4045,7 @@ fn add_link_form() -> Markup {
                     }
                 }
                 div.field {
-                    label for="link-to" { "Issue number" }
+                    label for="link-to" { "Card number" }
                     input.input #link-to name="to" type="number" min="1" inputmode="numeric" required;
                 }
                 button.btn data-variant="outline" type="submit" { "Add link" }
@@ -4041,13 +4058,13 @@ fn add_link_form() -> Markup {
 fn areas_form(areas: &[String]) -> Markup {
     html! {
         p.hint {
-            "The folders and files this task touches, or a context's name (such as @store). "
+            "The folders and files this card touches, or a context's name (such as @store). "
             "Runs that touch the same code do not start at the same time."
         }
-        label for="f-areas" { "One area per line" }
+        label for="f-areas" { "One path per line" }
         textarea.textarea #f-areas rows="3" { "\n" (areas.join("\n")) }
         div.row {
-            button.btn data-variant="outline" type="button" data-action="save-areas" { "Save areas" }
+            button.btn data-variant="outline" type="button" data-action="save-areas" { "Save paths" }
         }
         p.field-msg #areas-msg role="alert" {}
     }
@@ -4078,10 +4095,10 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
                     h2 #relations-heading { "Related" }
                     (add_link_form())
                     // `#areas` is where the Touches line in the properties points.
-                    (folded("Declare areas", Some("areas"), areas_form(&data.areas.areas)))
+                    (folded("Declare paths", Some("areas"), areas_form(&data.areas.areas)))
                 }
                 p.empty {
-                    "No parent or child issues, links, areas or documents. "
+                    "No parent or child cards, links, paths or documents. "
                     "Link a document from the document's page."
                 }
             }
@@ -4100,7 +4117,7 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
                 }
             }
             @if data.detail.children.is_empty() {
-                p.empty { "No child issues." }
+                p.empty { "No child cards." }
             } @else {
                 ul.children {
                     @for child in &data.detail.children {
@@ -4893,7 +4910,7 @@ fn run_side(data: &RunPageData) -> Markup {
             section {
                 dl.facts {
                     (side_fact("Agent", html! { a href={ "/agents/" (run.agent_id) } { (run.agent) } }))
-                    (side_fact("Issue", html! { a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) } }))
+                    (side_fact("Card",html! { a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) } }))
                     (side_fact("Started because", html! {
                         (run.reason.as_str())
                         @if run.edited { " (message edited by a person)" }
@@ -5077,7 +5094,7 @@ fn output_panel(id: &str, run: Option<&Run>, tail: &str) -> Markup {
             }
             p.empty data-role="empty" hidden[!tail.is_empty()] {
                 @if run.is_some_and(|r| r.status == RunStatus::Queued) {
-                    "Nothing yet. The first message is written when the run starts, from the issue as it is then."
+                    "Nothing yet. The first message is written when the run starts, from the card as it is then."
                 } @else if active {
                     "Nothing yet."
                 } @else {
@@ -5380,7 +5397,7 @@ fn served_section(serves: &[Served], key: &str) -> Markup {
                             @if served.kind == RequirementKind::Must { "Must: " } @else { "Should: " }
                             (served.text) " (from "
                             a href={ "/p/" (key) "/ideas/" (served.idea) "#req-" (served.requirement_id) } {
-                                "idea #" (served.idea) " " (served.idea_title)
+                                "initiative #" (served.idea) " " (served.idea_title)
                             }
                             ", planned from version " (served.idea_version) ")"
                         }
@@ -5415,7 +5432,7 @@ const ICON_FLAG_OFF: &str = "M6 21V4 M6 4h12l-3 4 3 4H6 M3 3l18 18";
 const ICON_TYPE: &str = "M5 5h14v14H5z";
 const ICON_FILTER: &str = "M4 5h16l-6 7.5V19l-4-2v-4.5z";
 const ICON_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3z M12 13v7";
-const ICON_GEAR: &str = "M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
+pub(super) const ICON_GEAR: &str = "M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
 const ICON_REFINED: &str =
     "M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2 2 M16 16l2 2 M6 18l2-2 M16 8l2-2";
 const ICON_CLOSE: &str = "M18 6L6 18 M6 6l12 12";
@@ -5525,7 +5542,7 @@ impl CardTab {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Task => "Task",
+            Self::Task => "Details",
             Self::Changes => "Changes",
             Self::Artifacts => "Artifacts",
         }
@@ -5681,7 +5698,7 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                     @for priority in PRIORITIES {
                         option value=(priority.as_str())
                             selected[issue.priority == Some(priority)] {
-                            (priority.as_str())
+                            (capitalized(priority.as_str()))
                         }
                     }
                 }
@@ -5721,7 +5738,7 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                 p.field-msg role="alert" {}
             }
             div.field {
-                label for="f-parent" { "Parent" span.sr-only { " issue number" } }
+                label for="f-parent" { "Parent" span.sr-only { " card number" } }
                 input.input #f-parent data-field="parent" type="number" min="1" inputmode="numeric"
                     placeholder="None" value=[issue.parent];
                 p.field-msg role="alert" {}

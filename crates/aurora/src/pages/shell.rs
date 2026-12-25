@@ -110,7 +110,7 @@ const PROJECT: [Entry; 7] = [
     Entry {
         name: "Project settings",
         path: "/settings",
-        icon: ICON_SETTINGS,
+        icon: super::view::ICON_GEAR,
         // A window over the page one is on, never a page of its own.
         pages: &[],
     },

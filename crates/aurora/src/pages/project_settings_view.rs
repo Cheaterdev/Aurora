@@ -82,7 +82,7 @@ fn groups(shell: &Shell) -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 entry("general", "General", ICON_SLIDERS, None),
                 entry("columns", "Columns", ICON_COLUMNS, Some(shell.columns)),
-                entry("types", "Issue types", ICON_TYPE, Some(shell.types)),
+                entry("types", "Card types", ICON_TYPE, Some(shell.types)),
                 entry("labels", "Labels", ICON_TAG, Some(shell.labels)),
             ],
         ),
@@ -190,7 +190,7 @@ fn rename_dialog() -> Markup {
         false,
         html! {
             form data-form="settings-rename" {
-                (listing::dialog_parts("settings-rename", "Rename", "Issues that use it follow.", html! {
+                (listing::dialog_parts("settings-rename", "Rename", "Cards that use it follow.", html! {
                     section {
                         div.add-row {
                             label.swatch title="Colour" {
@@ -277,8 +277,8 @@ pub(super) fn row_arrow() -> Markup {
 fn issues(count: i64, none: &str) -> String {
     match count {
         0 => none.to_string(),
-        1 => "1 issue".to_string(),
-        n => format!("{n} issues"),
+        1 => "1 card".to_string(),
+        n => format!("{n} cards"),
     }
 }
 
@@ -382,10 +382,10 @@ fn general(shell: &Shell) -> Markup {
                 span.label { "Key" }
                 p.window-fixed {
                     span.badge.mono data-variant="outline" { (shell::icon(ICON_LOCK)) (project.key) }
-                    span.meta { "Every issue starts with it, so it never changes." }
+                    span.meta { "Every card starts with it, so it never changes." }
                 }
             }
-            (block("Rules for agents", "Given to every agent with every issue of this project.", html! {
+            (block("Rules for agents", "Given to every agent with every card of this project.", html! {
                 textarea.textarea #project-rules name="rules" rows="8" maxlength=(MAX_RULES_CHARS)
                     aria-label="Rules for agents" placeholder="One rule per line, such as: run the tests before you finish." {
                     (project.rules)
@@ -431,7 +431,7 @@ fn columns_body(shell: &Shell, columns: &[Column], counts: &IssueCounts) -> Mark
                         &column.name,
                         None,
                         count > 0,
-                        "It is empty, archived issues included.",
+                        "It is empty, archived cards included.",
                         html! {
                             @if n > 0 {
                                 button type="button" role="menuitem" data-action="move-column" data-step="-1" {
@@ -462,7 +462,7 @@ fn columns_body(shell: &Shell, columns: &[Column], counts: &IssueCounts) -> Mark
             }
             p.field-msg role="alert" {}
         }
-        p.meta { "A column with issues in it, archived ones too, cannot be deleted. Move them first." }
+        p.meta { "A column with cards in it, archived ones too, cannot be deleted. Move them first." }
     }
 }
 
@@ -474,9 +474,9 @@ fn add_button() -> Markup {
 
 fn types_body(shell: &Shell, types: &[IssueType], counts: &IssueCounts) -> Markup {
     html! {
-        (head(&shell.project.key, "Issue types", "Every issue has one, such as Task or Bug.", html! {}))
+        (head(&shell.project.key, "Card types", "Every card has one, such as Task or Bug.", html! {}))
         @if types.is_empty() {
-            (quiet(ICON_TYPE, "No issue types yet", "Issues need one, such as Task or Bug. Add the first one below.", html! {}))
+            (quiet(ICON_TYPE, "No card types yet", "Cards need one, such as Task or Bug. Add the first one below.", html! {}))
         } @else {
             ul.window-rows.rows-types {
                 @for kind in types {
@@ -490,7 +490,7 @@ fn types_body(shell: &Shell, types: &[IssueType], counts: &IssueCounts) -> Marku
                             &kind.name,
                             None,
                             count > 0,
-                            "No issue uses it.",
+                            "No card uses it.",
                             html! {},
                         ))
                     }
@@ -511,7 +511,7 @@ fn types_body(shell: &Shell, types: &[IssueType], counts: &IssueCounts) -> Marku
 
 fn labels_body(shell: &Shell, labels: &[Label], counts: &IssueCounts) -> Markup {
     html! {
-        (head(&shell.project.key, "Labels", "Any number of them on an issue, to find and filter by.", html! {}))
+        (head(&shell.project.key, "Labels", "Any number of them on a card, to find and filter by.", html! {}))
         @if labels.is_empty() {
             (quiet(ICON_TAG, "No labels yet", "Add the first one below.", html! {}))
         } @else {
@@ -529,7 +529,7 @@ fn labels_body(shell: &Shell, labels: &[Label], counts: &IssueCounts) -> Markup 
                             Some(&label.color),
                             false,
                             &match count {
-                                0 => "No issue has it.".to_string(),
+                                0 => "No card has it.".to_string(),
                                 n => format!("It is taken off {}.", issues(n, "")),
                             },
                             html! {},

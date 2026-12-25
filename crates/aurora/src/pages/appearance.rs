@@ -139,7 +139,7 @@ fn preview() -> Markup {
                 div.appearance-preview-bar {
                     (super::shell::sparkles(28))
                     strong { "Board" }
-                    span.appearance-preview-action { "+ New issue" }
+                    span.appearance-preview-action { "+ New card" }
                 }
                 div.appearance-preview-content {
                     ul {

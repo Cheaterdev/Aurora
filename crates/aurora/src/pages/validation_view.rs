@@ -22,7 +22,7 @@ use super::{listing, shell};
 fn trigger_name(trigger: Trigger) -> &'static str {
     match trigger {
         Trigger::Revision => "New revision",
-        Trigger::TaskCompletion => "Task completion",
+        Trigger::TaskCompletion => "Card completion",
         Trigger::InitiativeCompletion => "Initiative completion",
         Trigger::Manual => "By hand",
     }
@@ -31,8 +31,8 @@ fn trigger_name(trigger: Trigger) -> &'static str {
 fn trigger_about(trigger: Trigger) -> &'static str {
     match trigger {
         Trigger::Revision => "a run commits work",
-        Trigger::TaskCompletion => "before the task is done",
-        Trigger::InitiativeCompletion => "when its last task is done",
+        Trigger::TaskCompletion => "before the card is done",
+        Trigger::InitiativeCompletion => "when its last card is done",
         Trigger::Manual => "Run now",
     }
 }
@@ -283,7 +283,7 @@ fn definition_fields(data: &PageData, id: &str, def: Option<&TestDefinition>) ->
             }
         }
         div.field {
-            label.label for={ (id) "-areas" } { "Areas" }
+            label.label for={ (id) "-areas" } { "Paths" }
             (text_lines(&format!("{id}-areas"), "areas", &areas, 2, "src/ui\n@store",
                 "What the test is about: paths or @names, one per line. The rules decide when it runs."))
         }
@@ -305,7 +305,7 @@ fn new_definition_dialog(data: &PageData) -> Markup {
         FormDialog {
             id,
             title: "New test",
-            about: "A command Aurora runs on a task's newest revision.",
+            about: "A command Aurora runs on a card's newest revision.",
             action: &format!("/p/{}/validation/definitions", data.project.key),
             busy: "Saving\u{2026}",
             fields: definition_fields(data, id, None),
@@ -330,7 +330,7 @@ fn definition_dialog(data: &PageData, def: &TestDefinition) -> Markup {
         FormDialog {
             id: &id,
             title: &format!("Edit {}", def.name),
-            about: "A command Aurora runs on a task's newest revision.",
+            about: "A command Aurora runs on a card's newest revision.",
             action: &action,
             busy: "Saving\u{2026}",
             fields: if editable {
@@ -465,7 +465,7 @@ fn tests_panel(data: &PageData) -> Markup {
                 @if empty {
                     (quiet(listing::ICON_TERMINAL, html! {
                         strong { "No tests yet" }
-                        "A test is a command Aurora runs on a task's newest revision, such as "
+                        "A test is a command Aurora runs on a card's newest revision, such as "
                         code { "cargo test" } "."
                         @if data.manage { span.val-first { (new(listing::ICON_PLUS)) } }
                     }))
@@ -496,7 +496,7 @@ impl Scope<'_> {
         match self {
             Scope::Project => "Whole project".to_string(),
             Scope::Area(area) => area.to_string(),
-            Scope::NewArea => "An area".to_string(),
+            Scope::NewArea => "A path".to_string(),
             Scope::Task(number) => format!("{key}-{number}"),
         }
     }
@@ -537,7 +537,7 @@ fn project_tests(data: &PageData, trigger: Trigger) -> String {
 
 fn mode_field(data: &PageData, scope: Scope<'_>, trigger: Option<Trigger>, mode: &str) -> Markup {
     let legend = match scope {
-        Scope::Task(_) => "The rules of the project and the task's areas",
+        Scope::Task(_) => "The rules of the project and the card's paths",
         _ => "The project's rules for this trigger",
     };
     let listed = match (scope, trigger) {
@@ -607,7 +607,7 @@ fn rule_dialog(
         .collect();
     let title = match (rule, scope) {
         (Some(rule), _) => format!("{} \u{b7} {}", scope.name(key), trigger_name(rule.trigger)),
-        (None, Scope::NewArea) => "Rule for an area".to_string(),
+        (None, Scope::NewArea) => "Rule for a path".to_string(),
         (None, Scope::Project) => "Rule for the whole project".to_string(),
         (None, _) => format!("Rule for {}", scope.name(key)),
     };
@@ -617,11 +617,11 @@ fn rule_dialog(
             Scope::Task(number) => { input type="hidden" name="task" value=(number); }
             Scope::NewArea => {
                 div.field {
-                    label.label for={ (id) "-area" } { "Area" }
+                    label.label for={ (id) "-area" } { "Path" }
                     input.input.mono id={ (id) "-area" } name="area" required
                         value=(chosen("area", "")) placeholder="src/ui or @name"
                         spellcheck="false" autocomplete="off" aria-describedby={ (id) "-area-hint" };
-                    p.hint id={ (id) "-area-hint" } { "A path or an @name, as tasks declare them." }
+                    p.hint id={ (id) "-area-hint" } { "A path or an @name, as cards list them." }
                 }
             }
             Scope::Project => {}
@@ -681,9 +681,9 @@ fn rule_dialog(
             title: &title,
             about: match rule.map(|r| r.trigger) {
                 Some(Trigger::Revision) => "What runs when a run commits work.",
-                Some(Trigger::TaskCompletion) => "What runs before a task is done.",
+                Some(Trigger::TaskCompletion) => "What runs before a card is done.",
                 Some(Trigger::InitiativeCompletion) => {
-                    "What runs when the last task of an initiative is done."
+                    "What runs when the last card of an initiative is done."
                 }
                 Some(Trigger::Manual) => "What Run now starts.",
                 None => "Which tests run, and when.",
@@ -802,9 +802,9 @@ fn rules_panel(data: &PageData) -> Markup {
         section.card.dash-card aria-labelledby="val-rules-h" {
             (card_head("val-rules-h", "When tests run", html! {
                 @if shown {
-                    (open_button("check", "outline", true, listing::ICON_SEARCH, "Check a task"))
+                    (open_button("check", "outline", true, listing::ICON_SEARCH, "Check a card"))
                     @if data.manage {
-                        (open_button("area-new", "primary", true, listing::ICON_PLUS, "Area"))
+                        (open_button("area-new", "primary", true, listing::ICON_PLUS, "Path"))
                     }
                 }
             }))
@@ -812,7 +812,7 @@ fn rules_panel(data: &PageData) -> Markup {
                 @if shown {
                     div.val-policy-wrap {
                         table.val-policy {
-                            caption.sr-only { "The rules of the project and its areas, by trigger" }
+                            caption.sr-only { "The rules of the project and its paths, by trigger" }
                             thead {
                                 tr {
                                     th scope="col" { "Where" }
@@ -840,7 +840,7 @@ fn rules_panel(data: &PageData) -> Markup {
                 } @else {
                     (quiet(listing::ICON_ZAP, html! {
                         strong { "Nothing runs on its own yet" }
-                        "Add a test first, then say when it runs: on a new revision, before a task is done, or by hand."
+                        "Add a test first, then say when it runs: on a new revision, before a card is done, or by hand."
                     }))
                 }
             }
@@ -851,8 +851,8 @@ fn rules_panel(data: &PageData) -> Markup {
 fn source_text(from: &Source) -> String {
     match from.level {
         Level::Project => "the project".to_string(),
-        Level::Area => format!("area {}", from.area.as_deref().unwrap_or_default()),
-        Level::Task => "this task".to_string(),
+        Level::Area => format!("path {}", from.area.as_deref().unwrap_or_default()),
+        Level::Task => "this card".to_string(),
     }
 }
 
@@ -895,7 +895,7 @@ fn task_rules(data: &PageData, task: &TaskRules) -> Markup {
     let name = format!("{}-{}", data.project.key, task.number);
     html! {
         div.field {
-            h3 { "Rules of this task" }
+            h3 { "Rules of this card" }
             @if task.rules.is_empty() { p.hint { "None of its own." } }
             div.val-cell {
                 @for (index, rule) in task.rules.iter().enumerate() {
@@ -916,16 +916,16 @@ fn task_rules(data: &PageData, task: &TaskRules) -> Markup {
 fn check_dialog(data: &PageData) -> Markup {
     let key = &data.project.key;
     let asked = !data.asked.is_empty();
-    let about = "The rules of the project, the task's areas and the task itself, put together.";
+    let about = "The rules of the project, the card's paths and the card itself, put together.";
     html! {
         dialog.dialog #check aria-labelledby="check-title" aria-describedby="check-about"
             data-open-on-load[asked] {
             div {
-                (listing::dialog_parts("check", "What runs for a task", about, html! {
+                (listing::dialog_parts("check", "What runs for a card", about, html! {
                     section {
                         form.val-check method="get" action={ "/p/" (key) "/validation" } {
                             div.field {
-                                label.label for="check-what" { "Task or area" }
+                                label.label for="check-what" { "Card or path" }
                                 input.input.mono #check-what name="check" value=(data.asked) required
                                     placeholder={ (key) "-14 or @store" } spellcheck="false" autocomplete="off";
                             }
@@ -938,7 +938,7 @@ fn check_dialog(data: &PageData) -> Markup {
                             p.val-touches {
                                 @if let Some(task) = &data.task {
                                     a href={ "/p/" (key) "/" (task.number) } { (key) "-" (task.number) }
-                                    @if policy.areas.is_empty() { " declares no area" } @else { " touches" }
+                                    @if policy.areas.is_empty() { " declares no path" } @else { " touches" }
                                 } @else { "Work in" }
                                 @for area in &policy.areas { " " span.val-chip.mono { (area) } }
                             }
@@ -1181,7 +1181,7 @@ fn run_now_dialog(data: &PageData) -> Markup {
         FormDialog {
             id,
             title: "Run now",
-            about: "Runs on the task's newest revision.",
+            about: "Runs on the card's newest revision.",
             action: &format!("/p/{key}/validation/run"),
             busy: "Queuing\u{2026}",
             fields: html! {
@@ -1192,7 +1192,7 @@ fn run_now_dialog(data: &PageData) -> Markup {
                     }
                 }
                 div.field {
-                    label.label for="run-now-task" { "Task" }
+                    label.label for="run-now-task" { "Card" }
                     input.input.mono #run-now-task name="number" required autocomplete="off"
                         spellcheck="false" placeholder={ (key) "-14" } value=(typed("number"));
                 }
@@ -1224,13 +1224,13 @@ fn how_dialog() -> Markup {
         (
             listing::ICON_TERMINAL,
             "Tests are commands",
-            "Each one runs in a fresh copy of the task's newest revision. Exit code 0 passes.",
+            "Each one runs in a fresh copy of the card's newest revision. Exit code 0 passes.",
         ),
         (
             listing::ICON_ZAP,
             "Rules say when",
-            "On a new revision, before a task is done, when an initiative is done, or by hand. \
-             An area's rules add to the project's, or replace them for one trigger.",
+            "On a new revision, before a card is done, when an initiative is done, or by hand. \
+             A path's rules add to the project's, or replace them for one trigger.",
         ),
         (
             listing::ICON_CHECK_ALL,
@@ -1243,7 +1243,7 @@ fn how_dialog() -> Markup {
         dialog.dialog #val-how aria-labelledby="val-how-title" aria-describedby="val-how-about" {
             div {
                 (listing::dialog_parts("val-how", "How validation works",
-                    "Aurora checks a task's work by running commands on it.", html! {
+                    "Aurora checks a card's work by running commands on it.", html! {
                     section {
                         ol.val-steps {
                             @for (icon, title, text) in steps {
@@ -1271,7 +1271,7 @@ fn summary(data: &PageData) -> Markup {
     let last = data.runs.iter().filter_map(|run| run.finished).max();
     html! {
         @if tests == 0 && data.runs.is_empty() {
-            "Commands that check a task's work, and when they run"
+            "Commands that check a card's work, and when they run"
         } @else {
             (listing::count(tests, "test", "tests")) " \u{b7} " (listing::count(rules, "rule", "rules"))
             @if let Some(last) = last { " \u{b7} last result " (when_tag(last)) }

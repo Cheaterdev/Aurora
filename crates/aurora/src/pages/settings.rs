@@ -174,7 +174,7 @@ pub(super) async fn denied(store: &Store, principal: Principal) -> Response {
         .ok();
     html_response(
         err.status(),
-        view::message("Refused", err.message(), user.as_ref()),
+        view::message("Refused", err.message(), user.as_ref(), None),
     )
 }
 

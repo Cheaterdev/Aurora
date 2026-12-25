@@ -425,7 +425,7 @@ async fn the_list_shows_usage_for_active_archived_agent_written_and_rule_made_co
         r#"class="item-group""#,
         "Usage and history",
         "<dt>Author</dt>",
-        "<dt>Tasks</dt>",
+        "<dt>Cards</dt>",
         "<dt>Restarts</dt>",
         "<dt>Cost</dt>",
         "last used",

@@ -196,8 +196,9 @@ pub fn entity_events(
     Ok(events)
 }
 
-/// What a task's activity shows: the task's own events and those of the
-/// reviews of its change, oldest first, the newest `limit`.
+/// What a task's activity shows: the task's own events, those of the reviews
+/// of its change and the links other tasks made to it (recorded on the task
+/// the link starts at), oldest first, the newest `limit`.
 pub fn issue_activity(
     conn: &Connection,
     issue_id: i64,
@@ -211,6 +212,10 @@ pub fn issue_activity(
             OR (e.entity_kind = 'review' AND e.entity_id IN
                 (SELECT r.id FROM review r JOIN change c ON c.id = r.change_id
                  WHERE c.issue_id = ?1))
+            OR (e.project_id = (SELECT project_id FROM issue WHERE id = ?1)
+                AND e.entity_kind = 'issue' AND e.kind IN ('link.added', 'link.removed')
+                AND json_extract(e.payload_json, '$.to.number')
+                    = (SELECT number FROM issue WHERE id = ?1))
          ORDER BY e.id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![issue_id, limit.clamp(1, MAX_LIMIT)], event_row)?;

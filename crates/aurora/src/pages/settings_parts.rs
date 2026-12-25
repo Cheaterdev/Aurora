@@ -259,7 +259,7 @@ fn how(tab: &str) -> How {
                 (
                     listing::ICON_BROOM,
                     "Over a limit, the oldest files go first,",
-                    "those of completed tasks before others, at the next upload or when you free \
+                    "those of completed cards before others, at the next upload or when you free \
                      space.",
                 ),
                 (

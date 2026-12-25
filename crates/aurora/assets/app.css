@@ -1459,14 +1459,18 @@ main {
 
 .board {
   --board-column-width: 300px;
+  --board-column-min: 184px;
   /* Holds the absolutely placed screen-reader text of off-screen columns, which
      would otherwise widen the whole page. */
   position: relative;
   display: grid;
-  grid-template-columns: repeat(auto-fit, min(100%, var(--board-column-width)));
+  /* One row: columns narrow to fit, then the board scrolls sideways. */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min(100%, var(--board-column-min)), var(--board-column-width));
+  overflow-x: auto;
   gap: var(--gap);
   align-items: stretch;
-  justify-content: center;
+  justify-content: safe center;
   padding: 4px 4px 16px;
 }
 
@@ -3886,8 +3890,24 @@ button.danger:hover {
 .issue-side .field > .input {
   width: 100%;
   border-color: transparent;
-  background: transparent;
+  /* The colour only: the select's chevron is a background image, and it is
+     what says the value can be changed. */
+  background-color: transparent;
   box-shadow: none;
+}
+
+.issue-side .field > .input {
+  border-color: var(--border);
+}
+
+/* The library greys every line of text in a field. */
+.field > p.field-error {
+  color: var(--danger);
+}
+
+/* A task list shows its checkboxes instead of bullets. */
+.markdown li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
+  list-style: none;
 }
 
 .issue-side .field > .select:hover,
