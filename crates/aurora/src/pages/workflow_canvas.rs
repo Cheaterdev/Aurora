@@ -13,6 +13,7 @@ use maud::{Markup, html};
 use serde_json::Value;
 
 use super::listing;
+use super::workflow_ops::declares;
 
 const NODE_W: i32 = 216;
 const NODE_H: i32 = 64;
@@ -605,9 +606,23 @@ fn block_card(p: &Plan<'_>, i: usize, at: usize, card: &Card, problems: &[Proble
                     }
                 }
             }
-            circle.wf-handle data-handle=(card.id) cx=(NODE_W / 2) cy=(NODE_H) r="6" {
-                title { "Drag to another action to run it next" }
+            @if !declares(link) {
+                (ends(&card.id, "Drag to another action to run it next"))
             }
+        }
+    }
+}
+
+/// The two ends of a card: where a link to it arrives, shown while one is being
+/// drawn, and the handle a new link is dragged from. A card without them takes
+/// no part in links.
+fn ends(id: &str, hint: &str) -> Markup {
+    html! {
+        circle.wf-in cx=(NODE_W / 2) cy="0" r="6" {}
+        g data-handle=(id) {
+            title { (hint) }
+            circle.wf-handle-hit cx=(NODE_W / 2) cy=(NODE_H) r="14" {}
+            circle.wf-handle cx=(NODE_W / 2) cy=(NODE_H) r="6" {}
         }
     }
 }
@@ -752,9 +767,7 @@ pub fn canvas(def: &Value, layout: &Layout, problems: &[Problem]) -> Markup {
                                     }
                                 }
                             }
-                            circle.wf-handle data-handle=(key) cx=(NODE_W / 2) cy=(NODE_H) r="6" {
-                                title { "Drag to another step to link" }
-                            }
+                            (ends(key, "Drag to another step to link"))
                         }
                     }
                     @for (i, card) in p.cards.iter().enumerate() {

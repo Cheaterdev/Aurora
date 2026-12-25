@@ -5442,6 +5442,89 @@
       });
     }
 
+    // The cards a link from the card `from` may lead to ('' is any event): steps
+    // link to steps and actions to actions, and a chain of actions has no loop.
+    function targets(from) {
+      var action = from.indexOf('block:') === 0;
+      var before = {};
+      if (action) {
+        var arrows = $$('.wf-canvas a[data-link]', form);
+        var open = [from];
+        while (open.length) {
+          var id = open.pop();
+          if (before[id]) { continue; }
+          before[id] = true;
+          arrows.forEach(function (arrow) {
+            if (arrow.getAttribute('data-to') === id) { open.push(arrow.dataset.from); }
+          });
+        }
+      }
+      return cards().filter(function (card) {
+        var id = card.dataset.item;
+        return $('.wf-in', card) && id !== from && !before[id] && (id.indexOf('block:') === 0) === action;
+      });
+    }
+    function unaim() {
+      var drawing = svg();
+      if (!drawing) { return; }
+      drawing.classList.remove('wf-aiming');
+      cards().forEach(function (card) { card.classList.remove('wf-can', 'wf-from', 'wf-over'); });
+      $$('.wf-aim', drawing).forEach(function (line) { line.remove(); });
+    }
+    // Marks the cards a link from `from` may lead to and draws it to the
+    // pointer, once there is one; answers with the card it would end at, or ''.
+    function aim(from, event) {
+      var drawing = svg();
+      if (!drawing) { return ''; }
+      var can = targets(from);
+      var may = can;
+      var p = event && canvas.point(event);
+      var frame = drawing.getBoundingClientRect();
+      if (p && (event.clientX < frame.left || event.clientX > frame.right ||
+          event.clientY < frame.top || event.clientY > frame.bottom)) { may = []; }
+      var over = null;
+      var best = Infinity;
+      // A card takes the line from a little outside its edge.
+      if (p) {
+        may.forEach(function (card) {
+          var b = box(card);
+          var near = 18;
+          var away = Math.hypot(p.x - b.x - b.w / 2, p.y - b.y - b.h / 2);
+          if (away < best && p.x > b.x - near && p.x < b.x + b.w + near &&
+              p.y > b.y - near && p.y < b.y + b.h + near) {
+            over = card;
+            best = away;
+          }
+        });
+      }
+      drawing.classList.add('wf-aiming');
+      var start = null;
+      cards().forEach(function (card) {
+        var own = card.dataset.item === from || (!from && card.classList.contains('wf-start'));
+        if (own) { start = card; }
+        card.classList.toggle('wf-from', own);
+        card.classList.toggle('wf-can', can.indexOf(card) >= 0);
+        card.classList.toggle('wf-over', card === over);
+      });
+      if (p && start) {
+        var line = $('.wf-aim', drawing);
+        if (!line) {
+          line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          line.setAttribute('class', 'wf-aim');
+          drawing.appendChild(line);
+        }
+        var s = at(start);
+        var x = s[0] + CARD_W / 2;
+        var y = s[1] + CARD_H;
+        var to = over ? [at(over)[0] + CARD_W / 2, at(over)[1]] : [p.x, p.y];
+        var pull = Math.max(30, Math.min(120, Math.hypot(to[0] - x, to[1] - y) / 2));
+        line.classList.toggle('wf-on', !!over);
+        line.setAttribute('d', 'M' + x + ' ' + y + ' C' + x + ' ' + (y + pull) + ' ' +
+          to[0] + ' ' + (to[1] - pull) + ' ' + to[0] + ' ' + to[1]);
+      }
+      return over ? over.dataset.item : '';
+    }
+
     // Told after cards were moved here, without the server.
     var moved = function () {};
     function remember() {
@@ -5562,6 +5645,9 @@
       moves: function () { return moves; },
       onMoved: function (call) { moved = call; },
       place: place,
+      targets: targets,
+      aim: aim,
+      unaim: unaim,
       point: canvas.point,
       centre: function () {
         var view = canvas.now();
@@ -5630,6 +5716,8 @@
         (linking.indexOf('block:') === 0
           ? 'Linking from action ' + linking.slice(6) + ': choose the action that runs next. Escape cancels.'
           : 'Linking from ' + (linking || 'any project event') + ': choose the step it leads to. Escape cancels.');
+      canvas.unaim();
+      if (dragged) { canvas.aim(dragged); } else if (linking !== null) { canvas.aim(linking); }
     }
     function select(group) {
       selected = group ? { title: title(group), id: group.id } : null;
@@ -5830,12 +5918,6 @@
     });
     // Dragging from a node's handle to another node draws a link.
     var dragged = '';
-    function nodeAt(event) {
-      // By place: a touch keeps its first target until it is lifted.
-      var under = document.elementFromPoint(event.clientX, event.clientY);
-      var link = under && under.closest('.wf-canvas a[data-node]');
-      return link ? link.getAttribute('data-node') : '';
-    }
     form.addEventListener('dragstart', function (event) {
       if (event.target.closest && event.target.closest('.wf-canvas')) { event.preventDefault(); }
     });
@@ -5843,14 +5925,22 @@
       pressed = true;
       var handle = event.button === 0 && event.target.closest && event.target.closest('[data-handle]');
       dragged = handle ? handle.getAttribute('data-handle') : '';
+      if (dragged) {
+        linking = null;
+        paint();
+      }
+    });
+    document.addEventListener('pointermove', function (event) {
+      if (dragged) { canvas.aim(dragged, event); } else if (linking !== null) { canvas.aim(linking, event); }
     });
     function release(event) {
       var from = dragged;
-      var to = event.type === 'pointerup' ? nodeAt(event) : '';
+      var to = from && event.type === 'pointerup' ? canvas.aim(from, event) : '';
       dragged = '';
+      if (from) { paint(); }
       if (!pressed) { return; }
       pressed = false;
-      if (from && to && from !== to) {
+      if (from && to) {
         addLink(from, to);
       } else if (waiting) {
         // After the click this release makes.
@@ -5899,6 +5989,10 @@
       });
     }
     function startLinking(from) {
+      if (!canvas.targets(from).length) {
+        toast('There is nothing here it could be linked to.', 'error');
+        return;
+      }
       linking = from;
       paint();
     }
@@ -5959,7 +6053,12 @@
       if (!link) { return; }
       event.preventDefault();
       var node = link.getAttribute('data-node');
-      if (linking !== null && node !== null) { addLink(linking, node); return; }
+      if (linking !== null && node !== null) {
+        // The other cards take no link from here: keep choosing.
+        var may = canvas.targets(linking).some(function (card) { return card.dataset.item === node; });
+        if (may) { addLink(linking, node); }
+        return;
+      }
       selectItem(link);
       var narrow = form.clientWidth < 700;
       // From the keyboard the fields take the focus; Escape gives it back.
@@ -5980,6 +6079,7 @@
         return;
       }
       if (key === 'escape') {
+        if (dragged) { dragged = ''; paint(); return; }
         if (linking !== null) { stopLinking(); return; }
         var was = chosen();
         if (was && !typing) { select(null); focusItem(was); }
