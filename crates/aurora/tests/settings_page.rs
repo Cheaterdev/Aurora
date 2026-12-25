@@ -365,6 +365,12 @@ async fn a_bad_address_is_refused_with_the_reason_under_the_field() {
     assert!(input.contains("aria-invalid=\"true\""), "{input}");
     assert!(input.contains("public-url-error"), "{input}");
     assert_eq!(server.store.public_url(), None);
+    // The browser is left on the form's address; opening it shows the tab.
+    let opened = server
+        .get("/settings/network/public-address", &server.owner)
+        .await;
+    assert_eq!(opened.status, 303, "{}", opened.body);
+    assert!(opened.head.contains("location: /settings/network\r\n"));
     assert_eq!(
         server
             .number("SELECT COUNT(*) FROM event WHERE kind = 'setting.changed'")

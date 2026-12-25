@@ -1,7 +1,7 @@
 //! Markup of the Workers page (see `workers.rs`). Every value is escaped by
 //! maud; what the owner typed comes back only inside inputs and textareas.
 
-use aurora_store::workers::{Tool, ToolStatus, Worker};
+use aurora_store::workers::{PAIRING_CODE_LIFETIME_MS, Tool, ToolStatus, Worker};
 use maud::{Markup, html};
 
 use super::forms::flash;
@@ -240,7 +240,7 @@ fn plain_http_elsewhere(address: &str) -> bool {
     })
 }
 
-fn code_dialog(fresh: &FreshCode, present: bool, now: i64) -> Markup {
+fn code_dialog(fresh: &FreshCode, present: bool) -> Markup {
     let command = setup_command(fresh, present);
     html! {
         dialog.dialog.key-dialog #pairing-ready aria-labelledby="pairing-ready-title"
@@ -249,8 +249,8 @@ fn code_dialog(fresh: &FreshCode, present: bool, now: i64) -> Markup {
                 header {
                     h2 #pairing-ready-title { "Pairing code" }
                     p #pairing-ready-about {
-                        strong { "It is shown only now" } " and works once, until "
-                        (when(now, fresh.expires)) "."
+                        strong { "It is shown only now" } " and works once, for "
+                        (PAIRING_CODE_LIFETIME_MS / 60_000) " minutes."
                     }
                 }
                 section {
@@ -339,7 +339,7 @@ pub fn page(data: &PageData) -> Markup {
             }))
             @if !data.waiting.is_empty() { (waiting(data)) }
             (add_dialog(data))
-            @if let Some(fresh) = &data.fresh { (code_dialog(fresh, data.program, data.now)) }
+            @if let Some(fresh) = &data.fresh { (code_dialog(fresh, data.program)) }
         },
     )
 }

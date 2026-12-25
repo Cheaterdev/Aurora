@@ -112,6 +112,16 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/keys", get(keys::moved))
         .route("/workers", get(workers::moved))
         .route(worker_program::DOWNLOAD_PATH, get(worker_program::download))
+        // A browser can be left on the address a form posted to; opening it
+        // goes to the form's tab instead of the form check refusing it.
+        .route(
+            "/workers/pairing-codes",
+            get(|| async { Redirect::to("/settings/workers") }),
+        )
+        .route(
+            "/settings/network/public-address",
+            get(|| async { Redirect::to("/settings/network") }),
+        )
         .route("/settings", get(settings::index))
         .route("/settings/{tab}", get(settings::page))
         .route("/mcp-setup", get(mcp_setup::page))

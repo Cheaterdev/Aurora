@@ -72,7 +72,6 @@ impl WorkerView {
 /// A pairing code just made, with the server address to give the worker.
 pub struct FreshCode {
     pub code: String,
-    pub expires: i64,
     pub address: String,
 }
 
@@ -303,7 +302,7 @@ pub(super) async fn create_pairing_code(
                 let made = workers::create_pairing_code(tx, now, &by)?;
                 Ok(Reply {
                     status: 200,
-                    body: serde_json::to_string(&(&made.code, made.expires))?,
+                    body: made.code,
                     stored_body: Some(String::new()),
                     keep: false,
                 })
@@ -312,12 +311,9 @@ pub(super) async fn create_pairing_code(
         .await;
     match result {
         Ok(Run::Fresh(reply)) => {
-            let (code, expires): (String, i64) =
-                serde_json::from_str(&reply.body).map_err(StoreError::from)?;
             let mut data = load_page(&store, &program, principal, None).await?;
             data.fresh = Some(FreshCode {
-                code,
-                expires,
+                code: reply.body,
                 address: server_address(&store, &headers),
             });
             Ok(ok(super::workers_view::page(&data)))

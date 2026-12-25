@@ -303,6 +303,16 @@ async fn a_pairing_code_is_shown_once() {
     );
     assert!(made.body.contains("data-copy=\"pairing-command\""));
     assert!(made.body.contains("pairing-ready") && made.body.contains("data-open-on-load"));
+    assert!(
+        made.body.contains("works once, for 10 minutes."),
+        "{}",
+        dialog(&made.body, "pairing-ready")
+    );
+
+    // The browser can be left on the form's address; opening it shows the tab.
+    let opened = server.get("/workers/pairing-codes", &owner).await;
+    assert_eq!(opened.status, 303, "{}", opened.body);
+    assert!(opened.head.contains("location: /settings/workers\r\n"));
 
     let again = server.post("/workers/pairing-codes", &owner, form).await;
     assert_eq!(again.status, 303);
