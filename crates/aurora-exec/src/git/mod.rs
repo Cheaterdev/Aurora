@@ -741,6 +741,32 @@ impl Git {
     ) -> Result<Base, String> {
         let _turn = lock_repo(repo).await;
         let base = self.resolve_base(repo, configured).await?;
+        self.add_worktree(repo, path, branch, base).await
+    }
+
+    /// [`Git::create_worktree`] from the commit `base` names instead.
+    pub(crate) async fn create_worktree_at(
+        &self,
+        repo: &Path,
+        path: &Path,
+        branch: &str,
+        base: Base,
+    ) -> Result<Base, String> {
+        let _turn = lock_repo(repo).await;
+        if self.commit_of(repo, &base.commit).await?.is_none() {
+            return Err(format!("the revision {} does not exist", base.commit));
+        }
+        self.add_worktree(repo, path, branch, base).await
+    }
+
+    /// The caller holds the repository's lock.
+    async fn add_worktree(
+        &self,
+        repo: &Path,
+        path: &Path,
+        branch: &str,
+        base: Base,
+    ) -> Result<Base, String> {
         if path.exists() {
             return Err(format!("{} already exists", path.display()));
         }

@@ -7,7 +7,8 @@
 //!   task has at most one change that is `open` or `published`; the other two
 //!   states are final, and the next run with work starts a new change.
 //! * A revision is never changed once written: the provider's revision id,
-//!   the run that made it, when, and a summary of the files the run changed.
+//!   the run that made it, when, and a summary of the files changed since that
+//!   run's base (for a run that continued the change, the change's base).
 //!   A run adds at most one revision, and a change holds a provider revision
 //!   at most once, so a repeated run end adds nothing.
 //! * Only the end of a run writes a change ([`record_run_end`], inside the

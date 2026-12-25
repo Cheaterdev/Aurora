@@ -86,6 +86,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aurora_exec::platform;
+use aurora_exec::vcs::{Prepared, RevisionId};
 use aurora_store::agents::{self, Trigger, TriggerReason};
 use aurora_store::contexts;
 use aurora_store::events::{self, EventFilter, Start};
@@ -1196,25 +1197,10 @@ impl Runner {
             .read(move |c| run_continue::target(c, run_id))
             .await
             .map_err(|err| format!("could not read the run: {err}"))?;
-        let mut carried = None;
-        if let Some(earlier) = earlier {
-            match self
-                .inner
-                .git
-                .prepare_continuing(&request, Path::new(&earlier.path), gitwork::TIMEOUT)
-                .await
-            {
-                Ok(made) => carried = Some((made, earlier)),
-                Err(err) => {
-                    let why = err.message;
-                    self.inner
-                        .store
-                        .write_background(move |tx| run_continue::fall_back(tx, run_id, &why))
-                        .await
-                        .map_err(|err| format!("could not record the fresh start: {err}"))?;
-                }
-            }
-        }
+        let carried = match earlier {
+            Some(earlier) => self.continue_from(run_id, &request, earlier).await?,
+            None => None,
+        };
         let (base_name, base) = match carried {
             // The new copy goes on from the earlier one, so its base stays the
             // earlier run's: the diff to the base shows the whole card's work.
@@ -1240,6 +1226,63 @@ impl Runner {
         recorded.map_err(|err| format!("could not record the working copy: {err}"))?;
         failpoints::hit(Point::RunAfterWorktree);
         Ok(())
+    }
+
+    /// The copy of a run that goes on from earlier work: the earlier copy's
+    /// state, else its revision. `None`, and recorded as such, when neither can
+    /// be had and the run starts fresh.
+    async fn continue_from(
+        &self,
+        run_id: i64,
+        request: &PrepareRequest,
+        earlier: run_continue::Earlier,
+    ) -> Result<Option<(Prepared, run_continue::Earlier)>, String> {
+        let record = |err: StoreError| format!("could not record the fresh start: {err}");
+        let mut lost = None;
+        if let Some(path) = &earlier.path {
+            match self
+                .inner
+                .git
+                .prepare_continuing(request, Path::new(path), gitwork::TIMEOUT)
+                .await
+            {
+                Ok(made) => return Ok(Some((made, earlier))),
+                Err(err) => lost = Some(err.message),
+            }
+        }
+        if let Some(revision) = &earlier.revision {
+            let made = match RevisionId::new(revision.clone()) {
+                Ok(revision) => {
+                    self.inner
+                        .git
+                        .prepare_at(request, &revision, gitwork::TIMEOUT)
+                        .await
+                }
+                Err(err) => Err(err),
+            };
+            match made {
+                Ok(made) => {
+                    if let Some(why) = lost {
+                        self.inner
+                            .store
+                            .write_background(move |tx| {
+                                run_continue::fall_back_to_revision(tx, run_id, &why)
+                            })
+                            .await
+                            .map_err(record)?;
+                    }
+                    return Ok(Some((made, earlier)));
+                }
+                Err(err) => lost = Some(err.message),
+            }
+        }
+        let why = lost.unwrap_or_else(|| "nothing of it is left".to_string());
+        self.inner
+            .store
+            .write_background(move |tx| run_continue::fall_back(tx, run_id, &why))
+            .await
+            .map_err(record)?;
+        Ok(None)
     }
 
     /// Looks at the working copy of a run whose process has ended and removes

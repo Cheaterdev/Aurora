@@ -92,7 +92,7 @@ enum Merged {
 
 impl Git {
     /// Whether `ancestor` is in the history of `of`.
-    async fn is_ancestor(
+    pub(super) async fn is_ancestor(
         &self,
         repo: &Path,
         ancestor: &str,

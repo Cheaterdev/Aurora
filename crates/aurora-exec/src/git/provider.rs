@@ -404,6 +404,53 @@ impl Provider for Git {
         })
     }
 
+    async fn prepare_at(
+        &self,
+        request: &PrepareRequest,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> Result<Prepared, ProviderError> {
+        let git = self.bounded(limit);
+        git.fetch_source(&request.source)
+            .await
+            .map_err(|why| error(why, ErrorKind::Unavailable))?;
+        let base = git
+            .create_worktree_at(
+                repository(&request.source),
+                &request.path,
+                &request.branch,
+                super::Base {
+                    name: request.base.clone().unwrap_or_default(),
+                    commit: revision.as_str().to_string(),
+                },
+            )
+            .await
+            .map_err(making)?;
+        Ok(Prepared {
+            base_name: base.name,
+            base: RevisionId::new(base.commit)?,
+        })
+    }
+
+    async fn contains(
+        &self,
+        repo: &Path,
+        revision: &RevisionId,
+        earlier: &RevisionId,
+        limit: Duration,
+    ) -> Result<bool, ProviderError> {
+        let git = self.bounded(limit);
+        if !git
+            .has_commit(repo, earlier)
+            .await
+            .map_err(|why| error(why, ErrorKind::Failed))?
+        {
+            return Ok(false);
+        }
+        git.is_ancestor(repo, earlier.as_str(), revision.as_str())
+            .await
+    }
+
     async fn checkout(
         &self,
         repo: &Path,

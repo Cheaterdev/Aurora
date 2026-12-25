@@ -1658,3 +1658,85 @@ async fn a_missing_earlier_copy_means_a_fresh_start_that_says_so() {
     );
     assert!(!server.worktree_dir(id).join("work.txt").exists());
 }
+
+/// Runs `agent` again with `args` and returns the run, the `count`th.
+async fn run_again(server: &Server, agent: i64, args: &[&str], body: Value, count: usize) -> Value {
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({ "args": args })),
+        )
+        .await;
+    server
+        .owner("POST", &format!("/agents/{agent}/runs"), Some(body))
+        .await;
+    server.finished(count).await.remove(count - 1)
+}
+
+#[tokio::test]
+async fn rework_after_request_changes_goes_on_from_the_newest_revision() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(1, Some(&repo)).await;
+    let (agent, user, _) = server
+        .agent(&["--touch", "a.txt", "--commit"], json!({}))
+        .await;
+    server.assign(1, user).await;
+    let first = server.one_finished().await;
+    assert_eq!(first["status"], "succeeded", "{first}");
+
+    let opened = server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/change/reviews",
+            Some(json!({})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            &format!(
+                "/projects/AA/issues/1/change/reviews/{}/decisions",
+                opened["review"]["id"]
+            ),
+            Some(json!({"decision": "request_changes", "note": "add b"})),
+        )
+        .await;
+    // The kept copy is not needed: the revision is in the repository.
+    git(
+        repo.path(),
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &server
+                .worktree_dir(first["id"].as_i64().unwrap())
+                .display()
+                .to_string(),
+        ],
+    );
+
+    let args = ["--touch", "b.txt", "--commit"];
+    let second = run_again(&server, agent, &args, json!({"issue": "AA-1"}), 2).await;
+    let copy = server.worktree_dir(second["id"].as_i64().unwrap());
+    assert_eq!(second["status"], "succeeded", "{second}");
+    assert_eq!(second["continues_run"], first["id"], "{second}");
+    assert!(
+        second["message"]
+            .as_str()
+            .unwrap()
+            .contains("continues from its newest revision"),
+        "{second}"
+    );
+    assert!(copy.join("a.txt").is_file() && copy.join("b.txt").is_file());
+    assert_eq!(second["base_commit"], first["base_commit"]);
+    assert_eq!(second["base_ref"], "main");
+
+    let args = ["--touch", "c.txt", "--commit"];
+    let body = json!({"issue": "AA-1", "fresh": true});
+    let third = run_again(&server, agent, &args, body, 3).await;
+    let copy = server.worktree_dir(third["id"].as_i64().unwrap());
+    assert!(third["continues_run"].is_null(), "{third}");
+    assert!(copy.join("c.txt").is_file() && !copy.join("a.txt").exists());
+}

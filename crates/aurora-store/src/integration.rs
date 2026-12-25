@@ -277,6 +277,18 @@ pub struct Plan {
     pub attempt: Attempt,
     /// The project's repository on this server.
     pub repo: String,
+    /// The change's revisions before the one asked for: integrating must not
+    /// leave any of them out.
+    pub earlier: Vec<String>,
+}
+
+fn revisions_before(change: &changes::Change, revision: &str) -> Vec<String> {
+    change
+        .revisions
+        .iter()
+        .take_while(|r| r.revision != revision)
+        .map(|r| r.revision.clone())
+        .collect()
 }
 
 /// What [`begin`] decided.
@@ -354,6 +366,7 @@ pub fn begin(
         return Ok(Begun::Go(Plan {
             attempt: attempt(tx, earlier.id)?,
             repo: repo()?,
+            earlier: revisions_before(&change, &earlier.revision),
         }));
     }
     if !change.state.is_active() {
@@ -396,6 +409,7 @@ pub fn begin(
         ],
     )?;
     Ok(Begun::Go(Plan {
+        earlier: revisions_before(&change, &newest.revision),
         attempt: attempt(tx, tx.last_insert_rowid())?,
         repo,
     }))

@@ -101,8 +101,8 @@ async fn a_run_continues_the_work_of_a_run_that_failed() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (target.path.as_str(), target.branch.as_str()),
-        ("/copies/old", "aurora/old")
+        (target.path.as_deref(), target.revision.as_deref()),
+        (Some("/copies/old"), None)
     );
     store.close().await;
 }
@@ -208,4 +208,58 @@ async fn a_copy_that_cannot_be_carried_over_makes_the_run_start_fresh_and_say_so
             .is_none()
     );
     store.close().await;
+}
+
+#[tokio::test]
+async fn a_stopped_copy_is_taken_over_only_when_it_holds_the_newest_revision() {
+    for (built_on_it, expected_copy) in [(true, true), (false, false)] {
+        let (_dir, store, agent, _) = world().await;
+        let first = started(&store, agent, "TRK", 1).await;
+        assert!(finish(&store, first, 100, Outcome::new(RunStatus::Succeeded)).await);
+        leave_copy(&store, first).await;
+        store
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO change (issue_id, project_id, provider, identifier, state,
+                                         created, updated)
+                     SELECT issue_id, project_id, 'git', 'aurora/old', 'open', 1, 1
+                     FROM run WHERE id = ?1",
+                    [first],
+                )?;
+                tx.execute(
+                    "INSERT INTO change_revision (change_id, run_id, revision, created,
+                                                  files_changed, files_cut)
+                     VALUES (last_insert_rowid(), ?1, ?2, 1, 1, 0)",
+                    rusqlite::params![first, "b".repeat(40)],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let second = started(&store, agent, "TRK", 1).await;
+        let stopped = Outcome::new(RunStatus::Failed).error("exit 1");
+        assert!(finish(&store, second, 200, stopped).await);
+        leave_copy(&store, second).await;
+        if built_on_it {
+            store
+                .write(move |tx| {
+                    tx.execute(
+                        "UPDATE run SET continues_run = ?1 WHERE id = ?2",
+                        [first, second],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        let third = next_run(&store, agent).await;
+        let found = store
+            .read(move |c| run_continue::find(c, third))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.path.is_some(), expected_copy);
+        assert_eq!(found.run_id, if expected_copy { second } else { first });
+        store.close().await;
+    }
 }

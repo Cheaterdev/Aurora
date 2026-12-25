@@ -237,7 +237,8 @@ fn runs_add_revisions_to_the_tasks_change_and_rest_and_mcp_read_it() {
     assert_eq!(revisions.len(), 2, "{two}");
     assert_eq!(revisions[0], one["revisions"][0], "the first never changes");
     assert_ne!(revisions[1]["revision"], revisions[0]["revision"]);
-    assert_eq!(revisions[1]["files"], json!(["two.txt"]));
+    // The second run went on from the first, measured from the same base.
+    assert_eq!(revisions[1]["files"], json!(["one.txt", "two.txt"]));
 
     let read = tool(&a, &owner, "get_change", json!({"issue": "AA-1"}));
     assert_eq!(read["isError"], false, "{read}");
@@ -358,7 +359,14 @@ fn the_diff_between_two_revisions_through_rest_mcp_and_the_changes_tab() {
         "SELECT COUNT(*) FROM run WHERE status = 'succeeded'",
         1,
     );
-    start(&a, &owner, second, "AA-1");
+    // Started fresh, so that the two revisions diverge.
+    ok(
+        &a,
+        &owner,
+        "POST",
+        &format!("/api/v1/agents/{second}/runs"),
+        Some(json!({"issue": "AA-1", "fresh": true})),
+    );
     wait_for(
         "second run",
         &db,

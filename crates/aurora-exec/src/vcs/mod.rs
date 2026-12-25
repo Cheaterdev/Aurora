@@ -422,6 +422,45 @@ pub trait Provider: Send + Sync {
         }
     }
 
+    /// [`Provider::prepare`] for a run that goes on from `revision`: the new
+    /// copy starts there on its own new line. `base` of the request is only
+    /// reported back as the name of the line. A `revision` that is not in the
+    /// repository is [`ErrorKind::NotFound`]. New. Without it a provider is
+    /// [`ErrorKind::Unsupported`].
+    fn prepare_at(
+        &self,
+        request: &PrepareRequest,
+        revision: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Prepared, ProviderError>> + Send {
+        let _ = (request, revision, limit);
+        async {
+            Err(ProviderError::new(
+                ErrorKind::Unsupported,
+                "this provider cannot start from a revision",
+            ))
+        }
+    }
+
+    /// Whether the history of `revision` holds `earlier`. `false` when
+    /// `earlier` is not in `repo`. New. Read only. Without it a provider is
+    /// [`ErrorKind::Unsupported`].
+    fn contains(
+        &self,
+        repo: &Path,
+        revision: &RevisionId,
+        earlier: &RevisionId,
+        limit: Duration,
+    ) -> impl Future<Output = Result<bool, ProviderError>> + Send {
+        let _ = (repo, revision, earlier, limit);
+        async {
+            Err(ProviderError::new(
+                ErrorKind::Unsupported,
+                "this provider cannot compare histories",
+            ))
+        }
+    }
+
     /// Makes a throwaway copy of `revision` at `path`, on no line of its own:
     /// for running commands against exactly that revision. A revision that is
     /// not in `repo` is [`ErrorKind::NotFound`]. New. Without it a provider is

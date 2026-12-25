@@ -3364,7 +3364,7 @@ The context of a run is chosen when the run is created, in this order:
 
 The same request takes `fresh` (boolean, default `false`): `true` starts from
 the base branch even when the card's earlier stopped run left work that would
-be continued (see "Continuing a stopped run's work" in [agents.md](agents.md)).
+be continued (see "Continuing earlier work" in [agents.md](agents.md)).
 A run's JSON shows `continues_run` (the id of the run whose work it continues,
 else `null`) and `continue_note` (what was carried over, or why it could not
 be).

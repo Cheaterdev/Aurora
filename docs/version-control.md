@@ -127,6 +127,8 @@ build time; nothing in the interface is platform specific.
 | Diff between two revisions | `diff(copy, from, to, max_bytes, limit) -> Diff` | used (a task's changed files and diffs) |
 | Fetch a revision | `fetch(source, Option<revision>, limit)` | used with `None` (a worker fetches the whole clone); fetching one revision is new |
 | Publish | `publish(copy, branch, revision, limit) -> RevisionId` | new (Aurora never pushes today) |
+| Start a copy at a revision | `prepare_at(request, revision, limit) -> Prepared` | used (a run that continues a change) |
+| Compare histories | `contains(repo, revision, earlier, limit) -> bool` | used (integration) |
 | Update | `update(copy, base, limit) -> Integration` | new |
 | Read a line's newest revision | `tip(repo, name, limit) -> RevisionId` | used (integration) |
 | Integrate | `integrate(repo, target, expected, revision, limit) -> Integration` | used (integration; a person may still merge by hand from the hint on the run page) |
@@ -313,6 +315,10 @@ decision; a failed one is not kept and goes ahead again.
   newest revision started from. The newest revision of the change is what is
   integrated. The project's repository must be on this server; a worker's
   revision is not there and fails as not found.
+* **No work left out.** The history of that revision must hold every earlier
+  revision of the change (the provider's `contains`), else the attempt is
+  `failed` and names the missing ones (see "Continuing earlier work" in
+  [agents.md](agents.md)).
 * **Repeat-safe by request id.** One attempt per change and request id
   (`change_integration`). A repeat of one integrated or stopped at a conflict
   answers as recorded; a repeat of one `pending` (cut off by a crash) or

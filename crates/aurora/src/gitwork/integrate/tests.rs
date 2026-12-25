@@ -556,3 +556,78 @@ async fn a_kill_after_the_branch_moved_is_finished_by_the_same_request_without_a
     assert_eq!(state(&store).await, ChangeState::Integrated);
     assert_eq!(integrated_events(&store).await, 1);
 }
+
+/// Adds a second finished run whose revision is `head`.
+async fn add_revision(store: &Store, head: String) {
+    let run_id = store
+        .write(|tx| {
+            Ok(tx.query_row(
+                "INSERT INTO run (issue_id, project_id, agent_id, reason, status, boot_id,
+                                  created, branch, message, worktree_state, worktree_repo,
+                                  worktree_path)
+                 SELECT issue_id, project_id, agent_id, reason, 'running', boot_id,
+                        20, 'aurora/AA-1-run2', '', 'created', worktree_repo, worktree_path || '2'
+                 FROM run ORDER BY id LIMIT 1 RETURNING id",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    store
+        .write(move |tx| {
+            let mut outcome = RunOutcome::new(RunStatus::Succeeded);
+            outcome.worktree = Some(WorktreeEnd::kept(true, 1, 1, None).with_evidence(
+                RepoEvidence {
+                    head,
+                    head_moved: true,
+                    commit_count: 1,
+                    ..RepoEvidence::default()
+                },
+            ));
+            runs::finish_run(tx, 21, None, run_id, outcome)
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_revision_that_leaves_out_earlier_work_is_not_integrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) = repository(dir.path(), false);
+    let before = tip(&repo);
+    git(&repo, &["checkout", "-q", "-b", "aurora/AA-1-run2", "main"]);
+    let apart = commit(&repo, "b.txt", "b\n");
+    git(&repo, &["checkout", "-q", "--detach", "main"]);
+    let store = store_with_change(&dir.path().join("test.db"), &repo, work.clone(), true).await;
+    add_revision(&store, apart).await;
+
+    let refused = recorded(run(&store, &Git::system()).await);
+    assert_eq!(refused.state, AttemptState::Failed, "{refused:?}");
+    let message = refused.message.unwrap();
+    assert!(message.contains(&work[..12]), "{message}");
+    assert_eq!(tip(&repo), before, "nothing merged");
+    assert_eq!(state(&store).await, ChangeState::Open);
+
+    // With the earlier work merged in, the newest revision holds everything.
+    git(&repo, &["checkout", "-q", "aurora/AA-1-run2"]);
+    git(&repo, &["merge", "-q", "--no-edit", &work]);
+    let merged = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "-q", "--detach", "main"]);
+    add_revision(&store, merged.clone()).await;
+    let done = recorded(
+        integrate(
+            &store,
+            &Git::system(),
+            owner(),
+            "AA",
+            1,
+            "integrate-0002",
+            LIMIT,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(done.state, AttemptState::Integrated, "{done:?}");
+    assert_eq!(tip(&repo), merged);
+}

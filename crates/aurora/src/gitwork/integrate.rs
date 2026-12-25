@@ -160,6 +160,29 @@ async fn ask<P: Provider>(provider: &P, plan: &Plan, limit: Duration) -> Outcome
         Err(err) => return failed(&err.message),
     };
     let target = plan.attempt.target.as_str();
+    let mut left_out = Vec::new();
+    for earlier in &plan.earlier {
+        let held = match RevisionId::new(earlier.clone()) {
+            Ok(earlier) => provider.contains(repo, &revision, &earlier, limit).await,
+            Err(err) => Err(err),
+        };
+        match held {
+            Ok(true) => {}
+            Ok(false) => left_out.push(earlier.get(..12).unwrap_or(earlier)),
+            Err(err) => return failed(&err.message),
+        }
+    }
+    if !left_out.is_empty() {
+        let shown = left_out[..left_out.len().min(5)].join(" ");
+        return failed(&format!(
+            "the revision {} does not contain {} earlier revision(s) of this change ({shown}), \
+             so integrating it would drop that work. Run the card again and have the agent merge \
+             them (git merge), or record that they are left out on purpose (git merge -s ours), \
+             then integrate the new revision",
+            revision.as_str().get(..12).unwrap_or(revision.as_str()),
+            left_out.len(),
+        ));
+    }
     for _ in 0..ATTEMPTS {
         let expected = match provider.tip(repo, target, limit).await {
             Ok(tip) => tip,
