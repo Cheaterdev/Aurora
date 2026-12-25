@@ -2,9 +2,11 @@
 //! [`crate::run`] for the rules.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aurora_exec::capture::drain;
 use aurora_exec::git::Git;
 use aurora_exec::platform;
 use aurora_exec::spawn::{self, McpConfig, Spec};
@@ -342,11 +344,15 @@ async fn drive(
         }
     };
     let mut readers = Vec::new();
+    // Bytes read from the pipes, to tell a reader still at work from one
+    // waiting on a pipe held open.
+    let read = Arc::new(AtomicU64::new(0));
     if let Some(out) = child.stdout.take() {
         readers.push(tokio::spawn(pump(
             out,
             Feed::new(Stream::Out, &spec.key),
             spool.clone(),
+            read.clone(),
         )));
     }
     if let Some(err) = child.stderr.take() {
@@ -354,6 +360,7 @@ async fn drive(
             err,
             Feed::new(Stream::Err, &spec.key),
             spool.clone(),
+            read.clone(),
         )));
     }
     let (closed, closed_watch) = watch::channel(false);
@@ -396,12 +403,7 @@ async fn drive(
         Ended::Canceled => "stopped: a person canceled it",
         Ended::Abandoned => "stopped: the lease is lost",
     });
-    for reader in readers {
-        let abort = reader.abort_handle();
-        if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
-            abort.abort();
-        }
-    }
+    drain(readers, || read.load(Ordering::Relaxed), READER_GRACE).await;
     closed.send_replace(true);
     if matches!(ended, Ended::Abandoned) {
         return;
@@ -487,12 +489,20 @@ async fn start(
 }
 
 /// Reads one pipe to its end into the spool.
-async fn pump<R: AsyncRead + Unpin>(mut reader: R, mut feed: Feed, spool: Arc<Mutex<Spool>>) {
+async fn pump<R: AsyncRead + Unpin>(
+    mut reader: R,
+    mut feed: Feed,
+    spool: Arc<Mutex<Spool>>,
+    read: Arc<AtomicU64>,
+) {
     let mut chunk = vec![0_u8; 8192];
     loop {
         let text = match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => feed.push(&chunk[..n]),
+            Ok(n) => {
+                read.fetch_add(n as u64, Ordering::Relaxed);
+                feed.push(&chunk[..n])
+            }
         };
         let _ = lock(&spool).append(feed.stream, &text);
     }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tokio::io::AsyncRead;
 
-pub use aurora_exec::capture::{SharedTail, Tail};
+pub use aurora_exec::capture::{SharedTail, Tail, drain};
 
 use super::usage::Feed;
 use crate::transcript::{Stream, TranscriptWriter};

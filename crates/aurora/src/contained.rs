@@ -92,12 +92,12 @@ pub(crate) async fn run<F: Future<Output = ()>>(
             let _ = child.wait().await;
         }
     }
-    for reader in readers {
-        let abort = reader.abort_handle();
-        if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
-            abort.abort();
-        }
-    }
+    let progress = || {
+        tail.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .seen()
+    };
+    runner::drain(readers, progress, READER_GRACE).await;
     let (tail, truncated) = tail
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

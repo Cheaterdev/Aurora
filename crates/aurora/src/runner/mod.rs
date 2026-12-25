@@ -104,7 +104,7 @@ use tokio::task::JoinHandle;
 
 use crate::gitwork::{self, Evidence, Git, PrepareRequest, Provider, Source};
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
-pub(crate) use capture::{SharedTail, Sink, Tail, pump};
+pub(crate) use capture::{SharedTail, Sink, Tail, drain, pump};
 
 /// The name of the dispatcher's consumer cursor.
 pub const CONSUMER: &str = runs::CONSUMER;
@@ -1760,12 +1760,7 @@ impl Runner {
                     }
                 }
             }
-            for reader in readers {
-                let abort = reader.abort_handle();
-                if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
-                    abort.abort();
-                }
-            }
+            drain(readers, || lock(&tail).seen(), READER_GRACE).await;
             let (output_tail, truncated) = lock(&tail).finish();
             // A resume the agent program could not do starts the context fresh,
             // once: the saved session is dropped, the run and the issue say so, and
