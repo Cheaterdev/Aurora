@@ -415,7 +415,7 @@ Select-String -Path target\release\aurora.exe -Pattern AURORA_TEST_FAILPOINT -Qu
 The server starts one run when an issue is assigned to a registered agent's user
 or a comment mentions it (and the agent is enabled, allowed on the project and
 has that trigger switched on), or when a person starts one (`POST
-/api/v1/agents/{id}/runs`, or "Run on an issue now" on the agent page). The
+/api/v1/agents/{id}/runs`, or "Run on a card now" on the agent page). The
 rules are in `docs/api.md` (Runs); this is what runs where.
 
 - **Dispatcher.** An event consumer named `runner`, registered at the newest

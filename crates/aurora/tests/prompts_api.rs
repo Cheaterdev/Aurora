@@ -859,7 +859,7 @@ async fn the_page_offers_the_default_source_and_every_project_and_type() {
         .body;
     assert!(fresh.contains("the built-in default"), "{fresh}");
     assert!(fresh.contains("No overrides."));
-    for option in ["value=\"AA\"", "AA: Task", "AA: Bug", "Any issue type"] {
+    for option in ["value=\"AA\"", "AA: Task", "AA: Bug", "Any card type"] {
         assert!(fresh.contains(option), "{option}");
     }
     s.owner_ok(
@@ -881,7 +881,7 @@ async fn the_page_offers_the_default_source_and_every_project_and_type() {
     let listed = page(&s, Some(&s.owner), &format!("/agents/{agent}"))
         .await
         .body;
-    assert!(listed.contains("AA, any issue type"));
+    assert!(listed.contains("AA, any card type"));
     assert!(listed.contains("13 characters"));
     assert!(!listed.contains("No overrides."));
 }

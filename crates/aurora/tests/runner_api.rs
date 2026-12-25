@@ -1137,7 +1137,7 @@ async fn the_run_pages_show_the_run_escaped_and_with_a_cancel_button_while_it_is
 
     let agent_page = server.page(&format!("/agents/{agent}")).await;
     assert!(agent_page.body.contains("data-form=\"start-run\""));
-    assert!(agent_page.body.contains("Run on an issue now"));
+    assert!(agent_page.body.contains("Run on a card now"));
     assert!(agent_page.body.contains("data-action=\"preview-run\""));
 }
 
