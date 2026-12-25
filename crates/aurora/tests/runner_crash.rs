@@ -579,3 +579,136 @@ fn a_crash_after_the_worktree_is_made_keeps_it_and_interrupts_the_run_on_restart
     server.kill();
     assert_checks_green(&db, "after killing the restarted server");
 }
+
+/// Killed while the agent works, after it committed one file and left another:
+/// the restarted server looks at the kept copy, and the next run goes on from
+/// both.
+#[test]
+fn a_run_cut_short_by_a_crash_is_inspected_and_continued() {
+    let repo = make_repo();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("aurora.db");
+    let key = bootstrap(&db);
+
+    let mut first = Server::spawn(&db, None);
+    first.wait_ready(READY).expect("the server starts");
+    let a = first.addr.clone();
+    ok(
+        &a,
+        &key,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "AA", "name": "A"})),
+    );
+    ok(
+        &a,
+        &key,
+        "POST",
+        "/api/v1/projects/AA/issue-types",
+        Some(json!({"name": "Task"})),
+    );
+    ok(
+        &a,
+        &key,
+        "PATCH",
+        "/api/v1/projects/AA",
+        Some(json!({"repo_path": repo.path().display().to_string(), "base_branch": "main"})),
+    );
+    ok(
+        &a,
+        &key,
+        "POST",
+        "/api/v1/projects/AA/issues",
+        Some(json!({"title": "Crash me"})),
+    );
+    let made = ok(
+        &a,
+        &key,
+        "POST",
+        "/api/v1/agents",
+        Some(
+            json!({"name": "bot", "command": fake_agent().display().to_string(),
+                    "args": ["--touch", "done.txt", "--commit", "--touch", "left.txt",
+                             "--sleep", "5"],
+                    "projects": ["AA"]}),
+        ),
+    );
+    let user = made["user_id"].as_i64().expect("agent user");
+    let agent = made["id"].as_i64().expect("agent id");
+    ok(
+        &a,
+        &key,
+        "PATCH",
+        "/api/v1/projects/AA/issues/1",
+        Some(json!({"assignee_id": user})),
+    );
+    wait_for(
+        "the run",
+        &db,
+        "SELECT COUNT(*) FROM run WHERE status = 'running'",
+        1,
+    );
+    let id = count(&db, "SELECT id FROM run");
+    let left = dir
+        .path()
+        .join("worktrees")
+        .join(id.to_string())
+        .join("left.txt");
+    let started = Instant::now();
+    while !left.is_file() {
+        assert!(started.elapsed() < DIES, "the agent never wrote its file");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    first.kill();
+    drop(first);
+
+    let mut server = Server::spawn(&db, None);
+    server.wait_ready(READY).expect("the server restarts");
+    let a = server.addr.clone();
+    // Looked at before the server answered.
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM run WHERE status = 'interrupted' AND worktree_state = 'kept'
+             AND has_changes AND changed_files = 1 AND ahead = 1 AND worktree_note IS NULL"
+        ),
+        1
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM change_revision"), 1);
+    ok(
+        &a,
+        &key,
+        "PATCH",
+        &format!("/api/v1/agents/{agent}"),
+        Some(json!({"args": ["--exit", "0"]})),
+    );
+    ok(
+        &a,
+        &key,
+        "POST",
+        &format!("/api/v1/agents/{agent}/runs"),
+        Some(json!({"issue": "AA-1"})),
+    );
+    wait_for(
+        "the next run",
+        &db,
+        "SELECT COUNT(*) FROM run WHERE status = 'succeeded'",
+        1,
+    );
+    assert_eq!(
+        count(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM run WHERE continues_run = {id}
+                 AND message LIKE '%the server stopped during it%'"
+            )
+        ),
+        1
+    );
+    let next = count(&db, "SELECT MAX(id) FROM run");
+    let copy = dir.path().join("worktrees").join(next.to_string());
+    assert!(copy.join("done.txt").is_file(), "the committed file");
+    assert!(copy.join("left.txt").is_file(), "the uncommitted file");
+    assert_checks_green(&db, "after the next run");
+    server.kill();
+}

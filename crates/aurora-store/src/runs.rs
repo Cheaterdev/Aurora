@@ -333,6 +333,13 @@ pub struct WorktreeEnd {
 pub const MAX_COUNT: i64 = 1_000_000;
 const MAX_NOTE_CHARS: usize = 300;
 
+/// The notes of a kept copy nobody has looked at.
+const NOT_INSPECTED: &str = "the working copy was not inspected when the run ended";
+const STOPPED_BEFORE_INSPECTION: &str = "the server stopped before the working copy was inspected";
+
+/// The note of a copy [`record_inspection`] found nothing changed in.
+pub const INSPECTED_CLEAN: &str = "inspected after the server restarted: no changes";
+
 impl WorktreeEnd {
     /// There never was a working copy (it could not be created).
     pub fn none(note: impl Into<String>) -> WorktreeEnd {
@@ -396,12 +403,7 @@ impl WorktreeEnd {
     }
 
     fn not_inspected() -> WorktreeEnd {
-        WorktreeEnd::kept(
-            false,
-            0,
-            0,
-            Some("the working copy was not inspected when the run ended".to_string()),
-        )
+        WorktreeEnd::kept(false, 0, 0, Some(NOT_INSPECTED.to_string()))
     }
 }
 
@@ -2396,7 +2398,7 @@ pub fn finish_run(
     };
     let mut worktree = None;
     if let Some(end) = settled
-        && apply_worktree_end(tx, run_id, &end)?
+        && apply_worktree_end(tx, run_id, &end, false)?
     {
         worktree = Some(end);
     }
@@ -2615,13 +2617,15 @@ fn outcome_reason(ending: RunOutcome, outcome: &Outcome, report: &Report) -> Str
     text.to_string()
 }
 
-/// Stores what was found in a working copy that is still `created`. `false`
-/// (nothing changed) for any other state, so a repeat or a late settle never
+/// Stores what was found in a working copy that is still `created` or, with
+/// `uninspected`, kept without anyone having looked at it. `false` (nothing
+/// changed) for any other state, so a repeat or a late settle never
 /// overwrites a result.
 fn apply_worktree_end(
     tx: &Transaction<'_>,
     run_id: i64,
     end: &WorktreeEnd,
+    uninspected: bool,
 ) -> Result<bool, StoreError> {
     if end.state == WorktreeState::Created {
         return Err(invalid("a working copy cannot be settled as created"));
@@ -2635,7 +2639,8 @@ fn apply_worktree_end(
         "UPDATE run SET worktree_state = ?1, has_changes = ?2, changed_files = ?3,
                         ahead = ?4, worktree_note = ?5, changed_paths = ?7,
                         changed_paths_cut = ?8, repo_evidence = ?9
-         WHERE id = ?6 AND worktree_state = 'created'",
+         WHERE id = ?6 AND (worktree_state = 'created'
+               OR (?10 AND worktree_state = 'kept' AND worktree_note IN (?11, ?12)))",
         params![
             end.state,
             end.has_changes,
@@ -2649,7 +2654,10 @@ fn apply_worktree_end(
                 areas::encode_paths(&end.files)
             },
             end.files_cut,
-            evidence
+            evidence,
+            uninspected,
+            NOT_INSPECTED,
+            STOPPED_BEFORE_INSPECTION
         ],
     )?;
     if changed == 0 {
@@ -2669,7 +2677,32 @@ pub fn record_worktree(
     run_id: i64,
     end: &WorktreeEnd,
 ) -> Result<bool, StoreError> {
-    apply_worktree_end(tx, run_id, end)
+    apply_worktree_end(tx, run_id, end, false)
+}
+
+/// The interrupted runs of this server whose kept copy nobody has looked at
+/// and that a next run could still continue: no later run of the card has
+/// started, so a revision found now is still the newest work.
+pub fn uninspected_copies(conn: &Connection) -> Result<Vec<i64>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id FROM run p
+         WHERE p.status = 'interrupted' AND p.worker_id IS NULL AND p.worktree_state = 'kept'
+           AND p.worktree_note IN (?1, ?2) AND p.base_commit IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM run l WHERE l.issue_id = p.issue_id
+                           AND l.id > p.id AND l.started IS NOT NULL)
+         ORDER BY p.id",
+    )?;
+    let rows = stmt.query_map([NOT_INSPECTED, STOPPED_BEFORE_INSPECTION], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// [`record_worktree`] for a copy of [`uninspected_copies`].
+pub fn record_inspection(
+    tx: &Transaction<'_>,
+    run_id: i64,
+    end: &WorktreeEnd,
+) -> Result<bool, StoreError> {
+    apply_worktree_end(tx, run_id, end, true)
 }
 
 /// Records the base the runner resolved and made the working copy from.
@@ -3167,10 +3200,9 @@ pub fn reconcile_startup_with(
     // (a crash, or a cancel whose process was still being stopped). Without
     // touching the disk, the safe reading is "may have changes".
     tx.execute(
-        "UPDATE run SET worktree_state = 'kept',
-                        worktree_note = 'the server stopped before the working copy was inspected'
+        "UPDATE run SET worktree_state = 'kept', worktree_note = ?2
          WHERE worktree_state = 'created' AND boot_id <> ?1 AND status NOT IN ('starting', 'running')",
-        [boot_id],
+        params![boot_id, STOPPED_BEFORE_INSPECTION],
     )?;
     Ok(done)
 }
@@ -3294,10 +3326,9 @@ pub fn interrupt_boot(
     )?;
     let done = interrupt(tx, now, ids, "server stopped")?;
     tx.execute(
-        "UPDATE run SET worktree_state = 'kept',
-                        worktree_note = 'the server stopped before the working copy was inspected'
+        "UPDATE run SET worktree_state = 'kept', worktree_note = ?2
          WHERE worktree_state = 'created' AND boot_id = ?1 AND status NOT IN ('starting', 'running')",
-        [boot_id],
+        params![boot_id, STOPPED_BEFORE_INSPECTION],
     )?;
     Ok(done)
 }

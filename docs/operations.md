@@ -812,10 +812,15 @@ Windows that is Git for Windows and nothing else is needed, WSL included.
   copy or one the next start finishes deleting. The run records
   `run.worktree_removed`. Copies of a remote worker are not touched.
 - **Crashes.** If the server dies after a worktree was made, the next start marks
-  the run `interrupted` and its working copy `kept`, without touching the disk
-  (`run_after_worktree` is the crash test). A copy left by a crash can therefore
-  be a stray, and nothing deletes it: it is for a person. Start-up reports kept
-  and unknown copies (see "Housekeeping").
+  the run `interrupted` and its working copy `kept`, then, before answering
+  requests, reads the copy and records what it holds, so the next run on the
+  card continues from changes found there (`run_after_worktree` is the crash
+  test of an untouched copy). This is not done for a card on which a later run
+  has already started; a copy that cannot be read is left "not inspected" and
+  tried again at the next start. Recovery itself deletes nothing, even an
+  untouched copy: it is then a kept copy like any other (see "After
+  integration" above and "Housekeeping"). Start-up reports kept and unknown
+  copies.
 - **Looking at and removing a kept copy.** The run page and the issue's Runs
   section show the branch, folder, base and the number of changed files. To
   remove one by hand once its work is no longer needed:

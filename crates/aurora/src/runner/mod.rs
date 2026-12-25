@@ -534,6 +534,9 @@ impl Runner {
                 queue_full_drops: AtomicU64::new(0),
             }),
         };
+        // Before anything can start a next run, which continues only from a
+        // copy known to have changes.
+        runner.inspect_leftovers().await?;
         let looping = runner.clone();
         let handle = crate::spawn_supervised("runner-dispatcher", async move {
             looping.dispatch_loop().await;
@@ -1412,6 +1415,55 @@ impl Runner {
                 )
             }
         }
+    }
+
+    /// Looks at the working copies interrupted runs left without anyone having
+    /// looked, after a crash above all. Nothing is removed. A copy that cannot
+    /// be read stays as it is and is tried again at the next start.
+    async fn inspect_leftovers(&self) -> Result<(), StoreError> {
+        let ids = self.inner.store.read(runs::uninspected_copies).await?;
+        for run_id in ids {
+            let target = self
+                .inner
+                .store
+                .read(move |c| runs::worktree_target(c, run_id))
+                .await?;
+            let Some(target) = target else {
+                continue;
+            };
+            let path = Path::new(&target.path);
+            if !self.is_planned_path(run_id, &target) || !path.exists() {
+                continue;
+            }
+            let base = match gitwork::base_revision(target.base_commit.as_deref()) {
+                Ok(base) => base,
+                Err(why) => {
+                    tracing::warn!(run = run_id, %why, "could not inspect the kept working copy");
+                    continue;
+                }
+            };
+            let found = match self.inner.git.changes(path, &base, gitwork::TIMEOUT).await {
+                Ok(found) => found,
+                Err(err) => {
+                    let why = err.message;
+                    tracing::warn!(run = run_id, %why, "could not inspect the kept working copy");
+                    continue;
+                }
+            };
+            let evidence = found.evidence();
+            let end = if found.has_changes() {
+                WorktreeEnd::kept(true, found.changed_files(), evidence.commit_count, None)
+                    .with_files(found.files(), found.unlisted)
+            } else {
+                WorktreeEnd::kept(false, 0, 0, Some(runs::INSPECTED_CLEAN.to_string()))
+            }
+            .with_evidence(evidence);
+            self.inner
+                .store
+                .write_background(move |tx| runs::record_inspection(tx, run_id, &end))
+                .await?;
+        }
+        Ok(())
     }
 
     /// For a run somebody else already finished.

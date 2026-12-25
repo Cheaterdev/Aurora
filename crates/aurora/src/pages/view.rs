@@ -24,7 +24,7 @@ use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
 use aurora_store::projects::{Column, IssueType, Label, Project, ProjectOverview, StateType};
 use aurora_store::prompt::{TemplateSource, VariableInfo};
-use aurora_store::runs::{Run, RunStatus, UsageTotals, WorktreeState};
+use aurora_store::runs::{INSPECTED_CLEAN, Run, RunStatus, UsageTotals, WorktreeState};
 use aurora_store::search::{Hit, Kind, Segment};
 use maud::{DOCTYPE, Markup, html};
 use serde_json::Value;
@@ -4473,6 +4473,9 @@ fn worktree_text(run: &Run) -> &'static str {
         WorktreeState::Removed if run.has_changes => "worktree removed \u{2014} work kept in git",
         WorktreeState::Removed => "worktree removed \u{2014} no changes",
         WorktreeState::Kept if run.has_changes => "worktree kept \u{2014} has changes",
+        WorktreeState::Kept if run.worktree_note.as_deref() == Some(INSPECTED_CLEAN) => {
+            "worktree kept \u{2014} no changes"
+        }
         WorktreeState::Kept => "worktree kept \u{2014} not inspected",
     }
 }
