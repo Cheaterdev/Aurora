@@ -178,10 +178,38 @@ async fn a_sketch_is_approved_by_a_person_and_never_by_an_agent() {
             Some(json!({"text": "More", "kind": "must"})),
         ),
         ("DELETE", format!("{one}/links/{}", link["id"]), None),
+        ("PATCH", one.clone(), Some(json!({"status": "completed"}))),
+        ("PATCH", one.clone(), Some(json!({"status": "canceled"}))),
+        ("DELETE", one.clone(), None),
     ] {
         let (status, refused) = api.call_as(bot, method, &path, body).await;
         assert_eq!(status, 403, "{method} {path}: {refused}");
     }
+
+    // Doing the work is still the agent's.
+    let (status, moved) = api
+        .call_as(
+            bot,
+            "PATCH",
+            &one,
+            Some(json!({"status": "active", "target_date": "2030-01-02"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(moved["status"], "active");
+    assert_eq!(moved["target_date"], "2030-01-02");
+
+    // A person's cancel does not open the initiative to deletion by an agent.
+    let (status, canceled) = api
+        .call("PATCH", &one, Some(json!({"status": "canceled"})))
+        .await;
+    assert_eq!(status, 200, "{canceled}");
+    let (status, refused) = api.call_as(bot, "DELETE", &one, None).await;
+    assert_eq!(status, 403, "{refused}");
+    let (status, reopened) = api
+        .call("PATCH", &one, Some(json!({"status": "planned"})))
+        .await;
+    assert_eq!(status, 200, "{reopened}");
 
     // A person's edit leaves the approval behind until given again.
     let (_, edited) = api

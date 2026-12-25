@@ -1261,7 +1261,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "update_initiative",
-            "Change an initiative; only the arguments you pass change, and null clears description and target_date. An agent cannot move a sketch to another status, nor change an initiative whose sketch was approved.",
+            "Change an initiative; only the arguments you pass change, and null clears description and target_date. An agent cannot move a sketch to another status. Once a sketch was approved an agent cannot change the name or text, or set the status to completed or canceled; other statuses and target_date stay open to it.",
             initiative_schema(
                 with(vec![("name", string("New name"))], initiative_props()),
                 &[],

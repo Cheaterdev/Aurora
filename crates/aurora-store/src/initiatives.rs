@@ -672,6 +672,12 @@ pub fn update_initiative(
             )
             .into());
         }
+        if matches!(
+            status,
+            InitiativeStatus::Completed | InitiativeStatus::Canceled
+        ) {
+            check_edit(actor, &current)?;
+        }
         next.sketch = status == InitiativeStatus::Proposed
             || (status == InitiativeStatus::Canceled && current.sketch);
         approved = current.sketch && !next.sketch;
@@ -890,6 +896,7 @@ pub fn delete_initiative(
     if initiative.sketch {
         check_approval(tx, actor, project.id)?;
     }
+    check_edit(actor, &initiative)?;
     // Finished cards leave first: while open ones remain the initiative cannot
     // become complete, so unassigning never writes `initiative.completed`.
     let mut stmt = tx.prepare(

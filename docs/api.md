@@ -2390,7 +2390,9 @@ is the approval: it records `approved_version` and writes
 `initiative.approved`. Anyone who may write edits a sketch; after its approval
 an agent can no longer change its name, text, requirements or links, while a
 person can, which leaves `approved_version` behind `version` until approved
-again. An agent cannot turn an initiative into a sketch after it was created.
+again. Nor can an agent delete an approved initiative or set it to `completed` or
+`canceled` (`403`); it may set the other statuses and `target_date`. An agent
+cannot turn an initiative into a sketch after it was created.
 `version` rises with every change of the name, the text or a requirement.
 
 **Ideas.** Every [idea](#ideas) is one of these initiatives, and a change made
