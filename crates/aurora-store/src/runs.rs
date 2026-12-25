@@ -136,6 +136,7 @@ use crate::StoreError;
 use crate::agents;
 use crate::areas;
 use crate::auth::{self, Principal, Role, Scope};
+use crate::blocker_hold;
 use crate::changes;
 use crate::comments::{self, NewComment};
 use crate::contexts;
@@ -1111,7 +1112,13 @@ pub fn create_run_choosing(
                 project_id,
                 issue_id,
             };
-            let decision = gates::evaluate(tx, gates::Operation::StartRun, subject)?;
+            let mut decision = gates::evaluate(tx, gates::Operation::StartRun, subject)?;
+            // A question or a review request is answered even on a blocked card.
+            if new.reason == RunReason::Mentioned {
+                decision
+                    .blocks
+                    .retain(|b| b.gate != blocker_hold::BLOCKER_HOLD_GATE);
+            }
             hold = decision.reason();
             gate_blocks = decision.blocks;
         }
@@ -1119,9 +1126,20 @@ pub fn create_run_choosing(
         // claim it (see `crate::remote_runs`).
         let remote = agent.placement == agents::PLACEMENT_WORKER;
         if context_busy || full || hold.is_some() || remote {
-            if let Some(limits) = &new.limits {
+            // Runs waiting for blockers do not fill the queue: a chain of
+            // blocked cards can be assigned at once.
+            let blocked = gate_blocks
+                .iter()
+                .any(|b| b.gate == blocker_hold::BLOCKER_HOLD_GATE);
+            if let Some(limits) = &new.limits
+                && !blocked
+            {
                 let waiting: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM run WHERE agent_id = ?1 AND status = 'queued'",
+                    &format!(
+                        "SELECT COUNT(*) FROM run q WHERE q.agent_id = ?1
+                           AND q.status = 'queued' AND NOT {}",
+                        blocker_hold::WAITS
+                    ),
                     [agent.id],
                     |row| row.get(0),
                 )?;
@@ -1650,6 +1668,8 @@ pub fn schedule(
         let why = if limits.max_queue_wait_ms > 0
             && now - queued_at >= limits.max_queue_wait_ms
             && !held_back(tx, id)?
+            && blocker_hold::queue_age_from(tx, id, queued_at)?
+                .is_some_and(|from| now - from >= limits.max_queue_wait_ms)
         {
             Some("queue wait exceeded".to_string())
         } else {
@@ -1827,9 +1847,10 @@ pub struct QueueEntry {
     /// at a time per context rule); `agent`: its agent is at its own limit;
     /// `global`: the overall limit (or an older run that goes first) holds it
     /// back; `worker`: its agent is placed on a worker and none may take it
-    /// now.
+    /// now; `blocked`: its card's blockers are not done.
     pub waiting_on: &'static str,
-    /// The same in words: `context busy`, `touches the same code as TRK-n`
+    /// The same in words: `blocked by TRK-n` (waiting on `blocked`),
+    /// `context busy`, `touches the same code as TRK-n`
     /// (waiting on `area`), `agent at its limit`, `waiting for a free slot`, or
     /// for `worker` why no worker takes it (`no online worker with codex`).
     pub reason: String,
@@ -1888,8 +1909,15 @@ pub fn queue_view(
         let (run_id, agent, name, project, number, queued_at, agent_full, context_busy, remote) =
             row?;
         if visible(&project, agent) {
-            let hold = start_gates(conn, run_id)?.reason();
-            let (waiting_on, reason) = if context_busy {
+            let decision = start_gates(conn, run_id)?;
+            let hold = decision.reason();
+            let blocked = decision
+                .blocks
+                .iter()
+                .any(|b| b.gate == blocker_hold::BLOCKER_HOLD_GATE);
+            let (waiting_on, reason) = if let Some(hold) = hold.as_ref().filter(|_| blocked) {
+                ("blocked", hold.clone())
+            } else if context_busy {
                 ("context", CONTEXT_BUSY.to_string())
             } else if let Some(hold) = hold {
                 ("area", hold)

@@ -133,9 +133,11 @@ pub struct RunPageData {
     pub project: Project,
     pub detail: RunDetail,
     pub last_event: i64,
-    /// Why the run is held back for touching the same code as another run
-    /// (with the warning for an unknown named area); `None` when it is not held.
+    /// Why the run is held back, when a person may release it: its card is
+    /// blocked, or it touches the same code as another run.
     pub hold: Option<String>,
+    /// The hold includes unfinished blockers.
+    pub hold_blocked: bool,
     /// Every block the execution gates hold on starting the run now.
     pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
     /// The title of the run's issue; empty when it can no longer be read.
@@ -174,7 +176,12 @@ pub fn load_run(
     if detail.run.project != key {
         return Err(StoreError::Rejected(Rejection::NotFound("run".into())));
     }
-    let hold = aurora_store::areas::queued_hold(conn, id)?;
+    let blocks = aurora_store::why_blocked::for_run(conn, id)?.blocks;
+    let held: Vec<&str> = blocks.iter().map(|b| b.block.reason.as_str()).collect();
+    let hold = (!held.is_empty()).then(|| held.join("; "));
+    let hold_blocked = blocks
+        .iter()
+        .any(|b| b.gate == aurora_store::blocker_hold::BLOCKER_HOLD_GATE);
     let issue_title = issues::get_issue(conn, key, detail.run.issue_number)
         .map(|found| found.issue.title)
         .unwrap_or_default();
@@ -206,7 +213,8 @@ pub fn load_run(
         detail,
         last_event,
         hold,
-        blocks: aurora_store::why_blocked::for_run(conn, id)?.blocks,
+        hold_blocked,
+        blocks,
         issue_title,
         remote_copy: aurora_store::remote_runs::remote_copy(conn, id)?,
     })

@@ -500,16 +500,20 @@ fn claims(
     issue_id: i64,
     before: Option<(i64, i64)>,
 ) -> Result<Vec<Claim>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT r.issue_id, p.key, i.number, r.status, r.queued_at, r.id, r.project_id
-         FROM run r
-         JOIN project p ON p.id = r.project_id
-         JOIN issue i ON i.id = r.issue_id
-         WHERE r.status IN ('queued', 'starting', 'running') AND r.issue_id <> ?1
+    // A run waiting for its blockers occupies no code: counted, it could hold
+    // back its own blocker.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT q.issue_id, p.key, i.number, q.status, q.queued_at, q.id, q.project_id
+         FROM run q
+         JOIN project p ON p.id = q.project_id
+         JOIN issue i ON i.id = q.issue_id
+         WHERE q.status IN ('queued', 'starting', 'running') AND q.issue_id <> ?1
+           AND NOT {}
            AND p.repo_path IS NOT NULL
            AND p.repo_path = (SELECT repo_path FROM project WHERE id = ?2)
-         ORDER BY r.id",
-    )?;
+         ORDER BY q.id",
+        crate::blocker_hold::WAITS
+    ))?;
     let rows = stmt
         .query_map(params![issue_id, project_id], |row| {
             Ok((
@@ -699,6 +703,20 @@ pub fn override_hold(
         return Err(Rejection::Forbidden("agents cannot release a held run".into()).into());
     }
     if !already {
+        // "Run anyway" lifts every hold a person may lift; each gets its own
+        // override record.
+        let blocking: Vec<&str> = runs::start_gates(tx, run_id)?
+            .blocks
+            .iter()
+            .map(|b| b.gate)
+            .collect();
+        let mut lifted = Vec::new();
+        if blocking.contains(&crate::blocker_hold::BLOCKER_HOLD_GATE) {
+            lifted.push(crate::blocker_hold::BLOCKER_HOLD_GATE);
+        }
+        if lifted.is_empty() || blocking.contains(&AREA_HOLD_GATE) {
+            lifted.push(AREA_HOLD_GATE);
+        }
         tx.execute("UPDATE run SET area_override = 1 WHERE id = ?1", [run_id])?;
         emit_as(
             tx,
@@ -712,19 +730,21 @@ pub fn override_hold(
         )?;
         let released = crate::events::latest_event_id(tx)?;
         let subject = Subject::Run { project_id, run_id };
-        gates::record_override(
-            tx,
-            now,
-            actor,
-            &gates::Override {
-                operation: Operation::StartRun,
-                subject,
-                gate: AREA_HOLD_GATE,
-                lift: Lift::Person,
-                reason: RUN_ANYWAY,
-                cause: Some(released),
-            },
-        )?;
+        for gate in lifted {
+            gates::record_override(
+                tx,
+                now,
+                actor,
+                &gates::Override {
+                    operation: Operation::StartRun,
+                    subject,
+                    gate,
+                    lift: Lift::Person,
+                    reason: RUN_ANYWAY,
+                    cause: Some(released),
+                },
+            )?;
+        }
         let decision = gates::evaluate(tx, Operation::StartRun, subject)?;
         gates::record(tx, now, Some(actor.user_id), &decision, Some(released))?;
     }

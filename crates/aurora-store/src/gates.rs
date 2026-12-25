@@ -66,6 +66,7 @@ pub const OVERRIDDEN_EVENT: &str = "gate.overridden";
 /// Every gate Aurora asks, in the order their blocks are reported.
 pub static REGISTRY: &[&dyn Gate] = &[
     &crate::areas::AreaHold,
+    &crate::blocker_hold::BlockerHold,
     &crate::workflow_engine::WorkflowPause,
     &crate::workflow_engine::WorkflowLimit::NOW,
     &crate::workflow_engine::CreationCap::NOW,

@@ -3397,7 +3397,7 @@ fn queue_panel(data: &AgentData) -> Markup {
                             span.meta {
                                 @if entry.waiting_on == "context" {
                                     (aurora_store::runs::CONTEXT_BUSY)
-                                } @else if entry.waiting_on == "area" {
+                                } @else if matches!(entry.waiting_on, "area" | "blocked") {
                                     (entry.reason)
                                 } @else if entry.waiting_on == "agent" {
                                     "waiting for this agent's limit"
@@ -3408,7 +3408,7 @@ fn queue_panel(data: &AgentData) -> Markup {
                             " "
                             (run_time("queued", Some(entry.queued_at)))
                             " "
-                            @if entry.waiting_on == "area" {
+                            @if matches!(entry.waiting_on, "area" | "blocked") {
                                 button.btn data-variant="outline" type="button" data-action="override-hold" data-run-id=(entry.run_id) {
                                     "Run anyway"
                                 }
@@ -4720,7 +4720,7 @@ fn run_alerts(data: &RunPageData) -> Markup {
                         }
                     }
                 }
-            } @else if run.status == RunStatus::Queued {
+            } @else if run.status == RunStatus::Queued && !data.hold_blocked {
                 div.alert.queue-note role="status" {
                     (shell::icon(listing::ICON_CLOCK))
                     h2 { "Waiting for a free slot" }
@@ -4737,7 +4737,13 @@ fn run_alerts(data: &RunPageData) -> Markup {
                     (shell::icon(listing::ICON_HAND))
                     h2 { "Held: " (hold) }
                     section {
-                        p { "It starts when that run is done." }
+                        p {
+                            @if data.hold_blocked {
+                                "It starts by itself when its blockers are done."
+                            } @else {
+                                "It starts when that run is done."
+                            }
+                        }
                         @if data.user.kind == "human" {
                             button.btn data-variant="outline" data-size="sm" type="button" data-action="override-hold" data-run-id=(run.id) {
                                 "Run anyway"

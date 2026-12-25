@@ -2160,7 +2160,8 @@ for a time, `404`. It takes a request id. A run shows `not_before`,
 ### `POST /api/v1/runs/{id}/override-hold`
 
 Owner or member (an agent's key gets `403`). Releases a run that is `queued`
-because it touches the same code as an active run: it is never held again and
+because its card is blocked or it touches the same code as an active run (for
+a blocked run the `gate.overridden` event names `blockers`): it is never held again and
 starts when the limits allow (`area_override` is true on the run; event
 `run.hold_overridden` `{issue}`, followed by a `gate.overridden` event on the
 card with the person and the reason `Run anyway`, and the run's `gate.decided`
@@ -4022,7 +4023,8 @@ the run ends `canceled` with the reason in `error` (`agent disabled`, `agent
 user disabled`, `agent no longer has access to project KEY`, `issue archived`)
 instead of starting. If `AURORA_MAX_QUEUE_WAIT_SECS` is set above 0, a queued
 run that has waited that long ends `canceled` with `queue wait exceeded`; the
-default is no limit, and the time a run waits never counts against its
+default is no limit (time spent waiting for blockers does not count, and such
+runs do not fill the agent's queue), and the time a run waits never counts against its
 timeout, which starts when the process does. An agent may have at most
 `AURORA_MAX_QUEUED_PER_AGENT` queued runs (default 20, 0 to 1000); a trigger
 beyond that is dropped and counted (`queue_full_drops` in `GET /queue`, and a
@@ -4343,7 +4345,8 @@ Read scope. The run queue and the limits: `{"running": n, "limit": n, "queued":
 "waiting_on", "reason"}], "queue_full_drops": n}`. `running` is the number of runs
 `starting` or `running`, `limit` the overall limit (`AURORA_MAX_RUNS`). `queued`
 is oldest first; `position` is the 1-based place among all queued runs and
-`waiting_on` is `context` when another run of the run's agent context is going
+`waiting_on` is `blocked` when the card's blockers are not done (`reason` is
+`blocked by DEMO-n`; see `docs/gates.md`), else `context` when another run of the run's agent context is going
 (`reason` is then `context busy`), else `area` when it touches the same code as
 an active run or an older queued run of the same repository (`reason` is
 `touches the same code as DEMO-n`; `POST /runs/{id}/override-hold` releases it),

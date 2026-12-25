@@ -8,6 +8,8 @@ Rules moved so far:
 
 - the area hold (a run that touches the same code as another waits) is the
   gate `areas`, and "Run anyway" lifts it (see [The area hold](#the-area-hold));
+- a run of a blocked card waits: the gate `blockers`, also lifted by "Run
+  anyway" (see [The blocker hold](#the-blocker-hold));
 - a paused workflow, round limits and budgets, and creation caps are the gates
   `workflow_pause`, `workflow_limits` and `creation_caps`; the "Waiting for a
   person" marker's Dismiss is the override of a limit (see [Workflow limits,
@@ -59,6 +61,7 @@ anyway.
 | Queue full (`max_queued_per_agent`) | `runs::create_run_choosing` | Refused (`409`, "queue full") | runner | temporary | nobody |
 | Queue wait exceeded (`max_queue_wait_ms`) | `runs::schedule` | The queued run is canceled | runner | permanent | nobody |
 | Area hold: a run that touches the same code goes ahead | gate `areas` (`areas::AreaHold`, over `areas::hold_for` and `areas::queued_hold`), asked through `gates::evaluate` by `runs::create_run_choosing`, `runs::next_startable` and the queue view | Queued with the hold text | areas | temporary (the other run ends) | a person: "Run anyway" (`areas::override_hold`, `run.hold_overridden`) |
+| Blocker hold: the card's blockers are not done or not integrated | gate `blockers` (`blocker_hold::BlockerHold`), asked like the area hold | Queued `blocked by KEY-n` | runner | temporary (the blockers finish) | a person: "Run anyway" |
 | The run's workflow is paused, or the card carries the workflow's `hold_label` | `runs::next_startable`, `runs::held_back` | The queued run stays queued | workflow | temporary | whoever may resume the pause, or edit the card's labels |
 | Server stopping | `runs::schedule` (`start` false) | Nothing is promoted | runner | temporary | nobody |
 | Agent trigger off (`on_assign`, `on_mention`) or card outside the agent's projects | `agents::triggers_for_event` | No run is created | agent | permanent | a person editing the agent |
@@ -179,6 +182,45 @@ did not change. What is new is the record:
 - "Run anyway" records an `allowed` decision by the person, whose
   `cause_event_id` is the `run.hold_overridden` event.
 
+## The blocker hold
+
+The gate `blockers` guards `start_run`. A run of a card with a `blocks` link
+from an unfinished card is created `queued` and the scheduler starts it once
+the last blocker is done. Its block says:
+
+- `reason`: `blocked by DEMO-1, DEMO-2`; a blocker that is in a completed
+  column but whose work is not in the base branch is marked `(change not
+  integrated yet)`, a canceled one `(canceled)`;
+- `owner`: `runner`; `lasting`: `temporary`; `lift`: `person`, which is "Run
+  anyway".
+
+A blocker is done when it is in a completed column or archived. A canceled
+blocker keeps holding, as for the completion policy: restore it, remove the
+link or use "Run anyway". Where the project allows integration, a completed
+blocker also holds while it has an `open` or `published` change, or a run with
+a branch is still going on it, so that the waiting run starts from a base
+branch that has the work.
+
+Not held:
+
+- a run started by a mention or a review request, which answers a question;
+- a restart of an interrupted or limited run, which goes on with work that
+  already began;
+- a workflow's plan check (the workflow's other steps wait for it) and the
+  runs of nodes with the `triage`, `removal_review` or `plan_ideas` right.
+  These may show `queued` until the next scheduler pass.
+
+Nothing about the wait is stored: the scheduler asks on every pass, so it
+survives a restart. Waiting runs do not count towards
+`max_queued_per_agent`, hold back no other run for touching the same code, and
+the time spent blocked does not count towards the longest queue wait. An agent
+is started on a blocked card only where it would have been started anyway, so
+an agent with `on_assign` off gets no run.
+
+A card that has a waiting run has an active run: canceling it is the way to
+start another. "Run anyway" releases the run from this hold and from the area
+hold, now and later.
+
 ## Workflow limits, budgets and pauses
 
 Three gates guard `follow_link`; their subject is the workflow firing. They
@@ -298,7 +340,7 @@ The overrides there are:
 
 | Gate | Override | Who | Reason recorded |
 |---|---|---|---|
-| `areas` | "Run anyway" on the run (`POST /api/v1/runs/{id}/override-hold`) | a person | `Run anyway` |
+| `areas`, `blockers` | "Run anyway" on the run (`POST /api/v1/runs/{id}/override-hold`); each gate that blocks gets its own record | a person | `Run anyway` |
 | `workflow_limits` | Dismiss on the "Waiting for a person" marker | a person | `Dismiss: the card goes on without the workflow` |
 | `intake_readiness` | a move with a `skip_reason` | a person | the skip reason |
 
@@ -337,6 +379,7 @@ with that event as `cause_event_id` and no actor:
 | Gate | Re-checked on | Subjects asked again |
 |---|---|---|
 | `areas` | `run.finished`, `issue.areas_changed`, `project_context.created`, `project_context.updated` | every queued run (`start_run`) |
+| `blockers` | `issue.moved`, `issue.archived`, `link.removed`, `change.state_changed`, `run.finished`, `project.updated` | every queued run (`start_run`) |
 | `workflow_limits`, `creation_caps` | `workflow.updated` | every firing of the event's project whose last recorded decision is a block (`follow_link`) |
 
 Moves are never recorded, so nothing of theirs is asked again; the pause

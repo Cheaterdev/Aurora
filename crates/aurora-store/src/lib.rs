@@ -18,6 +18,7 @@ pub mod artifacts;
 pub mod auth;
 pub mod automations;
 mod backup;
+pub mod blocker_hold;
 pub mod changes;
 pub mod comments;
 pub mod completion;
@@ -1257,6 +1258,8 @@ mod tests_artifacts;
 mod tests_auth;
 #[cfg(test)]
 mod tests_automations;
+#[cfg(test)]
+mod tests_blocker_hold;
 #[cfg(test)]
 mod tests_changes;
 #[cfg(test)]
