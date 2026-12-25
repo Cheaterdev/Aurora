@@ -79,6 +79,8 @@ pub struct EditorData {
     pub base_text: String,
     pub choices: Choices,
     pub problems: Vec<Problem>,
+    /// Save was asked for and the problems kept the draft from being saved.
+    pub not_saved: bool,
     /// The draft differs from what is saved.
     pub unsaved: bool,
     /// Where the canvas draws the nodes.
@@ -202,6 +204,7 @@ fn editor(
         base,
         choices: choices(c, principal, key)?,
         problems: Vec::new(),
+        not_saved: false,
         unsaved: saved.is_none(),
         layout: saved.as_ref().map(|w| w.layout.clone()).unwrap_or_default(),
         moved: false,
@@ -395,7 +398,7 @@ async fn submit(
             data.base_text = pretty(&base);
             data.base = base;
             data.problems = Vec::new();
-            data.shell.error = Some(message);
+            data.shell.error = Some(if saving { not_saved(&message) } else { message });
             let status = axum::http::StatusCode::UNPROCESSABLE_ENTITY;
             return Ok(html_response(status, workflow_editor_view::editor(&data)));
         }
@@ -411,13 +414,19 @@ async fn submit(
     data.base = draft.clone();
     data.moved |= follow_renames(&base, &draft, &mut data.layout);
     let placed = data.moved.then(|| data.layout.clone());
-    let (by, at, checked) = (principal, key.clone(), draft.clone());
-    data.problems = store.read(move |c| check(c, &by, &at, &checked)).await?;
+    let (checked, mut wrong) = fields::mistyped(&draft, &data.choices);
+    let (by, at) = (principal, key.clone());
+    let mut found = store.read(move |c| check(c, &by, &at, &checked)).await?;
+    // What the checks say about a stand-in says nothing about the draft.
+    found.retain(|problem| !wrong.iter().any(|w| w.path == problem.path));
+    wrong.append(&mut found);
+    data.problems = wrong;
     data.unsaved = data.saved.as_ref().is_none_or(|w| {
         serde_json::to_value(&w.definition).ok().as_ref() != Some(&data.base)
             || (data.moved && w.layout != data.layout)
     });
     if !saving || !data.problems.is_empty() {
+        data.not_saved = saving;
         let status = if saving {
             axum::http::StatusCode::UNPROCESSABLE_ENTITY
         } else {
@@ -472,13 +481,17 @@ async fn submit(
             Ok(to_editor(&key, &saved_name, done))
         }
         Err(err) => {
-            data.shell.error = Some(err.message().to_string());
+            data.shell.error = Some(not_saved(err.message()));
             Ok(html_response(
                 err.status(),
                 workflow_editor_view::editor(&data),
             ))
         }
     }
+}
+
+fn not_saved(why: &str) -> String {
+    format!("Not saved. {why}")
 }
 
 #[derive(Deserialize)]

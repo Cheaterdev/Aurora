@@ -7941,9 +7941,14 @@ dialog.glance > div > section.dg-around {
   margin: 0;
 }
 
-.wf-field .hint {
+.wf-field .hint,
+.wf-field .field-error {
   grid-column: 1 / -1;
   margin: 0;
+}
+
+.wf-not-saved {
+  margin-bottom: var(--space-4);
 }
 
 .wf-field input:not([type="checkbox"]),

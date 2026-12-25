@@ -335,6 +335,46 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
 }
 
 #[tokio::test]
+async fn words_in_a_number_field_are_named_and_a_refused_save_says_so() {
+    let server = Server::start().await;
+    let text = definition("nobody").to_string();
+    let typed = [
+        ("base", text.as_str()),
+        ("text", text.as_str()),
+        ("links.0.settle_seconds", "Kitchen screen"),
+    ];
+    for (op, status) in [("check", 200), ("save", 422)] {
+        let mut form = typed.to_vec();
+        form.push(("op", op));
+        let page = server.post("/p/WEB/workflow-new", &form).await;
+        assert_eq!(page.status, status, "{}", page.body);
+        for part in [
+            "Wait first must be a number",
+            "unknown agent",
+            "id=\"wf-links.0.settle_seconds-error\"",
+            "aria-invalid=\"true\"",
+            "value=\"Kitchen screen\"",
+            "Empty: waits 120 seconds. 0: no wait.",
+            "placeholder=\"120\"",
+        ] {
+            assert!(page.body.contains(part), "{part}: {}", page.body);
+        }
+        assert!(!page.body.contains("invalid type"), "{}", page.body);
+        assert_eq!(
+            page.body.contains("<h3>Not saved</h3>"),
+            op == "save",
+            "{}",
+            page.body
+        );
+    }
+    let (_, none) = server
+        .api("GET", "/projects/WEB/workflows", Value::Null)
+        .await;
+    assert_eq!(none, json!([]));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_condition_is_set_from_lines_and_a_deeper_one_stays_text() {
     let server = Server::start().await;
     let page = "/p/WEB/workflow-new";

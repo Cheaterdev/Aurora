@@ -8,7 +8,7 @@
 
 use aurora_store::automations::TRIGGERS;
 use aurora_store::initiatives::COMPLETED_KIND;
-use aurora_store::workflows::{Problem, RIGHTS, Workflow};
+use aurora_store::workflows::{DEFAULT_SETTLE_SECONDS, Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ use super::workflow_canvas::{
 use super::workflow_condition as cond;
 use super::workflow_editor::{EditorData, ListData, Shell};
 use super::workflow_fields::{
-    Field, Group, Kind, hint, link_group, node_group, shown, workflow_group,
+    Field, Group, Kind, hint, link_group, node_group, path_of, shown, workflow_group,
 };
 use super::workflow_import_view::{how_button, how_dialog, new_dialog, tiles};
 use super::workflow_ops::BLOCK_KINDS;
@@ -257,17 +257,59 @@ fn field_id(field: &Field) -> String {
     format!("wf-{}", field.name)
 }
 
+/// The problems of one field, to mark it with.
+fn field_problems<'a>(data: &'a EditorData, field: &Field) -> Vec<&'a Problem> {
+    if data.problems.iter().all(no_agent) {
+        return Vec::new();
+    }
+    let path = path_of(&field.name);
+    data.problems.iter().filter(|p| p.path == path).collect()
+}
+
+fn field_error(data: &EditorData, field: &Field) -> Markup {
+    let own = field_problems(data, field);
+    html! {
+        @if !own.is_empty() {
+            p.field-error id={ (field_id(field)) "-error" } {
+                @for (n, problem) in own.iter().enumerate() {
+                    @if n > 0 { "; " }
+                    (problem.message)
+                }
+            }
+        }
+    }
+}
+
+/// How long the link of a wait field waits while the field is empty.
+fn default_wait(data: &EditorData, field: &Field) -> Option<i64> {
+    let index = field
+        .name
+        .strip_prefix("links.")?
+        .strip_suffix(".settle_seconds")?
+        .parse::<usize>()
+        .ok()?;
+    let link = items(&data.base, "links").get(index)?;
+    Some(if text(link, "after").is_empty() {
+        DEFAULT_SETTLE_SECONDS
+    } else {
+        0
+    })
+}
+
 /// The control of a field, without its label.
 fn input(data: &EditorData, field: &Field) -> Markup {
     let value = shown(&data.base, field);
     let id = field_id(field);
     let name = &field.name;
+    let bad = (!field_problems(data, field).is_empty()).then_some("true");
+    let described = bad.map(|_| format!("{id}-error"));
     html! {
         @if field.kind == Kind::Flag {
             input type="hidden" name=(name) value="no";
-            input.input #(id) type="checkbox" role="switch" name=(name) value="yes" checked[value == "yes"];
+            input.input #(id) type="checkbox" role="switch" name=(name) value="yes" checked[value == "yes"]
+                aria-invalid=[bad] aria-describedby=[described];
         } @else if !field.choices.is_empty() {
-            select.select #(id) name=(name) {
+            select.select #(id) name=(name) aria-invalid=[bad] aria-describedby=[described] {
                 // Nobody is a choice of its own there, and the field cannot be left out.
                 @if field.kind != Kind::Assignee {
                     option value="" selected[value.is_empty()] { "(none)" }
@@ -286,17 +328,21 @@ fn input(data: &EditorData, field: &Field) -> Markup {
             // A link's comment text is posted as a comment, so its mentions count.
             textarea.textarea #(id) name=(name) rows=(if name.ends_with("message") { 8 } else { 3 })
                 spellcheck=[(field.kind == Kind::Json).then_some("false")]
-                data-mention[name.ends_with(".action.text")] { "\n" (value) }
+                data-mention[name.ends_with(".action.text")] aria-invalid=[bad]
+                aria-describedby=[described] { "\n" (value) }
         } @else if field.kind == Kind::Dollars {
             span.wf-money {
                 span aria-hidden="true" { "$" }
                 input.input #(id) type="text" inputmode="decimal" name=(name) value=(value)
-                    placeholder="No limit";
+                    placeholder="No limit" aria-invalid=[bad] aria-describedby=[described];
             }
         } @else if field.kind == Kind::Int {
-            input.input.wf-num #(id) type="text" inputmode="numeric" name=(name) value=(value);
+            input.input.wf-num #(id) type="text" inputmode="numeric" name=(name) value=(value)
+                placeholder=[default_wait(data, field)] aria-invalid=[bad]
+                aria-describedby=[described];
         } @else {
-            input.input #(id) type="text" name=(name) value=(value);
+            input.input #(id) type="text" name=(name) value=(value) aria-invalid=[bad]
+                aria-describedby=[described];
         }
     }
 }
@@ -308,6 +354,7 @@ fn row(data: &EditorData, field: &Field, unit: Option<&str>) -> Markup {
     html! {
         @if field.kind == Kind::Flag {
             label.label.wf-switch-line { (input(data, field)) (field.label) }
+            (field_error(data, field))
         } @else {
             div class=(if long { "wf-field wf-col" } else { "wf-field" }) {
                 label.label for=(id) { (field.label) }
@@ -317,6 +364,12 @@ fn row(data: &EditorData, field: &Field, unit: Option<&str>) -> Markup {
                     (input(data, field))
                 }
                 @if let Some(help) = hint(&field.name) { p.hint { (help) } }
+                @match default_wait(data, field) {
+                    Some(0) => { p.hint { "Empty: no wait." } }
+                    Some(seconds) => { p.hint { "Empty: waits " (seconds) " seconds. 0: no wait." } }
+                    None => {}
+                }
+                (field_error(data, field))
             }
         }
     }
@@ -685,6 +738,7 @@ fn settings(data: &EditorData) -> Markup {
                         (input(data, field))
                     }
                     @if !about.is_empty() { p.hint { (about) } }
+                    (field_error(data, field))
                 }
             }
         }
@@ -703,6 +757,7 @@ fn settings(data: &EditorData) -> Markup {
                             div {
                                 label.sr-only for=(field_id(field)) { (field.label) }
                                 (input(data, field))
+                                (field_error(data, field))
                             }
                         }
                     }
@@ -829,6 +884,10 @@ fn problem_place(data: &EditorData, problem: &Problem) -> (Option<String>, Strin
         let key = items(&data.base, list)
             .get(i)
             .map_or("", |item| text(item, "key"));
+        let what = match items(&data.base, list).get(i) {
+            Some(link) if list == "links" && is_block(link) => "Block",
+            _ => what,
+        };
         return (Some(format!("{prefix}{i}")), format!("{what} {key}"));
     }
     // A definition that cannot be read at all names no place in it.
@@ -877,6 +936,25 @@ fn check_badge(data: &EditorData) -> Markup {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Said after a Save that the problems stopped.
+fn not_saved(data: &EditorData) -> Markup {
+    html! {
+        @if data.not_saved {
+            div.alert.wf-not-saved data-variant="destructive" role="alert" {
+                (shell::icon(listing::ICON_WARN))
+                h3 { "Not saved" }
+                section {
+                    ul {
+                        @for problem in &data.problems {
+                            li { strong { (problem_place(data, problem).1) ": " } (problem.message) }
                         }
                     }
                 }
@@ -1064,6 +1142,7 @@ pub fn editor(data: &EditorData) -> Markup {
                         input type="hidden" name="layout" value=[data.moved.then(|| {
                             serde_json::to_string(&data.layout).unwrap_or_default()
                         })];
+                        (not_saved(data))
                         div.wf-work {
                             section.card.wf-board aria-label="Drawing" {
                                 (toolbar(data))

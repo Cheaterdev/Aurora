@@ -5625,10 +5625,41 @@
       send('check');
     });
     form.addEventListener('input', function () { latest++; });
+    // Sent from here so that a refused save keeps the page and what can be
+    // undone; a save that went through loads the saved workflow.
+    function save() {
+      var ticket = ++latest;
+      var movesSent = canvas.moves();
+      var data = new URLSearchParams(new FormData(form));
+      data.set('op', 'save');
+      fetch(form.action, { method: 'POST', credentials: 'same-origin', body: data })
+        .then(function (res) {
+          if (res.status === 401) { goSignIn(); return; }
+          if (res.ok && res.redirected) { location.assign(res.url); return; }
+          return res.text().then(function (html) {
+            var doc = new DOMParser().parseFromString(html, 'text/html');
+            var refusal = $('.flash.error', doc);
+            if (refusal) { toast(refusal.textContent.trim(), 'error'); return; }
+            if (!doc.getElementById('wf-draft')) { throw new Error('no answer to show'); }
+            // Typed on meanwhile: the next change checks it.
+            if (ticket !== latest) { toast('Not saved.', 'error'); return; }
+            waiting = function () {
+              waiting = null;
+              $$('.wf-editor-page .flash.saved').forEach(function (old) { old.remove(); });
+              show(html, 'check', movesSent);
+              var said = $('.wf-not-saved', form);
+              if (said) { said.scrollIntoView({ block: 'nearest' }); }
+            };
+            if (!pressed) { waiting(); }
+          });
+        })
+        .catch(function () { toast('Not saved: the server did not answer as expected.', 'error'); });
+    }
     form.addEventListener('submit', function (event) {
       var op = event.submitter && event.submitter.value;
-      if (!op || op === 'save') { return; }
+      if (!op) { return; }
       event.preventDefault();
+      if (op === 'save') { save(); return; }
       if (op.indexOf('delete-') === 0) {
         var what = title(event.submitter.closest('.wf-panel'));
         var also = op.indexOf('delete-node') === 0 ? ' and its links' : '';

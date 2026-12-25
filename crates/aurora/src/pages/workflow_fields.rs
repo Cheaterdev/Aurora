@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use aurora_store::automations::TRIGGERS;
-use aurora_store::workflows::RIGHTS;
+use aurora_store::workflows::{Problem, RIGHTS};
 use serde_json::{Map, Value, json};
 
 use super::workflow_canvas::{action_words, is_block, items, text, trigger_words};
@@ -427,6 +427,66 @@ fn put(target: &mut Value, path: &str, new: Option<Value>) {
     }
 }
 
+/// Where the checks say a field is: `links.0.settle_seconds` is
+/// `links[0].settle_seconds`.
+pub fn path_of(name: &str) -> String {
+    name.split('.').fold(String::new(), |mut path, part| {
+        if part.parse::<usize>().is_ok() {
+            path.push_str(&format!("[{part}]"));
+        } else {
+            if !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(part);
+        }
+        path
+    })
+}
+
+/// The number fields of `def` that hold something else, one problem for each,
+/// and `def` with a stand-in number in their place. A definition with such a
+/// value cannot be read at all, which would hide every other problem.
+pub fn mistyped(def: &Value, choices: &Choices) -> (Value, Vec<Problem>) {
+    let mut readable = def.clone();
+    let mut problems = Vec::new();
+    for field in groups(def, choices).iter().flat_map(|g| &g.fields) {
+        let Some(value) = lookup(def, &field.name).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let fraction =
+            value.is_number() || value.as_str().is_some_and(|s| s.parse::<f64>().is_ok());
+        let number = if fraction {
+            "must be a whole number"
+        } else {
+            "must be a number"
+        };
+        let (stand_in, wanted) = match field.kind {
+            Kind::Int | Kind::Assignee if value.as_i64().is_none() => (Value::from(1), number),
+            Kind::Dollars if value.as_i64().is_none() => {
+                (Value::from(1), "must be an amount in dollars, such as 1.50")
+            }
+            Kind::Ints => {
+                let list = value.as_array();
+                if list.is_some_and(|l| l.iter().all(|v| v.as_i64().is_some())) {
+                    continue;
+                }
+                let numbers = list.into_iter().flatten().filter(|v| v.as_i64().is_some());
+                (
+                    numbers.cloned().collect(),
+                    "must be numbers separated by commas",
+                )
+            }
+            _ => continue,
+        };
+        put(&mut readable, &field.name, Some(stand_in));
+        problems.push(Problem {
+            path: path_of(&field.name),
+            message: format!("{} {wanted}", field.label),
+        });
+    }
+    (readable, problems)
+}
+
 /// An action takes only the keys of its kind, and no batching takes none. A
 /// block after another takes no event and no condition.
 fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
@@ -601,6 +661,32 @@ mod tests {
         let out = apply(&out, &sent(&[("links.1.after", "a")]), &choices);
         assert_eq!(out["links"][1]["after"], "a");
         assert_eq!(out["links"][1].get("on"), None);
+    }
+
+    #[test]
+    fn words_in_number_fields_are_named_and_stood_in_for() {
+        let mut def = sample();
+        def["links"][0]["settle_seconds"] = json!("soon");
+        def["round_limit"] = json!("1.5");
+        def["nodes"][0]["scope"] = json!({ "cards": [2, "x"] });
+        let (readable, problems) = mistyped(&def, &Choices::default());
+        assert_eq!(readable["links"][0]["settle_seconds"], 1);
+        assert_eq!(readable["nodes"][0]["scope"]["cards"], json!([2]));
+        let said: Vec<(&str, &str)> = problems
+            .iter()
+            .map(|p| (p.path.as_str(), p.message.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("round_limit", "Rounds of a loop must be a whole number"),
+                (
+                    "nodes[0].scope.cards",
+                    "Scope: card numbers must be numbers separated by commas"
+                ),
+                ("links[0].settle_seconds", "Wait first must be a number"),
+            ]
+        );
     }
 
     #[test]
