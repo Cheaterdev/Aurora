@@ -5419,29 +5419,6 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   background: var(--primary);
 }
 
-#mcp-create-key form[hidden],
-#mcp-key-result[hidden],
-#mcp-key-result [role="tabpanel"][hidden] {
-  display: none;
-}
-
-#mcp-create-key :is(form, #mcp-key-result) footer {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-}
-
-#mcp-key-result [data-mcp-fresh] {
-  user-select: all;
-}
-
-#mcp-key-result footer p {
-  flex: 1 1 220px;
-  margin: 0;
-}
-
 .holder-head {
   display: flex;
   align-items: center;
@@ -13134,6 +13111,139 @@ article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
 
   .cycle-progress {
     grid-area: 2 / 2 / auto / -1;
+  }
+}
+
+/* ---- connecting an assistant ---- */
+
+.mcp-main > section {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+}
+
+.mcp-main .project-tile {
+  width: 48px;
+  height: 48px;
+}
+
+.mcp-main .project-tile .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.mcp-main h2,
+.mcp-allow h1 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+:is(.mcp-main, .mcp-allow) p {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted-foreground);
+}
+
+.mcp-state:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcp-state .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--dash-ok);
+}
+
+.mcp-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-main > :is(.alert, .mcp-note) {
+  width: auto;
+  margin: 0 24px;
+}
+
+.mcp-main > .mcp-note {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8125rem;
+}
+
+.mcp-allow {
+  width: min(420px, 100%);
+  margin: 8vh auto 0;
+}
+
+.mcp-allow > section,
+.mcp-allow form {
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+  text-align: center;
+}
+
+.mcp-allow > section {
+  padding-block: var(--space-4);
+}
+
+.mcp-allow form {
+  width: 100%;
+}
+
+.mcp-read-only {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.875rem;
+}
+
+.mcp-allow .mcp-acts {
+  width: 100%;
+}
+
+.mcp-allow .mcp-acts > .btn {
+  flex: 1;
+}
+
+.val-rows > li > .mcp-acts {
+  justify-self: end;
+}
+
+:is(form[data-form="mcp-key"], #mcp-key-result):not([hidden]) {
+  display: grid;
+  gap: var(--space-3);
+}
+
+form[data-form="mcp-key"] > .btn {
+  justify-self: start;
+}
+
+[data-mcp-fresh] {
+  user-select: all;
+}
+
+@media (max-width: 760px) {
+  .mcp-main > section {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .mcp-main .mcp-acts {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    margin-top: 10px;
+  }
+
+  .mcp-main .mcp-acts > :is(.btn, form),
+  .mcp-main .mcp-acts > form > .btn {
+    flex: 1;
+    width: 100%;
   }
 }
 

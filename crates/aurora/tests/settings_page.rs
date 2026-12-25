@@ -730,7 +730,7 @@ async fn check(server: &Server) -> Resp {
 }
 
 #[tokio::test]
-async fn the_mcp_tab_without_a_public_address_shows_the_path_and_placeholders() {
+async fn the_mcp_tab_without_a_public_address_shows_the_path_and_no_key() {
     let server = Server::start().await;
     // A key that exists must never appear on the tab.
     let secret = server
@@ -747,33 +747,15 @@ async fn the_mcp_tab_without_a_public_address_shows_the_path_and_placeholders() 
     // Without a public address the script puts the browser's own one here.
     assert!(page.body.contains("data-mcp-browser-origin"));
     let endpoint = text_of(&page.body, "mcp-endpoint");
-    assert_eq!(endpoint, "http://127.0.0.1:8787/mcp");
+    assert_eq!(endpoint, "http://localhost/mcp");
     assert!(page.body.contains("id=\"mcp-tab-no-address\""));
     assert!(page.body.contains("href=\"/settings/network\""));
     assert!(page.body.contains("href=\"/settings/keys\""));
-    // One client setup, carrying placeholders and never a key; the old
-    // "Client setup" section is gone.
-    assert_eq!(page.body.matches("id=\"mcp-setup-heading\"").count(), 1);
-    assert!(!page.body.contains("Client setup"));
-    assert!(!page.body.contains("id=\"mcp-tab-claude\""));
-    assert!(!page.body.contains("id=\"mcp-tab-json\""));
-    let claude = text_of(&page.body, "mcp-claude-command");
-    assert!(claude.starts_with("claude mcp add --transport http aurora"));
-    assert!(claude.contains("Bearer ${AURORA_API_KEY}"));
-    assert!(text_of(&page.body, "mcp-auth-header").contains("Bearer YOUR_AURORA_API_KEY"));
-    for target in [
-        "mcp-claude-command",
-        "mcp-codex-command",
-        "mcp-gemini-json",
-        "mcp-auth-header",
-    ] {
-        assert!(
-            page.body
-                .contains(&format!("data-action=\"copy-text\" data-copy=\"{target}\"")),
-            "{target}"
-        );
-    }
-    assert!(page.body.contains("data-dialog=\"mcp-create-key\""));
+    assert!(
+        page.body
+            .contains("data-action=\"copy-text\" data-copy=\"mcp-endpoint\"")
+    );
+    assert!(page.body.contains("data-dialog=\"mcp-other\""));
     // The tools the endpoint offers, marked by what they do.
     let tools = page.body.split("id=\"mcp-tab-tools\"").nth(1).unwrap();
     assert!(tools.contains(">list_projects</code>"));
@@ -807,8 +789,8 @@ async fn the_mcp_tab_with_a_public_address_shows_the_full_address() {
     let endpoint = format!("{public}/mcp");
     assert_eq!(text_of(&page.body, "mcp-endpoint"), endpoint);
     assert!(!page.body.contains("id=\"mcp-tab-no-address\""));
-    assert!(text_of(&page.body, "mcp-claude-command").contains(&format!("'{endpoint}'")));
-    assert_eq!(text_of(&page.body, "mcp-other-endpoint"), endpoint);
+    assert!(page.body.contains(&format!("data-mcp-setup=\"{public}\"")));
+    assert!(!page.body.contains("data-mcp-browser-origin"));
     assert!(page.body.contains("data-copy=\"mcp-endpoint\""));
 
     // The check reaches this running server's endpoint at that address.
@@ -902,9 +884,9 @@ async fn only_the_owner_may_run_the_check() {
     let page = server.get("/settings/mcp", &member).await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(!page.body.contains("action=\"/settings/mcp/check\""));
-    assert!(page.body.contains("data-dialog=\"mcp-create-key\""));
-    assert!(page.body.contains("Open in VS Code"));
-    assert!(!page.body.contains("install-mcp-client"));
+    assert!(page.body.contains("data-dialog=\"mcp-other\""));
+    assert!(page.body.contains("data-action=\"copy-mcp-line\""));
+    assert!(!page.body.contains("connect-mcp-client"));
     let posted = server.post("/settings/mcp/check", &member, "").await;
     assert_eq!(posted.status, 403, "{}", posted.body);
     assert!(!posted.body.contains("mcp-check-result"));

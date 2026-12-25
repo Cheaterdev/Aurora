@@ -91,6 +91,12 @@ repository paths carry lengths and flags, not the text.
 * **MCP** accepts keys only (no cookies), and refuses a request whose `Origin`
   host is neither the request's own host nor loopback (protection against DNS
   rebinding).
+* **Browser sign-in** for MCP clients (see [mcp.md](mcp.md)): the person must
+  press **Allow** on a page of this server, from this server; the answer goes
+  only to their own machine; the code works once, for a minute, with PKCE.
+* **One-click Connect** runs `claude` and changes the settings of the account
+  Aurora runs under, so it is refused to anyone but the owner in a browser on
+  that computer, not through a proxy.
 * **Rate limits** (per process, in memory; `0` turns one off): 5 failed
   sign-ins per user name and 20 per address in 15 minutes, 600 calls a minute
   per key, 120 a minute per address without valid credentials. Over the limit

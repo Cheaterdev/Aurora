@@ -113,7 +113,7 @@ all re-run in this pass; the ones that are listed below were.
 | api.md | error bodies and statuses, `Idempotency-Key` repeat and mismatch, pagination clamp | 2026-11-25 | Windows 11 | as written |
 | api.md | the route index: each route probed with an owner key, a registered agent's key, an extension's key, a `read` key and no key | 2026-11-25 | Windows 11 | the Who and Extension columns follow the answers |
 | mcp.md | `tools/list` (48 tools); the `get_project`, `list_issues`, `create_issue`, `update_issue`, `move_issue`, `add_comment`, `link_issues` and `update_document` calls | 2026-11-25 | Windows 11 | as written; a stale `base_revision` gave an error result |
-| mcp.md | `claude mcp add ...` | not run | any | not run on the reference machine: needs the `claude` program |
+| mcp.md | **Connect**, the downloaded script and the browser sign-in, with Claude Code 2.1.337 | 2026-12-26 | Windows 11 | as written; Codex got its entry but was not started, VS Code and Gemini CLI were not run |
 | git-extension.md | the whole document | not run | any | not run in this pass: needs the `aurora-git` program and a signed GitHub delivery; it was checked by its own tests |
 | install.md | build on Linux and macOS (bash commands) | not run | Linux, macOS | not run on the reference machine: only Windows is available |
 | install.md | `aurora service install` | not run | Windows, systemd | not run on the reference machine: it needs an administrator prompt and changes the machine |

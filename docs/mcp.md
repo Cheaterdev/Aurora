@@ -9,46 +9,64 @@ event.
 ## Connecting
 
 **Settings › MCP** (`/settings/mcp`, for the owner and members; `/mcp-setup`
-redirects there) has setup instructions for Claude Code, Codex, VS Code,
-Gemini CLI and other Streamable HTTP clients, and a **New key**
-dialog that shows the new key ready to paste into Codex or Claude Code.
-The VS Code button opens the editor’s installation review with an environment
-variable reference for the key.
+redirects there) connects an assistant without a key to copy.
 
-URL `http://127.0.0.1:8787/mcp` (the address Aurora listens on, or
-public address plus `/mcp`; **Settings › MCP**, `/settings/mcp`, shows it and
-can check the connection). Create a key for the user the client should act as
-in **Settings › API keys** (`/settings/keys`) or with `POST /api/v1/keys`: an agent user
-for an agent, `read` scope for a client that only looks. Agents that Aurora
-starts itself need none of this.
+* **On the computer that runs Aurora**, the owner presses **Connect**. Aurora
+  runs the `claude` program of the account it runs under: it removes an
+  earlier user entry `aurora`, adds the new one with a new key
+  (`claude mcp add --scope user`), and removes entries of single folders that
+  lead to this same server, because Claude Code would use those first. The key
+  of the connection before is revoked. **Codex** has the same button; there
+  Aurora writes the entry into its `config.toml`. The menu connects again,
+  makes the connection read-only and disconnects.
+* **On any other computer**, **Copy one line** gives a line for PowerShell, bash
+  and zsh, and on Windows **Download script** gives `connect-aurora.cmd`, which
+  does the same by a double-click and deletes itself when it has worked. Claude
+  Code then opens the browser, where the person signs in to Aurora and presses
+  **Allow** (see "Browser sign-in").
+* **Visual Studio Code** opens with its own installation question, and
+  **Gemini CLI** has one line. **Something else** shows the address, makes a key
+  to paste (shown once) and, for the owner, checks the connection.
 
-The page shows the following, filled in, next to a new key. The command, on one
-line so that it works in PowerShell and in Unix shells:
+Clients sign in only over https or at `localhost`. When Aurora is opened over
+plain http from another computer, the line, the script and the editor link
+carry a new key instead, so treat them as a password.
+
+Without the page, a client needs two things: the URL
+(`http://127.0.0.1:8787/mcp`, or the public address plus `/mcp`) and either
+the browser sign-in or the header `Authorization: Bearer <key>`. Create a key
+for the user the client should act as in **Settings › API keys**
+(`/settings/keys`) or with `POST /api/v1/keys`: an agent user for an agent,
+`read` scope for a client that only looks. Agents that Aurora starts itself need
+none of this.
 
 ```bash
-claude mcp add --transport http aurora http://127.0.0.1:8787/mcp --header "Authorization: Bearer <key>"
+claude mcp add --scope user --transport http aurora http://127.0.0.1:8787/mcp
+claude mcp login aurora
 ```
 
-The same as a JSON configuration (`.mcp.json` in a project folder):
+## Browser sign-in
 
-```json
-{
-  "mcpServers": {
-    "aurora": {
-      "type": "http",
-      "url": "http://127.0.0.1:8787/mcp",
-      "headers": {
-        "Authorization": "Bearer <key>"
-      }
-    }
-  }
-}
-```
+OAuth 2.1 with PKCE (`S256`), as the MCP authorization specification describes
+it. A client finds everything by itself from the `401`:
 
-The file holds the key, so do not commit it.
+| Address | What it does |
+|---|---|
+| `/.well-known/oauth-protected-resource` (also with `/mcp`) | names this server as the place to sign in |
+| `/.well-known/oauth-authorization-server` | lists the addresses below |
+| `POST /oauth/register` | gives a client an id; nothing is stored |
+| `/oauth/authorize` | asks the signed-in person, with a **Read only** switch |
+| `POST /oauth/token` | exchanges the code for the access token |
+| `POST /oauth/revoke` | ends a token that a sign-in made |
 
-Any other client needs the same two things: the URL and the header
-`Authorization: Bearer <key>`.
+* The access token is an ordinary API key of the person who pressed **Allow**,
+  named after the client ("Claude Code, signed in"). It does not expire; revoke
+  it in **Settings › API keys**.
+* The answer goes only to an `http` address on the person's own machine
+  (`localhost`, `127.0.0.1`, `[::1]`). Any other is refused.
+* A code works once, for a minute, and only with the verifier of the client that
+  asked. A restart of the server in that minute means signing in again.
+* Agent users cannot allow a client.
 
 ## Protocol notes
 
@@ -79,7 +97,8 @@ Any other client needs the same two things: the URL and the header
 
 * `Authorization: Bearer <key>` only. Session cookies are not accepted. No,
   unknown, malformed, revoked or expired key: `401` with
-  `WWW-Authenticate: Bearer` and `{"error": ...}`.
+  `WWW-Authenticate: Bearer resource_metadata="..."`, which leads a client to
+  the browser sign-in, and `{"error": ...}`.
 * The key's user is the actor, and the user's rights are the key's rights
   (comments may only be edited or deleted by their author or the owner).
 * A `read` key may use the tools annotated `readOnlyHint: true`. Calling any

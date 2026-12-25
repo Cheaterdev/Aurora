@@ -243,7 +243,8 @@ pub struct Authenticated {
 
 // ---- secrets ----
 
-fn random_hex() -> Result<String, StoreError> {
+/// 32 random bytes as hex, for a secret that is not an API key.
+pub fn random_secret() -> Result<String, StoreError> {
     let mut bytes = [0_u8; SECRET_BYTES];
     getrandom::fill(&mut bytes).map_err(|_| StoreError::Random)?;
     Ok(to_hex(&bytes))
@@ -264,7 +265,7 @@ pub(crate) fn sha256_hex(secret: &str) -> String {
 }
 
 fn new_key_secret() -> Result<String, StoreError> {
-    Ok(format!("{KEY_PREFIX}{}", random_hex()?))
+    Ok(format!("{KEY_PREFIX}{}", random_secret()?))
 }
 
 fn listed_prefix(key: &str) -> String {
@@ -652,7 +653,7 @@ pub fn open_session(
     user_id: i64,
 ) -> Result<NewSession, StoreError> {
     tx.execute("DELETE FROM session WHERE expires <= ?1", [now])?;
-    let token = random_hex()?;
+    let token = random_secret()?;
     let expires = now.saturating_add(SESSION_LIFETIME_MS);
     tx.execute(
         "INSERT INTO session (id, user_id, created, expires, last_seen) VALUES (?1, ?2, ?3, ?4, ?3)",
@@ -864,6 +865,17 @@ fn may_manage(actor: &Principal, user_id: i64) -> Result<(), StoreError> {
     } else {
         Err(forbidden("you can only manage your own keys"))
     }
+}
+
+/// The key whose secret this is, revoked or not.
+pub fn key_of_secret(conn: &Connection, secret: &str) -> Result<Option<ApiKey>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!("{KEY_SELECT} WHERE key_hash = ?1"),
+            [sha256_hex(secret)],
+            key_row,
+        )
+        .optional()?)
 }
 
 /// Keys of `user_id` (the actor's own, or any user's for the owner), oldest first.

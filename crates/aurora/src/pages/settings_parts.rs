@@ -275,19 +275,19 @@ fn how(tab: &str) -> How {
             title: "How MCP works",
             steps: &[
                 (
-                    listing::ICON_KEY,
-                    "1. Make a key",
-                    "and keep it in AURORA_API_KEY on that machine.",
+                    listing::ICON_PLUG,
+                    "On the computer that runs Aurora,",
+                    "Connect adds it to the app for you.",
                 ),
                 (
                     listing::ICON_TERMINAL,
-                    "2. Set up the client",
-                    "with the lines shown for it.",
+                    "On another computer,",
+                    "run the script or paste the line, and press Allow in the browser if it asks.",
                 ),
                 (
-                    super::runs_view::ICON_CHECK,
-                    "3. Check",
-                    "in the client that Aurora answers.",
+                    listing::ICON_KEY,
+                    "Every app has its own key,",
+                    "made for you and listed in API keys. Revoke it there to end the access.",
                 ),
             ],
             flags: &[],

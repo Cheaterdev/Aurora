@@ -29,6 +29,7 @@ pub mod mcp;
 mod node_limits;
 pub mod notes;
 pub mod notifications;
+mod oauth;
 pub mod pages;
 pub mod passwd;
 pub mod prompts;
@@ -151,6 +152,7 @@ fn app_routes_with(
         .route("/health", get(health))
         .nest("/api/v1", routes::api_router(store.clone()))
         .merge(mcp::router())
+        .merge(oauth::router())
         .merge(pages::router(store, live))
         .layer(axum::Extension(runner))
         .layer(axum::Extension(checks))

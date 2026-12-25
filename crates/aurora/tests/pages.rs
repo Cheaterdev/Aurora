@@ -3270,7 +3270,7 @@ async fn the_view_of_one_project_context_offers_the_agents_to_link() {
 }
 
 #[tokio::test]
-async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
+async fn mcp_setup_is_signed_in_and_shows_no_key() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     let anonymous = get(server.addr, "/mcp-setup", None).await;
@@ -3289,33 +3289,21 @@ async fn mcp_setup_is_signed_in_and_shows_secret_free_client_configurations() {
     assert_eq!(guide.status, 200);
     assert!(!guide.body.contains(r#"href="/mcp-setup""#));
     for part in [
-        r#"data-mcp-setup="http://127.0.0.1:8787/mcp" data-mcp-browser-origin"#,
-        r#"id="mcp-setup-heading""#,
-        r#"data-dialog="mcp-codex" aria-controls="mcp-codex""#,
-        r#"data-dialog="mcp-create-key" aria-controls="mcp-create-key""#,
+        r#"data-mcp-setup="http://localhost" data-mcp-browser-origin"#,
+        r#"id="mcp-claude-heading""#,
+        r#"id="mcp-apps-heading""#,
+        r#"data-dialog="mcp-other" aria-controls="mcp-other""#,
         r#"data-form="mcp-key""#,
-        r#"name="scope" value="read" checked"#,
         r#"id="mcp-key-result" hidden"#,
-        r#"aria-controls="mcp-result-codex""#,
-        r#"aria-controls="mcp-result-claude""#,
+        r#"data-copy="mcp-fresh-header""#,
         r#"data-copy="mcp-fresh-codex""#,
-        r#"data-copy="mcp-fresh-claude""#,
-        r#"aria-label="Set up &amp; open Codex""#,
-        r#"aria-label="Set up Codex only""#,
-        r#"aria-label="Set up &amp; open Claude Code""#,
-        r#"aria-label="Set up Claude Code only""#,
-        r#"href="/settings/keys""#,
-        "claude mcp add --transport http aurora",
-        "Authorization: Bearer ${AURORA_API_KEY}",
-        "codex mcp add aurora --url",
-        "--bearer-token-env-var AURORA_API_KEY",
-        "Authorization",
-        "Bearer ${env:AURORA_API_KEY}",
-        "Open in VS Code",
-        "httpUrl",
-        "YOUR_AURORA_API_KEY",
+        "Visual Studio Code",
+        "gemini mcp add --scope user --transport http aurora",
     ] {
         assert!(guide.body.contains(part), "missing {part}");
+    }
+    for old in ["AURORA_API_KEY", "mcp-create-key"] {
+        assert!(!guide.body.contains(old), "{old} is gone");
     }
     assert!(!guide.body.contains("id=\"fresh-key\""));
     let (status, key) = server

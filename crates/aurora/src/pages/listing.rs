@@ -51,6 +51,8 @@ pub(super) const ICON_BROOM: &str = "M19 3l-7 7 M8 11l5 5-2 5H5l-2-6z M7 17l1 4 
 pub(super) const ICON_BRAIN: &str = "M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1z M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1";
 pub(super) const ICON_POWER: &str = "M12 3v8 M6.3 6.3a8 8 0 1 0 11.4 0";
 pub(super) const ICON_TERMINAL: &str = "M4 17l6-5-6-5 M12 19h8";
+pub(super) const ICON_PLUG: &str = "M9 3v5 M15 3v5 M6 8h12v3a6 6 0 0 1-12 0z M12 17v4";
+pub(super) const ICON_DOWNLOAD: &str = "M12 4v11 M7 11l5 5 5-5 M5 20h14";
 pub(super) const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 7v5l3 2";
 
 /// The title, a one-line summary under it, and the tools on the right.

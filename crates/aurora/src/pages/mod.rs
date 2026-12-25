@@ -42,6 +42,7 @@ mod initiative_content;
 mod keys;
 mod keys_view;
 mod listing;
+mod mcp_allow;
 mod mcp_check;
 mod mcp_setup;
 mod notifications;
@@ -127,6 +128,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/settings", get(settings::index))
         .route("/settings/{tab}", get(settings::page))
         .route("/mcp-setup", get(mcp_setup::page))
+        .route("/mcp-setup/status", get(mcp_setup::status))
+        .route("/oauth/authorize", get(mcp_allow::page))
         .route("/notifications", get(notifications::page))
         .route("/inbox", get(inbox::page))
         .route("/dashboard", get(dashboard_page))
@@ -233,7 +236,14 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         )
         .route("/settings/mcp/check", post(settings::check_mcp))
         .route("/settings/users/agents", post(settings::create_agent_user))
-        .route("/mcp-setup/install", post(mcp_setup::install::install))
+        .route("/mcp-setup/connect", post(mcp_setup::install::connect))
+        .route(
+            "/mcp-setup/disconnect",
+            post(mcp_setup::install::disconnect),
+        )
+        .route("/mcp-setup/open", post(mcp_setup::install::open))
+        .route("/mcp-setup/script", post(mcp_setup::script))
+        .route("/oauth/authorize", post(mcp_allow::answer))
         .route("/notifications", post(notifications::mark_read))
         .route("/inbox/act", post(inbox_actions::act))
         .route("/inbox/assign", post(inbox_actions::assign))
@@ -526,7 +536,7 @@ fn local_path(next: Option<&str>) -> Option<&str> {
     })
 }
 
-fn encode_component(text: &str) -> String {
+pub(crate) fn encode_component(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {

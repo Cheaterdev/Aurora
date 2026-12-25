@@ -214,6 +214,7 @@ async fn post_mcp(
     State(store): State<Store>,
     Extension(checks): Extension<Checks>,
     Extension(policy): Extension<std::sync::Arc<aurora_store::webhooks::UrlPolicy>>,
+    facts: Option<Extension<crate::pages::ServerFacts>>,
     guard: Guard,
     headers: HeaderMap,
     body: Body,
@@ -226,7 +227,16 @@ async fn post_mcp(
     }
     let (principal, access) = match principal_of(&store, &guard, &headers).await {
         Ok(found) => found,
-        Err(err) => return err.into_response(),
+        Err(err) => {
+            let mut response = err.into_response();
+            if response.status() == StatusCode::UNAUTHORIZED {
+                let address = crate::oauth::address(&store, &headers, facts.as_deref());
+                response
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, crate::oauth::challenge(&address));
+            }
+            return response;
+        }
     };
     if let Some(version) = headers.get(PROTOCOL_HEADER) {
         let supported = version

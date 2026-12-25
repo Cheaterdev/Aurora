@@ -90,11 +90,8 @@ pub struct McpData {
     pub checked: Option<super::mcp_check::Checked>,
     /// The owner may run the check; a member sees no check form.
     pub owner: bool,
-    /// The public address, when safe for a shell command, for the client
-    /// setup (see `mcp_setup::panel`).
-    pub public: Option<String>,
-    /// The one-click install is offered (see `mcp_setup::local_install`).
-    pub local_install: bool,
+    /// How apps are connected; see `mcp_setup::panel`.
+    pub(super) setup: super::mcp_setup::Setup,
 }
 
 /// What the Access tab shows: the sign-in rules and rate limits the server
@@ -225,8 +222,7 @@ pub(super) async fn load(
         check_target: super::mcp_check::target(store.public_url().as_deref(), &facts),
         checked: None,
         owner: principal.is_owner(),
-        public: super::mcp_setup::shell_safe_public(store),
-        local_install: false,
+        setup: super::mcp_setup::Setup::default(),
     });
     let artifacts = match tab {
         "artifacts" => Some(artifact_settings::load(store, done).await?),
@@ -308,16 +304,13 @@ pub(super) async fn page(
         return super::workers::page(State(store), Extension(principal), &program, query.done)
             .await;
     }
-    let mut data = load(
-        &store,
-        principal,
-        tab,
-        facts_of(facts),
-        query.done.as_deref(),
-    )
-    .await?;
+    let facts = facts_of(facts);
+    let done = query.done.as_deref();
+    let mut data = load(&store, principal, tab, facts, done).await?;
     if let Some(mcp) = data.mcp.as_mut() {
-        mcp.local_install = super::mcp_setup::local_install(&principal, peer.as_ref(), &headers);
+        let local = super::mcp_setup::is_local(&principal, peer.as_ref(), &headers);
+        mcp.setup =
+            super::mcp_setup::load(&store, principal, &facts, local, &headers, done).await?;
     }
     if tab == "access" {
         data.access = Some(match shield {
@@ -401,9 +394,12 @@ pub(super) async fn check_mcp(
     if !principal.is_owner() {
         return Ok(denied(&store, principal).await);
     }
-    let mut data = load(&store, principal, "mcp", facts_of(facts), None).await?;
+    let facts = facts_of(facts);
+    let mut data = load(&store, principal, "mcp", facts, None).await?;
     if let Some(mcp) = data.mcp.as_mut() {
-        mcp.local_install = super::mcp_setup::local_install(&principal, peer.as_ref(), &headers);
+        let local = super::mcp_setup::is_local(&principal, peer.as_ref(), &headers);
+        mcp.setup =
+            super::mcp_setup::load(&store, principal, &facts, local, &headers, None).await?;
         mcp.checked = Some(match mcp.check_target.clone() {
             Some(url) => super::mcp_check::check(url).await,
             None => super::mcp_check::Checked {

@@ -922,8 +922,17 @@
       copyKey(button);
     } else if (action === 'copy-text') {
       copyText(button);
-    } else if (action === 'install-mcp-client') {
-      installMcpClient(button);
+    } else if (action === 'connect-mcp-client') {
+      connectMcpClient(button);
+    } else if (action === 'disconnect-mcp-client') {
+      disconnectMcpClient(button);
+    } else if (action === 'open-mcp-client') {
+      mcpSetup('open', { client: button.dataset.client })
+        .catch(function (err) { toast(err.message, 'error'); });
+    } else if (action === 'copy-mcp-line') {
+      copyMcpLine(button);
+    } else if (action === 'open-vscode-mcp') {
+      openVsCodeMcp(button);
     } else if (action === 'enable-agent-row' || action === 'disable-agent-row') {
       api('POST', '/agents/' + button.dataset.agentId + '/' + (action === 'enable-agent-row' ? 'enable' : 'disable'))
         .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
@@ -1714,25 +1723,21 @@
     var page = $('[data-mcp-setup]');
     if (!page) { return; }
     var original = page.dataset.mcpSetup;
-    if (page.hasAttribute('data-mcp-browser-origin')) {
-      var endpoint = window.location.origin + '/mcp';
-      $$('[data-mcp-snippet]', page).forEach(function (snippet) {
-        snippet.textContent = snippet.textContent.split(original).join(endpoint);
-      });
+    if (page.hasAttribute('data-mcp-browser-origin') && original !== location.origin) {
+      var here = function (text) { return text.split(original).join(location.origin); };
+      $$('[data-mcp-snippet]', page).forEach(function (snippet) { snippet.textContent = here(snippet.textContent); });
+      $$('[data-line]', page).forEach(function (button) { button.dataset.line = here(button.dataset.line); });
     }
-    var installer = $('[data-mcp-vscode]', page);
-    var config = JSON.parse($('#mcp-vscode-json', page).textContent).servers.aurora;
-    installer.href = 'vscode:mcp/install?' + encodeURIComponent(
-      JSON.stringify(Object.assign({ name: 'aurora' }, config))
-    );
-    installer.hidden = false;
-    var dialog = $('#mcp-create-key', page);
-    var form = $('form', dialog);
+    var script = $('[data-mcp-script]', page);
+    if (script) { script.addEventListener('submit', waitForClaude); }
+    var line = $('#mcp-line', page);
+    line.addEventListener('close', function () { $('#mcp-line-text', line).textContent = ''; });
+    var dialog = $('#mcp-other', page);
+    var form = $('form[data-form="mcp-key"]', dialog);
     var result = $('#mcp-key-result', dialog);
     function clearSecret() {
       $$('[data-mcp-fresh]', result).forEach(function (node) { node.textContent = ''; });
       $$('[data-copy-label]', result).forEach(function (label) { label.textContent = label.dataset.copyLabel; });
-      $$('.field-msg', result).forEach(function (out) { message(out, ''); });
       result.hidden = true;
       form.hidden = false;
       delete form.dataset.requestId;
@@ -1758,52 +1763,123 @@
     form.setAttribute('aria-busy', 'true');
     close.disabled = true;
     return api('POST', '/keys', data, form.dataset.requestId).then(function (made) {
-      if (!made.key) { throw new Error('This key was already generated. Use Manage keys to revoke it before generating a replacement.'); }
-      var endpoint = $('#mcp-endpoint').textContent;
-      var authorization = 'Bearer ' + made.key;
-      $('#mcp-fresh-key', result).textContent = made.key;
-      $('#mcp-fresh-codex', result).textContent = '[mcp_servers.aurora]\nurl = ' + JSON.stringify(endpoint)
-        + '\nhttp_headers = { Authorization = ' + JSON.stringify(authorization) + ' }';
-      $('#mcp-fresh-claude', result).textContent = JSON.stringify({mcpServers: {aurora: {
-        type: 'http', url: endpoint, headers: {Authorization: authorization}
-      }}}, null, 2);
+      if (!made.key) { throw new Error('This key was already made and is shown only once. Revoke it in API keys and make another.'); }
+      $$('[data-mcp-fresh]', result).forEach(function (node) {
+        node.textContent = node.dataset.mcpFresh.replace('ADDRESS', $('#mcp-endpoint').textContent).replace('KEY', made.key);
+      });
       form.hidden = true;
       result.hidden = false;
-      $('#mcp-result-codex-tab', result).click();
-      $('#mcp-result-codex-tab', result).focus();
+      $('#mcp-fresh-header', result).focus();
     }).finally(function () {
       form.removeAttribute('aria-busy');
       close.disabled = false;
     });
   }
 
-  function installMcpClient(button) {
-    var dialog = button.closest('dialog');
-    var key = $('#mcp-fresh-key', dialog).textContent;
-    var panel = button.closest('[role="tabpanel"]');
-    var actions = $$('[data-action="install-mcp-client"]', panel);
-    var out = $('.field-msg', panel);
-    var open = button.hasAttribute('data-open-client');
-    actions.forEach(function (action) { action.disabled = true; });
-    message(out, open ? 'Saving and opening…' : 'Saving…');
-    fetch('/mcp-setup/install', {
-      method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({client: button.dataset.client, key: key, open: open})
-    }).then(async function (response) {
-      var data = await response.json().catch(function () { return null; });
-      if (!response.ok || !data || !data.installed) {
-        throw new Error((data && data.error) || 'Local setup could not finish. Sign in again or copy the configuration.');
-      }
-      if ($('#mcp-fresh-key', dialog).textContent === key) {
-        if (data.launch_error) {
-          message(out, 'Aurora saved. ' + data.launch_error, 'error');
-        } else {
-          message(out, data.opened ? 'Aurora saved. Opening a fresh session.' : 'Aurora saved for the next session.', 'saved');
-        }
-      }
-    }).catch(function (err) {
-      if ($('#mcp-fresh-key', dialog).textContent === key) { message(out, err.message, 'error'); }
-    }).finally(function () { actions.forEach(function (action) { action.disabled = false; }); });
+  function mcpSetup(what, data) {
+    return fetch('/mcp-setup/' + what, {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (answer) {
+        if (response.ok) { return answer; }
+        var failure = new Error(answer.error || 'The setup could not finish. Reload the page and try again.');
+        failure.missing = answer.missing;
+        throw failure;
+      });
+    }, function () { throw new Error('Could not reach the server.'); });
+  }
+
+  function mcpBusy(on) {
+    var card = $('.mcp-main');
+    $('[data-mcp-shown]', card).hidden = on;
+    $('[data-mcp-busy]', card).hidden = !on;
+  }
+
+  // Claude Code reports in its card; the other apps are rows without room
+  // for a message.
+  function changeMcpClient(button, work, done) {
+    var claude = button.dataset.client === 'claude';
+    var failed = $('[data-mcp-failed]');
+    var buttons = $$('[data-client]');
+    buttons.forEach(function (other) { other.disabled = true; });
+    failed.hidden = true;
+    if (claude) { mcpBusy(true); }
+    work().then(done, function (err) {
+      buttons.forEach(function (other) { other.disabled = false; });
+      if (!claude) { toast(err.message, 'error'); return; }
+      mcpBusy(false);
+      $('[data-mcp-why]', failed).textContent = err.message;
+      $('[data-mcp-missing]', failed).hidden = !err.missing;
+      failed.hidden = false;
+    });
+  }
+
+  function connectMcpClient(button) {
+    changeMcpClient(button, function () {
+      return mcpSetup('connect', { client: button.dataset.client, scope: button.dataset.scope }).then(function (made) {
+        if (!made.answered) { throw new Error('Aurora was added, but Claude Code could not reach it. Try again.'); }
+        return made;
+      });
+    }, function (made) { location.href = '/settings/mcp' + (made.replaced ? '?done=replaced' : ''); });
+  }
+
+  function disconnectMcpClient(button) {
+    ask('Disconnect ' + (button.dataset.client === 'claude' ? 'Claude Code' : 'Codex') + ' from Aurora?', 'Disconnect').then(function (ok) {
+      if (!ok) { return; }
+      changeMcpClient(button, function () { return mcpSetup('disconnect', { client: button.dataset.client }); },
+        function () { location.href = '/settings/mcp'; });
+    });
+  }
+
+  // A line or link that asks for a key gets a new one just before it is used.
+  function mcpLine(button) {
+    var line = button.dataset.line;
+    if (line.indexOf('AURORA-NEW-KEY') < 0) { return Promise.resolve(line); }
+    return api('POST', '/keys', { name: button.dataset.app + ', by script', scope: 'write' }).then(function (made) {
+      return line.replace('AURORA-NEW-KEY', made.key);
+    });
+  }
+
+  function copyMcpLine(button) {
+    var label = $('[data-copy-label]', button);
+    button.disabled = true;
+    mcpLine(button).then(function (line) {
+      var byHand = function () {
+        $('#mcp-line-text').textContent = line;
+        $('#mcp-line').showModal();
+      };
+      var copied = navigator.clipboard
+        ? navigator.clipboard.writeText(line).then(function () { label.textContent = 'Copied'; }, byHand)
+        : byHand();
+      if (button.dataset.app === 'Claude Code') { waitForClaude(); }
+      return copied;
+    }).catch(function (err) { toast(err.message, 'error'); })
+      .then(function () { button.disabled = false; });
+  }
+
+  function openVsCodeMcp(button) {
+    mcpLine(button).then(function (entry) {
+      location.href = 'vscode:mcp/install?' + encodeURIComponent(entry);
+    }).catch(function (err) { toast(err.message, 'error'); });
+  }
+
+  // Claude Code on another machine connects on its own time; the page says so
+  // when it has.
+  var claudeWait = null;
+  function waitForClaude() {
+    var known = Number($('.mcp-main').dataset.mcpLatest);
+    var left = 200;
+    mcpBusy(true);
+    clearInterval(claudeWait);
+    claudeWait = setInterval(function () {
+      left -= 1;
+      if (left <= 0) { clearInterval(claudeWait); mcpBusy(false); return; }
+      if ($('dialog[open]')) { return; }
+      fetch('/mcp-setup/status', { credentials: 'same-origin', headers: { 'X-Requested-With': 'aurora' } })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (found) { if (found && found.latest > known) { location.reload(); } }, function () {});
+    }, 3000);
   }
 
   function agentPath() { return '/agents/' + $('[data-agent-id]').dataset.agentId; }

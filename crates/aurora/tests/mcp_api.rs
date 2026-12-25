@@ -576,7 +576,11 @@ async fn keys_are_required_and_cookies_do_not_count() {
         .await;
     for raw in [&none, &bad, &cookie] {
         assert_eq!(raw.status, 401, "{}", raw.body);
-        assert_eq!(raw.header("www-authenticate").as_deref(), Some("Bearer"));
+        let challenge = raw.header("www-authenticate").unwrap();
+        assert!(
+            challenge.starts_with("Bearer resource_metadata=\"http://"),
+            "{challenge}"
+        );
         assert!(raw.json()["error"].is_string());
     }
 

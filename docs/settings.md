@@ -97,20 +97,18 @@ the list of files retention would remove and **Free space now**. See
 
 ## MCP
 
-* **Endpoint**: the full MCP address with a Copy button when a public address
-  is set; otherwise `/mcp` and a link to Network.
-* **Connect a client**: the server URL (the browser's own address when no
-  public address is set), the client environment, a setup guide for Claude
-  Code, Codex, VS Code (with **Open in VS Code**), Gemini CLI and other
-  clients, and **New key**. The new key's secret is shown once, ready
-  to paste into Codex or Claude Code. For the owner in a browser on the
-  server's own machine, **Set up & open** writes the configuration for them.
-  The guides carry `AURORA_API_KEY` or `YOUR_AURORA_API_KEY` in place of a
-  key; no existing key is shown.
+* **Claude Code**: **Connect** for the owner on the computer that runs Aurora,
+  with **Open Claude Code**, connect again, read-only and disconnect; from
+  another computer **Copy one line** and, on Windows, **Download script**. The
+  card shows whether it is connected and when it was last used.
+* **Other apps**: Codex, Visual Studio Code, Gemini CLI, and **Something else**
+  with the address, a form that makes a key (its secret is shown once) and
+  **Check connection**.
 * **Tools**: what the endpoint offers, each marked "Read" or "Write".
-* **Check connection** (owner only) sends one request from the server to its
-  own MCP endpoint (the public address, or the listen address when none is
-  set) and shows "Connected" or "Not connected" with the reason.
+* **Check connection** (owner only, under **Something else**) sends one request
+  from the server to its own MCP endpoint (the public address, or the listen
+  address when none is set) and shows "Connected" or "Not connected" with the
+  reason.
 
 See [mcp.md](mcp.md).
 
@@ -127,8 +125,8 @@ before you save.
 `/appearance` to `/settings/appearance`, `/agents` to `/settings/agents` and
 `/workers` to `/settings/workers`. The key forms still post to `/keys`,
 `/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to the tab; the form
-for an agent user posts to `/settings/users/agents`; the appearance form still posts to `/appearance` and the one-click
-MCP setup to `/mcp-setup/install`. The agent and context forms still post to
+for an agent user posts to `/settings/users/agents`; the appearance form still
+posts to `/appearance`. The agent and context forms still post to
 `/agents/...`, and the worker forms to `/workers/pairing-codes`,
 `/workers/{id}/settings` and `/workers/{id}/revoke`, coming back to the
 Workers tab. The REST API (`/api/v1/keys`, `/api/v1/users`, `/api/v1/agents`,

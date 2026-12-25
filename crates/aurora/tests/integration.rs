@@ -56,6 +56,7 @@ mod issues_api;
 mod keys_page;
 mod links_api;
 mod mcp_api;
+mod mcp_connect;
 mod mention_api;
 mod notes_api;
 mod pages;
