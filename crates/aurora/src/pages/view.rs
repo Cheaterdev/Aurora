@@ -2982,7 +2982,9 @@ pub fn agents_page(data: &AgentsData) -> Markup {
                     }
                 }))
             }
-            @if let Some(report) = &data.housekeeping { (housekeeping_card(report)) }
+            @if let Some(report) = &data.housekeeping {
+                (housekeeping_card(report, data.housekeeping_notice.as_deref()))
+            }
             @if data.owner {
                 (agent_window(None, &data.projects, None))
                 (super::keys_view::key_dialog(&super::keys::Fresh {
@@ -3008,10 +3010,49 @@ fn housekeeping_row(hue: usize, icon: &str, name: Markup, command: &str, note: M
     }
 }
 
-/// What start-up reconciliation leaves for the owner to decide; nothing when
-/// it found nothing. Text only: Aurora never removes a working copy, and the
-/// commands are for a person to run.
-fn housekeeping_card(report: &crate::housekeeping::Report) -> Markup {
+/// One kept working copy: what it holds, its size and, when nothing would be
+/// lost, the button that removes it.
+fn copy_row(copy: &crate::housekeeping::KeptCopy) -> Markup {
+    let holds = copy.holds.as_ref();
+    html! {
+        li {
+            (listing::tile(2, listing::ICON_BROOM))
+            div.val-what {
+                span.val-name { "Working copy of run " (copy.run) }
+                @let branch = copy.branch.as_deref().unwrap_or("no branch");
+                span.val-command title=(branch) { (branch) }
+                @if let Some(holds) = holds {
+                    span.meta { (holds.summary()) }
+                    @if !holds.files.is_empty() {
+                        details.val-more {
+                            summary { "Uncommitted files" }
+                            pre.val-output { (holds.files.join("\n")) }
+                        }
+                    }
+                }
+            }
+            span.val-fact {
+                (copy.state.as_str())
+                @if !copy.folder_exists { ", folder missing" }
+                @if let Some(bytes) = copy.size_bytes {
+                    ", " (crate::housekeeping::size_text(bytes))
+                }
+            }
+            @if holds.is_some_and(|h| h.removable) {
+                form.card-action method="post"
+                    action={ "/settings/agents/copies/" (copy.run) "/remove" }
+                    data-busy="Removing\u{2026}" {
+                    button.btn data-variant="outline" type="submit"
+                        aria-label={ "Remove the working copy of run " (copy.run) } { "Remove" }
+                }
+            }
+        }
+    }
+}
+
+/// Kept working copies and what start-up reconciliation leaves for the owner
+/// to decide; nothing when there is none.
+fn housekeeping_card(report: &crate::housekeeping::Report, notice: Option<&str>) -> Markup {
     let copies = report.unknown_working_copies.len() + report.kept_working_copies.len();
     let found = copies + report.leftover_processes.len();
     if found == 0 {
@@ -3021,19 +3062,16 @@ fn housekeeping_card(report: &crate::housekeeping::Report) -> Markup {
         "housekeeping",
         "Housekeeping",
         Some(found),
-        "Left behind by a crash; Aurora never deletes these by itself",
+        "Working copies kept after runs, and what a crash left behind",
         html! {},
         html! {
             section {
+                @if let Some(notice) = notice {
+                    div.alert data-variant="destructive" role="alert" { h2 { (notice) } }
+                }
                 ul.val-rows.set-notes {
                     @for copy in &report.kept_working_copies {
-                        (housekeeping_row(2, listing::ICON_BROOM,
-                            html! { "Working copy of run " (copy.run) },
-                            copy.branch.as_deref().unwrap_or("no branch"),
-                            html! {
-                                (copy.state.as_str())
-                                @if !copy.folder_exists { ", folder missing" }
-                            }))
+                        (copy_row(copy))
                     }
                     @for copy in &report.unknown_working_copies {
                         (housekeeping_row(6, listing::ICON_FOLDERS,
@@ -4405,6 +4443,7 @@ fn worktree_text(run: &Run) -> &'static str {
         WorktreeState::None => "no working copy of its own",
         WorktreeState::Created if run.status.is_active() => "worktree in use",
         WorktreeState::Created => "worktree not settled yet",
+        WorktreeState::Removed if run.has_changes => "worktree removed \u{2014} work kept in git",
         WorktreeState::Removed => "worktree removed \u{2014} no changes",
         WorktreeState::Kept if run.has_changes => "worktree kept \u{2014} has changes",
         WorktreeState::Kept => "worktree kept \u{2014} not inspected",

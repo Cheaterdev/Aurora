@@ -367,6 +367,27 @@ pub enum Integration {
     Conflicts(Vec<Conflict>),
 }
 
+/// What a kept working copy holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Whether the folder is there.
+    pub present: bool,
+    /// Changed and new files that are not committed; ignored ones not counted.
+    pub uncommitted: Vec<String>,
+    /// Commits of the copy and its line of work that the base line does not
+    /// have; `None` when it cannot be told.
+    pub unmerged: Option<u64>,
+    /// Another reason why the copy must stay.
+    pub blocker: Option<String>,
+}
+
+/// Where a working copy is while it is being removed.
+pub fn aside_of(copy: &Path) -> PathBuf {
+    let mut name = copy.file_name().unwrap_or_default().to_os_string();
+    name.push(".removing");
+    copy.with_file_name(name)
+}
+
 /// A source-control system as the runner sees it. Methods return futures
 /// that are `Send`, so a caller can run them on any task.
 pub trait Provider: Send + Sync {
@@ -620,6 +641,59 @@ pub trait Provider: Send + Sync {
         base: &RevisionId,
         limit: Duration,
     ) -> impl Future<Output = Result<(), ProviderError>> + Send;
+
+    /// What the kept working copy at `copy` holds, against the line `base`.
+    /// Read only. Without it a provider is [`ErrorKind::Unsupported`].
+    fn held(
+        &self,
+        repo: &Path,
+        copy: &Path,
+        branch: &str,
+        base: Option<&str>,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Held, ProviderError>> + Send {
+        let _ = (repo, copy, branch, base, limit);
+        async { Err(cannot_remove()) }
+    }
+
+    /// The first step of removing a kept copy: checks it and moves it to
+    /// [`aside_of`] in one step. [`ErrorKind::Refused`] and untouched when it
+    /// has uncommitted files, or, unless `keep_line`, commits that `base`
+    /// does not have. A copy that is gone already is fine.
+    fn set_aside(
+        &self,
+        repo: &Path,
+        copy: &Path,
+        branch: &str,
+        base: Option<&str>,
+        keep_line: bool,
+        limit: Duration,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send {
+        let _ = (repo, copy, branch, base, keep_line, limit);
+        async { Err(cannot_remove()) }
+    }
+
+    /// Deletes what [`Provider::set_aside`] moved, and the line `branch` when
+    /// `base` holds all of it; returns whether the line was kept. Safe to
+    /// repeat after a crash.
+    fn finish_removal(
+        &self,
+        repo: &Path,
+        copy: &Path,
+        branch: &str,
+        base: Option<&str>,
+        limit: Duration,
+    ) -> impl Future<Output = Result<bool, ProviderError>> + Send {
+        let _ = (repo, copy, branch, base, limit);
+        async { Err(cannot_remove()) }
+    }
+}
+
+fn cannot_remove() -> ProviderError {
+    ProviderError::new(
+        ErrorKind::Unsupported,
+        "this provider cannot remove a kept working copy",
+    )
 }
 
 #[cfg(test)]

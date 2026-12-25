@@ -604,6 +604,9 @@ fn housekeeping_reports_unknown_kept_and_missing_copies_and_deletes_nothing() {
 
     let (status, _) = call(&a, &s.agent_key, "GET", "/api/v1/admin/housekeeping", None);
     assert_eq!(status, 403, "agents are refused");
+    let remove = "/api/v1/admin/housekeeping/copies/1/remove";
+    let (status, _) = call(&a, &s.agent_key, "POST", remove, None);
+    assert_eq!(status, 403, "agents cannot remove");
     let (status, _) = call(
         &a,
         "aur_not_a_key",

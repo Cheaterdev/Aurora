@@ -13,6 +13,7 @@ pub mod completion;
 pub mod config;
 mod contained;
 pub mod contexts;
+pub mod copies;
 pub mod dashboards;
 pub mod extensions;
 pub mod gate_recheck;

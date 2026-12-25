@@ -261,6 +261,11 @@ fn api_tables() -> (Table, Table) {
             &["GET"],
             get(crate::housekeeping::get_report),
         )
+        .route(
+            "/admin/housekeeping/copies/{run}/remove",
+            &["POST"],
+            post(crate::housekeeping::remove_copy),
+        )
         .route("/notifications", &["GET"], get(crate::notifications::list))
         .route(
             "/notifications/read",

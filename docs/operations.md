@@ -389,6 +389,7 @@ named place in the write path. They are listed in one place,
 | `run_after_spawn` | runner, process spawned, run not yet marked `running` | same; on Windows the job died with the server, so no process is left (note `pid unknown`) |
 | `run_before_finish` | runner, process exited, the finish not yet committed | same |
 | `run_after_worktree` | runner, the run's git worktree and branch made, process not spawned | the run is `interrupted`, its working copy is `kept` (never claimed removed, never deleted), the folder and the branch are still there, no second run; the leftover is for a person to remove (see "Working copies") |
+| `copy_after_set_aside` | removing a kept working copy: checked and renamed to `<run id>.removing`, nothing deleted or recorded | the run still says `kept`; the next start deletes what was set aside and records the removal once |
 | `run_after_transcript_write` | runner, a batch of output appended to the run's transcript, the process still running | the run is `interrupted` ("server restarted"), no second run, `aurora check` passes; the transcript file exists and is readable up to its last complete line (a half-written last line is ignored, never an error); its size is not recorded (`transcript_bytes` 0) and no end marker was written |
 | `run_after_queue` | runner, a run committed as `queued` (a limit was reached), nothing else done | after the restart the run is still `queued` (no key, no process, no worktree), it is promoted and runs exactly once, the redelivered trigger makes no second run, `aurora check` passes |
 | `run_after_promote` | scheduler, a queued run committed as `starting` (key minted, working copy planned, message written), process not spawned | the run is `interrupted` ("server restarted") like any run that was active, its key is revoked, nothing starts twice, `aurora check` passes |
@@ -568,15 +569,26 @@ the core stores the reference as opaque text.
   found with session ID`, keep the default (this is also what the runner treats
   as a failed resume: it starts the context fresh once and says so).
 
-## Housekeeping (reported, never deleted)
+## Housekeeping
 
 `GET /api/v1/admin/housekeeping` (owner only) and the "Housekeeping" panel of
 the Agents page list: entries of `<data folder>/worktrees/` that no run accounts
 for (unknown), runs whose `created`/`kept` working copy folder is missing, the
 kept copies, and the `reaped` note of every reconciled run. The server also logs
-one line per unknown or missing copy at start-up. Aurora **never** deletes one;
-see "Working copies" for the manual commands. An unknown folder may be a copy of
-a run from a database that was restored from a backup: look inside first.
+one line per unknown or missing copy at start-up.
+
+A kept copy of this server is listed with its size, its uncommitted files and
+how many commits the base branch does not have. **Remove** (or
+`POST /api/v1/admin/housekeeping/copies/{run}/remove`) is offered when nothing
+would be lost: no uncommitted or untracked file (ignored files, such as build
+output, do not count). Commits the base branch does not have stay on the run's
+branch; otherwise the branch goes too. A locked copy, one with a submodule or
+with files git is told not to look at, one whose checked-out commit is on no
+branch, and the copies of a card with a run going stay.
+
+Unknown entries are **never** deleted by Aurora; see "Working copies" for the
+manual commands. An unknown folder may be a copy of a run from a database that
+was restored from a backup: look inside first.
 
 ## The attention inbox (derived, nothing to clear)
 
@@ -786,17 +798,24 @@ Windows that is Git for Windows and nothing else is needed, WSL included.
 - **What is kept.** When the run ends, the worktree is inspected before the run's
   end is committed. If `git status` lists anything (untracked files too) or the
   worktree's `HEAD` is not `base_commit`, the folder and the branch are **kept**
-  and never deleted by Aurora, on any path: success, failure, cancel, timeout,
-  shutdown. If it is untouched, the worktree and its branch are removed (a plain
+  when the run ends, on any path: success, failure, cancel, timeout,
+  shutdown (later removal: below). If it is untouched, the worktree and its branch are removed (a plain
   `git worktree remove`, without `--force`, so git itself refuses if it disagrees;
   Aurora then deletes only a folder it can prove is `…/worktrees/<digits>` and
   clean). When anything is uncertain the copy is kept with a note on the run.
   Problems while cleaning up never fail the run.
+- **After integration.** When a card's change is integrated (and at each start),
+  the card's kept copies on this server that have no uncommitted or untracked
+  file and whose commits are all in that branch are removed with their branch,
+  ignored build output included. The others stay. The folder is first renamed to
+  `<run id>.removing` and only then deleted, so a crash leaves either the whole
+  copy or one the next start finishes deleting. The run records
+  `run.worktree_removed`. Copies of a remote worker are not touched.
 - **Crashes.** If the server dies after a worktree was made, the next start marks
   the run `interrupted` and its working copy `kept`, without touching the disk
   (`run_after_worktree` is the crash test). A copy left by a crash can therefore
   be a stray, and nothing deletes it: it is for a person. Start-up reports kept
-  and unknown copies (see "Housekeeping") and never deletes one.
+  and unknown copies (see "Housekeeping").
 - **Looking at and removing a kept copy.** The run page and the issue's Runs
   section show the branch, folder, base and the number of changed files. To
   remove one by hand once its work is no longer needed:

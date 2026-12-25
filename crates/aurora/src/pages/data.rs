@@ -459,6 +459,8 @@ pub struct AgentsData {
     pub projects: Vec<Project>,
     /// The "Housekeeping" panel's content; owner only (`None` for anyone else).
     pub housekeeping: Option<crate::housekeeping::Report>,
+    /// Why a working copy was not removed as asked.
+    pub housekeeping_notice: Option<String>,
     /// Per agent, in the order of `agents`: runs going, and runs waiting.
     pub activity: Vec<(i64, usize)>,
 }
@@ -505,6 +507,7 @@ pub fn load_agents(conn: &Connection, reader: &Principal) -> Result<AgentsData, 
         agents,
         projects: projects::list_projects(conn)?,
         housekeeping: None,
+        housekeeping_notice: None,
         activity,
     })
 }

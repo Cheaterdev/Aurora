@@ -23,7 +23,7 @@ use aurora_exec::vcs::{ErrorKind, Integration};
 use aurora_store::auth::Principal;
 use aurora_store::failpoints::{self, Point};
 use aurora_store::gates::Blocked;
-use aurora_store::integration::{self, Attempt, Begun, Outcome, Plan};
+use aurora_store::integration::{self, Attempt, AttemptState, Begun, Outcome, Plan};
 use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::{Store, StoreError, now_millis};
 
@@ -71,6 +71,9 @@ pub async fn integrate<P: Provider>(
     let attempt = store
         .write(move |tx| integration::finish(tx, now_millis(), Some(actor.user_id), id, outcome))
         .await?;
+    if attempt.state == AttemptState::Integrated {
+        crate::copies::sweep(store, provider, &crate::transcript::data_dir(store)).await;
+    }
     Ok(Answer::Recorded(attempt))
 }
 
@@ -117,7 +120,8 @@ enum Step {
 /// request again gets the first answer and changes nothing, a blocked one
 /// included (its refusal is recorded with the gate's decision, in one
 /// transaction); the same id with another request is refused by the log.
-pub async fn integrate_logged<P: Provider>(
+/// Unlike [`integrate`], working copies are cleaned up after the answer.
+pub async fn integrate_logged<P: Provider + Clone + 'static>(
     store: &Store,
     provider: &P,
     actor: Principal,
@@ -135,14 +139,24 @@ pub async fn integrate_logged<P: Provider>(
     let id = plan.attempt.id;
     let now = now_millis();
     let retention = store.request_retention();
-    store
+    let integrated = matches!(outcome, Outcome::Integrated(_));
+    let run = store
         .write(move |tx| {
             request_log::run(tx, Some(&request), now, retention, || {
                 let attempt = integration::finish(tx, now, Some(actor.user_id), id, outcome)?;
                 render(&Answer::Recorded(attempt))
             })
         })
-        .await
+        .await?;
+    if integrated {
+        // A large build folder takes a while to delete: nobody waits for it.
+        let (store, provider) = (store.clone(), provider.clone());
+        tokio::spawn(async move {
+            let dir = crate::transcript::data_dir(&store);
+            crate::copies::sweep(&store, &provider, &dir).await;
+        });
+    }
+    Ok(run)
 }
 
 async fn begin_logged(

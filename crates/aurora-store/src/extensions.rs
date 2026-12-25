@@ -403,6 +403,7 @@ const ALL_READABLE_KINDS: &[&str] = &[
     "run.started",
     "run.finished",
     "run.limit_hit",
+    "run.worktree_removed",
     "change.created",
     "change.revision_added",
     "change.state_changed",

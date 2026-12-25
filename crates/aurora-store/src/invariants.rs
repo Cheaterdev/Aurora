@@ -847,6 +847,7 @@ fn runs_worktrees(conn: &Connection) -> Result<Finding, StoreError> {
          UNION ALL
          SELECT 'run ' || id || ' was recorded as removed although it had changes'
          FROM run WHERE worktree_state = 'removed' AND (has_changes = 1 OR changed_files > 0 OR ahead > 0)
+           AND COALESCE(worktree_note, '') NOT LIKE 'removed later:%'
          UNION ALL
          SELECT 'run ' || id || ' reports changes but its working copy is ' || worktree_state
          FROM run WHERE worktree_state IN ('none', 'created') AND has_changes = 1",

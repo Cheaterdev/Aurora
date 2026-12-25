@@ -10,7 +10,7 @@ use std::ffi::OsString;
 
 use super::{COULD_NOT_START, GIT_MISSING, Git, TIMED_OUT, is_sha};
 use crate::vcs::{
-    ChangedFile, Changes, Conflict, Diff, ErrorKind, Integration, LineCount, PrepareRequest,
+    ChangedFile, Changes, Conflict, Diff, ErrorKind, Held, Integration, LineCount, PrepareRequest,
     Prepared, Provider, ProviderError, RevisionId, Source,
 };
 
@@ -693,6 +693,46 @@ impl Provider for Git {
                 };
                 error(why, kind)
             })
+    }
+
+    async fn held(
+        &self,
+        repo: &Path,
+        copy: &Path,
+        branch: &str,
+        base: Option<&str>,
+        limit: Duration,
+    ) -> Result<Held, ProviderError> {
+        self.bounded(limit)
+            .copy_held(repo, copy, branch, base)
+            .await
+    }
+
+    async fn set_aside(
+        &self,
+        repo: &Path,
+        copy: &Path,
+        branch: &str,
+        base: Option<&str>,
+        keep_line: bool,
+        limit: Duration,
+    ) -> Result<(), ProviderError> {
+        self.bounded(limit)
+            .set_copy_aside(repo, copy, branch, base, keep_line)
+            .await
+    }
+
+    async fn finish_removal(
+        &self,
+        repo: &Path,
+        copy: &Path,
+        branch: &str,
+        base: Option<&str>,
+        limit: Duration,
+    ) -> Result<bool, ProviderError> {
+        self.bounded(limit)
+            .finish_copy_removal(repo, copy, branch, base)
+            .await
     }
 }
 

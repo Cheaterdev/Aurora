@@ -24,6 +24,7 @@ pub mod comments;
 pub mod completion;
 pub mod confirmation;
 pub mod contexts;
+pub mod copies;
 pub mod dashboard;
 pub mod dashboards;
 pub mod documents;

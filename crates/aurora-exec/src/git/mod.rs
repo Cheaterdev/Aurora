@@ -59,6 +59,7 @@ macro_rules! argv {
 }
 
 // After `argv!`, which they use.
+mod cleanup;
 mod integrate;
 mod provider;
 

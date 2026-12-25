@@ -1021,6 +1021,10 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         "run.artifact_attached" => {
             entry(&mut s.runs, e.entity_id, "run")?;
         }
+        // A working copy's state is not compared (see the module docs).
+        "run.worktree_removed" => {
+            entry(&mut s.runs, e.entity_id, "run")?;
+        }
         // The engine's log of what a link did; the definition does not change.
         "workflow.fired"
         | "workflow.batched"

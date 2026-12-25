@@ -222,7 +222,7 @@ fn how(tab: &str) -> How {
                 (
                     listing::ICON_BROOM,
                     "Housekeeping",
-                    "lists what a crash left behind. A person decides; nothing is deleted.",
+                    "lists kept working copies and what a crash left behind.",
                 ),
             ],
             flags: &[],

@@ -348,6 +348,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/{number}/firings/{id}/dismiss",
             post(workflows::dismiss),
         )
+        .route("/settings/agents/copies/{run}/remove", post(remove_copy))
         .route("/agents/{id}/contexts", post(contexts::create))
         .route("/agents/{id}/context-rules", post(contexts::save_rules))
         .route("/agents/{id}/contexts/{context}/save", post(contexts::save))
@@ -813,17 +814,45 @@ async fn agents_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
 ) -> PageResult {
-    let dir = crate::transcript::data_dir(&store);
-    let data = store
-        .read(move |c| {
-            let mut data = data::load_agents(c, &principal)?;
-            if principal.is_owner() {
-                data.housekeeping = Some(crate::housekeeping::scan(c, &dir)?);
-            }
-            Ok(data)
-        })
-        .await?;
+    let data = agents_data(&store, principal).await?;
     Ok(no_store(ok(view::agents_page(&data))))
+}
+
+async fn agents_data(store: &Store, principal: Principal) -> Result<data::AgentsData, StoreError> {
+    let owner = principal.is_owner();
+    let mut data = store
+        .read(move |c| data::load_agents(c, &principal))
+        .await?;
+    if owner {
+        let dir = crate::transcript::data_dir(store);
+        let git = crate::gitwork::Git::system();
+        let report = crate::housekeeping::report(store, &git, &dir);
+        data.housekeeping = Some(report.await?);
+    }
+    Ok(data)
+}
+
+/// The Remove button of a listed working copy.
+async fn remove_copy(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(run): Path<i64>,
+) -> PageResult {
+    if !principal.is_owner() {
+        return Err(PageError::NotFound);
+    }
+    let dir = crate::transcript::data_dir(&store);
+    let git = crate::gitwork::Git::system();
+    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, principal.user_id).await?;
+    let Some(crate::copies::Removal::Kept(why)) = done else {
+        return Ok(Redirect::to("/settings/agents#housekeeping").into_response());
+    };
+    let mut data = agents_data(&store, principal).await?;
+    data.housekeeping_notice = Some(format!(
+        "The working copy of run {run} was not removed: {why}"
+    ));
+    let page = ok(view::agents_page(&data));
+    Ok(no_store((StatusCode::CONFLICT, page).into_response()))
 }
 
 #[derive(Deserialize)]

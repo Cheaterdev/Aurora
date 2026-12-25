@@ -490,8 +490,16 @@ impl Runner {
                  nothing is restarted"
             );
         }
-        // 3. Report what is on disk and not accounted for; delete nothing.
+        // 3. Report what is on disk and not accounted for, which is never
+        //    deleted. Then, without holding up the start, finish removals a
+        //    crash interrupted and remove copies of integrated changes.
         crate::housekeeping::log_at_startup(&store, &config.data_dir).await;
+        {
+            let (store, dir) = (store.clone(), config.data_dir.clone());
+            tokio::spawn(async move {
+                crate::copies::sweep(&store, &Git::system(), &dir).await;
+            });
+        }
         let boot = boot_id.clone();
         let report = store
             .read(move |c| Ok(aurora_store::invariants::check_with_boot(c, &boot)))

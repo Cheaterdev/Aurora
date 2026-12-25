@@ -94,7 +94,7 @@ fn tip(repo: &Path) -> String {
 async fn store_with_change(path: &Path, repo: &Path, work: String, allow: bool) -> Store {
     let store = Store::open(path).unwrap();
     let repo = repo.display().to_string();
-    let root = path.parent().unwrap().join("data").display().to_string();
+    let root = path.parent().unwrap().display().to_string();
     let run_id = store
         .write(move |tx| {
             tx.execute(
@@ -630,4 +630,128 @@ async fn a_revision_that_leaves_out_earlier_work_is_not_integrated() {
     );
     assert_eq!(done.state, AttemptState::Integrated, "{done:?}");
     assert_eq!(tip(&repo), merged);
+}
+
+/// The run's working copy where the store says it is, with ignored build
+/// output in it.
+fn check_out_copy(dir: &Path, repo: &Path) -> PathBuf {
+    let copy = dir.join("worktrees").join("1");
+    std::fs::write(repo.join(".git/info/exclude"), "target/\n").unwrap();
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            copy.to_str().unwrap(),
+            "aurora/AA-1-run1",
+        ],
+    );
+    std::fs::create_dir_all(copy.join("target")).unwrap();
+    std::fs::write(copy.join("target").join("built.bin"), "built").unwrap();
+    copy
+}
+
+async fn copy_record(store: &Store) -> (String, usize, bool) {
+    store
+        .read(|c| {
+            let state = c.query_row("SELECT worktree_state FROM run WHERE id = 1", [], |r| {
+                r.get::<_, String>(0)
+            })?;
+            let events = c.query_row(
+                "SELECT count(*) FROM event WHERE kind = 'run.worktree_removed'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?;
+            let sound = aurora_store::invariants::check(c)
+                .get("runs.worktrees")
+                .is_some_and(|check| check.ok);
+            Ok((state, events as usize, sound))
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn integrating_removes_the_clean_copy_and_its_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) = repository(dir.path(), false);
+    let copy = check_out_copy(dir.path(), &repo);
+    let store = store_with_change(&dir.path().join("test.db"), &repo, work, true).await;
+
+    let done = recorded(run(&store, &Git::system()).await);
+    assert_eq!(done.state, AttemptState::Integrated);
+    assert!(!copy.exists() && !aurora_exec::vcs::aside_of(&copy).exists());
+    assert_eq!(git(&repo, &["branch", "--list", "aurora/*"]), "");
+    assert_eq!(copy_record(&store).await, ("removed".into(), 1, true));
+}
+
+#[tokio::test]
+async fn a_copy_with_extra_files_stays_after_integrating_and_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) = repository(dir.path(), false);
+    let copy = check_out_copy(dir.path(), &repo);
+    std::fs::write(copy.join("notes.txt"), "only here").unwrap();
+    let store = store_with_change(&dir.path().join("test.db"), &repo, work, true).await;
+
+    recorded(run(&store, &Git::system()).await);
+    assert!(copy.join("notes.txt").is_file() && copy.join("target").is_dir());
+    assert_eq!(copy_record(&store).await, ("kept".into(), 0, true));
+
+    let data = dir.path();
+    let report = crate::housekeeping::report(&store, &Git::system(), data)
+        .await
+        .unwrap();
+    let listed = &report.kept_working_copies[0];
+    let holds = listed.holds.as_ref().unwrap();
+    assert_eq!(holds.files, ["notes.txt"]);
+    assert!(!holds.removable && listed.size_bytes.unwrap() > 0);
+    let asked = crate::copies::remove_for_owner(&store, &Git::system(), data, 1, 1)
+        .await
+        .unwrap();
+    assert!(matches!(asked, Some(crate::copies::Removal::Kept(_))));
+    assert!(copy.join("notes.txt").is_file());
+
+    // Without them nothing is only there, and it can go.
+    std::fs::remove_file(copy.join("notes.txt")).unwrap();
+    let asked = crate::copies::remove_for_owner(&store, &Git::system(), data, 1, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        asked,
+        Some(crate::copies::Removal::Removed { branch_kept: false })
+    );
+    assert!(!copy.exists());
+    assert_eq!(copy_record(&store).await, ("removed".into(), 1, true));
+}
+
+#[tokio::test]
+async fn a_kill_during_removal_is_finished_by_the_next_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) = repository(dir.path(), false);
+    let copy = check_out_copy(dir.path(), &repo);
+    let path = dir.path().join("test.db");
+    store_with_change(&path, &repo, work, true)
+        .await
+        .close()
+        .await;
+
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([KILL_HELPER, "--exact", "--test-threads=1", "--nocapture"])
+        .env(KILL_DB, &path)
+        .env("AURORA_TEST_FAILPOINT", "copy_after_set_aside")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "child must die abnormally, got {status}");
+    let aside = aurora_exec::vcs::aside_of(&copy);
+    assert!(!copy.exists() && aside.join("target").is_dir());
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(copy_record(&store).await, ("kept".into(), 0, true));
+    for _ in 0..2 {
+        crate::copies::sweep(&store, &Git::system(), dir.path()).await;
+        assert!(!aside.exists());
+        assert_eq!(git(&repo, &["branch", "--list", "aurora/*"]), "");
+        assert_eq!(copy_record(&store).await, ("removed".into(), 1, true));
+    }
 }

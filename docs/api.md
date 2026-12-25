@@ -550,6 +550,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/usage` | Any | - |
 | GET | `/dashboard` | Any | - |
 | GET | `/admin/housekeeping` | Owner | - |
+| POST | `/admin/housekeeping/copies/{run}/remove` | Owner | - |
 
 ### Inbox
 
@@ -4442,16 +4443,27 @@ Owner only (`403` for members and agents, `401` without a key). What start-up
 reconciliation leaves for a person, computed when asked and read-only:
 `{"leftover_processes": [{"run", "pid", "note"}], "unknown_working_copies":
 [{"name", "kind"}], "kept_working_copies": [{"run", "branch", "state",
-"folder_exists"}], "checked_at"}`. `leftover_processes` lists the runs with a
+"folder_exists", "size_bytes", "holds"}], "checked_at"}`. `holds` is
+`{"uncommitted_files", "files" (the first 20), "unmerged_commits",
+"kept_because", "removable"}`; it and `size_bytes` are `null` for a copy that is
+not `kept` on this server. `leftover_processes` lists the runs with a
 `reaped` note (newest first, at most 500): `killed leftover process <pid>`,
 `process already gone`, `pid reused, left alone`, `pid unknown`, `could not kill
 leftover process <pid>`. `unknown_working_copies` are entries of
 `<data folder>/worktrees/` that no run with a `created` or `kept` working copy
 accounts for; `name` is relative to the data folder (`worktrees/<name>`), `kind`
 `folder` or `file`. `kept_working_copies` are the runs whose working copy is
-`created` or `kept`, with whether `worktrees/<run id>` exists. Nothing is ever
-deleted, killed or restarted by this endpoint or by start-up; the same lists are
-shown in the "Housekeeping" panel of the Agents page (owner only).
+`created` or `kept`, with whether `worktrees/<run id>` exists. Nothing is
+deleted, killed or restarted by this endpoint; the same lists are shown in the
+"Housekeeping" panel of the Agents page (owner only).
+
+### `POST /api/v1/admin/housekeeping/copies/{run}/remove`
+
+Owner only. Removes the kept working copy of a run when nothing would be lost
+(see "Housekeeping" in [operations.md](operations.md)) and answers
+`{"run", "branch_kept"}`; `branch_kept` is true when its branch stays because
+it has commits the base branch does not. `409` with the reason when the copy
+stays, or the run has no kept copy. A repeat answers as the first call did.
 
 ## Inbox
 

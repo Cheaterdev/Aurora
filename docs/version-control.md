@@ -96,7 +96,9 @@ the base, a worktree folder, git commands shown to a person).
 | `aurora-store/src/remote_runs.rs` | A worker's report carries `base_ref` and `base_commit` |
 | `aurora-store/src/workers.rs`, `pages/workers.rs` | Per-project clone addresses; credentials must stay on the worker |
 | `aurora-store/src/invariants.rs` `runs.worktrees` | Start-up check that run rows and worktree state agree |
-| `aurora/src/housekeeping.rs` | Lists `<data>/worktrees/` against the run rows (no git, deletes nothing) |
+| `aurora/src/housekeeping.rs` | Lists `<data>/worktrees/` against the run rows and, through the provider, what each kept copy holds |
+| `aurora/src/copies.rs` | Removes kept copies through the provider |
+| `aurora-exec/src/git/cleanup.rs` | `status`, `ls-files`, `rev-list`, `merge-base`, rename to `<run id>.removing`, `worktree remove`, `update-ref -d` |
 | `aurora/src/pages/project_settings_view.rs`, `view.rs` | Project settings say "git repository" and "base branch"; a kept run shows `git fetch` / `git switch` / `git merge --no-ff` and the cleanup page shows `git worktree remove` / `branch -D` / `worktree prune`, all as text a person runs |
 | `aurora/examples/fake_agent.rs` | The test agent's `--commit` runs `git add -A` and `git commit` in its working folder |
 
@@ -134,6 +136,8 @@ build time; nothing in the interface is platform specific.
 | Integrate | `integrate(repo, target, expected, revision, limit) -> Integration` | used (integration; a person may still merge by hand from the hint on the run page) |
 | Detect conflicts | `conflicts(repo, ours, theirs, limit) -> Vec<Conflict>` | implemented; integrate finds conflicts itself |
 | Release a working copy | `release(source, copy, branch, base, limit)` | used (`remove_worktree`) |
+| Look into a kept copy | `held(repo, copy, branch, base, limit) -> Held` | used (Housekeeping) |
+| Remove a kept copy | `set_aside(repo, copy, branch, base, keep_line, limit)`, then `finish_removal(repo, copy, branch, base, limit) -> branch kept` | used (after integration, and by the owner) |
 
 `check_repository`, `check_base` and `release` are not in the card's list but
 are used today, so the interface has them; otherwise the git code could not
