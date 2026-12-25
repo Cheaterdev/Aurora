@@ -978,8 +978,20 @@ fn context_options(
     }
 }
 
-fn new_issue_dialog(data: &BoardData) -> Markup {
-    let project = &data.project;
+/// What the new-issue dialog offers, and the initiative it starts on.
+pub(super) struct NewIssue<'a> {
+    pub project: &'a Project,
+    pub columns: &'a [Column],
+    pub types: &'a [IssueType],
+    pub labels: &'a [Label],
+    pub users: &'a [User],
+    pub contexts: &'a [aurora_store::project_contexts::ProjectContext],
+    pub initiatives: &'a [Initiative],
+    pub initiative: Option<i64>,
+}
+
+pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
+    let project = data.project;
     let status: Vec<(String, Markup)> = data
         .columns
         .iter()
@@ -1049,13 +1061,13 @@ fn new_issue_dialog(data: &BoardData) -> Markup {
                         (picker_field("ni-priority", "priority", "Priority", &priorities))
                         div.field {
                             label for="ni-context" { "Context" }
-                            select.select #ni-context name="context_id" data-context-picker { (context_options(&data.contexts, None)) }
+                            select.select #ni-context name="context_id" data-context-picker { (context_options(data.contexts, None)) }
                         }
                         div.field {
                             label for="ni-assignee" { "Assignee" }
                             select.select #ni-assignee name="assignee_id" {
                                 option value="" { "Unassigned" }
-                                @for user in assignable(&data.users) {
+                                @for user in assignable(data.users) {
                                     option value=(user.id) data-agent[user.role == Role::Agent] { (user.name) }
                                 }
                             }
@@ -1074,7 +1086,7 @@ fn new_issue_dialog(data: &BoardData) -> Markup {
                                     }
                                     div #ni-labels-popover data-popover aria-hidden="true" data-align="start" {
                                         div role="menu" #ni-labels-menu aria-labelledby="ni-labels-trigger" {
-                                            @for label in &data.labels {
+                                            @for label in data.labels {
                                                 (check_item("label", &label.id.to_string(), html! {
                                                     span.dot data-color=(label.color) {} (label.name)
                                                 }))
@@ -1084,7 +1096,11 @@ fn new_issue_dialog(data: &BoardData) -> Markup {
                                 }
                             }
                         }
-                        (picker_field("ni-initiative", "initiative", "Initiative", &initiatives))
+                        div.field {
+                            label id="ni-initiative-label" { "Initiative" }
+                            (picker_at("ni-initiative", "initiative", &initiatives,
+                                &data.initiative.map(|id| id.to_string()).unwrap_or_default()))
+                        }
                         div.field {
                             label for="ni-parent" { "Parent issue" }
                             input.input #ni-parent name="parent" type="number" min="1" inputmode="numeric"
@@ -1554,7 +1570,16 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                 (board_fragment(data))
                 (card_window::frame())
                 @if !data.types.is_empty() {
-                    (new_issue_dialog(data))
+                    (new_issue_dialog(&NewIssue {
+                        project: &data.project,
+                        columns: &data.columns,
+                        types: &data.types,
+                        labels: &data.labels,
+                        users: &data.users,
+                        contexts: &data.contexts,
+                        initiatives: &data.initiatives,
+                        initiative: None,
+                    }))
                 }
             }
             @if let Some(window) = settings { (window) }
@@ -1587,8 +1612,10 @@ const INITIATIVE_ABOUT: &str = "A sketch of an idea, or a goal that groups issue
 
 /// The status as the board draws a column's state, with a shape of its own for paused.
 fn status_icon(status: InitiativeStatus) -> Markup {
+    // A sketch keeps the dashed ring; planned has a whole one.
     let state = match status {
-        InitiativeStatus::Proposed | InitiativeStatus::Planned => "backlog",
+        InitiativeStatus::Proposed => "backlog",
+        InitiativeStatus::Planned => "planned",
         InitiativeStatus::Active => "started",
         InitiativeStatus::Paused => "paused",
         InitiativeStatus::Completed => "completed",
@@ -1834,7 +1861,7 @@ fn initiatives_filter_menu() -> Markup {
     .collect();
     listing::rules_menu(
         "initiative-filter",
-        "Stage",
+        "Filter",
         &[("Stage", statuses), ("Health", health)],
     )
 }
@@ -1906,7 +1933,7 @@ pub fn initiatives_page(data: &InitiativesData) -> Markup {
                     }
                 }))
                 (initiative_list(data))
-                (listing::none_found("initiative", "Filter by name or description, or clear the status and health ticks."))
+                (listing::none_found("initiative", "Filter by name or description, or clear the stage and health ticks."))
                 (new_initiative_dialog())
             }
         },
@@ -2069,7 +2096,7 @@ fn document_places(
     places
 }
 
-fn new_document_dialog(documents: &[(usize, DocumentSummary)]) -> Markup {
+pub(super) fn new_document_dialog(documents: &[(usize, DocumentSummary)]) -> Markup {
     let places = document_places(documents, None);
     listing::dialog(
         "new-document",
@@ -2274,7 +2301,7 @@ fn doc_link_dialog(data: &DocumentData) -> Markup {
                             div role="tabpanel" #doc-link-panel-issue aria-labelledby="doc-link-tab-issue" {
                                 label.input-group {
                                     (shell::icon(ICON_SEARCH))
-                                    input.input #doc-link-filter type="search" autocomplete="off"
+                                    input.input #doc-link-filter type="search" autocomplete="off" data-pick-filter
                                         placeholder="Filter by number or title" aria-label="Filter issues";
                                 }
                                 div.pick-list role="radiogroup" aria-label="Issues" {

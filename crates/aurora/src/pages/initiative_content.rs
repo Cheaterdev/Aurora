@@ -5,10 +5,12 @@
 //! The forms of an idea are plain posts (see `ideas.rs`); those of any other
 //! initiative go through the script to the REST API.
 
+use aurora_store::documents::DocumentSummary;
 use aurora_store::idea_tracing::TaskState;
 use aurora_store::ideas::{AuthorKind, LinkKind, RequirementKind, RequirementStatus};
 use aurora_store::initiative_content::InitiativeRequirement;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, Progress};
+use aurora_store::issues::Issue;
 use maud::{Markup, html};
 
 use super::data::InitiativeData;
@@ -19,8 +21,8 @@ use super::runs_view::{ICON_CHECK, ICON_X};
 use super::settings_parts::{card, quiet};
 use super::time::when_tag;
 use super::view::{
-    health_key, health_text, may_change, picker_at, picker_field, state_icon, status_items,
-    waiting_chip,
+    NewIssue, health_key, health_text, may_change, new_document_dialog, new_issue_dialog,
+    picker_at, picker_field, state_icon, status_items, waiting_chip,
 };
 use super::workflow_editor_view::ICON_BACK;
 use super::{listing, shell};
@@ -31,6 +33,8 @@ const REQUIREMENT: &str = "edit-requirement";
 const LINK: &str = "link-initiative";
 const DELETE: &str = "delete-initiative";
 const HOW: &str = "initiative-how";
+const ADD_ISSUES: &str = "add-issues";
+const ADD_DOCUMENTS: &str = "add-documents";
 
 pub(super) const NOT_YOURS: &str = "Only the owner or an approver of this project can do this.";
 
@@ -85,6 +89,40 @@ pub(super) fn kind_mark(kind: RequirementKind) -> Markup {
 /// Whether the reader is offered the forms that change the text.
 fn may_edit(data: &InitiativeData) -> bool {
     data.idea.as_ref().is_none_or(|idea| idea.may_edit)
+}
+
+// ---- adding issues and documents ----
+
+/// The issues of the project that are not in this initiative.
+fn other_issues(data: &InitiativeData) -> impl Iterator<Item = &Issue> {
+    let own = data.detail.view.initiative.id;
+    data.issues
+        .iter()
+        .filter(move |issue| issue.initiative_id != Some(own))
+}
+
+fn other_documents(data: &InitiativeData) -> impl Iterator<Item = &DocumentSummary> {
+    data.documents
+        .iter()
+        .map(|(_, document)| document)
+        .filter(|d| !data.detail.documents.iter().any(|linked| linked.id == d.id))
+}
+
+/// "New issue" and "Add existing", each only when it has something to offer.
+fn issue_buttons(data: &InitiativeData, first: &str, size: Option<&str>) -> Markup {
+    let column = data.columns.first().filter(|_| !data.types.is_empty());
+    html! {
+        @if let Some(column) = column {
+            button.btn data-variant=(first) data-size=[size] type="button" data-action="new-issue"
+                data-column-id=(column.id) aria-controls="new-issue" {
+                (shell::icon(listing::ICON_PLUS)) "New issue"
+            }
+        }
+        @if other_issues(data).next().is_some() {
+            button.btn data-variant="outline" data-size=[size] type="button" data-action="open-dialog"
+                data-dialog=(ADD_ISSUES) aria-controls=(ADD_ISSUES) { "Add existing" }
+        }
+    }
 }
 
 // ---- the stage ----
@@ -220,7 +258,10 @@ fn next_step(data: &InitiativeData) -> Next {
             1,
             listing::ICON_CHECK_ALL,
             "Done",
-            html! { "Nothing is left to do." },
+            still_open(data).map_or_else(
+                || html! { "Nothing is left to do." },
+                |open| html! { "Still open: " (open) "." },
+            ),
             html! {},
         ),
         InitiativeStatus::Canceled => next(
@@ -234,14 +275,17 @@ fn next_step(data: &InitiativeData) -> Next {
             0,
             listing::ICON_PLUS,
             "Next: add issues",
-            html! { "Pick this initiative on an issue's page." },
-            html! {},
+            html! { "Create one here, or add issues that exist already." },
+            issue_buttons(data, "primary", None),
         ),
         _ if progress.done == progress.total => next(
             4,
             listing::ICON_HAND,
             "Next: mark it done",
-            html! { "Every issue is finished." },
+            html! {
+                "Every issue is finished."
+                @if let Some(open) = still_open(data) { " Still open: " (open) "." }
+            },
             set(InitiativeStatus::Completed, "Mark done"),
         ),
         InitiativeStatus::Planned => next(
@@ -259,6 +303,32 @@ fn next_step(data: &InitiativeData) -> Next {
             html! {},
         ),
     }
+}
+
+/// What is unfinished, as "1 issue, 2 requirements"; `None` when nothing is.
+fn still_open(data: &InitiativeData) -> Option<String> {
+    let progress = &data.detail.view.progress;
+    let questions = open_questions(data).len();
+    let requirements = data
+        .detail
+        .requirements
+        .iter()
+        .filter(|r| r.kind != RequirementKind::Question && r.status == RequirementStatus::Open)
+        .count();
+    let parts: Vec<String> = [
+        (
+            usize::try_from(progress.total - progress.done).unwrap_or(0),
+            "issue",
+            "issues",
+        ),
+        (requirements, "requirement", "requirements"),
+        (questions, "question", "questions"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| listing::count(n, one, many))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// "2 in progress, 1 not started."
@@ -651,15 +721,16 @@ fn issues_card(data: &InitiativeData) -> Markup {
     let count = usize::try_from(data.detail.total).unwrap_or(0);
     html! {
         div #initiative-progress {
-            (card("issues-h", "Issues", (!empty).then_some(count), &about, html! {}, html! {
+            (card("issues-h", "Issues", (!empty).then_some(count), &about,
+                issue_buttons(data, "outline", Some("sm")), html! {
                 section {
                     @if empty {
                         (quiet(listing::ICON_LOG, html! {
                             strong { "No issues yet" }
                             @if data.idea.is_some() {
-                                "They appear when the plan is accepted, or when you pick this initiative on an issue's page."
+                                "They appear when the plan is accepted, or when you add them here."
                             } @else {
-                                "Pick this initiative on an issue's page to add it."
+                                "Create one here, or add issues that exist already."
                             }
                         }, html! {}))
                     } @else {
@@ -694,10 +765,13 @@ fn issues_card(data: &InitiativeData) -> Markup {
 fn version_text(data: &InitiativeData) -> String {
     let initiative = &data.detail.view.initiative;
     let version = initiative.version;
+    // Turned back into a sketch, an earlier approval no longer counts.
+    if initiative.sketch {
+        return format!("{version}, not approved");
+    }
     match initiative.approved_version {
         Some(approved) if approved == version => format!("{version}, approved"),
         Some(approved) => format!("{version}, approved {approved}"),
-        None if initiative.sketch => format!("{version}, not approved"),
         None => version.to_string(),
     }
 }
@@ -829,11 +903,20 @@ fn documents_card(data: &InitiativeData) -> Markup {
         "Documents",
         None,
         "",
-        html! {},
+        html! {
+            button.btn data-variant="outline" data-size="sm" type="button" data-action="open-dialog"
+                data-dialog="new-document" aria-controls="new-document" {
+                (shell::icon(listing::ICON_PLUS)) "New"
+            }
+            @if other_documents(data).next().is_some() {
+                button.btn data-variant="outline" data-size="sm" type="button" data-action="open-dialog"
+                    data-dialog=(ADD_DOCUMENTS) aria-controls=(ADD_DOCUMENTS) { "Add existing" }
+            }
+        },
         html! {
             section {
                 @if documents.is_empty() && report.is_none() {
-                    p.hint { "None. Link one from the document's page." }
+                    p.hint { "None yet" }
                 } @else {
                     ul.ini-list {
                         @for doc in documents {
@@ -871,7 +954,7 @@ fn edit_dialog(data: &InitiativeData) -> Markup {
         _ => None,
     };
     let (title, body) = draft.unwrap_or((&initiative.name, &initiative.description));
-    let about = if initiative.approved_version.is_some() {
+    let about = if initiative.approved_version.is_some() && !initiative.sketch {
         "Saving makes a new version, which needs approval again."
     } else {
         "Saving makes a new version."
@@ -975,6 +1058,79 @@ fn requirement_dialog(data: &InitiativeData) -> Markup {
                 }
             } @else {
                 form data-form="initiative-requirement" { (parts) }
+            }
+        },
+    )
+}
+
+/// A dialog with a filter over tickable lines; the script adds what is ticked.
+fn pick_dialog(
+    id: &str,
+    form: &str,
+    title: &str,
+    about: &str,
+    what: &str,
+    lines: Markup,
+) -> Markup {
+    listing::dialog(
+        id,
+        false,
+        html! {
+            form data-form=(form) {
+                (listing::dialog_parts(id, title, about, html! {
+                    section {
+                        label.input-group {
+                            (shell::icon(listing::ICON_SEARCH))
+                            input.input type="search" autocomplete="off" data-pick-filter
+                                placeholder="Filter" aria-label={ "Filter " (what) };
+                        }
+                        div.pick-list role="group" aria-label=(what) { (lines) }
+                        p.field-msg role="alert" {}
+                    }
+                    footer { (listing::cancel()) button.btn type="submit" { "Add" } }
+                }))
+            }
+        },
+    )
+}
+
+fn add_issues_dialog(data: &InitiativeData) -> Markup {
+    let held = |id: i64| data.others.iter().find(|other| other.id == id);
+    pick_dialog(
+        ADD_ISSUES,
+        "initiative-add-issues",
+        "Add issues",
+        "An issue belongs to one initiative: adding it moves it here.",
+        "issues",
+        html! {
+            @for issue in other_issues(data) {
+                label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
+                    input type="checkbox" name="issue" value=(issue.number);
+                    span.ident { (issue.identifier) }
+                    span.name { (issue.title) }
+                    @if let Some(other) = issue.initiative_id.and_then(held) {
+                        span.linked { "in " (other.name) }
+                    }
+                }
+            }
+        },
+    )
+}
+
+fn add_documents_dialog(data: &InitiativeData) -> Markup {
+    pick_dialog(
+        ADD_DOCUMENTS,
+        "initiative-add-documents",
+        "Add documents",
+        "The agents working on this initiative's cards get them.",
+        "documents",
+        html! {
+            @for document in other_documents(data) {
+                label data-filter=(document.title.to_lowercase()) {
+                    input type="checkbox" name="document" value=(document.id);
+                    (shell::icon(listing::ICON_DOC))
+                    span.name { (document.title) }
+                }
             }
         },
     )
@@ -1196,6 +1352,21 @@ pub(super) fn body(data: &InitiativeData) -> Markup {
                     (edit_dialog(data))
                     (requirement_dialog(data))
                 }
+                @if !data.types.is_empty() {
+                    (new_issue_dialog(&NewIssue {
+                        project: &data.project,
+                        columns: &data.columns,
+                        types: &data.types,
+                        labels: &data.labels,
+                        users: &data.users,
+                        contexts: &data.contexts,
+                        initiatives: &data.others,
+                        initiative: Some(data.detail.view.initiative.id),
+                    }))
+                }
+                @if other_issues(data).next().is_some() { (add_issues_dialog(data)) }
+                (new_document_dialog(&data.documents))
+                @if other_documents(data).next().is_some() { (add_documents_dialog(data)) }
                 @if data.others.len() > 1 { (link_dialog(data)) }
                 @if changeable { (delete_dialog()) }
                 @if let Some(idea) = idea { (ideas_view::dialogs(idea)) }

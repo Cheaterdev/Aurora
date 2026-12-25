@@ -10823,6 +10823,15 @@ a.diff-num:focus-visible {
 
 .ini-acts {
   flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* The pick dialogs of an initiative's page. */
+:is(#add-issues, #add-documents) section {
+  display: grid;
+  gap: 10px;
 }
 
 .ini-requirements {
@@ -11379,6 +11388,10 @@ a.diff-num:focus-visible {
 
   .ini-acts:empty {
     display: none;
+  }
+
+  .ini-acts > * {
+    flex: 1 0 100%;
   }
 
   .ini-acts .btn {

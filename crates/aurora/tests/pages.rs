@@ -1774,6 +1774,77 @@ async fn initiatives_page_lists_progress_health_and_a_create_form() {
 }
 
 #[tokio::test]
+async fn initiative_page_adds_issues_and_documents_and_its_states_agree() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let id = initiative(
+        &server,
+        &cookie,
+        json!({"name": "Offline", "status": "proposed"}),
+    )
+    .await;
+    let path = format!("/p/WEB/initiatives/{id}");
+    let api = format!("/projects/WEB/initiatives/{id}");
+    let (status, made) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/documents",
+            json!({"title": "Plan"}),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let (status, made) = server
+        .api(
+            &cookie,
+            "POST",
+            &format!("{api}/requirements"),
+            json!({"kind": "must", "text": "Works offline"}),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let (status, made) = server
+        .api(&cookie, "POST", &format!("{api}/approve"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{made}");
+
+    // The step after approval is taken on the page.
+    let body = get(server.addr, &path, Some(&cookie)).await.body;
+    assert!(body.contains("Next: add issues"), "{body}");
+    for wanted in [
+        r#"data-action="new-issue""#,
+        r#"data-form="add-issue""#,
+        r#"data-form="initiative-add-issues""#,
+        r#"data-form="new-document""#,
+        r#"data-form="initiative-add-documents""#,
+    ] {
+        assert!(body.contains(wanted), "{wanted}: {body}");
+    }
+    // A new issue starts on this initiative.
+    assert!(body.contains(&format!(r#"name="initiative" value="{id}""#)));
+
+    // A sketch again: the earlier approval no longer counts.
+    let (status, made) = server
+        .api(&cookie, "PATCH", &api, json!({"status": "proposed"}))
+        .await;
+    assert_eq!(status, 200, "{made}");
+    let body = get(server.addr, &path, Some(&cookie)).await.body;
+    assert!(body.contains("Next: approve this sketch"), "{body}");
+    assert!(body.contains(", not approved"), "{body}");
+
+    // Done says what was left open.
+    let (status, made) = server
+        .api(&cookie, "PATCH", &api, json!({"status": "completed"}))
+        .await;
+    assert_eq!(status, 200, "{made}");
+    let body = get(server.addr, &path, Some(&cookie)).await.body;
+    assert!(body.contains("Still open: 1 requirement."), "{body}");
+    assert!(!body.contains("Nothing is left to do"), "{body}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn initiative_page_has_editable_fields_progress_and_its_issues() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;

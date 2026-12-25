@@ -291,6 +291,14 @@ pub struct InitiativeData {
     pub may_approve: bool,
     /// What the initiative holds as an idea, once it is planned as one.
     pub idea: Option<super::ideas::IdeaData>,
+    /// What the dialogs that create or add issues and documents offer.
+    pub issues: Vec<Issue>,
+    pub types: Vec<IssueType>,
+    pub labels: Vec<Label>,
+    pub users: Vec<User>,
+    pub contexts: Vec<aurora_store::project_contexts::ProjectContext>,
+    /// In tree order.
+    pub documents: Vec<(usize, DocumentSummary)>,
     pub last_event: i64,
 }
 
@@ -646,6 +654,12 @@ pub fn load_initiative(
         columns: projects::list_columns(conn, key)?,
         limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
         idea: None,
+        issues: all_issues(conn, key)?,
+        types: projects::list_issue_types(conn, key)?,
+        labels: projects::list_labels(conn, key)?,
+        users: auth::list_users(conn)?,
+        contexts: aurora_store::project_contexts::list(conn, key)?,
+        documents: documents::in_tree_order(documents::list_documents(conn, key, false)?),
         last_event,
     })
 }

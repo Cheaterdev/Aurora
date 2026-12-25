@@ -2265,15 +2265,18 @@
       var labels = $$('#ni-labels-menu [aria-checked="true"]').map(function (item) { return Number(item.dataset.value); });
       if (labels.length) { payload.labels = labels; }
       return api('POST', '/projects/' + encodeURIComponent(project) + '/issues', payload).then(function (made) {
+        // An initiative's page follows the event stream while the dialog stays open.
+        var onInitiative = page === 'initiative';
         if (el.again.checked) {
           // The rest stays as it was, for the next issue of the same kind.
           el.title.value = '';
           el.description.value = '';
           message($('.field-msg', form), 'Created ' + made.identifier, 'saved');
           el.title.focus();
-          return refreshBoard(true);
+          return onInitiative ? undefined : refreshBoard(true);
         }
         form.closest('dialog').close();
+        if (onInitiative) { return showInitiative(); }
         // The board first: closing the panel puts the focus on the card there.
         return refreshBoard(true).then(function () { openNewCard(made.number); });
       });
@@ -2340,7 +2343,26 @@
       var payload = { title: form.elements.title.value.trim() };
       if (form.elements.parent.value) { payload.parent = Number(form.elements.parent.value); }
       return api('POST', '/projects/' + encodeURIComponent(project) + '/documents', payload).then(function (made) {
-        location.href = documentsPath() + '/' + made.id;
+        var open = function () { location.href = documentsPath() + '/' + made.id; };
+        if (page !== 'initiative') { open(); return; }
+        return api('POST', documentApi(made.id) + '/links', { initiative: Number(body.dataset.initiativeId) })
+          .then(open, function (err) {
+            // Sending the form again would make a second document.
+            form.closest('dialog').close();
+            message($('#page-msg'), 'The document was created but not linked: ' + err.message, 'error');
+          });
+      });
+    },
+    'initiative-add-issues': function (form) {
+      var initiative = Number(body.dataset.initiativeId);
+      return addTicked(form, 'issue', 'Tick at least one issue.', function (number) {
+        return api('PATCH', '/projects/' + encodeURIComponent(project) + '/issues/' + number, { initiative: initiative });
+      });
+    },
+    'initiative-add-documents': function (form) {
+      var initiative = Number(body.dataset.initiativeId);
+      return addTicked(form, 'document', 'Tick at least one document.', function (id) {
+        return api('POST', documentApi(id) + '/links', { initiative: initiative });
       });
     },
     'save-document': function (form) {
@@ -2402,6 +2424,18 @@
 
   function issuePath() {
     return '/projects/' + encodeURIComponent(project) + '/issues/' + cardNumber();
+  }
+
+  // One request for each ticked line, in turn. A line that went through is
+  // unticked, so sending again after a refusal asks only for the rest.
+  function addTicked(form, name, none, send) {
+    var boxes = $$('input[name="' + name + '"]:checked', form);
+    if (!boxes.length) { return Promise.reject(new Error(none)); }
+    return boxes.reduce(function (before, box) {
+      return before.then(function () {
+        return send(Number(box.value)).then(function () { box.checked = false; box.disabled = true; });
+      });
+    }, Promise.resolve()).then(showInitiative);
   }
 
   function nullableNumber(value) { return value === '' ? null : Number(value); }
@@ -2778,6 +2812,8 @@
       if (button.dataset.formAction) { form.setAttribute('action', button.dataset.formAction); }
       $$('.picker', form).forEach(function (picker) { setPicker(picker, picker.dataset.default); });
       $$('.field-msg', form).forEach(function (out) { message(out, ''); });
+      // The reset emptied the filter.
+      $$('.pick-list label', form).forEach(function (line) { line.hidden = false; });
       Object.keys(button.dataset).forEach(function (key) {
         if (key.indexOf('fill') !== 0 || key.length < 5) { return; }
         var field = form.elements[key.charAt(4).toLowerCase() + key.slice(5)];
@@ -3132,6 +3168,7 @@
           if (same && area.value !== area.defaultValue) { same.value = area.value; }
         });
         current.replaceWith(next);
+        colorize(next);
         localizeTimes(next);
         $$('[data-field]', next).forEach(remember);
       });
@@ -3311,11 +3348,11 @@
     }
   });
 
-  // The link window's filter; a number matches the issue with that number.
+  // The filter over a list of lines to pick; a number matches the issue with that number.
   document.addEventListener('input', function (event) {
-    if (event.target.id !== 'doc-link-filter') { return; }
+    if (!event.target.hasAttribute('data-pick-filter')) { return; }
     var words = event.target.value.trim().toLowerCase();
-    $$('#doc-link-panel-issue .pick-list label').forEach(function (line) {
+    $$('.pick-list label', event.target.closest('[role="tabpanel"], form')).forEach(function (line) {
       line.hidden = words !== '' && line.dataset.filter.indexOf(words) === -1;
     });
   });
