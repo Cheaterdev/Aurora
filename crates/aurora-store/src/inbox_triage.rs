@@ -395,6 +395,38 @@ pub fn defer(
     Ok(true)
 }
 
+/// Takes a run that ended badly out of the inbox. A repeat changes nothing.
+pub fn dismiss_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    run_id: i64,
+) -> Result<(), StoreError> {
+    person_only(actor, "dismiss a run")?;
+    let project = get_project(tx, project_key)?;
+    let changed = tx.execute(
+        "UPDATE run SET dismissed = ?1
+         WHERE id = ?2 AND dismissed IS NULL
+           AND issue_id = (SELECT id FROM issue WHERE project_id = ?3 AND number = ?4)",
+        params![now, run_id, project.id, number],
+    )?;
+    if changed > 0 {
+        emit(
+            tx,
+            now,
+            actor,
+            project.id,
+            "run",
+            run_id,
+            "run.dismissed",
+            &json!({ "number": number }),
+        )?;
+    }
+    Ok(())
+}
+
 /// The newest `limit` history entries (at most [`MAX_HISTORY`]), newest first.
 pub fn history(conn: &Connection, limit: i64) -> Result<Vec<Entry>, StoreError> {
     let mut stmt = conn.prepare(

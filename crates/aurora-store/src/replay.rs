@@ -1164,6 +1164,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "idea.approver_removed" => {}
         // The inbox's assignment and deferral are not modelled here.
         "inbox.assigned" | "inbox.deferred" => {}
+        // Only takes a run's item out of the inbox.
+        "run.dismissed" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())

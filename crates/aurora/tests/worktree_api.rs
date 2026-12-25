@@ -589,7 +589,8 @@ async fn a_failing_process_is_failed_even_when_it_asks() {
     assert_eq!(run["outcome"], "failed", "{run}");
     assert_eq!(run["outcome_reason"], "the process exited with code 3");
     let notified = server.owner("GET", "/notifications", None).await;
-    assert_eq!(notified["unread"], 0);
+    assert_eq!(notified["unread"], 1);
+    assert_eq!(notified["notifications"][0]["outcome"], "failed");
     assert_consistent(&server);
 }
 
@@ -653,8 +654,10 @@ async fn a_budget_stop_and_a_cancel_have_their_own_outcomes() {
         .await;
     let runs = server.finished(2).await;
     assert_eq!(runs[1]["outcome"], "canceled", "{}", runs[1]);
+    // The budget stop is told; a person's own cancel is not.
     let notified = server.owner("GET", "/notifications", None).await;
-    assert_eq!(notified["unread"], 0);
+    assert_eq!(notified["unread"], 1);
+    assert_eq!(notified["notifications"][0]["outcome"], "stopped_by_budget");
     assert_consistent(&server);
 }
 

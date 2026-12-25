@@ -4185,7 +4185,8 @@ null when the working copy was not inspected), never paths or the agent's words.
 The caller's own notifications: `{"unread": n, "notifications": [{id, kind,
 run_id, firing_id, issue, outcome, reason, created, read_at}]}`, newest first,
 at most 100. One is made for every enabled owner and member when a run ends
-`needs_person` or `limit_reached` (`kind` is that outcome, with `run_id`), when
+`needs_person`, `limit_reached`, `failed`, `interrupted` or
+`stopped_by_budget` (`kind` is that outcome, with `run_id`), when
 a workflow link waits for confirmation (`kind` is `confirmation`), when one
 stops at a limit and marks its card (`kind` is `workflow_limit`), when a
 workflow pauses itself (`kind` is `workflow_paused`) and when a card [waits too
@@ -4195,7 +4196,7 @@ words in `reason`), and about an [idea](#ideas) with new questions (`kind` is
 `idea_questions`) or one whose planning reached its round limit (`kind` is
 `idea_breakdown`), both with an empty `issue` and the idea named in `reason`. All
 but
-the two run kinds have a null `run_id` and `outcome`. `confirmation` and
+the run kinds have a null `run_id` and `outcome`. `confirmation` and
 `workflow_limit` have a `firing_id` and a `reason` that says whether the link or
 marker still waits. A pause has a null `firing_id`, the words of the pause as its
 `reason`, and an `issue` that is empty when no card set it off. A waiting card
@@ -4462,7 +4463,7 @@ for a person. Reading only; the actions, assignment and deferral are on the
 
 Read scope. The items of the `/inbox` page, with its filters as query
 parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
-`review_request`, `validation_failed`, `outside_paths`, `link_confirmation`,
+`run_failed`, `review_request`, `validation_failed`, `outside_paths`, `link_confirmation`,
 `workflow_limit`, `held`, `idea_questions`,
 `idea_breakdown`; an item matches when any of its signals has that kind). An
 empty value is no filter. The answer is `{"count", "items", "deferred"}`:
@@ -4480,7 +4481,7 @@ is `card` or `idea`; `label` is `KEY-n` or `KEY idea n`; `link` is the page of
 the card or idea; `since` (milliseconds) is the oldest signal's start and
 `age_ms` the time since. `signals` lists every cause, most pressing first, each
 `{kind, since, reason, blocks, run_id, firing_id, review_id, link}` (`run_id`
-for `needs_person`, `firing_id` for the two workflow kinds, `review_id` and
+for `needs_person` and `run_failed`, `firing_id` for the two workflow kinds, `review_id` and
 `link`, the card's change page, for `review_request`, else `null`). A
 `review_request` item is in the inbox of the requested person only: the key's
 own user. A `validation_failed` item of a card assigned to a person is in that

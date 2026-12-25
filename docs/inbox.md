@@ -43,6 +43,7 @@ permission checks:
 |---|---|---|
 | `confirmation` | Confirm, Send back (with a reason) | `confirmation::confirm`, `confirmation::send_back` (the confirmation endpoints) |
 | `needs_person` | Answer: a comment on the card | `comments::add_comment` (a comment on the card) |
+| `run_failed` | Dismiss | `inbox_triage::dismiss_run` (only the inbox offers it; event `run.dismissed`) |
 | `review_request` | Review the change: a link to the card's change page, where the decision is made | `reviews::decide` (the change page's review form) |
 | `validation_failed` | none: a later run of the definition on the card must pass | |
 | `outside_paths` | Look at the files: a link to the card's change page, where the owner can allow them | `write_limit::override_paths` (the change page) |
@@ -106,6 +107,7 @@ refused.
 | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 | `needs_person` (uncommitted work) | a successful run left files uncommitted in its working copy and is still the card's newest run; also on a completed card | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
+| `run_failed` | the card's newest run failed, was interrupted or was stopped by a budget | a newer run (also a queued one), a person moving the card to another column after the run ended, Dismiss. A comment does not resolve it, nor does a move by an agent or the server, such as the one that returns an interrupted run's card to the unstarted column |
 | `review_request` | the viewer, a person, was asked to review the newest revision of the card's change and has not decided on it | their decision, a newer revision (its review asks again, as one item), the review rejected, the change integrated or abandoned |
 | `validation_failed` | a validation run failed on the card's change; also on a completed card | a later run of the same definition on the card passing; archiving or canceling the card |
 | `outside_paths` | the newest revision of the card's change has files outside its context's paths; also on a completed card | the owner allowing that revision, the change integrated or abandoned; archiving or canceling the card |

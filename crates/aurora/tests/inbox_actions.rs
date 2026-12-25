@@ -427,6 +427,42 @@ async fn the_page_offers_the_actions_of_each_kind() {
 }
 
 #[tokio::test]
+async fn a_failed_run_is_dismissed_from_the_inbox() {
+    let s = Server::start().await;
+    let run = s
+        .store
+        .write(|tx| {
+            let now = aurora_store::now_millis();
+            tx.execute(
+                "INSERT INTO run (agent_id, issue_id, project_id, reason, status, boot_id,
+                                  message, created, queued_at, started, finished, duration_ms,
+                                  error, outcome)
+                 SELECT a.id, i.id, i.project_id, 'manual', 'failed', 'boot', 'hi', ?1, ?1, ?1,
+                        ?1, 0, 'it broke', 'failed'
+                 FROM issue i, agent a WHERE i.number = 1",
+                [now],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+        .unwrap()
+        .to_string();
+    let body = s.page("/inbox").await;
+    assert!(body.contains("name=\"action\" value=\"dismiss_run\""));
+    assert!(body.contains("the run of bot failed"));
+
+    let to = s.act("card", 1, "dismiss_run", &[("run", &run)]).await;
+    assert_eq!(to, "/inbox?done=run_dismissed");
+    assert!(!s.page("/inbox").await.contains("the run of bot failed"));
+    assert!(s.page(&to).await.contains("dismissed a failed run on"));
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM event WHERE kind = 'run.dismissed'")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn confirm_and_send_back_change_the_card_as_its_own_page_does() {
     let s = Server::start().await;
     let to = s.act("card", 1, "confirm", &[]).await;

@@ -541,8 +541,10 @@ uncommitted. A `success` with uncommitted changes stays `success`, has
 `uncommitted: true`, is shown as "Finished with uncommitted changes" and waits
 in the inbox (see "The first message").
 
-**Notifications.** A run that ends `needs_person` or `limit_reached` notifies
-every owner and member (the **Notifications** page).
+**Notifications.** A run that ends `needs_person`, `limit_reached`, `failed`,
+`interrupted` or `stopped_by_budget` notifies every owner and member (the
+**Notifications** page). A card whose newest run failed, was interrupted or was
+stopped by a budget also waits in the [inbox](inbox.md#item-kinds).
 
 ## Continuing earlier work
 

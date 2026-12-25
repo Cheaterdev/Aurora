@@ -100,7 +100,7 @@ impl RunOutcome {
 
     /// Whether the people who can act are told about it.
     pub fn notifies(self) -> bool {
-        matches!(self, RunOutcome::NeedsPerson | RunOutcome::LimitReached)
+        !matches!(self, RunOutcome::Success | RunOutcome::Canceled)
     }
 }
 

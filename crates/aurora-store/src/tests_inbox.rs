@@ -454,6 +454,154 @@ async fn a_run_that_needs_a_person_waits_until_answered_or_superseded() {
     assert!(w.items().await.is_empty());
 }
 
+impl World {
+    /// A run of the agent on the card that is finished at `at + 1`.
+    async fn end_run(&self, number: i64, at: i64, outcome: Outcome) -> i64 {
+        let agent_id = self.agent_id;
+        self.write(move |tx, owner, _| {
+            let created = runs::create_run(
+                tx,
+                at,
+                Some(owner.user_id),
+                runs::NewRun {
+                    agent_id,
+                    project: KEY.into(),
+                    number,
+                    reason: runs::RunReason::Manual,
+                    trigger_event_id: None,
+                    message: Some("go".into()),
+                    template_source: None,
+                    template_id: None,
+                    edited: false,
+                    boot_id: "boot".into(),
+                    failed: None,
+                    worktree_root: None,
+                    base_branch: None,
+                    comment_id: None,
+                    limits: None,
+                },
+            )?;
+            let id = created.run.id;
+            assert!(runs::finish_run(tx, at + 1, None, id, outcome.clone())?);
+            // A repeat changes nothing and tells nobody twice.
+            assert!(!runs::finish_run(tx, at + 2, None, id, outcome)?);
+            Ok(id)
+        })
+        .await
+    }
+
+    /// The notifications about the run, by kind.
+    async fn told(&self, run_id: i64) -> Vec<String> {
+        self.store
+            .read(move |c| {
+                let mut stmt = c.prepare("SELECT kind FROM notification WHERE run_id = ?1")?;
+                let rows = stmt.query_map([run_id], |r| r.get(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+fn ended(status: RunStatus) -> Outcome {
+    Outcome::new(status)
+}
+
+fn over_budget() -> Outcome {
+    let mut outcome = Outcome::new(RunStatus::Canceled);
+    outcome.budget_stop = Some(runs::BudgetStop {
+        limit: runs::BudgetLimit::Cost,
+        max: 1,
+        observed: 2,
+    });
+    outcome
+}
+
+#[tokio::test]
+async fn a_run_that_ended_badly_waits_and_is_told() {
+    let w = world(4).await;
+    let failed = w.end_run(1, 20, ended(RunStatus::Failed)).await;
+    let interrupted = w.end_run(2, 20, ended(RunStatus::Interrupted)).await;
+    let budget = w.end_run(3, 20, over_budget()).await;
+    let canceled = w.end_run(4, 20, ended(RunStatus::Canceled)).await;
+
+    for (number, run, kind, words) in [
+        (1, failed, "failed", "the run of bot failed"),
+        (2, interrupted, "interrupted", "was interrupted"),
+        (3, budget, "stopped_by_budget", "stopped by a budget"),
+    ] {
+        let item = w.items().await.into_iter().find(|i| i.number == number);
+        let item = item.unwrap();
+        assert_eq!(item.kind, Kind::RunFailed);
+        assert_eq!(item.signals[0].run_id, Some(run));
+        assert!(item.reason.contains(words), "{}", item.reason);
+        assert_eq!(w.told(run).await, vec![kind.to_string()]);
+    }
+    assert!(w.card(4).await.is_empty());
+    assert!(w.told(canceled).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_that_ended_badly_leaves_by_a_newer_run_a_persons_move_or_dismissal() {
+    let w = world(5).await;
+    let mut ids = Vec::new();
+    for n in 1..=5 {
+        ids.push(w.end_run(n, 20, ended(RunStatus::Failed)).await);
+    }
+
+    // An agent's move and a person's comment settle nothing.
+    let done = w.done;
+    let todo = w.todo;
+    let started = w
+        .write(move |tx, _, agent| {
+            let columns = projects::list_columns(tx, KEY)?;
+            let started = columns
+                .iter()
+                .find(|c| c.state_type == StateType::Started)
+                .unwrap()
+                .id;
+            issues::move_issue(tx, 30, agent, KEY, 1, target(started))?;
+            Ok(started)
+        })
+        .await;
+    w.write(|tx, owner, _| {
+        let body = "Looking.".into();
+        comments::add_comment(tx, 30, owner, KEY, 1, NewComment { body, parent: None })
+    })
+    .await;
+    assert_eq!(w.card(1).await, vec![Kind::RunFailed]);
+
+    assert_ne!(started, todo);
+    w.write(move |tx, owner, _| issues::move_issue(tx, 31, owner, KEY, 1, target(todo)))
+        .await;
+    assert!(w.card(1).await.is_empty());
+
+    w.end_run(2, 40, ended(RunStatus::Succeeded)).await;
+    assert!(w.card(2).await.is_empty());
+
+    let run = ids[2];
+    for _ in 0..2 {
+        w.write(move |tx, owner, _| crate::inbox_triage::dismiss_run(tx, 50, owner, KEY, 3, run))
+            .await;
+    }
+    assert!(w.card(3).await.is_empty());
+    let events: i64 = w
+        .write(|tx, _, _| {
+            Ok(tx.query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'run.dismissed'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await;
+    assert_eq!(events, 1);
+
+    w.move_to(4, done).await;
+    assert!(w.card(4).await.is_empty());
+    w.archive(5).await;
+    assert!(w.items().await.is_empty());
+}
+
 #[tokio::test]
 async fn a_link_waiting_for_confirmation_waits_until_confirmed_or_rejected() {
     let w = world(3).await;
@@ -882,11 +1030,9 @@ async fn the_query_stays_cheap_and_indexed_on_a_large_board() {
         }
     }
 
-    assert!(
-        plan.iter()
-            .any(|line| line.contains("run_left_uncommitted")),
-        "{plan:#?}"
-    );
+    for index in ["run_left_uncommitted", "run_ended_badly"] {
+        assert!(plan.iter().any(|line| line.contains(index)), "{plan:#?}");
+    }
 
     let started = Instant::now();
     let items = w

@@ -10,6 +10,7 @@
 //! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 //! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 //! | `needs_person` (uncommitted) | a successful run left files uncommitted in its working copy and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
+//! | `run_failed` | the card's newest run failed, was interrupted or was stopped by a budget | a newer run, a person moving the card to another column after the run ended, Dismiss |
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
 //! | `validation_failed` | a validation run failed on the card's change (also on a completed card) | a later run of the same definition on the card passing; archiving or canceling the card |
@@ -55,6 +56,9 @@ pub enum Kind {
     Confirmation,
     /// A run ended asking a question or after being refused an action.
     NeedsPerson,
+    /// The card's newest run failed, was interrupted or was stopped by a
+    /// budget.
+    RunFailed,
     /// The viewer was asked to review the current revision of the card's
     /// change and has not decided yet.
     ReviewRequest,
@@ -76,9 +80,10 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
+        Kind::RunFailed,
         Kind::ReviewRequest,
         Kind::ValidationFailed,
         Kind::OutsidePaths,
@@ -93,6 +98,7 @@ impl Kind {
         match self {
             Kind::Confirmation => "confirmation",
             Kind::NeedsPerson => "needs_person",
+            Kind::RunFailed => "run_failed",
             Kind::ReviewRequest => "review_request",
             Kind::ValidationFailed => "validation_failed",
             Kind::OutsidePaths => "outside_paths",
@@ -108,6 +114,7 @@ impl Kind {
         Some(match text {
             "confirmation" => Kind::Confirmation,
             "needs_person" => Kind::NeedsPerson,
+            "run_failed" => Kind::RunFailed,
             "review_request" => Kind::ReviewRequest,
             "validation_failed" => Kind::ValidationFailed,
             "outside_paths" => Kind::OutsidePaths,
@@ -156,7 +163,7 @@ pub struct Signal {
     pub reason: String,
     /// What does not go on until a person acts.
     pub blocks: String,
-    /// The run of `needs_person`.
+    /// The run of `needs_person` and `run_failed`.
     pub run_id: Option<i64>,
     /// The workflow firing of `link_confirmation` and `workflow_limit`.
     pub firing_id: Option<i64>,
@@ -267,6 +274,34 @@ const SIGNALS: &str = concat!(
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
                          AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
+     UNION ALL
+     SELECT 'run_failed', p.key, 'card', i.number, i.title,
+            COALESCE(r.finished, r.created),
+            'the run of ' || u.name
+                || CASE r.outcome WHEN 'failed' THEN ' failed'
+                                  WHEN 'interrupted' THEN ' was interrupted'
+                                  ELSE ' was stopped by a budget' END
+                || CASE WHEN COALESCE(r.outcome_reason, '') = '' THEN ''
+                        ELSE ': ' || r.outcome_reason END,
+            'nothing more is done on the card until it is run again',
+            r.id, NULL, NULL, NULL
+     FROM run r INDEXED BY run_ended_badly
+     JOIN issue i ON i.id = r.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     JOIN agent a ON a.id = r.agent_id
+     JOIN user u ON u.id = a.user_id
+     WHERE r.outcome IN ('failed', 'interrupted', 'stopped_by_budget')
+       AND r.dismissed IS NULL AND ",
+    open_card!(),
+    "
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id)
+       AND NOT EXISTS (SELECT 1 FROM event e JOIN user h ON h.id = e.actor_id
+                       WHERE e.entity_kind = 'issue' AND e.entity_id = r.issue_id
+                         AND e.kind = 'issue.moved' AND h.kind = 'human'
+                         AND e.time >= COALESCE(r.finished, r.created)
+                         AND json_extract(e.payload_json, '$.from.column_id')
+                             <> json_extract(e.payload_json, '$.to.column_id'))
      UNION ALL
      SELECT 'review_request', p.key, 'card', i.number, i.title,
             rr.requested,

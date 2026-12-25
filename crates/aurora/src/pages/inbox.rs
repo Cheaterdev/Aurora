@@ -56,6 +56,12 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             listing::ICON_AT,
             3,
         ),
+        Kind::RunFailed => (
+            "Run failed",
+            "Runs that did not finish",
+            listing::ICON_WARN,
+            3,
+        ),
         Kind::ReviewRequest => ("Review request", "Changes to review", listing::ICON_HAND, 5),
         Kind::ValidationFailed => (
             "Validation failed",
@@ -191,6 +197,7 @@ fn notice(done: &str) -> Option<&'static str> {
         "link_confirmed" => "The workflow link is confirmed.",
         "link_rejected" => "The workflow link is rejected.",
         "dismissed" => "The marker is dismissed.",
+        "run_dismissed" => "The run is dismissed from the inbox.",
         "question_answered" => "The question is answered.",
         "breakdown_accepted" => "The breakdown is accepted.",
         "breakdown_refused" => "The breakdown is refused and goes back to planning.",
@@ -309,6 +316,14 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                         (text_form(item, filter, "answer", html! {}, &format!("{base}-answer"),
                             "Answer", "Your answer (added to the card as a comment)",
                             "Post answer"))
+                    }
+                    Kind::RunFailed => {
+                        @for signal in item.signals.iter().filter(|s| s.kind == kind) {
+                            @if let Some(run) = signal.run_id {
+                                (button_form(item, filter, "dismiss_run", hidden("run", run),
+                                    "outline", "Dismiss"))
+                            }
+                        }
                     }
                     Kind::ReviewRequest => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {
@@ -615,6 +630,7 @@ fn history_line(entry: &Entry) -> Markup {
         "link_confirmed" => ("confirmed a workflow link on", ""),
         "link_rejected" => ("rejected a workflow link on", ""),
         "dismissed" => ("dismissed a workflow marker on", ""),
+        "run_dismissed" => ("dismissed a failed run on", ""),
         "question_answered" => ("answered a question on", ": "),
         "breakdown_accepted" => ("accepted the breakdown of", ""),
         "breakdown_refused" => ("refused the breakdown of", ": "),

@@ -33,6 +33,7 @@ enum Action {
     ConfirmLink(i64),
     RejectLink(i64),
     Dismiss(i64),
+    DismissRun(i64),
     AnswerQuestion(i64),
     Accept(i64),
     Refuse(i64),
@@ -49,6 +50,7 @@ impl Action {
             ("card", "confirm_link") => card(Action::ConfirmLink(form.firing?)),
             ("card", "reject_link") => card(Action::RejectLink(form.firing?)),
             ("card", "dismiss") => card(Action::Dismiss(form.firing?)),
+            ("card", "dismiss_run") => card(Action::DismissRun(form.run?)),
             ("idea", "answer_question") => idea(Action::AnswerQuestion(form.question?)),
             ("idea", "accept") => idea(Action::Accept(form.proposal?)),
             ("idea", "refuse") => idea(Action::Refuse(form.proposal?)),
@@ -65,6 +67,7 @@ impl Action {
             Action::ConfirmLink(_) => "link_confirmed",
             Action::RejectLink(_) => "link_rejected",
             Action::Dismiss(_) => "dismissed",
+            Action::DismissRun(_) => "run_dismissed",
             Action::AnswerQuestion(_) => "question_answered",
             Action::Accept(_) => "breakdown_accepted",
             Action::Refuse(_) => "breakdown_refused",
@@ -89,6 +92,10 @@ impl Action {
             Action::Answer => has(Kind::NeedsPerson),
             Action::ConfirmLink(id) | Action::RejectLink(id) => firing(Kind::LinkConfirmation, id),
             Action::Dismiss(id) => firing(Kind::WorkflowLimit, id),
+            Action::DismissRun(id) => item
+                .signals
+                .iter()
+                .any(|s| s.kind == Kind::RunFailed && s.run_id == Some(id)),
             Action::AnswerQuestion(_) => has(Kind::IdeaQuestions),
             Action::Accept(_) | Action::Refuse(_) => has(Kind::IdeaBreakdown),
         }
@@ -117,6 +124,7 @@ impl Action {
             Action::ConfirmLink(id) => workflow_engine::confirm(tx, now, by, key, id).map(drop),
             Action::RejectLink(id) => workflow_engine::reject(tx, now, by, key, id).map(drop),
             Action::Dismiss(id) => workflow_engine::dismiss(tx, now, by, key, id).map(drop),
+            Action::DismissRun(id) => inbox_triage::dismiss_run(tx, now, by, key, number, id),
             Action::AnswerQuestion(id) => answer_question(tx, by, key, number, id, text),
             Action::Accept(id) => idea_delivery::accept(tx, now, by, key, number, id).map(drop),
             Action::Refuse(id) => {
@@ -199,6 +207,7 @@ pub(super) struct ActForm {
     firing: Option<i64>,
     proposal: Option<i64>,
     question: Option<i64>,
+    run: Option<i64>,
     #[serde(default)]
     text: String,
     request_id: Option<String>,
@@ -232,6 +241,7 @@ pub(super) async fn act(
         form.firing,
         form.proposal,
         form.question,
+        form.run,
         text
     ])
     .to_string();

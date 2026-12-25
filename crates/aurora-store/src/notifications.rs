@@ -1,6 +1,6 @@
-//! What a person is told about without asking: a run that ended `needs_person`
-//! or `limit_reached`, a workflow link waiting for confirmation or stopped at a
-//! limit, a workflow that paused itself, and a card that waits too long for
+//! What a person is told about without asking: a run that ended `needs_person`,
+//! `limit_reached`, `failed`, `interrupted` or `stopped_by_budget`, a workflow
+//! link waiting for confirmation or stopped at a limit, a workflow that paused itself, and a card that waits too long for
 //! triage (written by `triage::notify_stuck`). One row per person and run, firing
 //! and kind, pause, or stay of a card, so repeating the write adds nothing.
 //! There are no
@@ -21,11 +21,12 @@ pub const MAX_LISTED: i64 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notification {
     pub id: i64,
-    /// `needs_person`, `limit_reached`, `confirmation`, `workflow_limit`,
+    /// A run's outcome (`needs_person`, `limit_reached`, `failed`,
+    /// `interrupted` or `stopped_by_budget`), `confirmation`, `workflow_limit`,
     /// `workflow_paused`, `triage_stuck`, `removal_reminder`, `idea_questions`,
     /// `idea_breakdown` or `review_comment`.
     pub kind: String,
-    /// Present for the two run kinds only, as is `outcome`.
+    /// Present for the run kinds only, as is `outcome`.
     pub run_id: Option<i64>,
     /// The workflow firing of `confirmation` and `workflow_limit`.
     pub firing_id: Option<i64>,

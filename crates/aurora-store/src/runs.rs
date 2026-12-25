@@ -1286,6 +1286,7 @@ pub fn create_run_choosing(
             "UPDATE run SET outcome = ?1, outcome_reason = ?2 WHERE id = ?3",
             params![RunOutcome::Failed, reason, id],
         )?;
+        notifications::add_for_run(tx, now, id, RunOutcome::Failed)?;
         emit_as(
             tx,
             now,

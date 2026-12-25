@@ -1023,7 +1023,7 @@ fn build_specs() -> Vec<Spec> {
                     ("project", string("Only items of this project")),
                     (
                         "kind",
-                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
+                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "run_failed", "review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
                     ),
                 ],
                 &[],

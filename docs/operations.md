@@ -583,7 +583,8 @@ a run from a database that was restored from a backup: look inside first.
 The inbox (`/inbox`, `GET /api/v1/inbox`, the MCP tool `get_inbox`) is
 computed on every read from the state that already records each decision:
 cards ready for confirmation, a card's newest run ending `needs_person` or
-succeeding with files left uncommitted,
+succeeding with files left uncommitted, or ending `failed`, `interrupted` or
+`stopped_by_budget`,
 workflow links waiting for confirmation, open "Waiting for a person" markers,
 cards carrying an enabled workflow's hold label, and ideas at `needs_answers`
 or `breakdown_proposed`. No item is stored, so there is no queue to repair or
