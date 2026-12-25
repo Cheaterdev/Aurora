@@ -277,6 +277,9 @@ pub struct Changes {
     pub subject: Option<String>,
     /// Files that differ between the base and `head`.
     pub recorded: Vec<ChangedFile>,
+    /// `recorded` could not be read in full, so it says nothing about what
+    /// did not change.
+    pub unlisted: bool,
     /// Files changed in the folder and not recorded, untracked ones included.
     pub unrecorded: Vec<ChangedFile>,
 }

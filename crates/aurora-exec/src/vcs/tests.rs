@@ -104,6 +104,7 @@ fn changes_count_moved_ahead_and_unrecorded_work() {
         moved: false,
         subject: None,
         recorded: Vec::new(),
+        unlisted: false,
         unrecorded: Vec::new(),
     };
     assert!(!clean.has_changes());
@@ -164,6 +165,7 @@ impl Provider for Fake {
             moved: false,
             subject: None,
             recorded: Vec::new(),
+            unlisted: false,
             unrecorded: Vec::new(),
         })
     }

@@ -6,8 +6,8 @@
 //!   has "limit changes to these paths" on: those paths plus the project's
 //!   shared ones, fixed for the run. The task's own areas do not extend it.
 //! * When the working copy is settled, the changed files outside the limit are
-//!   stored on the run. A list cut at [`areas::MAX_CHANGED_PATHS`] cannot be
-//!   checked and counts as outside.
+//!   stored on the run. A list cut at [`areas::MAX_CHANGED_PATHS`], or one
+//!   that could not be read, cannot be checked and counts as outside.
 //! * Integrating a revision brings every earlier revision of its change with
 //!   it, so a revision answers for the files of all of them.
 //! * The owner can allow one revision, with a reason; a newer one needs its
@@ -225,7 +225,7 @@ pub struct Allowed {
 pub struct Outside {
     /// Sorted, of this revision and the earlier ones of its change.
     pub files: Vec<String>,
-    /// A list of changed files was cut, so not all of them could be checked.
+    /// A list of changed files is incomplete, so not all could be checked.
     pub cut: bool,
     pub allowed: Option<Allowed>,
 }
@@ -247,7 +247,7 @@ impl Outside {
             if !text.is_empty() {
                 text.push_str("; ");
             }
-            text.push_str("too many files changed to check them all");
+            text.push_str("the list of changed files is incomplete");
         }
         text
     }

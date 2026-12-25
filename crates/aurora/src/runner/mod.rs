@@ -1290,7 +1290,7 @@ impl Runner {
         if found.has_changes() {
             return Some(
                 WorktreeEnd::kept(true, found.changed_files(), evidence.commit_count, None)
-                    .with_files(found.files(), false)
+                    .with_files(found.files(), found.unlisted)
                     .with_evidence(evidence),
             );
         }

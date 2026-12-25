@@ -4929,7 +4929,7 @@ fn run_side(data: &RunPageData) -> Markup {
                             p.hint { "and " (files.len() - 100) " more." }
                         }
                         @if run.changed_paths_cut {
-                            p.hint { "The list was cut at " (aurora_store::areas::MAX_CHANGED_PATHS) " files." }
+                            p.hint { "The list is incomplete." }
                         }
                     }
                 }

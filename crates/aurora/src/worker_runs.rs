@@ -521,8 +521,12 @@ impl CopyEnd {
             }
             CopyState::Removed => WorktreeEnd::removed(),
             CopyState::Kept => {
+                // Commits with no file named: the worker could not list them.
+                let committed =
+                    self.ahead > 0 || self.evidence.as_ref().is_some_and(|repo| repo.head_moved);
+                let cut = self.files_cut || (committed && self.files.is_empty());
                 WorktreeEnd::kept(self.has_changes, self.changed_files, self.ahead, note)
-                    .with_files(self.files, self.files_cut)
+                    .with_files(self.files, cut)
             }
         };
         if let Some(evidence) = self.evidence {
@@ -634,4 +638,31 @@ fn report_view(tx: &Transaction<'_>, run_id: i64) -> Result<Value, StoreError> {
 
 fn invalid(reason: &str) -> ApiError {
     StoreError::from(Rejection::Invalid(reason.into())).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end_of(report: Value) -> WorktreeEnd {
+        serde_json::from_value::<CopyEnd>(report)
+            .unwrap()
+            .into_end()
+    }
+
+    #[test]
+    fn commits_reported_without_files_make_the_list_incomplete() {
+        let ahead = json!({ "state": "kept", "has_changes": true, "ahead": 1 });
+        assert!(end_of(ahead).files_cut);
+        let marked = json!({
+            "state": "kept", "has_changes": true, "ahead": 1,
+            "files": ["a.txt"], "files_cut": true,
+        });
+        assert!(end_of(marked).files_cut);
+        let listed =
+            json!({ "state": "kept", "has_changes": true, "ahead": 1, "files": ["a.txt"] });
+        assert!(!end_of(listed).files_cut);
+        let nothing = json!({ "state": "kept", "has_changes": false });
+        assert!(!end_of(nothing).files_cut);
+    }
 }

@@ -313,6 +313,58 @@ async fn untracked_modified_and_committed_work_counts_as_changes_and_blocks_remo
     assert!(path.is_dir());
 }
 
+#[tokio::test]
+async fn repository_settings_cannot_empty_the_list_and_an_unread_one_is_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = make_repo(&dir.path().join("repo"));
+    let base = sh(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("outside.txt"), "x").unwrap();
+    sh(&repo, &["add", "."]);
+    let submodule = format!("160000,{base},module");
+    sh(&repo, &["update-index", "--add", "--cacheinfo", &submodule]);
+    std::fs::create_dir(repo.join("module")).unwrap();
+    sh(&repo, &["commit", "-q", "-m", "work"]);
+    let missing = dir.path().join("no-such-order-file");
+    sh(
+        &repo,
+        &["config", "diff.orderFile", missing.to_str().unwrap()],
+    );
+    sh(&repo, &["config", "diff.ignoreSubmodules", "all"]);
+
+    let listed = |found: &crate::vcs::Changes| {
+        assert!(!found.unlisted);
+        found
+            .recorded
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let found = git().changes_of(&repo, &base).await.unwrap();
+    assert_eq!(listed(&found), ["module", "outside.txt"]);
+
+    // A replacement that makes the new commit look like the base.
+    sh(&repo, &["config", "--unset", "diff.orderFile"]);
+    sh(&repo, &["replace", "-f", "HEAD", &base]);
+    let found = git().changes_of(&repo, &base).await.unwrap();
+    assert_eq!(listed(&found), ["module", "outside.txt"]);
+    sh(
+        &repo,
+        &["replace", "-d", &sh(&repo, &["rev-parse", "HEAD"])],
+    );
+
+    // Without the base's tree the diff fails and the other commands do not.
+    let tree = sh(&repo, &["rev-parse", &format!("{base}^{{tree}}")]);
+    let object = repo.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
+    let mut permissions = std::fs::metadata(&object).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&object, permissions).unwrap();
+    std::fs::remove_file(&object).unwrap();
+    let found = git().changes_of(&repo, &base).await.unwrap();
+    assert_eq!((found.ahead, found.unlisted), (1, true));
+    assert!(found.recorded.is_empty());
+}
+
 #[test]
 fn status_paths_lists_both_names_of_a_rename() {
     assert!(status_paths(b"").is_empty());

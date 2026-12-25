@@ -894,22 +894,34 @@ impl Git {
             None
         };
         let mut recorded = Vec::new();
+        let mut unlisted = false;
         if ahead > 0 || moved {
-            // A failure here only loses the file list, not the inspection.
-            if let Ok(diff) = self
+            // The list decides what a path limit lets through, and the agent
+            // can write the repository's settings and refs: the plumbing
+            // command, no replacement objects, submodules never ignored.
+            let diff = self
                 .ok(argv![
+                    "--no-replace-objects",
                     "-C",
                     path,
-                    "diff",
+                    "diff-tree",
+                    "-r",
                     "--name-status",
                     "--no-renames",
+                    "--ignore-submodules=none",
                     "-z",
                     base,
                     "HEAD"
                 ])
-                .await
-            {
-                recorded = name_status_entries(&diff.stdout)?;
+                .await;
+            // A failure does not fail the inspection, which would leave no
+            // revision to decide on.
+            match diff {
+                Ok(diff) => {
+                    unlisted = diff.stdout.len() >= MAX_STDOUT;
+                    recorded = name_status_entries(&diff.stdout)?;
+                }
+                Err(_) => unlisted = true,
             }
         }
         Ok(Changes {
@@ -918,6 +930,7 @@ impl Git {
             moved,
             subject,
             recorded,
+            unlisted,
             unrecorded,
         })
     }

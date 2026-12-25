@@ -89,6 +89,11 @@ async fn world() -> World {
 
 /// A run of task 1 that commits `head` changing `files`; its id.
 async fn run(w: &World, now: i64, head: &str, files: &[&str]) -> i64 {
+    run_listing(w, now, head, files, false).await
+}
+
+/// [`run`], saying whether the list of files is incomplete.
+async fn run_listing(w: &World, now: i64, head: &str, files: &[&str], cut: bool) -> i64 {
     let agent = w.agent;
     let head = head.to_string();
     let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
@@ -116,7 +121,7 @@ async fn run(w: &World, now: i64, head: &str, files: &[&str]) -> i64 {
                 "UPDATE run SET worktree_state = 'created', branch = 'work' WHERE id = ?1",
                 [id],
             )?;
-            let mut end = WorktreeEnd::none("done").with_files(files, false);
+            let mut end = WorktreeEnd::none("done").with_files(files, cut);
             end.state = WorktreeState::Removed;
             end.has_changes = true;
             end.ahead = 1;
@@ -233,6 +238,21 @@ async fn a_file_outside_blocks_approval_and_integration_and_stays_with_later_rev
     let next = run(&w, 40, "a2", &["crates/store/c.rs"]).await;
     assert_eq!(outside(&w, next).await, ["crates/storex/b.rs"]);
     assert!(!blocked(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn commits_with_an_unread_file_list_wait_for_the_owner() {
+    let w = world().await;
+    run_listing(&w, 10, "a1", &[], true).await;
+    assert!(blocked(&w).await[0].contains("incomplete"));
+    let reason = in_inbox(&w).await.expect("in the inbox");
+    assert!(reason.contains("incomplete"), "{reason}");
+    let refused = approve(&w).await.unwrap_err();
+    assert!(refused.to_string().contains("incomplete"), "{refused}");
+
+    assert!(allow(&w, owner()).await.unwrap());
+    assert!(blocked(&w).await.is_empty());
+    approve(&w).await.unwrap();
 }
 
 #[tokio::test]

@@ -321,7 +321,8 @@ pub struct WorktreeEnd {
     /// The files that were changed (repository-relative, `/` separators), at
     /// most [`areas::MAX_CHANGED_PATHS`]; empty when nobody listed them.
     pub files: Vec<String>,
-    /// `files` was cut at its cap.
+    /// `files` is not the whole list: cut at its cap, or not all of it could
+    /// be read.
     pub files_cut: bool,
     /// The state of the repository, when git could say.
     pub evidence: Option<RepoEvidence>,
@@ -524,7 +525,7 @@ pub struct Run {
     /// The files the run's working copy changed, when they were listed (see
     /// `areas`); `None` when nobody looked.
     pub changed_paths: Option<Vec<String>>,
-    /// `changed_paths` was cut at its cap.
+    /// `changed_paths` is not the whole list.
     pub changed_paths_cut: bool,
     /// How the run ended (see [`crate::outcome`]); `None` until it has.
     pub outcome: Option<RunOutcome>,

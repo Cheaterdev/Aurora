@@ -319,7 +319,7 @@ const SIGNALS: &str = concat!(
                                    FROM change_revision x
                                    JOIN run xr ON xr.id = x.run_id, json_each(xr.outside_paths) j
                                    WHERE x.change_id = ch.id ORDER BY 1) f),
-                            'too many files changed to check them all'),
+                            'the list of changed files is incomplete'),
             'the revision is not approved or integrated until the owner allows it',
             NULL, NULL, NULL, NULL
      FROM change ch

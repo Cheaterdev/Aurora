@@ -191,6 +191,7 @@ pub async fn end_report(git: &Git, made: &Made) -> Value {
             "changed_files": found.changed_files(),
             "ahead": found.ahead,
             "files": found.files(),
+            "files_cut": found.unlisted,
             "evidence": evidence(&found),
         });
     }
