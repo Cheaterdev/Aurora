@@ -133,7 +133,7 @@ pub(crate) fn can_run(conn: &Connection, project_id: i64) -> Result<bool, StoreE
     Ok(has_repository(conn, project_id)? && validation_policy::has_rules(conn, project_id)?)
 }
 
-fn has_repository(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
+pub(crate) fn has_repository(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
     Ok(conn
         .query_row(
             "SELECT repo_path IS NOT NULL FROM project WHERE id = ?1",
@@ -201,7 +201,7 @@ pub(crate) fn due_for(
 
 /// What the rules ask for, and after them what the workflows that were on at
 /// `event` require beyond that.
-fn due_from_both(
+pub(crate) fn due_from_both(
     conn: &Connection,
     project_id: i64,
     issue_id: i64,
@@ -211,9 +211,9 @@ fn due_from_both(
     event: Option<i64>,
 ) -> Result<Vec<i64>, StoreError> {
     let mut due = due_for(conn, project_id, issue_id, column, id, trigger)?;
-    if let Some(layers) = workflow_checks::layers(conn, project_id, issue_id, event)? {
+    if let Some(required) = workflow_checks::layers(conn, project_id, Some(issue_id), event)? {
         let more = due_with(conn, issue_id, column, id, |paths| {
-            validation_policy::due_in(conn, project_id, &layers, paths, trigger)
+            validation_policy::due_in(conn, project_id, &required.layers, paths, trigger)
         })?;
         for definition in more {
             if !due.contains(&definition) {

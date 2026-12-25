@@ -31,6 +31,7 @@ use crate::StoreError;
 use crate::areas::{self, NamedArea};
 use crate::auth::Principal;
 use crate::projects::{Rejection, emit, get_project, invalid, not_found};
+use crate::workflow_checks;
 
 pub const MAX_RULES: usize = 50;
 /// A project has rules for at most this many areas.
@@ -107,7 +108,7 @@ pub struct ProjectPolicy {
     pub areas: Vec<AreaRules>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Project,
@@ -115,14 +116,21 @@ pub enum Level {
     Task,
 }
 
-/// The rule that put a definition where it is.
+/// The rule or workflow that put a definition where it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Source {
     pub level: Level,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
-    /// Its position among the scope's rules, from 1.
+    /// Its position among the scope's rules, from 1; 0 for a workflow.
+    #[serde(skip_serializing_if = "is_zero")]
     pub rule: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -213,6 +221,7 @@ fn apply(
                         level,
                         area: area.map(str::to_string),
                         rule: at + 1,
+                        workflow: None,
                     },
                     postponed_from: None,
                 },
@@ -364,6 +373,62 @@ fn resolve(
     }
 }
 
+/// What `rules` and the enabled workflows come to together. The two are
+/// resolved apart, so neither takes away what the other asks for.
+fn effective(
+    conn: &Connection,
+    project_id: i64,
+    issue: Option<i64>,
+    rules: &Layers,
+    task_areas: &[String],
+) -> Result<EffectivePolicy, StoreError> {
+    let map = areas::get_map(conn, project_id)?;
+    let names = definition_names(conn, project_id)?;
+    let mut out = resolve(rules, &map, task_areas, &names);
+    let Some(required) = workflow_checks::layers(conn, project_id, issue, None)? else {
+        return Ok(out);
+    };
+    let more = resolve(&required.layers, &map, task_areas, &names);
+    let named = |mut from: Source, trigger: Trigger, definition: &str| {
+        let id = names.iter().find(|(_, name)| *name == definition);
+        if let Some((&id, _)) = id {
+            let key = (from.level, from.area.clone(), trigger, id);
+            from.workflow = required.by.get(&key).cloned();
+        }
+        from.rule = 0;
+        from
+    };
+    for (into, from) in out.triggers.iter_mut().zip(more.triggers) {
+        for due in from.run {
+            if into.run.iter().any(|d| d.definition == due.definition) {
+                continue;
+            }
+            let stated_at = due.postponed_from.unwrap_or(into.trigger);
+            into.run.push(Due {
+                from: named(due.from, stated_at, &due.definition),
+                ..due
+            });
+        }
+        for later in from.postponed {
+            if into
+                .postponed
+                .iter()
+                .any(|p| p.definition == later.definition)
+            {
+                continue;
+            }
+            into.postponed.push(Postponed {
+                from: named(later.from, into.trigger, &later.definition),
+                ..later
+            });
+        }
+        let run = &into.run;
+        into.postponed
+            .retain(|p| !run.iter().any(|d| d.definition == p.definition));
+    }
+    Ok(out)
+}
+
 fn decode(raw: String) -> rusqlite::Result<Vec<Rule<i64>>> {
     serde_json::from_str(&raw)
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(err)))
@@ -454,20 +519,20 @@ pub fn task_policy(
 ) -> Result<TaskPolicy, StoreError> {
     let project = get_project(conn, project_key)?;
     let issue = issue_id(conn, project.id, number)?;
-    let names = definition_names(conn, project.id)?;
     let layers = Layers {
         project: stored(conn, project.id, None, "")?,
         areas: stored_areas(conn, project.id)?,
         task: stored(conn, project.id, Some(issue), "")?,
     };
-    let effective = resolve(
+    let effective = effective(
+        conn,
+        project.id,
+        Some(issue),
         &layers,
-        &areas::get_map(conn, project.id)?,
         &areas::effective_of_issue(conn, issue)?,
-        &names,
-    );
+    )?;
     Ok(TaskPolicy {
-        rules: named(layers.task, &names),
+        rules: named(layers.task, &definition_names(conn, project.id)?),
         effective,
     })
 }
@@ -485,12 +550,7 @@ pub fn effective_for_areas(
         areas: stored_areas(conn, project.id)?,
         task: Vec::new(),
     };
-    Ok(resolve(
-        &layers,
-        &areas::get_map(conn, project.id)?,
-        &areas,
-        &definition_names(conn, project.id)?,
-    ))
+    effective(conn, project.id, None, &layers, &areas)
 }
 
 /// Whether the project has any rule at all.
@@ -580,8 +640,9 @@ fn brief_of(policy: &EffectivePolicy) -> Brief {
     }
 }
 
-/// `None` when no rule of an automatic trigger reaches the task: there is then
-/// no policy to tell an agent about. Rules that only switch a trigger off count.
+/// `None` when no rule or workflow block of an automatic trigger reaches the
+/// task: there is then no policy to tell an agent about. Rules that only switch
+/// a trigger off count.
 pub(crate) fn brief(
     conn: &Connection,
     project_id: i64,
@@ -595,14 +656,19 @@ pub(crate) fn brief(
     };
     let map = areas::get_map(conn, project_id)?;
     let automatic = |rules: &[Rule<i64>]| rules.iter().any(|r| r.trigger != Trigger::Manual);
-    let reached = layers.areas.iter().any(|(area, rules)| {
-        automatic(rules) && task_areas.iter().any(|task| reach(&map, area, task).0)
-    });
-    if !(reached || automatic(&layers.project) || automatic(&layers.task)) {
+    let reaches = |layers: &Layers| {
+        automatic(&layers.project)
+            || automatic(&layers.task)
+            || layers.areas.iter().any(|(area, rules)| {
+                automatic(rules) && task_areas.iter().any(|task| reach(&map, area, task).0)
+            })
+    };
+    let workflows = workflow_checks::layers(conn, project_id, Some(issue), None)?;
+    if !(reaches(&layers) || workflows.is_some_and(|w| reaches(&w.layers))) {
         return Ok(None);
     }
-    let names = definition_names(conn, project_id)?;
-    Ok(Some(brief_of(&resolve(&layers, &map, task_areas, &names))))
+    let policy = effective(conn, project_id, Some(issue), &layers, task_areas)?;
+    Ok(Some(brief_of(&policy)))
 }
 
 fn owner(actor: &Principal) -> Result<(), StoreError> {

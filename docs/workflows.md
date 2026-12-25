@@ -367,8 +367,9 @@ switched on. The agent steps of the workflow are not tried at all.
   hand does not count for the block.
 - **Only the owner** can save, change, turn on or resume a workflow that holds
   this block, however it is done (create, edit, template import or update), and
-  confirm a link that runs one. Others, agents and extensions included, can
-  still turn it off or pause it. Whoever can cause its event, by moving a card
+  confirm a link that runs one. Turning off, deleting and pausing such a
+  workflow are the owner's too; it can still pause
+  [by itself](#automatic-pauses). Whoever can cause its event, by moving a card
   say, causes the test to run, as with the [validation policy](validation.md).
 - Renaming a definition writes the new name into every block that names it. A
   definition that a workflow names, on or off, cannot be removed.
@@ -419,8 +420,9 @@ inheritance as rules.
   off does; events from before it was turned on are not replayed.
 - **Only the owner** can save, change, turn on, turn off or delete a workflow
   with this block.
-- The task's validation state, **Validation first** and what agents are told
-  still follow the validation policy only, not these blocks.
+- The [state of a task](validation.md#the-state-of-a-task), **Validation
+  first**, the effective policy shown for a task and what agents are told count
+  these blocks with the rules.
 - The canvas editor shows the block but has no fields for it: edit it as text.
   A template keeps `area` and cannot carry `issue`.
 
@@ -834,6 +836,7 @@ is stored in the database, so it survives a restart.
   projects may pause, and may resume only a pause an agent made, its own or
   another agent's (a node's run also needs that right). Resuming a person's pause
   or an [automatic](#automatic-pauses) one is `403`. Extensions may do neither.
+  Only the owner may pause a workflow that [runs a test](#running-a-test).
 - People stay in charge: when a person pauses a workflow an agent has paused, or
   the workflow then pauses itself, the pause takes the new author (none for an
   automatic one), reason and time, so no agent can end it. It still holds, and a

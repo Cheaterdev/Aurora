@@ -1096,7 +1096,9 @@ replaces that area's. An empty list removes them. `200` with the policy, `403`,
 applies to it. Each of the four triggers has `run`, a list of
 `{"definition", "from", "postponed_from"}`, and `postponed`, a list of
 `{"definition", "to", "from"}`. `from` is `{"level", "area", "rule"}`: `project`,
-`area` or `task`, and the rule's position in that scope from 1.
+`area` or `task`, and the rule's position in that scope from 1. Where only a
+[workflow](workflows.md#requiring-tests) asks for it, `from` has `workflow`, its
+name, and no `rule`.
 
 ### `PUT /api/v1/projects/{key}/issues/{number}/validation-policy`
 

@@ -1880,12 +1880,12 @@ fn owner_if_testing(actor: &Principal, defs: &[&Definition]) -> Result<(), Store
     Ok(())
 }
 
-/// Turning off or deleting a workflow that requires tests drops checks, which
-/// only the owner may do with a rule.
-fn owner_if_requiring(actor: &Principal, def: &Definition) -> Result<(), StoreError> {
-    if !actor.is_owner() && def.requires_tests() {
+/// Turning off or deleting a workflow that runs or requires tests drops checks,
+/// which only the owner may do with a rule.
+fn owner_if_dropping(actor: &Principal, def: &Definition) -> Result<(), StoreError> {
+    if !actor.is_owner() && def.runs_tests() {
         return Err(Rejection::Forbidden(
-            "only the owner can turn off or delete a workflow that requires tests".into(),
+            "only the owner can turn off or delete a workflow that runs or requires tests".into(),
         )
         .into());
     }
@@ -2514,7 +2514,7 @@ pub fn set_enabled(
         return Ok(current);
     }
     if !enabled {
-        owner_if_requiring(actor, &current.definition)?;
+        owner_if_dropping(actor, &current.definition)?;
     }
     if enabled {
         owner_if_testing(actor, &[&current.definition])?;
@@ -2570,7 +2570,7 @@ pub fn delete_workflow(
     if current.enabled && is_agent(actor) {
         return Err(person_only("delete a workflow that is on"));
     }
-    owner_if_requiring(actor, &current.definition)?;
+    owner_if_dropping(actor, &current.definition)?;
     if current.paused.is_some() {
         // Deleting would let the runs it holds start.
         return Err(conflict("the workflow is paused; resume it first"));
@@ -2619,6 +2619,18 @@ pub fn pause(
     }
     if request.stop_runs && is_agent(actor) {
         return Err(Rejection::Forbidden("only a person may cancel runs".into()).into());
+    }
+    // A pause holds test steps, though not the tests a workflow requires.
+    let steps = &current.definition.links;
+    if !actor.is_owner()
+        && steps
+            .iter()
+            .any(|l| matches!(l.action, LinkAction::RunTest { .. }))
+    {
+        return Err(Rejection::Forbidden(
+            "only the owner can pause a workflow that runs a test".into(),
+        )
+        .into());
     }
     if !current.enabled {
         return Err(conflict("the workflow is off"));

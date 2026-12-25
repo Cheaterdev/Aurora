@@ -853,11 +853,19 @@ fn rules_panel(data: &PageData) -> Markup {
 }
 
 fn source_text(from: &Source) -> String {
-    match from.level {
+    let scope = match from.level {
         Level::Project => "the project".to_string(),
         Level::Area => format!("path {}", from.area.as_deref().unwrap_or_default()),
         Level::Task => "this card".to_string(),
+    };
+    match &from.workflow {
+        Some(name) => format!("workflow {name}, for {scope}"),
+        None => scope,
     }
+}
+
+fn source_title(from: &Source) -> Option<String> {
+    (from.rule > 0).then(|| format!("Rule {}", from.rule))
 }
 
 fn flow(policy: &EffectivePolicy) -> Markup {
@@ -874,7 +882,7 @@ fn flow(policy: &EffectivePolicy) -> Markup {
                         @for due in &step.run {
                             p {
                                 (test_chip(&due.definition, None))
-                                span.hint title={ "Rule " (due.from.rule) } {
+                                span.hint title=[source_title(&due.from)] {
                                     "from " (source_text(&due.from))
                                     @if let Some(from) = due.postponed_from {
                                         ", waited since " (trigger_name(from).to_lowercase())
@@ -885,7 +893,7 @@ fn flow(policy: &EffectivePolicy) -> Markup {
                         @for later in &step.postponed {
                             p {
                                 (test_chip(&later.definition, Some(later.to)))
-                                span.hint title={ "Rule " (later.from.rule) } { "from " (source_text(&later.from)) }
+                                span.hint title=[source_title(&later.from)] { "from " (source_text(&later.from)) }
                             }
                         }
                     }

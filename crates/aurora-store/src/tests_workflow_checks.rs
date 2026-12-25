@@ -11,7 +11,8 @@ use crate::events::{self, EventFilter};
 use crate::projects::emit_as;
 use crate::test_definitions::{self, NewTestDefinition, TestDefinitionPatch};
 use crate::tests_support::projects::create_project;
-use crate::validation_policy::{Mode, Rule, Trigger, set_rules, set_task_rules};
+use crate::validation_gate::{self, Status};
+use crate::validation_policy::{Mode, Rule, Trigger, set_rules, set_task_rules, task_policy};
 use crate::validation_runs;
 use crate::validation_triggers::{handle, run_manual};
 use crate::workflow_checks::EVENTS;
@@ -237,7 +238,41 @@ fn save(tx: &Transaction<'_>, name: &str, links: Vec<Value>) -> Result<(), Store
     Ok(())
 }
 
-async fn from_rules(policy: &[Scoped]) -> Queued {
+/// What the gate and the effective policy say of each task: its state, whether
+/// integration is blocked, the required checks, and what is listed per trigger.
+type Stands = Vec<(Status, bool, BTreeSet<(String, &'static str)>, Listed)>;
+type Listed = Vec<(&'static str, BTreeSet<String>, BTreeSet<String>)>;
+
+fn stands(conn: &mut Connection) -> Stands {
+    write(conn, |tx| {
+        validation_gate::set_required(tx, 8, &owner(), "TRK", true).map(drop)
+    });
+    (1..=3)
+        .map(|n| {
+            let found = validation_gate::for_issue(conn, "TRK", n).unwrap();
+            let blocked = validation_gate::blocks(conn, 1, n).unwrap();
+            let checks = found
+                .checks
+                .iter()
+                .map(|c| (c.definition.clone(), c.state.as_str()))
+                .collect();
+            let listed = task_policy(conn, "TRK", n)
+                .unwrap()
+                .effective
+                .triggers
+                .into_iter()
+                .map(|t| {
+                    let run = t.run.into_iter().map(|d| d.definition).collect();
+                    let later = t.postponed.into_iter().map(|p| p.definition).collect();
+                    (t.trigger.as_str(), run, later)
+                })
+                .collect();
+            (found.state, blocked, checks, listed)
+        })
+        .collect()
+}
+
+async fn from_rules(policy: &[Scoped]) -> (Queued, Stands) {
     let (_dir, mut conn) = world().await;
     write(&mut conn, |tx| {
         for scoped in policy {
@@ -249,11 +284,11 @@ async fn from_rules(policy: &[Scoped]) -> Queued {
         Ok(())
     });
     all_triggers(&mut conn);
-    queued(&conn)
+    (queued(&conn), stands(&mut conn))
 }
 
 /// The same policy as one workflow, or as one workflow for each scope.
-async fn from_workflows(policy: &[Scoped], split: bool) -> Queued {
+async fn from_workflows(policy: &[Scoped], split: bool) -> (Queued, Stands) {
     let (_dir, mut conn) = world().await;
     write(&mut conn, |tx| {
         if split {
@@ -271,19 +306,79 @@ async fn from_workflows(policy: &[Scoped], split: bool) -> Queued {
         Ok(())
     });
     all_triggers(&mut conn);
-    queued(&conn)
+    (queued(&conn), stands(&mut conn))
 }
 
 async fn same(policy: &[Scoped]) -> Queued {
     let expected = from_rules(policy).await;
-    assert!(!expected.is_empty());
+    assert!(!expected.0.is_empty());
+    assert!(expected.1.iter().any(|(_, blocked, ..)| *blocked));
     assert_eq!(
         from_workflows(policy, false).await,
         expected,
         "one workflow"
     );
     assert_eq!(from_workflows(policy, true).await, expected, "split");
-    expected
+    expected.0
+}
+
+#[tokio::test]
+async fn the_gate_follows_the_workflows_that_are_on() {
+    let (_dir, mut conn) = world().await;
+    let rules = project(vec![add(Trigger::Revision, &["compile", "a"])]);
+    write(&mut conn, |tx| save(tx, "checks", links(&rules, "r")));
+    let found = stands(&mut conn);
+    assert_eq!((found[0].0, found[0].1), (Status::Pending, true));
+    let policy = task_policy(&conn, "TRK", 1).unwrap().effective;
+    let from = &policy.triggers[0].run[0].from;
+    assert_eq!((from.workflow.as_deref(), from.rule), (Some("checks"), 0));
+
+    // A required name without a definition can never be met.
+    conn.execute_batch(
+        "UPDATE workflow_link SET body_json =
+             json_set(body_json, '$.action.definitions', json('[\"gone\"]'))",
+    )
+    .unwrap();
+    let found = stands(&mut conn);
+    assert_eq!((found[0].0, found[0].1), (Status::Inconclusive, true));
+
+    write(&mut conn, |tx| {
+        workflows::set_enabled(tx, 9, &owner(), "TRK", "checks", false).map(drop)
+    });
+    let found = stands(&mut conn);
+    assert_eq!((found[0].0, found[0].1), (Status::NotRequired, false));
+}
+
+#[tokio::test]
+async fn only_the_owner_can_stop_a_workflow_that_runs_a_test() {
+    let (_dir, mut conn) = world().await;
+    let step = json!({ "key": "t", "on": "issue.updated",
+                       "action": { "kind": "run_test", "definition": "a" } });
+    write(&mut conn, |tx| {
+        let draft = Draft {
+            definition: json!({ "name": "steps", "links": [step],
+                                "budget": { "max_runs_per_day": 5 } }),
+        };
+        workflows::create_workflow(tx, 2, &owner(), "TRK", draft)?;
+        workflows::set_enabled(tx, 3, &owner(), "TRK", "steps", true).map(drop)
+    });
+    for error in [
+        refused(&mut conn, |tx| {
+            workflows::set_enabled(tx, 4, &member(), "TRK", "steps", false)
+        }),
+        refused(&mut conn, |tx| {
+            workflows::delete_workflow(tx, 4, &member(), "TRK", "steps")
+        }),
+        refused(&mut conn, |tx| {
+            let request = PauseRequest {
+                reason: "later".into(),
+                stop_runs: false,
+            };
+            workflows::pause(tx, 4, &member(), "TRK", "steps", request)
+        }),
+    ] {
+        assert!(error.contains("only the owner"), "{error}");
+    }
 }
 
 fn has(found: &Queued, trigger: &str, definition: &str, number: i64) -> bool {

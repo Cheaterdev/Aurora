@@ -31,8 +31,9 @@ Aurora data folder. Policy runs start without anyone pressing a button.
 ## What it needs
 
 The project needs a repository ([version-control.md](version-control.md)), at
-least one test definition and at least one policy rule. Without a repository or
-rules, triggers queue nothing and every task is `not_required`. The programs the
+least one test definition and at least one policy rule or
+[workflow that requires tests](workflows.md#requiring-tests). Without them,
+triggers queue nothing and every task is `not_required`. The programs the
 definitions call (`cargo`, `npm`, ...) must be installed on the server.
 
 A run copies the revision from the project's repository. A revision that only a
@@ -118,9 +119,9 @@ effective policy (on the page, or `GET .../validation-policy` of a task) names
 the rule each definition comes from.
 
 A workflow can require definitions in the same terms, with its
-[`require_tests` blocks](workflows.md#requiring-tests). A trigger queues what
-the rules and those blocks ask for together. The state of a task and the gate
-below count the rules only.
+[`require_tests` blocks](workflows.md#requiring-tests). The rules and those
+blocks count together: in what a trigger queues, in the effective policy, in the
+state of a task and the gate below, and in what agents are told.
 
 ## Triggers
 
@@ -189,8 +190,10 @@ required of a task. For each check the newest run on that revision counts.
 | `passed` | All required checks passed |
 
 A new revision makes an earlier pass stale; the task then names the revision
-that did pass (`stale_pass`). The state follows the current rules, so adding a
-rule can turn a task `pending` with nothing queued. Start that run by hand.
+that did pass (`stale_pass`). The state follows the current rules and enabled
+workflows, so adding a rule can turn a task `pending` with nothing queued. Start
+that run by hand. A name a workflow requires that no definition has is
+`inconclusive`.
 
 ## The gate
 
@@ -210,7 +213,7 @@ given." when it is left empty). A newer revision needs its own override. See
 
 ## What agents are told
 
-When an automatic rule reaches a task, the first message of a run has a section
+When an automatic rule or workflow block reaches a task, the first message of a run has a section
 **Checks for this task**: what to run for a change, what to run before finishing
 and what is postponed to which trigger. It tells the agent to run those instead
 of the whole suite, unless the run's instructions ask for more. A custom

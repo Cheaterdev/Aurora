@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::StoreError;
 use crate::areas;
-use crate::validation_policy::{Layers, Mode, Rule, Trigger};
+use crate::validation_policy::{Layers, Level, Mode, Rule, Trigger};
 use crate::workflows::{self, LinkAction, Workflow};
 
 /// The events a `require_tests` block can be on, and the trigger each stands
@@ -83,24 +83,40 @@ fn state(into: &mut Vec<(i64, Option<Trigger>)>, definition: i64, to: Option<Tri
     }
 }
 
-/// The workflows' statements about a task as the layers a policy has; `None`
+/// What the workflows require, in the shape of a policy.
+pub(crate) struct Required {
+    pub(crate) layers: Layers,
+    /// The workflow that states a definition for a scope and trigger; of
+    /// several, one whose statement runs soonest.
+    pub(crate) by: BTreeMap<(Level, Option<String>, Trigger, i64), String>,
+    /// Names with no definition that are due for a revision or at completion:
+    /// what they require cannot be run, so it cannot count as met.
+    pub(crate) missing: BTreeSet<String>,
+}
+
+/// The workflows' statements about a task, or about no particular task; `None`
 /// when no workflow requires anything.
 pub(crate) fn layers(
     conn: &Connection,
     project_id: i64,
-    issue_id: i64,
+    issue_id: Option<i64>,
     event: Option<i64>,
-) -> Result<Option<Layers>, StoreError> {
+) -> Result<Option<Required>, StoreError> {
     let found = requiring(conn, project_id, event)?;
     if found.is_empty() {
         return Ok(None);
     }
-    let number: i64 =
-        conn.query_row("SELECT number FROM issue WHERE id = ?1", [issue_id], |r| {
-            r.get(0)
-        })?;
+    let number: Option<i64> = match issue_id {
+        Some(id) => {
+            Some(conn.query_row("SELECT number FROM issue WHERE id = ?1", [id], |r| r.get(0))?)
+        }
+        None => None,
+    };
     let mut all = Stated::new();
     let mut replaced = BTreeSet::new();
+    let mut by = BTreeMap::new();
+    let mut soonest = BTreeMap::new();
+    let mut missing = BTreeSet::new();
     for workflow in found {
         let mut own = Stated::new();
         for link in &workflow.definition.links {
@@ -118,7 +134,7 @@ pub(crate) fn layers(
                 continue;
             };
             let scope = match (area, issue) {
-                (_, Some(card)) if *card != number => continue,
+                (_, Some(card)) if Some(*card) != number => continue,
                 (_, Some(_)) => Scope::Task,
                 // A stored area that no longer reads as one narrows nothing.
                 (Some(area), None) => areas::normalize(area).map_or(Scope::Project, Scope::Area),
@@ -127,7 +143,7 @@ pub(crate) fn layers(
             if *replace {
                 replaced.insert((scope.clone(), trigger));
             }
-            let at = own.entry((scope, trigger)).or_default();
+            let at = own.entry((scope.clone(), trigger)).or_default();
             for name in definitions {
                 let id: Option<i64> = conn
                     .query_row(
@@ -136,8 +152,23 @@ pub(crate) fn layers(
                         |r| r.get(0),
                     )
                     .optional()?;
-                if let Some(id) = id {
-                    state(at, id, *postpone_to);
+                let Some(id) = id else {
+                    let last = Trigger::TaskCompletion;
+                    if trigger <= last && postpone_to.is_none_or(|to| to <= last) {
+                        missing.insert(name.trim().to_string());
+                    }
+                    continue;
+                };
+                state(at, id, *postpone_to);
+                let (level, area) = match &scope {
+                    Scope::Project => (Level::Project, None),
+                    Scope::Area(area) => (Level::Area, Some(area.clone())),
+                    Scope::Task => (Level::Task, None),
+                };
+                let key = (level, area, trigger, id);
+                if soonest.get(&key).is_none_or(|old| *postpone_to < *old) {
+                    soonest.insert(key.clone(), *postpone_to);
+                    by.insert(key, workflow.definition.name.clone());
                 }
             }
         }
@@ -182,7 +213,11 @@ pub(crate) fn layers(
             Scope::Task => layers.task = rules,
         }
     }
-    Ok(Some(layers))
+    Ok(Some(Required {
+        layers,
+        by,
+        missing,
+    }))
 }
 
 /// Whether a workflow that was on at `event` requires any test.

@@ -2,8 +2,9 @@
 //! for it.
 //!
 //! The state is derived, never stored, for the newest revision of the task's
-//! change. The checks required of a revision are the definitions the policy
-//! makes due for it at the `revision` and `task_completion` triggers; checks
+//! change. The checks required of a revision are the definitions that the
+//! policy or [an enabled workflow](crate::workflow_checks) makes due for it at
+//! the `revision` and `task_completion` triggers; checks
 //! left to an initiative's completion or to a manual start are not required of
 //! a task. For each, the newest run on that very revision counts, so a newer
 //! revision makes an older pass stale.
@@ -16,6 +17,8 @@
 //!
 //! * `project.updated` `{require_validation}` from [`set_required`]
 //! * `gate.overridden` on the task's card from [`override_validation`]
+
+use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -31,6 +34,7 @@ use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found
 use crate::review_gate::MAX_REASON_CHARS;
 use crate::validation_policy::Trigger;
 use crate::validation_triggers;
+use crate::workflow_checks;
 
 /// The name the gate is recorded under.
 pub const GATE: &str = "validation_required";
@@ -115,37 +119,30 @@ fn newest(conn: &Connection, sql: &str, id: i64) -> Result<Option<Newest>, Store
         .optional()?)
 }
 
-/// The definitions required of `work`, by id.
+/// The definitions the rules and the workflows require of `work`, by id, and
+/// the names a workflow requires that no definition has.
 fn required_checks(
     conn: &Connection,
     project_id: i64,
     issue_id: i64,
     work: &Newest,
-) -> Result<Vec<i64>, StoreError> {
-    if !validation_triggers::can_run(conn, project_id)? {
-        return Ok(Vec::new());
+) -> Result<(Vec<i64>, BTreeSet<String>), StoreError> {
+    if !validation_triggers::has_repository(conn, project_id)? {
+        return Ok(Default::default());
     }
-    let mut due = validation_triggers::due_for(
-        conn,
-        project_id,
-        issue_id,
-        "id",
-        work.revision_id,
-        Trigger::Revision,
-    )?;
-    for more in validation_triggers::due_for(
-        conn,
-        project_id,
-        issue_id,
-        "change_id",
-        work.change_id,
-        Trigger::TaskCompletion,
-    )? {
+    let due_at = |column, id, trigger| {
+        validation_triggers::due_from_both(conn, project_id, issue_id, column, id, trigger, None)
+    };
+    let mut due = due_at("id", work.revision_id, Trigger::Revision)?;
+    for more in due_at("change_id", work.change_id, Trigger::TaskCompletion)? {
         if !due.contains(&more) {
             due.push(more);
         }
     }
-    Ok(due)
+    let missing = workflow_checks::layers(conn, project_id, Some(issue_id), None)?
+        .map(|required| required.missing)
+        .unwrap_or_default();
+    Ok((due, missing))
 }
 
 fn check_of(conn: &Connection, definition: i64, revision_id: i64) -> Result<Check, StoreError> {
@@ -211,12 +208,19 @@ fn derive(
     let Some(work) = work else {
         return Ok(found);
     };
-    let due = required_checks(conn, project_id, issue_id, &work)?;
+    let (due, missing) = required_checks(conn, project_id, issue_id, &work)?;
     for &definition in &due {
         found
             .checks
             .push(check_of(conn, definition, work.revision_id)?);
     }
+    found
+        .checks
+        .extend(missing.into_iter().map(|definition| Check {
+            definition,
+            state: Status::Inconclusive,
+            run_id: None,
+        }));
     found.state = overall(&found.checks);
     found.failed = found
         .checks
