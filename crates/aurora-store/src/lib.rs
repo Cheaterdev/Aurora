@@ -31,6 +31,7 @@ pub mod documents;
 pub mod events;
 pub mod extensions;
 pub mod failpoints;
+mod flushing;
 pub mod follow_up;
 pub mod fsio;
 pub mod gate_recheck;
@@ -114,6 +115,7 @@ use migrations::Migration;
 use rusqlite::{Connection, OpenFlags, Transaction};
 use tokio::sync::{mpsc, oneshot};
 
+pub use flushing::keep_flushing;
 pub use integrity::IntegrityCheck;
 pub use location::{synced_folder_reason, unsafe_reason};
 pub use migrations::latest_version;
@@ -819,7 +821,7 @@ fn apply_pragmas(conn: &Connection, writable: bool) -> Result<(), StoreError> {
             return Err(StoreError::WalUnavailable(mode));
         }
     }
-    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.pragma_update(None, "synchronous", flushing::synchronous())?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
 }
@@ -1429,8 +1431,20 @@ mod tests {
         }
     }
 
+    /// Runs in a child told to flush, so it sees what the product applies.
     #[tokio::test]
     async fn pragmas_are_applied() {
+        if std::env::var_os("AURORA_TEST_FLUSH").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["tests::pragmas_are_applied", "--exact"])
+                .env("AURORA_TEST_FLUSH", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        }
         let (_dir, path) = temp_db();
         let store = Store::open(&path).unwrap();
         let (mode, fk, sync) = store

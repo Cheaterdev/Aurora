@@ -144,11 +144,13 @@ async fn run_switched(store: &Store, limits: Limits) {
 }
 
 /// The database of [`waiting`], switched over and finished by the engine.
-async fn switched_over(limits: Limits) -> (Vec<Vec<String>>, Store, tempfile::TempDir) {
+/// The folder comes before the store: bound by name, the last is dropped
+/// first, and the database must be closed before its folder can go.
+async fn switched_over(limits: Limits) -> (Vec<Vec<String>>, tempfile::TempDir, Store) {
     let (dir, store) = waiting().await;
     store.write(crate::workflows::switch::run).await.unwrap();
     run_switched(&store, limits).await;
-    (seen(&store).await, store, dir)
+    (seen(&store).await, dir, store)
 }
 
 /// The firing log's rows of [`SEEN`].
@@ -158,7 +160,7 @@ const LOOPED: &str = "2|issue.updated|2|refused|loop: this event was caused by t
 
 #[tokio::test]
 async fn what_waited_is_handled_once_as_the_rules_would_have() {
-    let (switched, store, _dir) = switched_over(Limits::default()).await;
+    let (switched, _dir, store) = switched_over(Limits::default()).await;
     let want: [&[&str]; 4] = [
         &["1|three|1"],
         &["label 1"],
@@ -270,7 +272,7 @@ async fn the_rate_count_carries_over() {
         per_minute: 1,
         ..Limits::default()
     };
-    let (switched, ..) = switched_over(limits).await;
+    let (switched, _dir, _store) = switched_over(limits).await;
     let refused = |rule: i64| {
         format!("{rule}|issue.updated|1|refused|rate limit: 1 firings in the last minute|[]")
     };

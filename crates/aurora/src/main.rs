@@ -13,6 +13,7 @@ fn init_logging() {
 }
 
 fn main() -> ExitCode {
+    aurora_store::keep_flushing();
     let command = match Config::parse(std::env::args().skip(1), |k| std::env::var(k).ok()) {
         Ok(command) => command,
         Err(err) => {
