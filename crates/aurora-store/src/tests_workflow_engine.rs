@@ -22,6 +22,7 @@ mod confirm;
 mod convert;
 mod gates;
 mod held;
+mod idea_upgrade;
 mod limits;
 mod pause;
 mod plan;

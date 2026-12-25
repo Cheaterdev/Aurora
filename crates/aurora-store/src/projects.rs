@@ -465,6 +465,29 @@ pub(crate) fn emit_as(
             fields.insert(crate::workflow_limits::CARRIED.into(), limits.clone());
         }
     });
+    append_event(
+        conn,
+        now,
+        actor_id,
+        project_id,
+        (entity_kind, entity_id),
+        kind,
+        &payload,
+    )?;
+    crate::initiatives::after_event(conn, now, actor_id, entity_kind, entity_id, kind, &payload)
+}
+
+/// The row alone, with nothing that follows from it. For a migration which
+/// must not set anything off; everything else writes through [`emit_as`].
+pub(crate) fn append_event(
+    conn: &Connection,
+    now: i64,
+    actor_id: Option<i64>,
+    project_id: Option<i64>,
+    entity: (&str, i64),
+    kind: &str,
+    payload: &Value,
+) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id, kind, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -472,13 +495,13 @@ pub(crate) fn emit_as(
             now,
             actor_id,
             project_id,
-            entity_kind,
-            entity_id,
+            entity.0,
+            entity.1,
             kind,
             payload.to_string()
         ],
     )?;
-    crate::initiatives::after_event(conn, now, actor_id, entity_kind, entity_id, kind, &payload)
+    Ok(())
 }
 
 // ---- projects ----

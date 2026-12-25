@@ -12,7 +12,7 @@ use crate::tests_support::projects::create_project;
 use crate::tests_support::test_actor;
 use crate::{Store, documents, invariants};
 
-const BEFORE: usize = 103;
+pub(crate) const BEFORE: usize = 103;
 
 const STAGES: [(Stage, &str); 9] = [
     (Stage::Draft, "proposed"),
@@ -28,7 +28,7 @@ const STAGES: [(Stage, &str); 9] = [
 
 /// Ideas 1-9, one per stage, and 10 and 11 with a title that is taken. Idea 7
 /// has an initiative whose requirement and link hold the ids of the ideas' own.
-async fn old_database(path: &Path) {
+pub(crate) async fn old_database(path: &Path) {
     let store = Store::open_at_version(path, BEFORE).unwrap();
     store
         .write(|tx| {

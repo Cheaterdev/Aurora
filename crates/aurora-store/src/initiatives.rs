@@ -777,9 +777,15 @@ pub(crate) fn after_event(
     }
     affected.dedup();
     for id in affected {
-        check_completion(conn, now, actor_id, id)?;
+        check_completion(conn, now, actor_id, id, true)?;
     }
     Ok(())
+}
+
+/// Takes the initiative as it stands: one already complete counts as reported,
+/// and no event is written for it.
+pub(crate) fn settle_completion(conn: &Connection, now: i64, id: i64) -> Result<(), StoreError> {
+    check_completion(conn, now, None, id, false)
 }
 
 /// Complete: marked `completed`, or (unless canceled) every non-archived card
@@ -789,6 +795,7 @@ fn check_completion(
     now: i64,
     actor_id: Option<i64>,
     id: i64,
+    report: bool,
 ) -> Result<(), StoreError> {
     let found = conn
         .query_row(
@@ -840,7 +847,7 @@ fn check_completion(
         "UPDATE initiative SET completion_reported = ?1 WHERE id = ?2",
         params![complete, id],
     )?;
-    if !complete {
+    if !complete || !report {
         return Ok(());
     }
     let cards: Vec<Value> = cards

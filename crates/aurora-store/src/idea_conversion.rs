@@ -1,6 +1,8 @@
 //! The one-time move of every idea into an initiative, run inside the schema
 //! migration's transaction. It writes the same events a person's changes would,
-//! so the history check holds afterwards.
+//! so the history check holds afterwards, but never `initiative.completed`:
+//! nothing is finished by being moved, and that event starts rules, workflows
+//! and checks.
 //!
 //! An idea that already has an initiative (an accepted proposal made one) moves
 //! into it; the others get a new one. Requirements and links between ideas keep
@@ -14,7 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::StoreError;
 use crate::ideas::{Stage, free_name, initiative_state, shown_status};
-use crate::projects::emit_as;
+use crate::initiatives::settle_completion;
+use crate::projects::append_event;
 
 struct Old {
     id: i64,
@@ -37,16 +40,7 @@ fn event(
     kind: &str,
     payload: &Value,
 ) -> Result<(), StoreError> {
-    emit_as(
-        tx,
-        now,
-        None,
-        Some(project_id),
-        entity.0,
-        entity.1,
-        kind,
-        payload,
-    )
+    append_event(tx, now, None, Some(project_id), entity, kind, payload)
 }
 
 pub(crate) fn run(tx: &Transaction<'_>) -> Result<(), StoreError> {
@@ -105,6 +99,14 @@ pub(crate) fn run(tx: &Transaction<'_>) -> Result<(), StoreError> {
     }
     links(tx, now)?;
     documents(tx, now)?;
+    // Last, when every stage and card is where it will stay.
+    let initiatives = tx
+        .prepare("SELECT id FROM initiative ORDER BY id")?
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in initiatives {
+        settle_completion(tx, now, id)?;
+    }
     tx.execute_batch(include_str!(
         "../migrations/0104_ideas_into_initiatives_finish.sql"
     ))?;
