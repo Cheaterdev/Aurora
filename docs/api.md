@@ -3168,6 +3168,7 @@ templates, and a test checks that every name is listed here.
 | `trigger.mentioned` | boolean | True for a mention. |
 | `trigger.schedule` | boolean | True for a schedule. |
 | `trigger.manual` | boolean | True when a person started the run. |
+| `trigger.workflow` | text | The workflow step or block that started the run, in words; empty for any other run. |
 | `trigger.comment` | text | The comment that mentioned the agent; empty otherwise. |
 | `trigger.actor` | text | Who caused the run; empty when unknown. |
 | `agent.name` | text | The agent's name. |

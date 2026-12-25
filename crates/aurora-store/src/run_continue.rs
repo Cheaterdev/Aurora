@@ -274,10 +274,25 @@ fn revision_of(conn: &Connection, run_id: i64) -> Result<Option<String>, StoreEr
         .optional()?)
 }
 
+/// Who made the revision of run `run_id`, and how many files it changed (the
+/// run's own count is only of those left uncommitted).
+fn made_by(conn: &Connection, run_id: i64) -> Result<(String, i64), StoreError> {
+    Ok(conn.query_row(
+        "SELECT u.name, v.files_changed
+         FROM change_revision v JOIN run r ON r.id = v.run_id
+         JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+         WHERE v.run_id = ?1",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
 /// What the first message says about the work carried over.
-fn paragraph(earlier: &Earlier) -> String {
-    match (&earlier.path, &earlier.revision) {
-        (None, Some(revision)) => revision_paragraph(earlier.run_id, revision, earlier.files),
+fn paragraph(conn: &Connection, earlier: &Earlier) -> Result<String, StoreError> {
+    Ok(match (&earlier.path, &earlier.revision) {
+        (None, Some(revision)) => {
+            revision_paragraph(earlier.run_id, made_by(conn, earlier.run_id)?, revision)
+        }
         _ => format!(
             "Earlier work on this card was stopped ({why}, run {id}) and its state was carried \
              into this working copy: {ahead} commit(s) and {files} uncommitted file(s), on the \
@@ -289,13 +304,14 @@ fn paragraph(earlier: &Earlier) -> String {
             ahead = earlier.ahead,
             files = earlier.files,
         ),
-    }
+    })
 }
 
-fn revision_paragraph(run_id: i64, revision: &str, files: i64) -> String {
+fn revision_paragraph(run_id: i64, (agent, files): (String, i64), revision: &str) -> String {
     format!(
         "This card has a change that is still open, so this working copy continues from its \
-         newest revision ({short}, run {run_id}, {files} file(s) changed) and not from the base \
+         newest revision ({short}, made by {agent} in run {run_id}, {files} file(s) changed) \
+         and not from the base \
          branch. The earlier commits are already here: build on them and do not redo them. \
          Commit on top; do not rebase or rewrite them.",
         short = revision.get(..12).unwrap_or(revision),
@@ -322,7 +338,7 @@ pub fn apply(
     let Some(earlier) = find(tx, run_id)? else {
         return Ok(None);
     };
-    let note = paragraph(&earlier);
+    let note = paragraph(tx, &earlier)?;
     tx.execute(
         "UPDATE run SET continues_run = ?1, continue_note = ?2,
                         message = CASE WHEN ?3 THEN message || char(10) || char(10) || ?2
@@ -426,7 +442,7 @@ pub fn fall_back_to_revision(
     };
     let note = format!(
         "{} Files that run left uncommitted could not be carried over ({why}).",
-        revision_paragraph(earlier.run_id, revision, earlier.files),
+        revision_paragraph(earlier.run_id, made_by(tx, earlier.run_id)?, revision),
     );
     replace_note(tx, run_id, Some(earlier.run_id), &note)
 }

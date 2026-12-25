@@ -175,6 +175,134 @@ fn assert_chain(db: &Path) {
     );
 }
 
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("git on PATH");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn the_next_node_gets_the_commit_of_the_node_before() {
+    let repo = tempfile::tempdir().expect("a folder");
+    let dir = repo.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.email", "tests@example.invalid"]);
+    git(dir, &["config", "user.name", "Tests"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    git(
+        dir,
+        &["commit", "-q", "--allow-empty", "-m", "first commit"],
+    );
+
+    let data = tempfile::tempdir().expect("a folder");
+    let db = data.path().join("t.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.clone();
+    project(&addr, &owner, &[]);
+    ok(
+        &addr,
+        &owner,
+        "PATCH",
+        "/api/v1/projects/TRK",
+        Some(json!({"repo_path": dir.display().to_string(), "base_branch": "main"})),
+    );
+    for (name, file) in [("build-bot", "built.txt"), ("check-bot", "checked.txt")] {
+        ok(
+            &addr,
+            &owner,
+            "POST",
+            "/api/v1/agents",
+            Some(
+                json!({"name": name, "command": fake_agent().display().to_string(),
+                        "args": ["--touch", file, "--commit"], "projects": ["TRK"]}),
+            ),
+        );
+    }
+    enable(
+        &addr,
+        &owner,
+        json!({
+            "name": "chain",
+            "budget": {"max_runs_per_day": 5},
+            "nodes": [
+                {"key": "build", "role": "build", "agent": "build-bot"},
+                {"key": "check", "role": "check", "agent": "check-bot"},
+            ],
+            "links": [
+                {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                 "to": "build", "settle_seconds": 0},
+                {"key": "then-check", "from": "build", "to": "check", "on": "run.finished",
+                 "condition": {"field": "run_outcome", "op": "eq", "value": "success"},
+                 "action": {"kind": "start_node"}, "settle_seconds": 0},
+            ],
+        }),
+    );
+    card(&addr, &owner);
+    wait_for(&db, SUCCEEDED, 2);
+
+    // The checker's own commit sits on top of the builder's.
+    let built = git(
+        dir,
+        &[
+            "log",
+            "--all",
+            "--format=%H",
+            "--diff-filter=A",
+            "--",
+            "built.txt",
+        ],
+    );
+    let checked = git(
+        dir,
+        &[
+            "log",
+            "--all",
+            "--format=%H",
+            "--diff-filter=A",
+            "--",
+            "checked.txt",
+        ],
+    );
+    assert_eq!(git(dir, &["rev-parse", &format!("{checked}^")]), built);
+
+    let message = |node: &str| {
+        let run = count(
+            &db,
+            &format!("SELECT id FROM run WHERE workflow_node = '{node}'"),
+        );
+        let found = ok(&addr, &owner, "GET", &format!("/api/v1/runs/{run}"), None);
+        found["message"].as_str().expect("a message").to_string()
+    };
+    let first = message("build");
+    assert!(
+        first.contains("step \"build\" of workflow \"chain\" (link \"start\")"),
+        "{first}"
+    );
+    let second = message("check");
+    assert!(
+        second.contains("step \"check\" of workflow \"chain\" (link \"then-check\")"),
+        "{second}"
+    );
+    assert!(
+        second.contains(&format!(
+            "({}, made by build-bot in run 1, 1 file(s) changed)",
+            &built[..12]
+        )),
+        "{second}"
+    );
+    assert!(!second.contains("A person started you"), "{second}");
+}
+
 /// The real runner starts the run of a `start_agent` block, with its message
 /// and a context it makes, also with the engine off.
 #[test]

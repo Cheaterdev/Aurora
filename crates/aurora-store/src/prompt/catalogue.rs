@@ -412,6 +412,11 @@ pub const VARIABLES: &[Variable] = &[
         "false",
     ),
     text(
+        "trigger.workflow",
+        "The workflow step or block that started the run, in words; empty for any other run.",
+        "step \"check\" of workflow \"review\" (link \"then-check\")",
+    ),
+    text(
         "trigger.comment",
         "The text of the comment that mentioned the agent (cut at 4000 characters); empty for other triggers.",
         "@claude-code can you take this?",

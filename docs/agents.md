@@ -355,7 +355,7 @@ Variables you will use most:
 | `removal.facts` | The open removal request of the card and what is linked to it; empty without one. |
 | `coordinator`, `project.notes` | Coordinator runs only: the pinned notes (at most 32 KiB; a longer text ends with a marker and the document link). |
 | `handoffs`, `board.counts`, `board.needs_person` | Coordinator runs only: the last agent comment on each finished card (newest 20), the cards per state type, and the open cards that need a person. |
-| `trigger`, `trigger.comment`, `trigger.actor` | Why the run started. |
+| `trigger`, `trigger.comment`, `trigger.actor`, `trigger.workflow` | Why the run started. A run a workflow started has `trigger` `manual`, `trigger.manual` false and the step in `trigger.workflow`. |
 | `workdir`, `run.branch` | The working copy. |
 | `artifacts.enabled` | True while artifacts are on (the default): the built-in text then tells the agent it may hand in a screenshot, report or build with the MCP tool `attach_artifact` (a path inside the working copy, or base64). The run, agent and commit are recorded by the server. |
 | `context.name`, `context.resumed`, `context.instructions` | The context (see below). |

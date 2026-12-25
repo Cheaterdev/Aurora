@@ -660,6 +660,15 @@ block.
   that already has an active run refuses the start, except of a
   [triage](#triage) node, which waits.
 - The run records the workflow, version, node, link and round.
+- **What a node's run starts from.** Like [any run of the
+  card](agents.md#continuing-earlier-work), from the newest revision of the
+  card's open change, so it has the commits of the step before it, whichever
+  agent made them. Its first message names that revision, the agent and run that
+  made it, and the workflow step that started this run. Only commits are handed
+  on: files a successful step left uncommitted stay in its working copy. A card
+  with no open change starts from the base branch. So does a run of an agent on
+  a worker, and a run here when the newest revision was made on a worker; the
+  first message then names no revision.
 - The other actions change the board as the agent of the link's node (`to`, else
   `from`), with the rules for agents: see [Board actions](#board-actions). A link
   with neither is an [action block](#action-blocks).

@@ -157,6 +157,27 @@ fn comment_body(body: &str, truncated: &mut bool) -> String {
     }
 }
 
+/// The workflow step that started the run, in words; empty for any other run.
+/// A run a workflow's work set off by assignment or mention is marked too, but
+/// keeps that reason and is left out.
+fn workflow_step(conn: &Connection, run_id: i64) -> Result<String, StoreError> {
+    let found: Option<(String, Option<String>, String)> = conn
+        .query_row(
+            "SELECT w.name, r.workflow_node, r.workflow_link
+             FROM run r JOIN workflow w ON w.id = r.workflow_id
+             WHERE r.id = ?1 AND r.reason = 'manual' AND r.workflow_link IS NOT NULL",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(
+        found.map_or_else(String::new, |(name, node, link)| match node {
+            Some(node) => format!("step \"{node}\" of workflow \"{name}\" (link \"{link}\")"),
+            None => format!("the block \"{link}\" of workflow \"{name}\""),
+        }),
+    )
+}
+
 /// Builds the context of one run (or preview), reading with a fixed number of
 /// queries. Errors: the agent, project or issue does not exist (not found),
 /// the trigger comment is not a comment of the issue (invalid).
@@ -377,6 +398,12 @@ pub fn context_for(
     }
     .unwrap_or_default();
 
+    // A workflow starts its runs as manual ones: no person did.
+    let workflow_step = match request.run_id {
+        Some(id) => workflow_step(conn, id)?,
+        None => String::new(),
+    };
+
     let comments: Vec<Value> = recent
         .into_iter()
         .map(|(id, author, kind, created, body)| {
@@ -498,7 +525,11 @@ pub fn context_for(
     put("trigger.assigned", json!(kind == TriggerKind::Assigned));
     put("trigger.mentioned", json!(kind == TriggerKind::Mentioned));
     put("trigger.schedule", json!(kind == TriggerKind::Schedule));
-    put("trigger.manual", json!(kind == TriggerKind::Manual));
+    put(
+        "trigger.manual",
+        json!(kind == TriggerKind::Manual && workflow_step.is_empty()),
+    );
+    put("trigger.workflow", text(workflow_step));
     put("trigger.comment", text(trigger_text));
     put("trigger.actor", text(actor));
     put("agent.name", text(agent_name));
