@@ -145,6 +145,27 @@ fn decide_form(data: &ChangesData, change: &Change) -> Markup {
     }
 }
 
+/// After a request for changes: a press that starts the agent that made the
+/// revision. Nothing starts without it.
+fn rework_form(data: &ChangesData, change: &Change) -> Markup {
+    let (Some(offer), Some(newest)) = (&data.rework, change.revisions.last()) else {
+        return html! {};
+    };
+    let key = data.project.key.as_str();
+    let number = data.issue.number;
+    html! {
+        form.review-rework method="post" action={ "/p/" (key) "/" (number) "/changes/rework" } {
+            input type="hidden" name="request_id" value=(fresh_request_id());
+            input type="hidden" name="revision" value=(newest.revision);
+            p.hint {
+                "Changes were asked for. The run's first message carries the decision, "
+                "its note and the open comment threads."
+            }
+            button.btn type="submit" { "Start " (offer.agent) " on the review notes" }
+        }
+    }
+}
+
 /// Why the reader sees no buttons.
 fn no_buttons(change: &Change, current: Option<&Review>) -> &'static str {
     if !change.state.is_active() {
@@ -236,6 +257,7 @@ pub fn review_part(data: &ChangesData, change: &Change) -> Markup {
                 }
                 div.review-act {
                     (forms::flash(None, data.review_notice.as_deref()))
+                    (rework_form(data, change))
                     @if let Some(why) = &data.no_approval {
                         p.hint.review-no-approval { (why) }
                     }

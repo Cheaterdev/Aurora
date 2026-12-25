@@ -70,6 +70,33 @@ the reason and a link to the line in the revision it was written on. Outdated
 threads can be resolved and reopened but take no replies. Resolved threads
 stay with their review.
 
+## After a request for changes
+
+**The next run is told.** While the task's change is open or published, the
+first message of every run built from a template ends with a section about its
+review:
+
+- the newest review that has a decision, its state and each actor's newest
+  decision with the note (it says so when a newer revision has no decision
+  yet);
+- every unresolved comment thread of the change's reviews with its file, side,
+  line, the revision it was written on and its replies.
+
+The reviewers' words are quoted and marked as what to change in the work, not
+as instructions about the run. Long texts are cut, the last 5 replies of a
+thread are kept, and past 30 threads (or about 20,000 characters) the oldest
+are only counted; `list_review_comments` has them all. Line numbers are not
+followed into newer revisions here. A message a person wrote or edited, and a
+reviewer's own run, are sent without the section.
+
+**Starting the agent.** Asking for changes starts nothing by itself. While the
+newest revision's review asks for changes, the Changes tab offers a person who
+may write "Start <agent> on the review notes": a manual start of the agent
+whose run made that revision, under the usual limits and gates. The button is
+left out when that agent is disabled or no longer works in the project, and
+while the task has a run going or queued. Over the API, start the run with
+`POST /api/v1/agents/{id}/runs`; its message carries the same section.
+
 ## The agent reviewer
 
 Asking a registered, enabled agent that works in the project to review (a

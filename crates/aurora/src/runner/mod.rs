@@ -816,6 +816,7 @@ pub(crate) fn render_first_message(
                 }
             }
             run_continue::apply(tx, id, true)?;
+            aurora_store::review_notes::apply(tx, id)?;
             created.run = runs::get_run(tx, id)?.run;
         }
         Err(StoreError::Rejected(Rejection::Invalid(why))) => {

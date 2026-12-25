@@ -75,6 +75,7 @@ pub mod request_log;
 pub mod retention;
 pub mod review_comments;
 pub mod review_gate;
+pub mod review_notes;
 pub mod reviews;
 pub mod run_continue;
 pub mod run_list;

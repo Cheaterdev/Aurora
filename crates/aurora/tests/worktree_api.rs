@@ -243,6 +243,33 @@ impl Server {
         self.raw("GET", path, Some(key), "", "").await
     }
 
+    /// A page's form post, from a signed-in session of the owner.
+    async fn form(&self, path: &str, body: &str) -> Reply {
+        let session = self
+            .store
+            .write(|tx| aurora_store::auth::open_session(tx, aurora_store::now_millis(), 1))
+            .await
+            .unwrap()
+            .token;
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\n\
+             Connection: close\r\nCookie: aurora_session={session}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).await.unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        Reply {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head: head.to_ascii_lowercase(),
+            body: body.to_string(),
+        }
+    }
+
     /// Project AA with a type and `issues` issues; the repository is set when given.
     async fn project(&self, issues: usize, repo: Option<&Repo>) {
         self.owner(
@@ -1681,6 +1708,74 @@ async fn a_missing_earlier_copy_means_a_fresh_start_that_says_so() {
         "{second}"
     );
     assert!(!server.worktree_dir(id).join("work.txt").exists());
+}
+
+/// The value of the hidden field `name` in the form posting to `action`.
+fn form_field(page: &str, action: &str, name: &str) -> String {
+    let form = &page[page.find(action).expect("the form")..];
+    let rest = &form[form.find(&format!("name=\"{name}\"")).unwrap()..];
+    let rest = &rest[rest.find("value=\"").unwrap() + 7..];
+    rest[..rest.find('"').unwrap()].to_string()
+}
+
+#[tokio::test]
+async fn the_review_starts_the_agent_again_and_its_first_message_carries_the_notes() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(1, Some(&repo)).await;
+    let (_, user, _) = server
+        .agent(&["--touch", "a.txt", "--commit"], json!({}))
+        .await;
+    server.assign(1, user).await;
+    let first = server.one_finished().await;
+    assert_eq!(first["status"], "succeeded", "{first}");
+
+    let reviews = "/projects/AA/issues/1/change/reviews";
+    let opened = server.owner("POST", reviews, Some(json!({}))).await;
+    let review = format!("{reviews}/{}", opened["review"]["id"]);
+    server
+        .owner(
+            "POST",
+            &format!("{review}/comments"),
+            Some(json!({"body": "name it better", "path": "a.txt", "side": "new", "line": 1})),
+        )
+        .await;
+    let action = "/p/AA/1/changes/rework";
+    let page = server.page("/p/AA/1/changes", &server.owner).await.body;
+    assert!(!page.contains(action), "nothing was asked for yet");
+    server
+        .owner(
+            "POST",
+            &format!("{review}/decisions"),
+            Some(json!({"decision": "request_changes", "note": "add b"})),
+        )
+        .await;
+    // Asking for changes alone starts nothing.
+    assert_eq!(server.runs().await.len(), 1);
+
+    let page = server.page("/p/AA/1/changes", &server.owner).await.body;
+    let body = format!(
+        "request_id={}&revision={}",
+        form_field(&page, action, "request_id"),
+        form_field(&page, action, "revision"),
+    );
+    // A second press of the same button starts nothing more.
+    for _ in 0..2 {
+        let reply = server.form(action, &body).await;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+    }
+    let runs = server.finished(2).await;
+    assert_eq!(runs.len(), 2);
+    let message = runs[1]["message"].as_str().unwrap();
+    for wanted in [
+        "request_changes",
+        "> add b",
+        "a.txt line 1 (new side)",
+        "> name it better",
+        "continues from its newest revision",
+    ] {
+        assert!(message.contains(wanted), "{wanted} is missing in {message}");
+    }
 }
 
 /// Runs `agent` again with `args` and returns the run, the `count`th.

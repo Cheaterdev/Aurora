@@ -421,3 +421,75 @@ async fn a_repeated_request_writes_one_comment() {
     );
     checks_green(&w.store).await;
 }
+
+#[tokio::test]
+async fn the_next_runs_message_lists_the_decision_and_the_open_threads() {
+    let w = world(Some(MIA)).await;
+    let section = || async {
+        w.store
+            .read(|c| {
+                let issue: i64 =
+                    c.query_row("SELECT id FROM issue WHERE number = 1", [], |r| r.get(0))?;
+                crate::review_notes::section(c, issue)
+            })
+            .await
+            .unwrap()
+    };
+    let offer = |by: Principal| {
+        let store = w.store.clone();
+        async move {
+            store
+                .read(move |c| crate::review_notes::rework(c, &by, "AA", 1))
+                .await
+                .unwrap()
+        }
+    };
+    let id = open(&w.store, owner()).await.unwrap().id;
+    assert_eq!(section().await, None);
+
+    let line = add(&w.store, owner(), id, on_line("off by one\nfix it", 3))
+        .await
+        .unwrap();
+    add(&w.store, member(MIA), id, reply("agreed", line.comment.id))
+        .await
+        .unwrap();
+    let done = add(&w.store, owner(), id, general("already settled"))
+        .await
+        .unwrap();
+    resolve(&w.store, owner(), id, done.comment.id, true)
+        .await
+        .unwrap();
+    assert_eq!(offer(owner()).await, None);
+    w.store
+        .write(move |tx| {
+            crate::reviews::decide(
+                tx,
+                220,
+                &owner(),
+                "AA",
+                1,
+                id,
+                crate::reviews::Verdict::RequestChanges,
+                Some("add a test"),
+            )
+        })
+        .await
+        .unwrap();
+
+    let text = section().await.unwrap();
+    for wanted in [
+        "is changes requested.",
+        "request_changes",
+        "> add a test",
+        "Open comment threads: 1.",
+        "src/a.rs line 3 (new side)",
+        "> off by one\n> fix it",
+        "> agreed",
+    ] {
+        assert!(text.contains(wanted), "{wanted} is missing in {text}");
+    }
+    assert!(!text.contains("already settled"), "{text}");
+    assert!(offer(owner()).await.is_some());
+    assert!(offer(member(MIA)).await.is_some());
+    assert_eq!(offer(agent(REX)).await, None);
+}

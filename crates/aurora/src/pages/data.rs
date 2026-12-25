@@ -684,6 +684,8 @@ pub struct ChangesData {
     pub reviews: Vec<aurora_store::reviews::Review>,
     /// The decisions the reader may record on the newest revision's review.
     pub may_decide: Vec<aurora_store::reviews::Verdict>,
+    /// The agent the reader is offered to start on a request for changes.
+    pub rework: Option<aurora_store::review_notes::Rework>,
     /// Why the last decision from the page was not recorded.
     pub review_notice: Option<String>,
     /// The threads of the newest revision's review, oldest first.
@@ -820,6 +822,7 @@ pub fn load_changes(
         integration: latest,
         notice: None,
         review_notice: None,
+        rework: aurora_store::review_notes::rework(conn, principal, key, number)?,
     })
 }
 

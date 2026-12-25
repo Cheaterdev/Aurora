@@ -236,6 +236,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         )
         .route("/p/{key}/{number}/changes/override", post(override_submit))
         .route("/p/{key}/{number}/changes/decide", post(decide_submit))
+        .route("/p/{key}/{number}/changes/rework", post(rework_submit))
         .route("/p/{key}/{number}/changes/comments", post(comment_submit))
         .route(
             "/p/{key}/{number}/artifacts/decide",
@@ -1848,6 +1849,101 @@ async fn decide_submit(
             .await
         }
     }
+}
+
+#[derive(Deserialize)]
+struct ReworkForm {
+    request_id: String,
+    /// The revision the page showed; the offer was about that one.
+    revision: String,
+}
+
+/// Starts the agent that made the newest revision, after its review asked for
+/// changes: a manual start whose first message carries the review. A repeat of
+/// the same press starts nothing more.
+async fn rework_submit(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Extension(runner): Extension<Option<crate::Runner>>,
+    Path((key, number)): Path<(String, i64)>,
+    Form(form): Form<ReworkForm>,
+) -> PageResult {
+    let refused = |status, why: &str| {
+        let notice = Notice::Review(format!("Not started: {why}"));
+        changes_response(
+            &store,
+            principal,
+            key.clone(),
+            number,
+            ChangesQuery::default(),
+            Some((status, notice)),
+        )
+    };
+    let Some(runner) = runner else {
+        return refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the runner is not running on this server",
+        )
+        .await;
+    };
+    let revision = form.revision.trim().to_string();
+    let started = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = started.clone();
+    let (creator, k, rev, by) = (runner.clone(), key.clone(), revision.clone(), principal);
+    let applied = contexts::apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[
+            b"page-rework",
+            key.as_bytes(),
+            number.to_string().as_bytes(),
+            revision.as_bytes(),
+        ],
+        move |tx| {
+            let newest = aurora_store::changes::for_issue(tx, &k, number)?
+                .and_then(|c| c.revisions.last().map(|r| r.revision.clone()));
+            let offer = aurora_store::review_notes::rework(tx, &by, &k, number)?;
+            let (Some(offer), true) = (offer, newest.as_deref() == Some(rev.as_str())) else {
+                return Err(Rejection::Conflict(
+                    "there is nothing to start: the change or its review moved on, the card \
+                     already has a run, or the agent can no longer work here"
+                        .into(),
+                )
+                .into());
+            };
+            let request = crate::runner::StartRequest {
+                agent_id: offer.agent_id,
+                project: k,
+                number,
+                reason: aurora_store::runs::RunReason::Manual,
+                trigger_event_id: None,
+                comment_id: None,
+                actor: Some(by.user_id),
+                message: None,
+                base_branch: None,
+                context_id: None,
+                context_name: None,
+                fresh: false,
+            };
+            let created = creator.create_in_tx(tx, aurora_store::now_millis(), &request)?;
+            *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(created);
+            Ok(())
+        },
+    )
+    .await;
+    if let Err(err) = applied {
+        return refused(err.status(), err.message()).await;
+    }
+    let created = started
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(created) = created {
+        runner.wake();
+        runner.launch(created);
+    }
+    Ok(Redirect::to(&format!("/p/{key}/{number}/changes#change-review")).into_response())
 }
 
 #[derive(Deserialize)]
