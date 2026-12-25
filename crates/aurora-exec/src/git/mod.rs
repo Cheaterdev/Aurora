@@ -807,11 +807,16 @@ impl Git {
     async fn discard_half_made(&self, repo: &Path, path: &Path, branch: &str) {
         // A call that ran out of time still cleans up.
         let git = self.unbounded();
-        let _ = git
-            .run(argv!["-C", repo, "worktree", "remove", "--force", path])
-            .await;
+        // A `worktree add` killed midway leaves its registration locked, which
+        // only a doubled `--force` removes and `prune` skips; the branch cannot
+        // be deleted while it is there.
+        let remove = argv!["-C", repo, "worktree", "remove", "--force", "--force", path];
+        let _ = git.run(remove.clone()).await;
         if path.exists() && is_run_worktree(path) {
+            // Git does not remove a half-written folder, only the registration
+            // of one that is gone.
             let _ = delete_folder(path).await;
+            let _ = git.run(remove).await;
         }
         let _ = git.run(argv!["-C", repo, "worktree", "prune"]).await;
         let _ = git.run(argv!["-C", repo, "branch", "-D", branch]).await;
