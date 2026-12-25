@@ -23,6 +23,7 @@ use aurora_store::contexts;
 use aurora_store::outcome::RepoEvidence;
 use aurora_store::remote_runs::{self, Beat, Held, MadeCopy};
 use aurora_store::request_log::{self, Reply};
+use aurora_store::run_continue;
 use aurora_store::runs::{self, Outcome, RunStatus, WorktreeEnd};
 use aurora_store::rusqlite::Transaction;
 use aurora_store::workers::{self, SettingsVersion, Tool};
@@ -105,6 +106,10 @@ pub(crate) struct PollBody {
     runs: Vec<HeldRun>,
     /// What the worker found of its tools; absent leaves the last report.
     tools: Option<Vec<Tool>>,
+    /// The worker makes a run's copy at `start` of the spec. One that does
+    /// not say so is given no run that needs it.
+    #[serde(default)]
+    starts_at_revision: bool,
     /// Hold the answer up to this long (at most 25 s) while there is nothing
     /// to say; only when the worker has a free slot.
     #[serde(default)]
@@ -157,10 +162,45 @@ struct RunSpec {
     branch: Option<String>,
     base_branch: Option<String>,
     clone_url: Option<String>,
+    /// The earlier work the copy starts from instead of `base_branch`.
+    start: Option<Start>,
     timeout_seconds: i64,
     max_run_seconds: Option<i64>,
     /// The address the agent reaches the server at; MCP is `<server_url>/mcp`.
     server_url: String,
+}
+
+/// The revision a run continues from. The worker must have it in its clone or
+/// get it from `clone_url`; else the run fails.
+#[derive(Serialize)]
+struct Start {
+    revision: String,
+    /// What the run's changes are measured from: the earlier run's base.
+    base_ref: Option<String>,
+    base_commit: String,
+    /// Where the revision is, for the failure message: the run that made it,
+    /// its branch and its worker (`None`: the server).
+    run_id: i64,
+    branch: Option<String>,
+    worker: Option<String>,
+}
+
+fn start_of(tx: &Transaction<'_>, run_id: i64) -> Result<Option<Start>, StoreError> {
+    let Some(earlier) = run_continue::target(tx, run_id)? else {
+        return Ok(None);
+    };
+    let Some(revision) = earlier.revision else {
+        return Ok(None);
+    };
+    let (worker, branch) = run_continue::origin(tx, earlier.run_id)?;
+    Ok(Some(Start {
+        revision,
+        base_ref: earlier.base_ref,
+        base_commit: earlier.base_commit,
+        run_id: earlier.run_id,
+        branch,
+        worker,
+    }))
 }
 
 #[derive(Serialize)]
@@ -216,7 +256,13 @@ fn spec_of(
     // For a run with a working copy, `base_ref` already holds the run's own
     // request or the project's setting.
     let base_branch = if has_copy { base_ref } else { requested_base };
+    let start = if has_copy {
+        start_of(tx, run.id)?
+    } else {
+        None
+    };
     Ok(RunSpec {
+        start,
         run_id: run.id,
         lease_id: claimed.lease_id.clone(),
         lease_until: claimed.lease_until,
@@ -290,6 +336,7 @@ fn poll_pass(
     if let Some(tools) = &body.tools {
         workers::record_tools(tx, now, worker_id, tools)?;
     }
+    remote_runs::record_start_support(tx, worker_id, body.starts_at_revision)?;
     let beat = remote_runs::heartbeat(tx, now, worker_id, Some(address), &body.held())?;
     let (offer, notice) = match server_url {
         Some(url) => (claim_one(tx, now, worker_id, url)?, None),

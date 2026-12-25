@@ -397,7 +397,8 @@ impl Worker {
                 .iter()
                 .map(|(id, held)| json!({"run_id": id, "lease_id": held.lease_id}))
                 .collect();
-            let mut body = json!({"runs": held, "wait_secs": wait.as_secs()});
+            let mut body = json!({"runs": held, "wait_secs": wait.as_secs(),
+                                  "starts_at_revision": true});
             if send_tools {
                 body["tools"] = tools.clone().unwrap_or(Value::Null);
             }

@@ -254,6 +254,15 @@ Without a clone address, and for an agent with a fixed `work_dir` (a folder on
 the PC), the run gets no working copy: it starts in the agent's `work_dir`, or
 in an empty folder of its own.
 
+**Rework and hand-ons.** A run continues the card's open change
+([Continuing earlier work](agents.md#continuing-earlier-work)). The worker
+takes the commit from its own clone when it made it. A commit made by the
+server or another worker must be at the clone address: push the run branch
+there, or have the agent do it. If the server's repository is the clone
+address, the server's commits are already there. The other way round, a run on
+the server needs a worker's branch brought into the project's repository, for
+example with `git fetch <worker clone> <branch>:<branch>`.
+
 ## The worker folder
 
 Everything the worker keeps is in its folder,
@@ -408,6 +417,8 @@ Start with `aurora-worker status`, the worker's log
 | A tool shows Missing | It is not on `PATH` or in the usual folders for your account. Give its program under **Tool paths**. Note the task's `PATH` is the one you sign in with. |
 | A tool shows Broken | Its `--version` failed or took more than 10 seconds. Run it yourself in PowerShell. |
 | Run failed: `the worker could not make the working copy: ...` | The clone or fetch failed, or the base branch is missing. Clone the address yourself in PowerShell to check git's credentials. |
+| Run failed: `the revision ... to continue from ... is neither in this worker's clone nor at ...` | The card's work is on another machine. Push the branch the message names to the clone address and run again, or start fresh. |
+| A run waits: `... the aurora-worker on ... is too old for` | It continues earlier work, which that program cannot start from. Download the current `aurora-worker` from the Workers page and replace it, or cancel the run and start a fresh one. |
 | `status`: `Not paired` | Run `pair` first; with `--config`, give the same file to `status`. |
 | `status`: `installed, not running` | The task stopped (10 failed restarts, or it was ended). Look at the log, then sign out and in, or `install` again. |
 | `status`: `The worker file could not be read` | `worker.toml` is damaged or not readable by you. Revoke the worker and pair again. |

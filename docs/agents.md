@@ -219,7 +219,8 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   here, as for a run on the server. A `work_dir` is a folder on the worker.
 * The run's working copy is made on the worker from the project's clone
   address (`repo_url`, set with `PATCH /projects/{key}`, or the worker's own
-  override), not from `repo_path`.
+  override), not from `repo_path`. It continues the card's
+  [earlier work](#continuing-earlier-work) like a run here.
 * `placement: server` with a `tool` runs on the server as before; the tool
   only chooses how the output is read. Without a tool, a command named
   `claude` is read as Claude Code's, as before.
@@ -574,18 +575,26 @@ run of the card takes over that state.
   open change, was itself built on its newest revision. Otherwise the run starts
   from that revision; uncommitted files stay in the copy that holds them. A card
   with neither starts from the base branch.
-- Runs of an agent on a worker start from the base branch, and so does a run
-  here when the newest revision was made on a worker: that work lives on another
-  machine.
 - If the stopped copy is gone or cannot be read, or its uncommitted changes are
   larger than 64 MiB, the run starts from the revision, or from the base branch
   when there is none. The first message and the run page say so.
+- **Runs on workers.** A run on a worker starts from the same revision, with the
+  same first message. Only commits travel between machines: uncommitted files
+  stay on the machine that holds them, also when the next run is on the same
+  worker, and the first message says which run left them.
+- **A commit made on another machine** has to be fetched. A worker looks in its
+  own clone, then at the project's clone address. This server looks in the
+  project's repository. Aurora never pushes, so bring the run branch there
+  yourself (or have the agent push it). If the commit cannot be had, the run
+  fails and says where it is; it does not start from the base branch.
+- An `aurora-worker` too old to start at a revision is not given such a run: it
+  stays queued, and the queue says to update the worker.
 - **Start fresh.** `POST /api/v1/agents/{id}/runs` takes `"fresh": true`, and the
   start form has "Start fresh from the base branch". A run that names a
   `base_branch` also starts fresh. Automatic runs (assignment, mention, restart
   after a usage limit) continue.
 - **Integration keeps earlier work.** A revision whose history does not hold the
-  change's earlier revisions (after a fresh start, a worker's run or a rebase)
+  change's earlier revisions (after a fresh start or a rebase)
   is not integrated: the attempt is `failed` and names them. Run the card again
   and have the agent merge them (`git merge`), or record that they are left out
   on purpose (`git merge -s ours`), then integrate the new revision. Resolve

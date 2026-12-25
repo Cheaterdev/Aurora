@@ -37,6 +37,50 @@ pub struct CopySpec {
     pub branch: String,
     /// The branch to start from; `None`: the repository's default.
     pub base_branch: Option<String>,
+    /// Earlier work to start from instead.
+    pub start: Option<Start>,
+}
+
+/// The revision a run continues from, with what its changes are measured from
+/// and where it was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub revision: String,
+    pub base_ref: Option<String>,
+    pub base_commit: String,
+    pub run_id: i64,
+    pub branch: Option<String>,
+    /// `None`: the server made it.
+    pub worker: Option<String>,
+}
+
+impl Start {
+    fn from_spec(start: &Value) -> Option<Start> {
+        let text = |name: &str| start.get(name).and_then(Value::as_str).map(str::to_string);
+        Some(Start {
+            revision: text("revision")?,
+            base_ref: text("base_ref"),
+            base_commit: text("base_commit")?,
+            run_id: start.get("run_id")?.as_i64()?,
+            branch: text("branch"),
+            worker: text("worker"),
+        })
+    }
+
+    /// Why the run cannot be started: the revision is nowhere to be had.
+    fn missing(&self, url: &str) -> String {
+        let place = match &self.worker {
+            Some(worker) => format!("worker {worker}"),
+            None => "the server".to_string(),
+        };
+        format!(
+            "the revision {} to continue from (run {}, on {place}) is neither in this worker's \
+             clone nor at {url}. Push its branch {} there and run again, or start fresh",
+            self.revision.get(..12).unwrap_or(&self.revision),
+            self.run_id,
+            self.branch.as_deref().unwrap_or("?"),
+        )
+    }
 }
 
 impl CopySpec {
@@ -50,6 +94,19 @@ impl CopySpec {
             clone_url: text("clone_url")?,
             branch: text("branch")?,
             base_branch: text("base_branch"),
+            start: match spec.get("start") {
+                None | Some(Value::Null) => None,
+                // A start that cannot be read must not become a start from the
+                // base: an empty revision fails the run.
+                Some(start) => Some(Start::from_spec(start).unwrap_or(Start {
+                    revision: String::new(),
+                    base_ref: None,
+                    base_commit: String::new(),
+                    run_id: 0,
+                    branch: None,
+                    worker: None,
+                })),
+            },
         })
     }
 }
@@ -97,24 +154,44 @@ pub async fn make(git: &Git, sync: &Git, work_dir: &Path, spec: &CopySpec) -> Re
     sync.fetch(&remote, None, sync.timeout())
         .await
         .map_err(|why| format!("could not clone or fetch {}: {}", spec.clone_url, hide(why)))?;
-    let request = PrepareRequest {
+    let mut request = PrepareRequest {
         source: Source::Local { repo: repo.clone() },
         path: path.clone(),
         branch: spec.branch.clone(),
         base: spec.base_branch.clone(),
     };
-    let made = git
-        .prepare(&request, git.timeout())
-        .await
-        .map_err(|why| format!("could not make the working copy: {}", hide(why)))?;
+    let making = |why| format!("could not make the working copy: {}", hide(why));
+    let base = match &spec.start {
+        None => {
+            let made = git.prepare(&request, git.timeout()).await.map_err(making)?;
+            Base {
+                name: made.base_name,
+                commit: made.base.to_string(),
+            }
+        }
+        Some(start) => {
+            let revision = RevisionId::new(start.revision.as_str()).map_err(making)?;
+            // The clone may hold it already (this worker made it); else one
+            // more try asks the address for exactly this commit.
+            sync.fetch(&remote, Some(&revision), sync.timeout())
+                .await
+                .map_err(|_| start.missing(&spec.clone_url))?;
+            request.base = start.base_ref.clone();
+            let made = git
+                .prepare_at(&request, &revision, git.timeout())
+                .await
+                .map_err(making)?;
+            Base {
+                name: made.base_name,
+                commit: start.base_commit.clone(),
+            }
+        }
+    };
     Ok(Made {
         repo,
         path,
         branch: spec.branch.clone(),
-        base: Base {
-            name: made.base_name,
-            commit: made.base.to_string(),
-        },
+        base,
     })
 }
 

@@ -77,6 +77,9 @@ impl Server {
         };
         let config = RunnerConfig::for_server(&store, addr, options);
         let runner = aurora::Runner::start(store.clone(), config).await.unwrap();
+        aurora::workflow_engine::spawn(store.clone(), runner.clone(), Default::default())
+            .await
+            .unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         tokio::spawn(aurora::serve_with(
             listener,
@@ -678,4 +681,323 @@ async fn no_credential_reaches_the_spec_the_events_or_the_transcripts() {
         seen += 1;
     }
     assert!(seen > 0, "the run's transcript exists");
+}
+
+/// Gives the project a repository on the server (`origin` itself) and adds
+/// the agent `local`, a fake that commits in its working copy; its id.
+async fn server_agent(server: &Server, origin: &Path) -> i64 {
+    server
+        .owner(
+            "PATCH",
+            "/projects/TRK",
+            Some(json!({"repo_path": origin.to_string_lossy(), "base_branch": "main"})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/agents",
+            Some(
+                json!({"name": "local", "command": "git", "projects": ["TRK"],
+                        "args": ["commit", "--quiet", "--allow-empty", "-m", "server work"]}),
+            ),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap()
+}
+
+async fn start_run(server: &Server, agent: i64, fresh: bool) -> i64 {
+    server
+        .owner(
+            "POST",
+            &format!("/agents/{agent}/runs"),
+            Some(json!({"issue": "TRK-1", "fresh": fresh})),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap()
+}
+
+async fn ended(server: &Server, run: i64) -> Value {
+    for _ in 0..600 {
+        let shown = server.run(run).await;
+        if ["succeeded", "failed", "canceled"].contains(&shown["status"].as_str().unwrap()) {
+            return shown;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("run {run} did not end: {}", server.run(run).await);
+}
+
+/// Waits for the first run made after `run`.
+async fn next_run(server: &Server, run: i64) -> i64 {
+    for _ in 0..600 {
+        let next: Option<i64> = server
+            .store
+            .read(move |c| {
+                Ok(
+                    c.query_row("SELECT MIN(id) FROM run WHERE id > ?1", [run], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        if let Some(next) = next {
+            return next;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no run followed run {run}");
+}
+
+/// Polls as a current worker does (`current`) or as one from before runs
+/// could start at a revision.
+async fn poll(server: &Server, key: &str, current: bool) -> Value {
+    let mut body = json!({"runs": [], "tools": [{"name": "claude", "version": "1.0",
+        "path": "claude", "status": "ok", "signed_in": "unknown"}]});
+    if current {
+        body["starts_at_revision"] = json!(true);
+    }
+    server.api("POST", "/worker/poll", key, Some(body)).await["offer"].clone()
+}
+
+async fn offered(server: &Server, key: &str) -> Value {
+    for _ in 0..600 {
+        let offer = poll(server, key, true).await;
+        if !offer.is_null() {
+            return offer;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let runs = server.owner("GET", "/runs", None).await;
+    let firings: Vec<String> = server
+        .store
+        .read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT link_key || ' ' || state || ' ' || COALESCE(reason, '') FROM workflow_firing",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    panic!("no run was offered: {runs}\n{firings:?}");
+}
+
+async fn make(work: &Path, offer: &Value) -> Result<Made, String> {
+    let spec = CopySpec::from_spec(offer).expect("a copy is asked for");
+    copies::make(&Git::system(), &sync_git(), work, &spec).await
+}
+
+/// The fake agent of the worker: one commit.
+fn agent_commit(made: &Made, file: &str) -> String {
+    git(&made.path, &["config", "user.email", "agent@example.test"]);
+    git(&made.path, &["config", "user.name", "agent"]);
+    commit(&made.path, file, "work\n", "worker work")
+}
+
+async fn report_end(server: &Server, key: &str, offer: &Value, made: &Made) {
+    let report = copies::end_report(&Git::system(), made).await;
+    let (status, answer) = server
+        .finish(
+            key,
+            offer,
+            json!({"end": "exited", "exit_code": 0, "worktree": report}),
+            &format!("finish-hand-{}", offer["run_id"]),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+}
+
+/// What a person does: brings a run's branch from a worker's clone to the
+/// repository both can reach.
+fn bring(origin: &Path, work: &Path, offer: &Value) {
+    let clone = work.join("repos").join("TRK");
+    let branch = offer["branch"].as_str().unwrap();
+    git(
+        origin,
+        &[
+            "fetch",
+            "--quiet",
+            &clone.to_string_lossy(),
+            &format!("{branch}:{branch}"),
+        ],
+    );
+}
+
+fn tip(origin: &Path, run: i64) -> String {
+    git(origin, &["rev-parse", &format!("aurora/TRK-1-run{run}")])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rework_goes_from_the_server_to_a_worker_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let base = git(&origin, &["rev-parse", "HEAD"]);
+    let work = dir.path().join("work");
+    let url = origin.to_string_lossy().into_owned();
+    let server = Server::start(dir.path()).await;
+    let (remote, _, key) = server.world(&url, &work).await;
+    let local = server_agent(&server, &origin).await;
+
+    let first = start_run(&server, local, false).await;
+    assert_eq!(ended(&server, first).await["status"], "succeeded");
+    let made_here = tip(&origin, first);
+
+    // An older worker is not given the run; it would start from the base.
+    let run = start_run(&server, remote, false).await;
+    assert_eq!(poll(&server, &key, false).await, Value::Null);
+    let queue = server.owner("GET", "/queue", None).await;
+    let reason = queue["queued"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("OFFICE-PC is too old"),
+        "{reason} ({queue})"
+    );
+
+    // The server's work reaches the worker.
+    let offer = offered(&server, &key).await;
+    assert_eq!(offer["run_id"], run);
+    assert_eq!(offer["start"]["revision"], made_here.as_str());
+    assert_eq!(offer["start"]["worker"], Value::Null);
+    let message = offer["message"].as_str().unwrap();
+    assert!(
+        message.contains("continues from its newest revision"),
+        "{message}"
+    );
+    let made = make(&work, &offer).await.unwrap();
+    assert_eq!(git(&made.path, &["rev-parse", "HEAD"]), made_here);
+    assert_eq!(made.base.commit, base, "measured from the card's base");
+    server.started(&key, &offer, &made).await;
+    let made_there = agent_commit(&made, "there.txt");
+    report_end(&server, &key, &offer, &made).await;
+    assert_eq!(server.run(run).await["continues_run"], first);
+
+    // The worker's commit is not on the server: the run says so and fails.
+    let stuck = start_run(&server, local, false).await;
+    let stuck = ended(&server, stuck).await;
+    assert_eq!(stuck["status"], "failed", "{stuck}");
+    let error = stuck["error"].as_str().unwrap();
+    assert!(error.contains("made on worker OFFICE-PC"), "{error}");
+
+    // Brought over, the server goes on from it.
+    bring(&origin, &work, &offer);
+    let back = start_run(&server, local, false).await;
+    assert_eq!(ended(&server, back).await["status"], "succeeded");
+    assert_eq!(
+        git(&origin, &["rev-parse", &format!("{}^", tip(&origin, back))]),
+        made_there
+    );
+
+    // Start fresh takes nothing over.
+    start_run(&server, remote, true).await;
+    let offer = offered(&server, &key).await;
+    assert_eq!(offer["start"], Value::Null);
+    let made = make(&work, &offer).await.unwrap();
+    assert_eq!(made.base.commit, base);
+    server.assert_checks().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revision_only_one_worker_holds_is_never_replaced_by_the_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let work = dir.path().join("work");
+    let url = origin.to_string_lossy().into_owned();
+    let server = Server::start(dir.path()).await;
+    let (remote, _, key) = server.world(&url, &work).await;
+
+    start_run(&server, remote, false).await;
+    let offer = offered(&server, &key).await;
+    assert_eq!(offer["start"], Value::Null);
+    let made = make(&work, &offer).await.unwrap();
+    server.started(&key, &offer, &made).await;
+    let held = agent_commit(&made, "held.txt");
+    report_end(&server, &key, &offer, &made).await;
+
+    // Rework on the same machine finds it in its own clone.
+    start_run(&server, remote, false).await;
+    let offer = offered(&server, &key).await;
+    assert_eq!(offer["start"]["worker"], "OFFICE-PC");
+
+    // Another machine has no way to get it.
+    let why = make(&dir.path().join("elsewhere"), &offer)
+        .await
+        .unwrap_err();
+    assert!(why.contains("on worker OFFICE-PC"), "{why}");
+    assert!(why.contains("neither in this worker's clone"), "{why}");
+
+    let made = make(&work, &offer).await.unwrap();
+    assert_eq!(git(&made.path, &["rev-parse", "HEAD"]), held);
+    server.assert_checks().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_hands_work_to_a_worker_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let work = dir.path().join("work");
+    let url = origin.to_string_lossy().into_owned();
+    let server = Server::start(dir.path()).await;
+    let (_, _, key) = server.world(&url, &work).await;
+    server_agent(&server, &origin).await;
+    let link = |key: &str, from: &str, to: &str| {
+        json!({"key": key, "from": from, "to": to, "on": "run.finished",
+               "condition": {"field": "run_outcome", "op": "eq", "value": "success"},
+               "action": {"kind": "start_node"}, "settle_seconds": 0})
+    };
+    server
+        .owner(
+            "POST",
+            "/projects/TRK/workflows",
+            Some(json!({"definition": {
+                "name": "chain",
+                "budget": {"max_runs_per_day": 5},
+                "nodes": [
+                    {"key": "build", "role": "build", "agent": "local"},
+                    {"key": "check", "role": "check", "agent": "remote"},
+                    {"key": "finish", "role": "finish", "agent": "local"},
+                ],
+                "links": [
+                    {"key": "start", "on": "issue.created", "action": {"kind": "start_node"},
+                     "to": "build", "settle_seconds": 0},
+                    link("then-check", "build", "check"),
+                    link("then-finish", "check", "finish"),
+                ],
+            }})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/TRK/workflows/chain/enable", None)
+        .await;
+    let card = server
+        .owner(
+            "POST",
+            "/projects/TRK/issues",
+            Some(json!({"title": "new"})),
+        )
+        .await;
+    let number = card["number"].as_i64().unwrap();
+
+    let offer = offered(&server, &key).await;
+    let built = offer["start"]["revision"].as_str().unwrap().to_string();
+    let made = make(&work, &offer).await.unwrap();
+    assert_eq!(git(&made.path, &["rev-parse", "HEAD"]), built);
+    server.started(&key, &offer, &made).await;
+    let checked = agent_commit(&made, "checked.txt");
+    bring(&origin, &work, &offer);
+    report_end(&server, &key, &offer, &made).await;
+
+    let run = next_run(&server, offer["run_id"].as_i64().unwrap()).await;
+    assert_eq!(ended(&server, run).await["status"], "succeeded");
+    assert_eq!(
+        git(
+            &origin,
+            &["rev-parse", &format!("aurora/TRK-{number}-run{run}^")]
+        ),
+        checked,
+        "the server's step goes on from the worker's commit"
+    );
+    server.assert_checks().await;
 }

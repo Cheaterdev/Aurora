@@ -666,9 +666,9 @@ block.
   agent made them. Its first message names that revision, the agent and run that
   made it, and the workflow step that started this run. Only commits are handed
   on: files a successful step left uncommitted stay in its working copy. A card
-  with no open change starts from the base branch. So does a run of an agent on
-  a worker, and a run here when the newest revision was made on a worker; the
-  first message then names no revision.
+  with no open change starts from the base branch. The same holds between this
+  server and workers; a commit made on another machine must be where the next
+  one can fetch it, else the run fails (see the link above).
 - The other actions change the board as the agent of the link's node (`to`, else
   `from`), with the rules for agents: see [Board actions](#board-actions). A link
   with neither is an [action block](#action-blocks).

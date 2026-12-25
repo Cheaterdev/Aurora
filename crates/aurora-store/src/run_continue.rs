@@ -15,6 +15,11 @@
 //! This module only decides and records, in the transaction that renders the
 //! first message; the runner makes the copy ([`target`]) and falls back with
 //! [`fall_back_to_revision`] or [`fall_back`] when it cannot.
+//!
+//! **Across machines.** A revision made elsewhere is continued too: the run
+//! fails when the machine that starts it cannot get the commit ([`origin`]
+//! says where it is). Uncommitted files never leave the machine that holds
+//! them, and the first message says so.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -62,39 +67,109 @@ struct Newest {
     files: i64,
 }
 
-/// `None` also when the revision cannot be started from here: a worker or
-/// another repository made it, or its base is not recorded.
-fn newest_revision(
-    conn: &Connection,
-    issue_id: i64,
-    repo: Option<&str>,
-) -> Result<Option<Newest>, StoreError> {
+/// Wherever it was made. `None` also when its base is not recorded.
+fn newest_revision(conn: &Connection, issue_id: i64) -> Result<Option<Newest>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT v.revision, v.run_id, r.base_ref, r.base_commit, r.changed_files,
-                    r.worker_id IS NULL AND COALESCE(r.worktree_repo, '') = COALESCE(?2, '')
+            "SELECT v.revision, v.run_id, r.base_ref, r.base_commit, r.changed_files
              FROM change c JOIN change_revision v ON v.change_id = c.id
                   JOIN run r ON r.id = v.run_id
              WHERE c.issue_id = ?1 AND c.state IN ('open', 'published')
              ORDER BY v.id DESC LIMIT 1",
-            params![issue_id, repo],
+            params![issue_id],
             |row| {
-                let here: bool = row.get(5)?;
                 let base_commit: Option<String> = row.get(3)?;
                 Ok(match base_commit {
-                    Some(base_commit) if here => Some(Newest {
+                    Some(base_commit) => Some(Newest {
                         revision: row.get(0)?,
                         run_id: row.get(1)?,
                         base_ref: row.get(2)?,
                         base_commit,
                         files: row.get(4)?,
                     }),
-                    _ => None,
+                    None => None,
                 })
             },
         )
         .optional()?
         .flatten())
+}
+
+/// Whether a queued run has a revision to continue from once it starts with a
+/// working copy.
+pub fn will_continue(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    let this: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT issue_id, fresh FROM run WHERE id = ?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match this {
+        Some((issue_id, false)) => newest_revision(conn, issue_id)?.is_some(),
+        _ => false,
+    })
+}
+
+/// Where the work of run `run_id` is: the worker it ran on (`None`: this
+/// server) and its branch.
+pub fn origin(
+    conn: &Connection,
+    run_id: i64,
+) -> Result<(Option<String>, Option<String>), StoreError> {
+    Ok(conn.query_row(
+        "SELECT w.name, r.branch FROM run r LEFT JOIN workers w ON w.id = r.worker_id
+         WHERE r.id = ?1",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
+/// What a stopped run left on another machine than the one of run `run_id`,
+/// which cannot be carried over: a paragraph saying so. Only the latest run of
+/// the card that started counts.
+fn left_elsewhere(conn: &Connection, run_id: i64) -> Result<Option<String>, StoreError> {
+    #[allow(clippy::type_complexity)]
+    let found: Option<(i64, String, bool, bool, String, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT p.id, p.status, p.limit_hit <> 0, p.budget_stop IS NOT NULL,
+                    COALESCE(p.error, ''), p.changed_files, w.name
+             FROM run r JOIN run p ON p.issue_id = r.issue_id AND p.id < r.id
+                  LEFT JOIN workers w ON w.id = p.worker_id
+             WHERE r.id = ?1 AND r.fresh = 0 AND r.worktree_state = 'created'
+               AND p.started IS NOT NULL
+               AND p.worktree_state = 'kept' AND p.has_changes
+               AND (r.worker_id IS NOT NULL OR p.worker_id IS NOT NULL)
+               AND p.id = (SELECT MAX(id) FROM run
+                           WHERE issue_id = r.issue_id AND id < r.id AND started IS NOT NULL)",
+            [run_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, status, limit_hit, budget, error, files, worker)) = found else {
+        return Ok(None);
+    };
+    let Some(why) = why_it_ended(&status, limit_hit, budget, &error) else {
+        return Ok(None);
+    };
+    if files == 0 {
+        return Ok(None);
+    }
+    let place = worker.map_or_else(|| "the server".to_string(), |name| format!("worker {name}"));
+    Ok(Some(format!(
+        "Run {id} was stopped ({why}) and left {files} uncommitted file(s) in its working copy \
+         on {place}. They cannot be carried over and are not in this working copy."
+    )))
 }
 
 /// Whether the work of run `run_id` was built on the run `earlier`.
@@ -118,19 +193,19 @@ fn built_on(conn: &Connection, mut run_id: i64, earlier: i64) -> Result<bool, St
 
 /// The earlier work the run `run_id` would continue, if any:
 ///
-/// * the card's latest run that started, when that one was stopped and left a
-///   kept copy of this server with changes in the same repository, and that
-///   copy holds the newest revision of the card's open change (if any);
-/// * else the newest revision of that change.
+/// * for a run of this server, the card's latest run that started, when that
+///   one was stopped and left a kept copy of this server with changes in the
+///   same repository, and that copy holds the newest revision of the card's
+///   open change (if any);
+/// * else the newest revision of that change, wherever it was made.
 ///
-/// `None` for a run started fresh, a run of a worker or without a working copy.
+/// `None` for a run started fresh or without a working copy.
 pub fn find(conn: &Connection, run_id: i64) -> Result<Option<Earlier>, StoreError> {
     #[allow(clippy::type_complexity)]
     let this: Option<(i64, bool, Option<String>, Option<String>, bool)> = conn
         .query_row(
-            "SELECT r.issue_id, r.fresh, r.worktree_state, r.worktree_repo,
-                    a.placement = 'server' AND r.worker_id IS NULL
-             FROM run r JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
+            "SELECT issue_id, fresh, worktree_state, worktree_repo, worker_id IS NULL
+             FROM run WHERE id = ?1",
             [run_id],
             |row| {
                 Ok((
@@ -146,11 +221,12 @@ pub fn find(conn: &Connection, run_id: i64) -> Result<Option<Earlier>, StoreErro
     let Some((issue_id, fresh, state, repo, local)) = this else {
         return Err(not_found("run"));
     };
-    if fresh || !local || state.as_deref() != Some("created") {
+    if fresh || state.as_deref() != Some("created") {
         return Ok(None);
     }
-    let newest = newest_revision(conn, issue_id, repo.as_deref())?;
-    if let Some(stopped) = stopped_copy(conn, run_id, issue_id, repo.as_deref())?
+    let newest = newest_revision(conn, issue_id)?;
+    if local
+        && let Some(stopped) = stopped_copy(conn, run_id, issue_id, repo.as_deref())?
         && match &newest {
             Some(newest) => built_on(conn, stopped.run_id, newest.run_id)?,
             None => true,
@@ -335,18 +411,34 @@ pub fn apply(
     if done {
         return Ok(None);
     }
-    let Some(earlier) = find(tx, run_id)? else {
+    let earlier = find(tx, run_id)?;
+    let carried = earlier.as_ref().is_some_and(|e| e.path.is_some());
+    let mut note = match &earlier {
+        Some(earlier) => Some(paragraph(tx, earlier)?),
+        None => None,
+    };
+    if !carried && let Some(left) = left_elsewhere(tx, run_id)? {
+        note = Some(match note {
+            Some(note) => format!("{note} {left}"),
+            None => left,
+        });
+    }
+    let Some(note) = note else {
         return Ok(None);
     };
-    let note = paragraph(tx, &earlier)?;
     tx.execute(
         "UPDATE run SET continues_run = ?1, continue_note = ?2,
                         message = CASE WHEN ?3 THEN message || char(10) || char(10) || ?2
                                        ELSE message END
          WHERE id = ?4 AND status = 'starting'",
-        params![earlier.run_id, note, extend_message, run_id],
+        params![
+            earlier.as_ref().map(|e| e.run_id),
+            note,
+            extend_message,
+            run_id
+        ],
     )?;
-    Ok(Some(earlier))
+    Ok(earlier)
 }
 
 /// The earlier work the run `run_id` was set to continue, as it is now. `None`
@@ -366,11 +458,15 @@ pub fn target(conn: &Connection, run_id: i64) -> Result<Option<Earlier>, StoreEr
     };
     let revision = revision_of(conn, from)?;
     conn.query_row(
-        "SELECT worktree_path, base_ref, base_commit, ahead, changed_files, status,
+        // A folder is only offered when both runs are this server's.
+        "SELECT CASE WHEN worker_id IS NULL
+                          AND (SELECT worker_id FROM run WHERE id = ?2) IS NULL
+                     THEN worktree_path END,
+                base_ref, base_commit, ahead, changed_files, status,
                 limit_hit <> 0, budget_stop IS NOT NULL, COALESCE(error, ''),
                 COALESCE(worktree_state = 'kept' AND has_changes, 0)
          FROM run WHERE id = ?1",
-        [from],
+        [from, run_id],
         |row| {
             let status: String = row.get(5)?;
             let error: String = row.get(8)?;

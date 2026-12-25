@@ -37,6 +37,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::{self, Principal, Role, Scope};
 use crate::projects::{conflict, emit_as, invalid, not_found};
+use crate::run_continue;
 use crate::runs::{
     self, CONTEXT_FREE, Lease, NOT_HELD_AND_AGENT_FREE, Outcome, Promotion, RunStatus,
 };
@@ -302,6 +303,45 @@ pub fn worth_polling(
     )?)
 }
 
+/// Records whether the worker's program can start a run at a given revision,
+/// as its polls say. Bookkeeping, like `last_seen`: no event.
+pub fn record_start_support(
+    tx: &Transaction<'_>,
+    worker_id: i64,
+    supported: bool,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE workers SET starts_at_revision = ?1 WHERE id = ?2 AND starts_at_revision <> ?1",
+        params![supported, worker_id],
+    )?;
+    Ok(())
+}
+
+fn starts_at_revision(conn: &Connection, worker_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT starts_at_revision FROM workers WHERE id = ?1",
+        [worker_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the run, claimed by a worker with these settings, must start at a
+/// revision: it gets a working copy and has earlier work to continue.
+fn must_start_at_revision(
+    conn: &Connection,
+    settings: &Settings,
+    run_id: i64,
+    agent_id: i64,
+    project: &str,
+) -> Result<bool, StoreError> {
+    let fixed_folder = crate::agents::agent_config(conn, agent_id)?
+        .private
+        .is_none_or(|private| private.work_dir.is_some());
+    Ok(!fixed_folder
+        && clone_address(conn, settings, project)?.is_some()
+        && run_continue::will_continue(conn, run_id)?)
+}
+
 /// Claims the oldest queued run this worker may take and promotes it under a
 /// new lease. `None` when there is none, when the worker is paused or when
 /// it has no free slot.
@@ -343,8 +383,13 @@ pub fn claim(
         })?;
         rows.collect::<Result<_, _>>()?
     };
+    let can_start_at = starts_at_revision(tx, worker_id)?;
     for (run_id, agent_id, tool, project) in candidates {
         if !may_take(tx, worker_id, &settings, agent_id, &project, &tool)? {
+            continue;
+        }
+        // An older program would ignore the revision and start from the base.
+        if !can_start_at && must_start_at_revision(tx, &settings, run_id, agent_id, &project)? {
             continue;
         }
         if runs::queued_problem(tx, run_id)?.is_some() || !runs::start_gates(tx, run_id)?.allowed()
@@ -856,7 +901,7 @@ pub fn requeue(
         "UPDATE run SET status = 'queued', key_id = NULL, worker_id = NULL, lease_id = NULL,
                         lease_until = NULL, branch = NULL, worktree_state = 'none',
                         worktree_path = NULL, worktree_repo = NULL, base_ref = NULL,
-                        base_commit = NULL
+                        base_commit = NULL, continues_run = NULL, continue_note = NULL
          WHERE id = ?1 AND status = 'starting'",
         [run_id],
     )?;
@@ -1109,10 +1154,25 @@ pub fn wait_reason(conn: &Connection, now: i64, run_id: i64) -> Result<String, S
             "no online worker with {tool} takes this agent in {project}"
         ));
     }
+    let mut too_old = Vec::new();
+    let mut busy = false;
     for (worker, settings) in &accepting {
-        if may_take(conn, worker.id, settings, agent_id, &project, &tool)? {
+        if !starts_at_revision(conn, worker.id)?
+            && must_start_at_revision(conn, settings, run_id, agent_id, &project)?
+        {
+            too_old.push(worker.name.as_str());
+        } else if may_take(conn, worker.id, settings, agent_id, &project, &tool)? {
             return Ok("waiting for a worker to claim it".to_string());
+        } else {
+            busy = true;
         }
+    }
+    if !busy && !too_old.is_empty() {
+        return Ok(format!(
+            "it continues the card's earlier work, which the aurora-worker on {} is too old \
+             for: update it, or cancel this run and start a fresh one",
+            too_old.join(", ")
+        ));
     }
     Ok(format!("all workers with {tool} are busy"))
 }

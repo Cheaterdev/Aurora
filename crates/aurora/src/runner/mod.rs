@@ -1238,7 +1238,8 @@ impl Runner {
 
     /// The copy of a run that goes on from earlier work: the earlier copy's
     /// state, else its revision. `None`, and recorded as such, when neither can
-    /// be had and the run starts fresh.
+    /// be had and the run starts fresh. A revision a worker made that is not
+    /// here is an error instead: the work exists, and a person can bring it.
     async fn continue_from(
         &self,
         run_id: i64,
@@ -1281,7 +1282,28 @@ impl Runner {
                     }
                     return Ok(Some((made, earlier)));
                 }
-                Err(err) => lost = Some(err.message),
+                Err(err) => {
+                    let from = earlier.run_id;
+                    let (worker, branch) = self
+                        .inner
+                        .store
+                        .read(move |c| run_continue::origin(c, from))
+                        .await
+                        .map_err(|err| format!("could not read the run: {err}"))?;
+                    if let Some(worker) = worker {
+                        return Err(format!(
+                            "cannot continue the card's change: its newest revision {short} was \
+                             made on worker {worker} (run {from}, branch {branch}) and is not in \
+                             this server's repository ({why}). Bring that branch from the \
+                             worker's clone into the repository and run again, or start fresh \
+                             from the base branch",
+                            short = revision.get(..12).unwrap_or(revision),
+                            branch = branch.as_deref().unwrap_or("unknown"),
+                            why = err.message,
+                        ));
+                    }
+                    lost = Some(err.message);
+                }
             }
         }
         let why = lost.unwrap_or_else(|| "nothing of it is left".to_string());
