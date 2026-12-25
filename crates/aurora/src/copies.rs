@@ -10,6 +10,7 @@ use std::time::Duration;
 use aurora_exec::vcs::{ProviderError, aside_of};
 use aurora_store::copies::{self, KeptCopy};
 use aurora_store::failpoints::{self, Point};
+use aurora_store::request_log::{self, Reply, RequestKey};
 use aurora_store::{Store, StoreError, now_millis};
 
 use crate::gitwork::{Provider, scrub};
@@ -44,6 +45,7 @@ async fn remove<P: Provider>(
     base: Option<&str>,
     keep_line: bool,
     actor: Option<i64>,
+    request: Option<RequestKey>,
 ) -> Result<Removal, StoreError> {
     let repo = Path::new(&copy.repo);
     let path = Path::new(&copy.path);
@@ -65,20 +67,34 @@ async fn remove<P: Provider>(
         Err(err) => return kept(err),
     };
     let run = copy.run;
+    let retention = store.request_retention();
     store
-        .write(move |tx| copies::record_removed(tx, now_millis(), actor, run, branch_kept))
+        .write(move |tx| {
+            let now = now_millis();
+            request_log::run(tx, request.as_ref(), now, retention, || {
+                copies::record_removed(tx, now, actor, run, branch_kept)?;
+                Ok(Reply::new(200, removed_body(run, branch_kept)))
+            })
+        })
         .await?;
     Ok(Removal::Removed { branch_kept })
 }
 
+/// What the API answers for a removed copy, and keeps for its request id.
+pub(crate) fn removed_body(run: i64, branch_kept: bool) -> String {
+    serde_json::json!({ "run": run, "branch_kept": branch_kept }).to_string()
+}
+
 /// The owner's removal of one listed copy. `None` when the run has no kept
-/// copy here (any more).
+/// copy here (any more). `request` is recorded with the removal, not when the
+/// copy stays.
 pub async fn remove_for_owner<P: Provider>(
     store: &Store,
     provider: &P,
     data_dir: &Path,
     run_id: i64,
     actor: i64,
+    request: Option<RequestKey>,
 ) -> Result<Option<Removal>, StoreError> {
     let Some(copy) = store.read(move |c| copies::find(c, run_id)).await? else {
         return Ok(None);
@@ -92,9 +108,18 @@ pub async fn remove_for_owner<P: Provider>(
         return Ok(Some(Removal::Kept("a run of the card is going".into())));
     }
     let base = copy.base_ref.clone();
-    remove(store, provider, &copy, base.as_deref(), true, Some(actor))
-        .await
-        .map(Some)
+    let actor = Some(actor);
+    remove(
+        store,
+        provider,
+        &copy,
+        base.as_deref(),
+        true,
+        actor,
+        request,
+    )
+    .await
+    .map(Some)
 }
 
 /// Finishes interrupted removals and removes the copies whose work the
@@ -136,7 +161,7 @@ pub async fn sweep<P: Provider>(store: &Store, provider: &P, data_dir: &Path) {
                 }
             }
         }
-        match remove(store, provider, &copy, base.as_deref(), false, None).await {
+        match remove(store, provider, &copy, base.as_deref(), false, None, None).await {
             Ok(Removal::Removed { .. }) => {
                 tracing::info!(run = copy.run, "removed an integrated working copy");
             }

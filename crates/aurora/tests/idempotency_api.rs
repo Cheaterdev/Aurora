@@ -365,6 +365,9 @@ struct World {
     /// The repository of project INT, whose task 1 has a change to integrate
     /// (integration allowed).
     _int_repo: tempfile::TempDir,
+    /// A run of project CPY with a kept working copy, and its repository.
+    kept_run: i64,
+    _copy_repo: tempfile::TempDir,
     /// The review of task REV-1's change (opened by the first review case),
     /// and two people to ask.
     review: i64,
@@ -503,6 +506,63 @@ async fn integration_world(s: &Server) -> tempfile::TempDir {
     )
     .await;
     dir
+}
+
+/// Project CPY with a finished run whose working copy is still in the data
+/// folder, holding nothing of its own, for the removal sample.
+async fn kept_copy_world(s: &Server) -> (tempfile::TempDir, i64) {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "CPY", "name": "Copies"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/CPY/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/CPY/issues",
+        Some(json!({"title": "Keep me"})),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, work) =
+        common::change::repository(&dir.path().join("repo"), "aurora/CPY-1-seed", false);
+    common::change::seed(&s.store, 1, "CPY", 1, "copy-bot", &repo, work).await;
+    let (run, branch): (i64, String) = s
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT id, branch FROM run ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    let path = s._dir.path().join("worktrees").join(run.to_string());
+    let path = path.display().to_string();
+    common::change::git(
+        &repo,
+        &["worktree", "add", "-q", "-b", &branch, &path, "main"],
+    );
+    let repo = repo.display().to_string();
+    s.store
+        .write(move |tx| {
+            Ok(tx.execute(
+                "UPDATE run SET worktree_state = 'kept', worktree_repo = ?2,
+                                worktree_path = ?3, base_ref = 'main'
+                 WHERE id = ?1",
+                aurora_store::rusqlite::params![run, repo, path],
+            )?)
+        })
+        .await
+        .unwrap();
+    (dir, run)
 }
 
 async fn build_world(s: &Server) -> World {
@@ -1159,7 +1219,10 @@ async fn build_world(s: &Server) -> World {
     let (worker_key, remote_started, remote_finish) = remote_world(s).await;
     let int_repo = integration_world(s).await;
     let (review, reviewers, commented_review, review_thread) = review_world(s).await;
+    let (copy_repo, kept_run) = kept_copy_world(s).await;
     World {
+        _copy_repo: copy_repo,
+        kept_run,
         _int_repo: int_repo,
         review,
         reviewers,
@@ -2053,6 +2116,12 @@ fn samples(w: &World) -> Vec<Sample> {
             "POST",
             "/runs/{id}/start-now",
             &format!("/runs/{}/start-now", w.run_waiting),
+            200,
+        ),
+        sample(
+            "POST",
+            "/admin/housekeeping/copies/{run}/remove",
+            &format!("/admin/housekeeping/copies/{}/remove", w.kept_run),
             200,
         ),
         sample("POST", "/notifications/read", "/notifications/read", 200)
@@ -3562,6 +3631,12 @@ fn replayed(result: &Value) -> bool {
 async fn every_write_tool_applies_a_repeated_request_id_once() {
     let s = Server::start().await;
     let w = build_world(&s).await;
+    // No tool case needs the queued runs, and the runner records a new blocker
+    // on one at a time of its own, between two dumps.
+    for run in [w.run_held, w.run_waiting] {
+        s.ok("POST", &format!("/api/v1/runs/{run}/cancel"), None)
+            .await;
+    }
     let tools = s
         .call(
             "POST",

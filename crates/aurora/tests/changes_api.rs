@@ -560,9 +560,9 @@ fn the_diff_scrolls_inside_its_box_at_any_width() {
 }
 
 /// Killed after the change and its revision are written and before their
-/// events: the whole end of the run is rolled back, so after the restart
-/// there is no change, no revision and no change event, the run is
-/// interrupted once, and `aurora check` passes.
+/// events: the whole end of the run is rolled back. The restart marks the run
+/// interrupted once, then reads its kept working copy and records the change,
+/// the revision and their events together. `aurora check` passes throughout.
 #[test]
 fn a_crash_between_the_change_and_its_events_leaves_no_half_state() {
     let point = "change_mid_write";
@@ -585,16 +585,13 @@ fn a_crash_between_the_change_and_its_events_leaves_no_half_state() {
     assert!(!status.success(), "exited cleanly");
     drop(armed);
 
-    let nothing = |when: &str| {
-        for sql in [
-            "SELECT COUNT(*) FROM change",
-            "SELECT COUNT(*) FROM change_revision",
-            "SELECT COUNT(*) FROM event WHERE kind LIKE 'change.%'",
-        ] {
-            assert_eq!(count(&db, sql), 0, "{when}: {sql}");
-        }
-    };
-    nothing("after the crash");
+    for sql in [
+        "SELECT COUNT(*) FROM change",
+        "SELECT COUNT(*) FROM change_revision",
+        "SELECT COUNT(*) FROM event WHERE kind LIKE 'change.%'",
+    ] {
+        assert_eq!(count(&db, sql), 0, "after the crash: {sql}");
+    }
     assert_eq!(
         count(
             &db,
@@ -625,17 +622,24 @@ fn a_crash_between_the_change_and_its_events_leaves_no_half_state() {
         1,
         "one finish event"
     );
-    nothing("after the restart");
-    assert_eq!(
-        ok(
-            &server.addr,
-            &owner,
-            "GET",
-            "/api/v1/projects/AA/issues/1/change",
-            None
-        ),
-        json!({"change": null, "integration": null, "integration_allowed": false})
+    for sql in [
+        "SELECT COUNT(*) FROM change",
+        "SELECT COUNT(*) FROM change_revision",
+        "SELECT COUNT(*) FROM event WHERE kind = 'change.created'",
+        "SELECT COUNT(*) FROM event WHERE kind = 'change.revision_added'",
+        "SELECT COUNT(*) FROM change_revision v JOIN run r ON r.id = v.run_id
+         WHERE r.status = 'interrupted'",
+    ] {
+        assert_eq!(count(&db, sql), 1, "after the restart: {sql}");
+    }
+    let found = ok(
+        &server.addr,
+        &owner,
+        "GET",
+        "/api/v1/projects/AA/issues/1/change",
+        None,
     );
+    assert_eq!(found["change"]["state"], "open", "{found}");
     assert_checks_green(&db, "after the restart");
     server.kill();
 }

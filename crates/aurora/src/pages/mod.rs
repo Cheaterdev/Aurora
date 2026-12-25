@@ -908,7 +908,8 @@ async fn remove_copy(
     }
     let dir = crate::transcript::data_dir(&store);
     let git = crate::gitwork::Git::system();
-    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, principal.user_id).await?;
+    let actor = principal.user_id;
+    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, actor, None).await?;
     let Some(crate::copies::Removal::Kept(why)) = done else {
         return Ok(Redirect::to("/settings/agents#housekeeping").into_response());
     };

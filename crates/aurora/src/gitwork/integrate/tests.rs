@@ -706,7 +706,7 @@ async fn a_copy_with_extra_files_stays_after_integrating_and_on_request() {
     let holds = listed.holds.as_ref().unwrap();
     assert_eq!(holds.files, ["notes.txt"]);
     assert!(!holds.removable && listed.size_bytes.unwrap() > 0);
-    let asked = crate::copies::remove_for_owner(&store, &Git::system(), data, 1, 1)
+    let asked = crate::copies::remove_for_owner(&store, &Git::system(), data, 1, 1, None)
         .await
         .unwrap();
     assert!(matches!(asked, Some(crate::copies::Removal::Kept(_))));
@@ -714,7 +714,7 @@ async fn a_copy_with_extra_files_stays_after_integrating_and_on_request() {
 
     // Without them nothing is only there, and it can go.
     std::fs::remove_file(copy.join("notes.txt")).unwrap();
-    let asked = crate::copies::remove_for_owner(&store, &Git::system(), data, 1, 1)
+    let asked = crate::copies::remove_for_owner(&store, &Git::system(), data, 1, 1, None)
         .await
         .unwrap();
     assert_eq!(

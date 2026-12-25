@@ -13,10 +13,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use aurora_store::auth::Principal;
+use aurora_store::request_log::{self, Reply, Run};
 use aurora_store::runs::{self, WorktreeState};
 use aurora_store::rusqlite::Connection;
 use aurora_store::{Rejection, Store, StoreError, copies, now_millis};
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
@@ -24,7 +26,7 @@ use serde::Serialize;
 use crate::copies::Removal;
 use crate::gitwork::{Git, Provider, scrub};
 use crate::routes::ApiResult;
-use crate::transcript;
+use crate::{idem, transcript};
 
 /// At most this many entries of each list are returned.
 const LIMIT: usize = 500;
@@ -201,11 +203,27 @@ pub(crate) async fn remove_copy(
         ))
         .into());
     }
+    // Looked up before the disk is touched: a repeat does nothing, and an id
+    // used for another request is refused.
+    let request = idem::request_key();
+    if let Some(key) = request.clone() {
+        let retention = store.request_retention();
+        let seen = store
+            .write(move |tx| request_log::claim(tx, &key, now_millis(), retention))
+            .await?;
+        if let Some(replayed) = seen {
+            return Ok(idem::respond(Run::Replayed(replayed)));
+        }
+    }
     let dir = transcript::data_dir(&store);
     let git = Git::system();
-    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, principal.user_id).await?;
+    let actor = principal.user_id;
+    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, actor, request).await?;
     let branch_kept = match done {
-        Some(Removal::Removed { branch_kept }) => branch_kept,
+        Some(Removal::Removed { branch_kept }) => {
+            let body = crate::copies::removed_body(run, branch_kept);
+            return Ok(idem::respond(Run::Fresh(Reply::new(200, body))));
+        }
         Some(Removal::Kept(why)) => {
             return Err(StoreError::from(Rejection::Conflict(why)).into());
         }
@@ -224,7 +242,11 @@ pub(crate) async fn remove_copy(
             }
         }
     };
-    Ok(Json(serde_json::json!({ "run": run, "branch_kept": branch_kept })).into_response())
+    // Removed before this request: only its id is left to record.
+    idem::json(&store, StatusCode::OK, move |_| {
+        Ok(serde_json::json!({ "run": run, "branch_kept": branch_kept }))
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
