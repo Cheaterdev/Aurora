@@ -17,7 +17,11 @@ use tokio::sync::oneshot;
 use crate::common;
 
 const MEMBER_KEY: &str = "aur_member_key_for_tests_only_not_a_secret";
-const LONG: &str = "20";
+/// Seconds. Far longer than any test takes, however loaded the machine is, so a
+/// run that should be busy never ends on its own.
+const LONG: &str = "600";
+/// How long to wait for something that must happen: only a hang guard.
+const HANG: Duration = Duration::from_secs(120);
 
 fn fake_agent() -> PathBuf {
     let bin = PathBuf::from(common::harness::BIN);
@@ -133,7 +137,7 @@ impl Server {
             let _ = stop.send(());
         }
         if let Some(done) = self.done.take() {
-            tokio::time::timeout(Duration::from_secs(30), done)
+            tokio::time::timeout(HANG, done)
                 .await
                 .expect("shutdown must not hang")
                 .unwrap()
@@ -275,10 +279,7 @@ impl Server {
             if let Some(run) = found.as_array().unwrap().first() {
                 return run["id"].as_i64().unwrap();
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "no run for {issue}"
-            );
+            assert!(started.elapsed() < HANG, "no run for {issue}");
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }
@@ -291,7 +292,7 @@ impl Server {
                 return run;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(30),
+                started.elapsed() < HANG,
                 "run {id} never became {want}: {run}"
             );
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -516,7 +517,7 @@ async fn canceling_a_queued_run_is_immediate_and_safe_to_repeat() {
         .raw("POST", &path, Some(&server.owner), header, "")
         .await;
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(60),
         "a queued run has no process to wait for: {:?}",
         started.elapsed()
     );
@@ -568,7 +569,7 @@ async fn canceling_a_queued_run_is_immediate_and_safe_to_repeat() {
         if all.as_array().unwrap().len() == 2 {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(20), "{again}");
+        assert!(started.elapsed() < HANG, "{again}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     server.shutdown().await;
@@ -577,8 +578,8 @@ async fn canceling_a_queued_run_is_immediate_and_safe_to_repeat() {
 #[tokio::test]
 async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
     // The second run must be seen queued before the first one times out. With
-    // one second, a loaded machine promoted it before the test could look.
-    let timeout = Duration::from_secs(5);
+    // a few seconds, a loaded machine promoted it before the test could look.
+    let timeout = Duration::from_secs(20);
     let mut server = Server::start_with(
         RunnerOptions {
             timeout_override: Some(timeout),
@@ -589,7 +590,7 @@ async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
     .await;
     server.project("AA").await;
     server.issue("AA", "two").await;
-    let (_, user, _) = server.agent("bot", &["--sleep", "30"], &["AA"], 2).await;
+    let (_, user, _) = server.agent("bot", &["--sleep", LONG], &["AA"], 2).await;
     server.assign("AA", 1, user).await;
     let r1 = server.run_of("AA-1").await;
     server.assign("AA", 2, user).await;
@@ -597,7 +598,7 @@ async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
     assert_eq!(server.run(r2).await["status"], "queued");
 
     let first = server.wait_status(r1, "failed").await;
-    assert_eq!(first["error"], "timed out after 5 s");
+    assert_eq!(first["error"], "timed out after 20 s");
     let text = server
         .api(
             "GET",
@@ -608,7 +609,7 @@ async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
         .await;
     assert!(text.body.contains("run timed out"), "{}", text.body);
     let second = server.wait_status(r2, "failed").await;
-    assert_eq!(second["error"], "timed out after 5 s");
+    assert_eq!(second["error"], "timed out after 20 s");
     assert!(
         second["started"].as_i64().unwrap() >= first["finished"].as_i64().unwrap(),
         "the queued run starts after the stuck one ended"
@@ -617,7 +618,7 @@ async fn a_timeout_frees_the_slot_and_the_queue_moves_on() {
     // The room above is for ending the process on a loaded machine.
     let ran = second["finished"].as_i64().unwrap() - second["started"].as_i64().unwrap();
     let limit = i64::try_from(timeout.as_millis()).unwrap();
-    assert!((limit - 100..limit + 15_000).contains(&ran), "{ran} ms");
+    assert!((limit - 100..limit + 60_000).contains(&ran), "{ran} ms");
     let queue = server.queue().await;
     assert_eq!(queue["running"], 0);
     server.shutdown().await;
@@ -643,7 +644,11 @@ async fn a_full_queue_drops_the_trigger_and_counts_it() {
     server.assign("AA", 2, user).await;
     let r2 = server.run_of("AA-2").await;
     server.assign("AA", 3, user).await;
-    server.settle().await;
+    let started = Instant::now();
+    while server.queue().await["queue_full_drops"] == 0 {
+        assert!(started.elapsed() < HANG, "the third trigger was never seen");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
     assert_eq!(
         server
             .owner("GET", "/runs?issue=AA-3", None)

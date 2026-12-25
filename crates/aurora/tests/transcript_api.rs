@@ -17,6 +17,8 @@ use tokio::sync::oneshot;
 use crate::common;
 
 const MEMBER_KEY: &str = "aur_member_key_for_tests_only_not_a_secret";
+/// How long to wait for something that must happen: only a hang guard.
+const HANG: Duration = Duration::from_secs(120);
 
 fn fake_agent() -> PathBuf {
     let bin = PathBuf::from(common::harness::BIN);
@@ -261,10 +263,7 @@ impl Server {
                         .await;
                 }
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "no run: {runs}"
-            );
+            assert!(started.elapsed() < HANG, "no run: {runs}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -295,7 +294,7 @@ impl Server {
             if page["done"] == true {
                 return out;
             }
-            assert!(started.elapsed() < Duration::from_secs(30), "never done");
+            assert!(started.elapsed() < HANG, "never done");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -347,28 +346,18 @@ fn text_of(entries: &[Value], stream: &str) -> Vec<String> {
         .collect()
 }
 
-fn alive(pid: u64) -> bool {
-    #[cfg(windows)]
-    {
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-            .expect("tasklist");
-        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-    }
-    #[cfg(not(windows))]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .is_ok_and(|s| s.success())
-    }
+/// A running process as its pid and start time: the system may give the pid of
+/// a process that ended to a new one, which then has another start time.
+fn process(pid: u64) -> (u32, i64) {
+    let pid = u32::try_from(pid).expect("a pid");
+    let started = aurora::runner::process_identity(pid).expect("the process runs");
+    (pid, started)
 }
 
-async fn gone(pid: u64) -> bool {
+async fn gone((pid, identity): (u32, i64)) -> bool {
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10) {
-        if !alive(pid) {
+    while started.elapsed() < HANG {
+        if aurora::runner::process_identity(pid) != Some(identity) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -746,13 +735,13 @@ async fn cancel_ends_the_process_tree_keeps_the_transcript_and_answers_with_the_
     let (_, user, agent_key) = server
         .agent(&[
             "--spawn-child",
-            "60",
+            "600",
             "--line-ms",
             "100",
             "--print-lines",
             "3",
             "--sleep",
-            "60",
+            "600",
         ])
         .await;
     server.assign(1, user).await;
@@ -769,13 +758,11 @@ async fn cancel_ends_the_process_tree_keeps_the_transcript_and_answers_with_the_
             let line = out.iter().find(|l| l.starts_with("CHILD-PID: ")).unwrap();
             break line["CHILD-PID: ".len()..].trim().parse::<u64>().unwrap();
         }
-        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(started.elapsed() < HANG);
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    assert!(
-        alive(agent_pid) && alive(child_pid),
-        "both run before the cancel"
-    );
+    // Taken while both run; looking one up fails the test if it has ended.
+    let (agent, child) = (process(agent_pid), process(child_pid));
     let mid = server.transcript(id, "").await.json();
     assert_eq!(mid["done"], false, "a running run is not done");
 
@@ -796,8 +783,18 @@ async fn cancel_ends_the_process_tree_keeps_the_transcript_and_answers_with_the_
         .raw("POST", &path, Some(&server.owner), header, "")
         .await;
     assert_eq!(done.status, 200, "{}", done.body);
-    assert!(began.elapsed() < Duration::from_secs(25));
-    let settled = done.json();
+    // Well under the agent's sleep: the cancel did not wait for it to end.
+    assert!(began.elapsed() < HANG);
+    let mut settled = done.json();
+    // The server answers with the run as it is after 25 s of waiting, settled
+    // or not. Only an answer that took that long may still be on its way.
+    if began.elapsed() >= Duration::from_secs(25) {
+        while settled["worktree_state"] != "removed" {
+            assert!(began.elapsed() < HANG, "never settled: {settled}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            settled = server.owner("GET", &format!("/runs/{id}"), None).await;
+        }
+    }
     assert_eq!(settled["status"], "canceled");
     assert_eq!(
         settled["worktree_state"], "removed",
@@ -809,9 +806,9 @@ async fn cancel_ends_the_process_tree_keeps_the_transcript_and_answers_with_the_
     );
     assert!(settled["output_tail"].as_str().unwrap().contains("LINE 3"));
 
-    assert!(gone(agent_pid).await, "the agent is gone");
+    assert!(gone(agent).await, "the agent is gone");
     assert!(
-        gone(child_pid).await,
+        gone(child).await,
         "the agent's child is gone too (the tree)"
     );
     assert!(server.key_revoked(id));
