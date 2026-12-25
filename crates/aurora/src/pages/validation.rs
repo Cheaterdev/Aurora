@@ -333,13 +333,31 @@ fn lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// One argument per line, kept exactly; blank lines at the end are not arguments.
-fn arguments(text: &str) -> Vec<String> {
+/// The program on the first line, then one argument per line, kept exactly;
+/// blank lines at the end are not arguments. A program with spaces must be
+/// quoted, so that a command typed on one line is not saved as its name.
+fn command_of(text: &str) -> Result<Vec<String>, StoreError> {
     let mut found: Vec<String> = text.lines().map(str::to_string).collect();
     while found.last().is_some_and(String::is_empty) {
         found.pop();
     }
-    found
+    if let Some(program) = found.first_mut() {
+        let typed = program.trim();
+        let quoted = typed
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .filter(|inner| !inner.contains('"'));
+        if quoted.is_none() && typed.contains(char::is_whitespace) {
+            return Err(Rejection::Invalid(
+                "the first line is the program only: put each argument on its own line, \
+                 or put a program path that has spaces in quotes"
+                    .into(),
+            )
+            .into());
+        }
+        *program = quoted.unwrap_or(typed).to_string();
+    }
+    Ok(found)
 }
 
 struct Typed {
@@ -380,7 +398,7 @@ fn typed(fields: &Fields) -> Result<Typed, StoreError> {
     };
     Ok(Typed {
         name: fields.text("name").to_string(),
-        command: arguments(fields.text("command")),
+        command: command_of(fields.text("command"))?,
         dir: fields.text("dir").trim().to_string(),
         env,
         timeout,
@@ -468,7 +486,7 @@ fn trigger_of(text: &str) -> Option<Trigger> {
 fn rule_of(fields: &Fields) -> Result<Rule, StoreError> {
     let trigger = trigger_of(fields.text("trigger"))
         .ok_or_else(|| StoreError::from(Rejection::Invalid("choose a trigger".into())))?;
-    Ok(Rule {
+    let rule = Rule {
         trigger,
         mode: if fields.text("mode") == "replace" {
             Mode::Replace
@@ -477,7 +495,12 @@ fn rule_of(fields: &Fields) -> Result<Rule, StoreError> {
         },
         definitions: fields.all("definition").map(str::to_string).collect(),
         postpone_to: trigger_of(fields.text("postpone_to")),
-    })
+    };
+    // An empty replacement is how a scope switches a trigger off.
+    if rule.definitions.is_empty() && (rule.mode == Mode::Add || rule.postpone_to.is_some()) {
+        return Err(Rejection::Invalid("choose at least one test".into()).into());
+    }
+    Ok(rule)
 }
 
 /// Adds, replaces or removes one rule of a scope. A rule is named by its

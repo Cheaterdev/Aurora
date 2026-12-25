@@ -256,6 +256,46 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
     assert!(!refused.body.contains("<b>typed"));
 
     let save = format!("{DEFINITIONS}/1/save");
+    for (path, id) in [(DEFINITIONS, "form-line-1"), (save.as_str(), "form-line-2")] {
+        let refused = world
+            .post(path, &definition("unit", "cargo test --workspace", id))
+            .await;
+        assert_eq!(refused.status, 422, "{}", refused.body);
+        assert!(refused.body.contains("put each argument on its own line"));
+    }
+    assert_eq!(world.count("SELECT COUNT(*) FROM test_definition").await, 1);
+    let quoted = definition("spaced", "\"/opt/my tools/run\"\r\n--all", "form-quoted-1");
+    world.done(DEFINITIONS, &quoted).await;
+    assert_eq!(
+        world
+            .count(
+                "SELECT COUNT(*) FROM test_definition \
+                 WHERE command = '[\"/opt/my tools/run\",\"--all\"]'"
+            )
+            .await,
+        1
+    );
+    let shown = world.get(PAGE).await;
+    assert!(shown.contains("&quot;/opt/my tools/run&quot;\n--all"));
+    world.done(&format!("{DEFINITIONS}/2/remove"), &[]).await;
+
+    let none = world
+        .post(
+            RULES,
+            &[
+                ("form", "project-new"),
+                ("trigger", "task_completion"),
+                ("action", "save"),
+                ("request_id", "form-rule-0"),
+            ],
+        )
+        .await;
+    assert!(
+        none.body.contains("choose at least one test"),
+        "{}",
+        none.body
+    );
+
     world
         .done(
             &save,
@@ -411,6 +451,7 @@ async fn a_run_is_started_and_read_on_the_results_page() {
     let run = [("number", "TRK-1"), ("definition", "1")];
     let early = world.post(RUN, &run).await;
     assert!((400..500).contains(&early.status), "{}", early.status);
+    assert!(early.body.contains("href=\"/p/TRK/settings/repository\""));
 
     change::seed(&world.store, 1, "TRK", 1, "bot", &repo, work.clone()).await;
     let queued = world.done(RUN, &run).await;

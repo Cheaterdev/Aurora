@@ -59,6 +59,20 @@ fn lines_of<'a>(items: impl Iterator<Item = &'a String>) -> String {
     items.map(String::as_str).collect::<Vec<_>>().join("\n")
 }
 
+/// The command as the form takes it: a program path with spaces is quoted.
+/// Spaces without a path before them are a command line saved as one name,
+/// which is left bare so that saving it is refused.
+fn command_lines(command: &[String]) -> String {
+    let mut lines = command.to_vec();
+    if let Some(program) = lines.first_mut()
+        && let Some((head, _)) = program.split_once(char::is_whitespace)
+        && head.contains(['/', '\\'])
+    {
+        *program = format!("\"{program}\"");
+    }
+    lines_of(lines.iter())
+}
+
 /// Whether the line-per-item form can hold the definition without changing it.
 fn editable_here(def: &TestDefinition) -> bool {
     let broken = |text: &String| text.contains(['\n', '\r']);
@@ -203,7 +217,7 @@ fn definition_fields(data: &PageData, id: &str, def: Option<&TestDefinition>) ->
     let name = value("name", def.map(|d| d.name.clone()).unwrap_or_default());
     let command = value(
         "command",
-        def.map(|d| lines_of(d.command.iter())).unwrap_or_default(),
+        def.map(|d| command_lines(&d.command)).unwrap_or_default(),
     );
     let dir = value("dir", def.map(|d| d.dir.clone()).unwrap_or_default());
     let env = value(
@@ -242,7 +256,8 @@ fn definition_fields(data: &PageData, id: &str, def: Option<&TestDefinition>) ->
         div.field {
             label.label for={ (id) "-command" } { "Command" }
             (text_lines(&format!("{id}-command"), "command", &command, 3, "cargo\ntest\n--workspace",
-                "The program on the first line, then one argument per line. No shell is used."))
+                "The program on the first line, then one argument per line. Quote a program path \
+                 that has spaces. No shell is used."))
         }
         div.val-two {
             div.field {
@@ -1170,6 +1185,12 @@ fn run_now_dialog(data: &PageData) -> Markup {
             action: &format!("/p/{key}/validation/run"),
             busy: "Queuing\u{2026}",
             fields: html! {
+                @if data.project.repo_path.is_none() {
+                    p.hint {
+                        "This project has no repository to run tests on. "
+                        a href={ "/p/" (key) "/settings/repository" } { "Set the repository" }
+                    }
+                }
                 div.field {
                     label.label for="run-now-task" { "Task" }
                     input.input.mono #run-now-task name="number" required autocomplete="off"
