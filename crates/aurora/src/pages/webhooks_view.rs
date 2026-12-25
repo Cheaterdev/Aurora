@@ -25,14 +25,21 @@ fn state_chip(state: &str) -> Markup {
 }
 
 /// The families the form offers as toggles; anything else is typed as an exact kind.
-const FAMILIES: [&str; 6] = [
-    "issue.*",
-    "comment.*",
-    "run.*",
-    "document.*",
-    "initiative.*",
-    "idea.*",
+const FAMILIES: [(&str, &str); 6] = [
+    ("issue.*", "Issues"),
+    ("comment.*", "Comments"),
+    ("run.*", "Agent runs"),
+    ("document.*", "Documents"),
+    ("initiative.*", "Initiatives"),
+    ("idea.*", "Initiative planning"),
 ];
+
+fn family_label(kind: &str) -> Option<&'static str> {
+    FAMILIES
+        .iter()
+        .find(|(family, _)| *family == kind)
+        .map(|(_, label)| *label)
+}
 
 fn when(now: i64, time: i64) -> Markup {
     html! {
@@ -78,7 +85,11 @@ fn messages(data: &PageData) -> Markup {
                     @else { " was created. This is its signing secret. " }
                     strong { "It is shown only now" } ": copy it where the receiver can read it."
                 }
-                p { code.secret { (fresh.secret) } }
+                div.secret-line {
+                    code.secret #hook-secret { (fresh.secret) }
+                    button.btn data-variant="outline" data-size="sm" type="button" data-action="copy-text"
+                        data-copy="hook-secret" { (shell::icon(listing::ICON_COPY)) "Copy secret" }
+                }
             }
         }
         @if let (Some(_), Some(text)) = (&data.draft, &data.error) {
@@ -152,7 +163,13 @@ fn hook_row(data: &PageData, hook: &Webhook) -> Markup {
                 }
             }
             span.window-badges.wide-only {
-                @for kind in &hook.kinds { span.badge.mono data-variant="outline" { (kind) } }
+                @for kind in &hook.kinds {
+                    @if let Some(label) = family_label(kind) {
+                        span.badge data-variant="outline" title=(kind) { (label) }
+                    } @else {
+                        span.badge.mono data-variant="outline" { (kind) }
+                    }
+                }
                 @if hook.kinds.is_empty() { span.badge data-variant="outline" { "workflows only" } }
             }
             @if data.manage {
@@ -273,7 +290,7 @@ fn split_kinds(kinds: &str) -> (Vec<String>, String) {
         .map(str::trim)
         .filter(|kind| !kind.is_empty())
     {
-        if FAMILIES.contains(&kind) {
+        if family_label(kind).is_some() {
             families.push(kind.to_string());
         } else {
             rest.push(kind);
@@ -330,11 +347,11 @@ fn hook_form(data: &PageData, action: &str, hook: Option<&Webhook>) -> Markup {
             fieldset.field {
                 legend.label { "Events" }
                 div.chips {
-                    @for family in FAMILIES {
-                        label {
+                    @for (family, label) in FAMILIES {
+                        label title=(family) {
                             input type="checkbox" data-family=(family)
                                 checked[families.iter().any(|f| f == family)];
-                            (family)
+                            (label)
                         }
                     }
                 }
@@ -382,40 +399,47 @@ fn rotate_dialog(data: &PageData, hook: &Webhook, action: &str) -> Markup {
 
 // ---- the delivery log ----
 
+/// One try, as lines that wrap: a table would be wider than a phone.
 fn attempt_row(data: &PageData, attempt: &Attempt) -> Markup {
     html! {
-        tr data-outcome=(attempt.outcome) {
-            td { (attempt.attempt) }
-            td { (when(data.now, attempt.time)) }
-            td { (state_chip(&attempt.outcome)) }
-            td {
-                @if let Some(status) = attempt.status { (status) } @else { "-" }
+        li data-outcome=(attempt.outcome) {
+            p.try-facts {
+                span { "Try " (attempt.attempt) }
+                (when(data.now, attempt.time))
+                (state_chip(&attempt.outcome))
+                @if let Some(status) = attempt.status { span { "HTTP " (status) } }
+                span { (attempt.duration_ms) " ms" }
             }
-            td { (attempt.duration_ms) " ms" }
-            td.wrap-text {
-                @if !attempt.error.is_empty() { (attempt.error) }
-                @if !attempt.response.is_empty() {
-                    @if !attempt.error.is_empty() { " · " }
-                    code { (attempt.response) }
-                }
-            }
+            @if !attempt.error.is_empty() { p.wrap-text { (attempt.error) } }
+            @if !attempt.response.is_empty() { p.wrap-text { code { (attempt.response) } } }
         }
     }
 }
 
 fn delivery_row(data: &PageData, detail: &DeliveryDetail, base: &str) -> Markup {
     let delivery = &detail.delivery;
+    let failure = detail
+        .attempt_log
+        .last()
+        .filter(|attempt| attempt.outcome != "ok");
+    let refused = failure.is_some_and(|attempt| attempt.outcome == "refused");
     html! {
         li.delivery data-delivery-id=(delivery.id) data-state=(delivery.state) {
             div.delivery-head {
                 span.row-name { code { (delivery.kind) } " " span.meta { "#" (delivery.id) " · event " (delivery.event_id) } }
-                (state_chip(&delivery.state))
+                (state_chip(if refused { "refused" } else { &delivery.state }))
                 @if data.manage && delivery.state != "pending" {
                     form method="post" data-busy="Working\u{2026}"
                         action={ (base) "/" (delivery.webhook_id) "/deliveries/" (delivery.id) "/redeliver" } {
                         input type="hidden" name="request_id" value=(data.request_id);
-                        button.btn type="submit" data-variant="ghost" data-size="sm" { "Redeliver" }
+                        button.btn #{ "redeliver-" (delivery.id) } type="submit" data-variant="ghost" data-size="sm" { "Redeliver" }
                     }
+                }
+            }
+            @if let Some(attempt) = failure {
+                p.delivery-reason.wrap-text {
+                    @if refused { "Refused, nothing was sent: " } @else { "Last try failed: " }
+                    (attempt.error)
                 }
             }
             p.meta {
@@ -425,30 +449,13 @@ fn delivery_row(data: &PageData, detail: &DeliveryDetail, base: &str) -> Markup 
                     @if delivery.state == "pending" { " · next try " (when(data.now, next)) }
                 }
             }
-            details.tries {
-                summary { "Tries" }
-                @if detail.attempt_log.is_empty() {
-                    p.meta { "Not tried yet." }
-                } @else {
-                    div.table-container {
-                        table.table {
-                            caption.sr-only { "Every try of this delivery" }
-                            thead {
-                                tr {
-                                    th scope="col" { "Try" }
-                                    th scope="col" { "When" }
-                                    th scope="col" { "Outcome" }
-                                    th scope="col" { "Status" }
-                                    th scope="col" { "Took" }
-                                    th scope="col" { "Answer or error" }
-                                }
-                            }
-                            tbody {
-                                @for attempt in &detail.attempt_log {
-                                    (attempt_row(data, attempt))
-                                }
-                            }
-                        }
+            @if detail.attempt_log.is_empty() {
+                p.meta { "Not tried yet." }
+            } @else {
+                details.tries data-delivery=(delivery.id) {
+                    summary #{ "tries-" (delivery.id) } { "Every try" }
+                    ol.try-list {
+                        @for attempt in &detail.attempt_log { (attempt_row(data, attempt)) }
                     }
                 }
             }
@@ -456,18 +463,30 @@ fn delivery_row(data: &PageData, detail: &DeliveryDetail, base: &str) -> Markup 
     }
 }
 
+/// How soon, in milliseconds, the script should read the log again: while a
+/// delivery waits for a result. A try that is far off is looked for less often.
+fn refresh_after(now: i64, log: &Log) -> Option<u32> {
+    log.deliveries
+        .iter()
+        .filter_map(|detail| detail.delivery.next_attempt)
+        .min()
+        .map(|next| if next - now <= 30_000 { 2_000 } else { 15_000 })
+}
+
 fn deliveries(data: &PageData, log: &Log, base: &str) -> Markup {
     html! {
-        @if log.deliveries.is_empty() {
-            p.meta { "Nothing has been sent yet." }
-        } @else {
-            ul.delivery-list {
-                @for detail in &log.deliveries { (delivery_row(data, detail, base)) }
-            }
-            @if let Some(before) = log.older {
-                div {
-                    a.btn data-variant="outline" data-size="sm"
-                        href={ (base) "?hook=" (log.hook.id) "&before=" (before) } { "Older deliveries" }
+        div.delivery-log data-delivery-log data-refresh=[refresh_after(data.now, log)] {
+            @if log.deliveries.is_empty() {
+                p.meta { "Nothing has been sent yet." }
+            } @else {
+                ul.delivery-list {
+                    @for detail in &log.deliveries { (delivery_row(data, detail, base)) }
+                }
+                @if let Some(before) = log.older {
+                    div {
+                        a.btn data-variant="outline" data-size="sm"
+                            href={ (base) "?hook=" (log.hook.id) "&before=" (before) } { "Older deliveries" }
+                    }
                 }
             }
         }

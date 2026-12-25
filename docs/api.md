@@ -3816,9 +3816,10 @@ The webhooks of the project, oldest first.
 ### `POST /api/v1/projects/{key}/webhooks`
 
 Body `{name, url, kinds, enabled?}`. `url` must be `https` (plain `http` only
-for `localhost`, for hosts the owner allowed with `--webhook-allow-host`, or
-everywhere when the server runs with `--allow-insecure-webhooks`), without credentials or a fragment, at most 2048
-characters. `kinds` must name at least one event kind or family that
+for hosts the owner allowed with `--webhook-allow-host`, or everywhere when the
+server runs with `--allow-insecure-webhooks`), without credentials or a
+fragment, at most 2048 characters. `localhost` and literal non-public addresses
+are refused (`422`) unless allowed the same way. `kinds` must name at least one event kind or family that
 extensions may read (`docs/extensions.md`); users, keys, agents, backups,
 automations and webhooks are never sent. `201` with the webhook and `secret`,
 the signing secret, **shown only in this answer** (the answer is not cached; a

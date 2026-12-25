@@ -241,9 +241,24 @@ fn urls_are_taken_apart_and_bad_ones_refused() {
 fn plain_http_is_only_for_localhost_unless_the_owner_allows_it() {
     let strict = UrlPolicy::default();
     assert!(webhooks::check_url("https://example.com/", &strict).is_ok());
-    assert!(webhooks::check_url("http://localhost:3000/", &strict).is_ok());
-    assert!(webhooks::check_url("http://127.0.0.1/", &strict).is_ok());
-    assert!(webhooks::check_url("http://[::1]/", &strict).is_ok());
+    // Addresses every try would refuse are refused when saved, with the reason.
+    for url in [
+        "http://localhost:3000/",
+        "https://app.localhost/",
+        "http://127.0.0.1/",
+        "http://[::1]/",
+        "https://10.0.0.5/",
+        "https://169.254.169.254/",
+    ] {
+        let err = webhooks::check_url(url, &strict).unwrap_err();
+        assert!(err.to_string().contains("--webhook-allow-host"), "{url}");
+    }
+    let local = UrlPolicy {
+        allow_insecure: false,
+        allow_hosts: vec!["localhost".into(), "127.0.0.1".into()],
+    };
+    assert!(webhooks::check_url("http://localhost:3000/", &local).is_ok());
+    assert!(webhooks::check_url("http://127.0.0.1/", &local).is_ok());
     assert!(webhooks::check_url("http://example.com/", &strict).is_err());
     assert!(webhooks::check_url("http://10.0.0.5/", &strict).is_err());
     let hosted = UrlPolicy {

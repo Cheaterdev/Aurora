@@ -2137,7 +2137,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "create_webhook",
-            "Create a webhook that sends events of the project to a URL (owner only). `kinds` names the event kinds to send: exact (issue.moved) or a family (issue.*); there is no default, and an empty list makes a webhook only workflow blocks send to. The URL is https; plain http only for localhost or hosts the server's owner allowed. The answer carries the signing `secret`, shown once: a repeated call with the same request_id does not show it again.",
+            "Create a webhook that sends events of the project to a URL (owner only). `kinds` names the event kinds to send: exact (issue.moved) or a family (issue.*); there is no default, and an empty list makes a webhook only workflow blocks send to. The URL is https; plain http only for hosts the server's owner allowed. localhost and private addresses are refused unless the owner allowed the host. The answer carries the signing `secret`, shown once: a repeated call with the same request_id does not show it again.",
             object(
                 vec![
                     project(),

@@ -20,9 +20,11 @@ This page is for the person who runs the receiver. The endpoints are in
 }
 ```
 
-* `url` is `https`. Plain `http` is accepted only for `localhost`, for hosts
-  the owner allowed with `--webhook-allow-host`, or for any host when the owner
-  starts the server with `--allow-insecure-webhooks`.
+* `url` is `https`. Plain `http` is accepted only for hosts the owner allowed
+  with `--webhook-allow-host`, or for any host when the owner starts the server
+  with `--allow-insecure-webhooks`. `localhost` and literal addresses that are
+  not public are refused unless allowed the same way (see
+  [where webhooks may send](#where-webhooks-may-send)).
   Credentials in the URL are refused; put no secret in the URL (use the
   signature). Redirects are not followed.
 * `kinds` is required, and may be empty for a webhook that only
@@ -165,6 +167,10 @@ The try is logged as `refused` and nothing is sent. To reach a receiver on your
 own network, the owner starts the server with `--webhook-allow-host <host>` for
 that host, or `--allow-insecure-webhooks` for all of them.
 
+What can be told from the URL alone (`localhost`, a literal address) is already
+refused when the webhook is saved (`422`). Other names are only resolved when a
+try is made.
+
 ## After a restart
 
 The webhook's cursor and its waiting deliveries are kept in the database. After
@@ -184,8 +190,10 @@ which [workflows send to it](#what-a-workflow-sends) and holds:
   name, so a rename [writes the new name into them](workflows.md#sending-a-webhook),
   also over the REST API and MCP.
 * **Deliveries**, newest first, each with its state (`pending`, `delivered`,
-  `failed`) and, under **Tries**, every try: time, outcome, HTTP status,
-  duration, and the start of the answer or the error.
+  `failed`, or `refused` when the policy stopped the last try), why the last try
+  failed and, under **Every try**, each try: time, outcome, HTTP status,
+  duration, and the start of the answer or the error. While a delivery waits,
+  the log updates by itself.
 * **Redeliver** (on a delivery that is not waiting) sends it again with the same
   delivery id.
 * **Send a test** sends a `webhook.ping` event, even while the webhook is off.

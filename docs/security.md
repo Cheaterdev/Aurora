@@ -117,17 +117,15 @@ is a way to reach things only the server can reach, so every try is checked:
 3. The connection goes to the address that was checked, so a name that answers
    differently a second time cannot redirect it.
 4. The URL must be `https`. A plain `http` URL is refused when the webhook is
-   saved (`422`), except for `localhost`, for hosts the owner allowed, or for
-   every host with `--allow-insecure-webhooks`.
+   saved (`422`), except for hosts the owner allowed, or for every host with
+   `--allow-insecure-webhooks`. `localhost` and literal non-public addresses are
+   refused at saving in the same way.
 
 `--allow-insecure-webhooks` lifts the checks for every webhook;
 `--webhook-allow-host <host>` lifts the address check for named hosts (a receiver
 on your own network). Both are owner decisions made at start-up, not API
-settings. Because the address is checked when sending, a webhook can be saved
-with a URL whose every try is refused. Checked: a webhook for
-`http://localhost:19999/hook` was saved, and its test ping got
-`"outcome":"refused"` in the delivery log; `http://hooks.example.com/x` was
-refused at once with `422`. Deliveries are signed with the
+settings. A name is only resolved when sending, so a webhook can still be saved
+with a URL whose every try is refused. Deliveries are signed with the
 webhook's secret (see [webhooks.md](webhooks.md)); the receiver must check the
 signature.
 

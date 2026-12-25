@@ -101,7 +101,7 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "saved" => "The webhook was saved.",
         "on" => "The webhook is on. It sends what happens from now on.",
         "off" => "The webhook is off.",
-        "ping" => "A test delivery was queued. It shows in the log in a moment.",
+        "ping" => "A test delivery was queued. Its result appears in the log below.",
         "redelivery" => "The delivery was queued to be sent again.",
         "repeated" => {
             "That form was already sent. The secret is shown only once, with the first answer."

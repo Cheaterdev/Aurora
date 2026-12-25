@@ -3956,6 +3956,48 @@
     // On a phone the list of sections is hidden while a section is shown.
     if (!target.offsetParent) { target = $('.window-body', current); }
     target.focus({ preventScroll: true });
+    watchDeliveries();
+  }
+
+  // A webhook delivery sends no event, so the log is read again while one waits
+  // for its result. Only the log is replaced: typed text and focus stay.
+  var deliveryTimer = null;
+
+  function watchDeliveries() {
+    clearTimeout(deliveryTimer);
+    var dialog = settingsWindow();
+    var log = dialog && $('[data-delivery-log][data-refresh]', dialog);
+    if (log) { deliveryTimer = setTimeout(refreshDeliveries, Number(log.dataset.refresh)); }
+  }
+
+  function refreshDeliveries() {
+    var dialog = settingsWindow();
+    var log = dialog && $('[data-delivery-log]', dialog);
+    if (!log) { return; }
+    var picked = window.getSelection();
+    var busy = document.hidden || $('form[data-sending]', log) ||
+      (!picked.isCollapsed && log.contains(picked.anchorNode));
+    if (busy) { watchDeliveries(); return; }
+    var ticket = settingsTicket;
+    fetchFragment(dialog.dataset.address).then(function (html) {
+      var fresh = parseSettings(html);
+      var next = fresh && $('[data-delivery-log]', fresh);
+      if (next && ticket === settingsTicket && log.isConnected) { replaceDeliveries(log, next); }
+      watchDeliveries();
+    });
+  }
+
+  function replaceDeliveries(log, next) {
+    var focused = log.contains(document.activeElement) ? document.activeElement.id : '';
+    $$('details[open]', log).forEach(function (open) {
+      var same = $('details[data-delivery="' + open.dataset.delivery + '"]', next);
+      if (same) { same.open = true; }
+    });
+    log.replaceWith(next);
+    localizeTimes(next);
+    if (!focused) { return; }
+    var target = document.getElementById(focused) || $('.window-body', settingsWindow());
+    target.focus({ preventScroll: true });
   }
 
   function parseSettings(html) {

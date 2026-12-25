@@ -5033,10 +5033,6 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   margin: var(--space-3) 0 0;
 }
 
-.hook-form .chips label {
-  font: 0.75rem var(--font-mono);
-}
-
 .hook-form fieldset {
   margin: 0;
   padding: 0;
@@ -5084,8 +5080,21 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   pointer-events: none;
 }
 
-.delivery-list {
+/* The column may shrink below its longest word, so nothing scrolls sideways. */
+.delivery-log,
+.delivery-list,
+.delivery,
+.try-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.delivery-log {
+  gap: 8px;
+}
+
+.delivery-list {
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -5093,7 +5102,6 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
 }
 
 .delivery {
-  display: grid;
   gap: 4px;
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -5109,6 +5117,8 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
 
 .delivery-head .row-name {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .delivery p {
@@ -5116,10 +5126,41 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   font-size: 0.78125rem;
 }
 
+.delivery .delivery-reason {
+  color: var(--destructive);
+}
+
 .delivery .tries summary {
+  display: list-item;
+  list-style: inside disclosure-closed;
+  padding: var(--space-2) 0;
   cursor: pointer;
   font-size: 0.78125rem;
   color: var(--muted-foreground);
+}
+
+.delivery .tries[open] summary {
+  list-style-type: disclosure-open;
+}
+
+.try-list {
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.try-list li {
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.delivery .try-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* ---- notifications, API keys, agents ---- */

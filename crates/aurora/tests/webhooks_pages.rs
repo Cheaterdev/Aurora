@@ -491,6 +491,7 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
     assert!(waiting.body.contains("webhook.ping"));
     assert!(waiting.body.contains("data-state=\"pending\""));
     assert!(waiting.body.contains("Not tried yet."));
+    assert!(waiting.body.contains("data-refresh=\"2000\""));
     assert!(
         !waiting.body.contains("Redeliver"),
         "a delivery that is still waiting is not sent again by hand"
@@ -513,7 +514,14 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
         .await;
     assert!(failed.body.contains("data-state=\"failed\""));
     assert!(failed.body.contains("data-outcome=\"failed\""));
-    assert!(failed.body.contains("<td>500</td>"));
+    assert!(failed.body.contains("HTTP 500"));
+    assert!(
+        failed
+            .body
+            .contains("Last try failed: the receiver answered 500")
+    );
+    assert!(!failed.body.contains("<table"), "a table scrolls sideways");
+    assert!(!failed.body.contains("data-refresh"), "nothing is waiting");
     assert!(failed.body.contains("12 ms"));
     assert!(failed.body.contains("the receiver answered 500"));
     assert!(
@@ -560,8 +568,53 @@ async fn the_log_shows_every_try_and_a_finished_delivery_can_be_sent_again() {
         .await;
     assert!(done.body.contains("data-state=\"delivered\""));
     assert!(done.body.contains("2 tries"));
-    assert!(done.body.contains("<td>200</td>"));
-    assert!(done.body.contains("<td>500</td>"));
+    assert!(done.body.contains("HTTP 200"));
+    assert!(done.body.contains("HTTP 500"));
+
+    // A try the policy refused says so, with the reason outside the fold.
+    server
+        .post(
+            &format!("/p/WEB/settings/webhooks/{id}/ping"),
+            &[("request_id", "form-ping-0002")],
+        )
+        .await;
+    let second = server.count("SELECT MAX(id) FROM webhook_delivery").await;
+    server
+        .settle(
+            second,
+            None,
+            TryOutcome::Refused,
+            "127.0.0.1 is a loopback address",
+        )
+        .await;
+    let refused = server
+        .page(&format!("/p/WEB/settings/webhooks?hook={id}"))
+        .await;
+    assert!(
+        refused
+            .body
+            .contains("data-variant=\"destructive\">refused<")
+    );
+    assert!(
+        refused
+            .body
+            .contains("Refused, nothing was sent: 127.0.0.1 is a loopback address")
+    );
+
+    // A local address is refused when saved, with the reason.
+    let local = server
+        .post(
+            &format!("/p/WEB/settings/webhooks/{id}/save"),
+            &[
+                ("name", "log"),
+                ("url", "http://localhost:9999/x"),
+                ("kinds", "issue.*"),
+            ],
+        )
+        .await;
+    assert_eq!(local.status, 422);
+    assert!(local.body.contains("can never be delivered to"));
+    assert!(local.body.contains("id=\"hook-url-error\""));
 
     // A webhook the server switched off says why.
     server

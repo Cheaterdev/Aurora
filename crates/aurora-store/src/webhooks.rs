@@ -295,12 +295,30 @@ pub fn blocked_address(ip: IpAddr) -> Option<&'static str> {
     }
 }
 
+/// Why `host`, as written, can never be delivered to: `localhost` or a literal
+/// address that [`blocked_address`] names. Other names are only known when they
+/// are resolved, at each try.
+fn blocked_host(host: &str) -> Option<&'static str> {
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Some("a loopback address");
+    }
+    host.parse::<IpAddr>().ok().and_then(blocked_address)
+}
+
 /// Checks a URL against the policy; returns it taken apart.
 pub fn check_url(url: &str, policy: &UrlPolicy) -> Result<ParsedUrl, StoreError> {
     let parsed = parse_url(url).map_err(invalid)?;
+    if !policy.host_allowed(&parsed.host)
+        && let Some(why) = blocked_host(&parsed.host)
+    {
+        return Err(invalid(format!(
+            "this URL can never be delivered to: {} is {why}, and webhooks only go to public addresses. To allow it, start the server with --webhook-allow-host {}",
+            parsed.host, parsed.host
+        )));
+    }
     if !parsed.https && !policy.plain_http_ok(&parsed.host) {
         return Err(invalid(
-            "the URL must be https; plain http is allowed only for localhost, hosts the server allows with --webhook-allow-host, or everywhere with --allow-insecure-webhooks",
+            "the URL must be https; plain http is allowed only for hosts the server allows with --webhook-allow-host, or everywhere with --allow-insecure-webhooks",
         ));
     }
     Ok(parsed)

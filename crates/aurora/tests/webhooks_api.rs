@@ -770,13 +770,16 @@ fn an_address_that_is_not_allowed_is_refused_and_nothing_is_sent() {
     let db = dir.path().join("test.db");
     let owner = bootstrap(&db);
     let receiver = Receiver::start(vec![]);
-    // No allow list: the loopback receiver is a private target.
+    // Saved while the host is allowed, then the server starts without the
+    // allow list: the loopback receiver is a private target again.
+    let allowing = start(&db, None, &[]);
+    let (_, done) = board(&allowing.addr, &owner);
+    let hook = create_hook(&allowing.addr, &owner, &receiver.url(), &["issue.moved"]);
+    let id = hook["id"].as_i64().expect("id");
+    drop(allowing);
     let mut server = Server::spawn_with(&db, None, &[("AURORA_WEBHOOK_RETRY_DELAYS_MS", "300")]);
     server.wait_ready(READY).expect("ready");
     let addr = server.addr.clone();
-    let (_, done) = board(&addr, &owner);
-    let hook = create_hook(&addr, &owner, &receiver.url(), &["issue.moved"]);
-    let id = hook["id"].as_i64().expect("id");
     move_issue(&addr, &owner, done);
     let until = Instant::now() + Duration::from_secs(30);
     let first = loop {
@@ -806,8 +809,10 @@ fn an_address_that_is_not_allowed_is_refused_and_nothing_is_sent() {
         "{attempt}"
     );
     assert!(receiver.hits().is_empty(), "nothing reached the receiver");
-    // A URL with credentials or a plain-http public host is refused up front.
+    // A URL with credentials, a plain-http public host or a local address is
+    // refused up front.
     for url in [
+        "http://localhost:9999/x",
         "https://user:pw@example.com/",
         "http://example.com/",
         "ftp://x/",
