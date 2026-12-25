@@ -2938,6 +2938,103 @@ async fn project_settings_are_one_window_with_the_sections_a_person_may_use() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    let numbers = seed(&server, &cookie).await;
+    let token = server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (name, kind, role) VALUES ('mia', 'human', 'member')",
+                [],
+            )?;
+            let member = tx.last_insert_rowid();
+            Ok(aurora_store::auth::open_session(tx, aurora_store::now_millis(), member)?.token)
+        })
+        .await
+        .unwrap();
+    let member = format!("aurora_session={token}");
+    let page = |path: &'static str, who: String| {
+        let addr = server.addr;
+        async move { get(addr, path, Some(&who)).await }
+    };
+    let (list, one) = ("/p/WEB/cycles", "/p/WEB/cycles/1");
+
+    let empty = page(list, cookie.clone()).await.body;
+    assert!(empty.contains("No cycles yet"), "{empty}");
+    assert!(empty.contains(r#"data-form="new-cycle""#), "{empty}");
+
+    let new = json!({"name": "First", "objective": "Ship it", "criteria": "Tests pass"});
+    let (status, _) = server
+        .api(&cookie, "POST", "/projects/WEB/cycles", new)
+        .await;
+    assert_eq!(status, 201);
+    for number in &numbers[..2] {
+        let path = format!("/projects/WEB/issues/{number}/cycle");
+        let (status, _) = server
+            .api(&cookie, "PUT", &path, json!({"cycle_id": 1}))
+            .await;
+        assert_eq!(status, 200);
+    }
+    let (_, columns) = server
+        .api(&cookie, "GET", "/projects/WEB/columns", Value::Null)
+        .await;
+    let done = columns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["state_type"] == "completed")
+        .unwrap()["id"]
+        .clone();
+    let path = format!("/projects/WEB/issues/{}/move", numbers[0]);
+    let (status, moved) = server
+        .api(&cookie, "POST", &path, json!({"column_id": done}))
+        .await;
+    assert_eq!(status, 200, "{moved}");
+
+    let counts = "2 cards · 1 implemented · 0 validated";
+    let listed = page(list, cookie.clone()).await.body;
+    assert!(listed.contains(r#"href="/p/WEB/cycles/1""#), "{listed}");
+    assert!(listed.contains(counts), "{listed}");
+
+    let shown = page(one, cookie.clone()).await.body;
+    for part in [
+        "Ship it",
+        "Tests pass",
+        "First</a>",
+        "Second</a>",
+        counts,
+        r#"data-state="open""#,
+        r#"data-state="closed""#,
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert!(!shown.contains("style="), "{shown}");
+
+    let state = "/projects/WEB/cycles/1/state";
+    let (status, _) = server
+        .api(&cookie, "POST", state, json!({"state": "open"}))
+        .await;
+    assert_eq!(status, 200);
+    let shown = page(one, cookie.clone()).await.body;
+    assert!(shown.contains(r#"data-state="paused""#), "{shown}");
+
+    let theirs = page(one, member.clone()).await.body;
+    assert!(theirs.contains("Ship it"), "{theirs}");
+    assert!(!theirs.contains(r#"data-action="cycle-state""#), "{theirs}");
+    assert!(!page(list, member).await.body.contains("new-cycle"));
+
+    server
+        .api(&cookie, "POST", state, json!({"state": "closed"}))
+        .await;
+    let closed = page(one, cookie.clone()).await.body;
+    assert!(!closed.contains(r#"data-action="cycle-state""#), "{closed}");
+    assert_eq!(page("/p/WEB/cycles/9", cookie).await.status, 404);
+    server.shutdown().await;
+}
+
 /// On a phone the sidebar gives way to a menu that needs no script, and nothing on
 /// a page is allowed to be wider than it. Whether a page really fits is seen
 /// only in a browser; these are the rules and markup it rests on.
@@ -2961,6 +3058,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/search?q=a",
         "/p/WEB",
         "/p/WEB/initiatives",
+        "/p/WEB/cycles",
         "/p/WEB/documents",
         "/p/WEB/graph",
         "/p/WEB/settings/contexts",
@@ -3030,6 +3128,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
     let project = [
         "/p/WEB",
         "/p/WEB/initiatives",
+        "/p/WEB/cycles",
         "/p/WEB/documents",
         "/p/WEB/graph",
         "/p/WEB/workflows",

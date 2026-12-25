@@ -24,6 +24,7 @@ mod changes_view;
 mod claude_form;
 mod contexts;
 mod contexts_view;
+mod cycles;
 mod dashboard_view;
 mod dashboards;
 mod dashboards_view;
@@ -151,6 +152,8 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/initiatives", get(initiatives_page))
         .route("/p/{key}/initiatives/list", get(initiatives_fragment))
         .route("/p/{key}/initiatives/{id}", get(initiative_page))
+        .route("/p/{key}/cycles", get(cycles::list_page))
+        .route("/p/{key}/cycles/{id}", get(cycles::cycle_page))
         .route("/p/{key}/documents", get(documents_page))
         .route("/p/{key}/documents/list", get(documents_fragment))
         .route("/p/{key}/documents/{id}", get(document_page))

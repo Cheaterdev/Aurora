@@ -22,7 +22,9 @@ use crate::auth::Principal;
 use crate::failpoints::{self, Point};
 use crate::gates::{Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, present};
-use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found, refusal};
+use crate::projects::{
+    Rejection, StateType, conflict, emit, get_project, invalid, not_found, refusal,
+};
 
 pub const MAX_NAME_CHARS: usize = 200;
 pub const MAX_TEXT_CHARS: usize = 100_000;
@@ -165,6 +167,38 @@ pub fn list_cycles(
 pub fn get_cycle(conn: &Connection, project_key: &str, id: i64) -> Result<Cycle, StoreError> {
     let project = get_project(conn, project_key)?;
     find(conn, project.id, id)
+}
+
+/// A card of a cycle, with the column it stands in.
+#[derive(Debug, Clone)]
+pub struct CycleCard {
+    pub number: i64,
+    pub title: String,
+    pub column: String,
+    pub state_type: StateType,
+    pub archived: bool,
+}
+
+/// The cards the cycle holds, by number. A closed cycle keeps the cards it had.
+pub fn cycle_cards(conn: &Connection, cycle_id: i64) -> Result<Vec<CycleCard>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT i.number, i.title, c.name, c.state_type, i.archived
+         FROM cycle_card m JOIN issue i ON i.id = m.issue_id
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE m.cycle_id = ?1 ORDER BY i.number",
+    )?;
+    let cards = stmt
+        .query_map([cycle_id], |row| {
+            Ok(CycleCard {
+                number: row.get(0)?,
+                title: row.get(1)?,
+                column: row.get(2)?,
+                state_type: row.get(3)?,
+                archived: row.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(cards)
 }
 
 fn require_owner(actor: &Principal) -> Result<(), StoreError> {

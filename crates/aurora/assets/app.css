@@ -12750,6 +12750,42 @@ article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
   margin-bottom: var(--space-4);
 }
 
+/* ---- cycles ---- */
+
+.cycles-page > .card {
+  margin-bottom: var(--space-4);
+}
+
+.cycle-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cycle-rows > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--target);
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.cycle-rows > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.cycle-rows h2 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.cycle-rows p {
+  margin: 0;
+}
+
 } /* @layer app-overrides */
 
 /* ---- a task's artifacts ---- */

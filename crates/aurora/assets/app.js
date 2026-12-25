@@ -856,6 +856,8 @@
       button.remove();
     } else if (action === 'clear-list-filter') {
       clearListFilter();
+    } else if (action === 'cycle-state') {
+      setCycleState(button);
     } else if (action === 'set-initiative-status') {
       setInitiativeStatus(button);
     } else if (action === 'delete-initiative-row') {
@@ -2368,6 +2370,14 @@
       return api('PATCH', '/projects/' + encodeURIComponent(project) + '/comments/' + form.dataset.commentId,
         { body: form.elements.body.value }).then(function () { return refreshComments(true); });
     },
+    'new-cycle': function (form) {
+      var payload = { name: form.elements.name.value.trim() };
+      if (form.elements.objective.value.trim()) { payload.objective = form.elements.objective.value; }
+      if (form.elements.criteria.value.trim()) { payload.criteria = form.elements.criteria.value; }
+      return api('POST', cyclesApi(), payload).then(function (made) {
+        location.href = '/p/' + encodeURIComponent(project) + '/cycles/' + made.id;
+      });
+    },
     'new-initiative': function (form) {
       var payload = { name: form.elements.name.value.trim(), status: form.elements.status.value };
       if (form.elements.description.value.trim()) { payload.description = form.elements.description.value; }
@@ -2550,6 +2560,27 @@
     } else {
       holder.value = holder.dataset.saved;
     }
+  }
+
+  function cyclesApi() { return '/projects/' + encodeURIComponent(project) + '/cycles'; }
+
+  // Closing is final, so it asks first.
+  function setCycleState(button) {
+    var state = button.dataset.state;
+    var sure = state === 'closed'
+      ? ask('Close ' + button.dataset.name + '? A closed cycle cannot be opened or changed again.', 'Close cycle')
+      : Promise.resolve(true);
+    sure.then(function (yes) {
+      if (!yes) { return; }
+      button.disabled = true;
+      message($('#page-msg'), '');
+      return api('POST', cyclesApi() + '/' + button.dataset.id + '/state', { state: state }).then(function () {
+        location.reload();
+      }, function (err) {
+        button.disabled = false;
+        message($('#page-msg'), err.message, 'error');
+      });
+    });
   }
 
   function initiativePath() {

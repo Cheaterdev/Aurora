@@ -70,7 +70,7 @@ const GLOBAL: [Entry; 7] = [
     },
 ];
 
-const PROJECT: [Entry; 7] = [
+const PROJECT: [Entry; 8] = [
     Entry {
         name: "Board",
         path: "",
@@ -82,6 +82,12 @@ const PROJECT: [Entry; 7] = [
         path: "/initiatives",
         icon: "M6 21V4 M6 4h12l-3 4 3 4H6",
         pages: &["initiatives", "initiative"],
+    },
+    Entry {
+        name: "Cycles",
+        path: "/cycles",
+        icon: listing::ICON_ROTATE,
+        pages: &["cycles", "cycle"],
     },
     Entry {
         name: "Documents",

@@ -67,7 +67,7 @@ const STATUSES: [InitiativeStatus; 6] = [
 
 pub struct Frame<'a> {
     pub title: &'a str,
-    /// `board`, `issue`, `changes`, `run`, `runs`, `dashboard`,`initiatives`, `initiative`, `documents`, `document`, `history`,
+    /// `board`, `issue`, `changes`, `run`, `runs`, `dashboard`,`initiatives`, `initiative`, `cycles`, `cycle`, `documents`, `document`, `history`,
     /// `revision`, `home`, `settings`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
