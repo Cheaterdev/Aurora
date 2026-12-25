@@ -76,6 +76,7 @@ mod workflow_editor_view;
 mod workflow_fields;
 mod workflow_import_view;
 mod workflow_ops;
+mod workflow_panel;
 mod workflows;
 
 use aurora_store::auth::{self as store_auth, Principal};

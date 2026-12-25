@@ -555,6 +555,47 @@ async fn a_condition_is_set_from_lines_and_a_deeper_one_stays_text() {
 }
 
 #[tokio::test]
+async fn how_a_step_ended_is_one_choice_and_a_problem_opens_its_line() {
+    let server = Server::start().await;
+    let mut def = definition("bot");
+    def["nodes"][0]["batch"] = json!({ "mode": "count" });
+    let start = def["links"][0].take();
+    def["links"] = json!([start, { "key": "again", "from": "a", "on": "run.finished",
+        "action": { "kind": "comment", "text": "Look at it." },
+        "condition": { "field": "run_outcome", "op": "eq", "value": "failed" } }]);
+    let text = def.to_string();
+    let check = async |ending: &str| {
+        let fields = [
+            ("base", text.as_str()),
+            ("text", &text),
+            ("op", "check"),
+            ("cond:links.1.condition", "1"),
+            ("links.1.condition:ending", ending),
+        ];
+        let answer = server.post("/p/WEB/workflow-new", &fields).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.body
+    };
+
+    let body = check("failed").await;
+    assert_eq!(draft_of(&body).1["links"][1], def["links"][1]);
+    let picked = "name=\"links.1.condition:ending\" value=\"failed\" checked";
+    assert!(body.contains(picked), "{body}");
+    // The choice stands for the line, which is not shown a second time.
+    assert!(!body.contains("links.1.condition:0:field"), "{body}");
+    // Asked of what follows a step only.
+    assert!(!body.contains("links.0.condition:ending"), "{body}");
+    assert!(body.contains("data-row=\"batch\" open"), "{body}");
+    assert!(!body.contains("data-row=\"scope\" open"), "{body}");
+
+    let (_, now) = draft_of(&check("success").await);
+    assert_eq!(now["links"][1]["condition"]["value"], "success");
+    let (_, now) = draft_of(&check("").await);
+    assert!(now["links"][1].get("condition").is_none(), "{now}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn positions_are_saved_with_the_page_and_change_no_version() {
     let server = Server::start().await;
     let text = definition("bot").to_string();

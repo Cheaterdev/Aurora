@@ -33,14 +33,16 @@ away under **Advanced**, the definition as text.
   without it, press **Check**. Checking saves nothing.
 - A link's or block's [condition](automations.md#conditions) is set under
   **Only if** without writing JSON: lines of field, comparison and value, joined
-  by **All of these** or **Any of these**, each negated with **Not**. Picking
-  under **Add a condition** adds a line (at most 10) and **Remove this line**
-  takes one away. Columns, labels, types, people, states, priorities and run
-  outcomes are picked by name. For **is one of**, separate the entries with
+  by **All of these** or **Any of these**, each negated with **Not**. Each line
+  is a label that opens to its fields. **+ Condition** adds one (at most 10) and
+  **Remove** takes one away. What follows a step that finished asks
+  **Succeeds**, **Fails** or **Either** instead of a line for the run outcome,
+  unless the condition uses the outcome in another way. Columns, labels, types,
+  people, states, priorities and run outcomes are picked by name. For **is one of**, separate the entries with
   commas (ids where the list shows names). For a field of the event, type its
   name; its value is read as a number, `true`, `false` or `null` when it looks
   like one, and `"5"` in quotes stays text. A condition nested more deeply is
-  shown in words and edited as text under **More options**.
+  shown in words and changed under **Edit as text**.
 - Every problem is listed with its path, as under
   [What is refused](#what-is-refused).
 - **Save** applies the same checks, versions and permissions as the API. A
@@ -108,10 +110,13 @@ position; renaming it in the text does not.
   press **Link from selected** and tap the target. Escape cancels. **Draw link**
   under the canvas does the same from two lists.
 - Selecting a node or a link, by click or Enter, shows its fields in the side
-  panel (below the canvas on a narrow window); with nothing selected it shows the
-  name and limits. Changing a key renames it: the links from and to a renamed
-  node, and a node's link for failed items, follow. Renaming in the text changes
-  only what is typed.
+  panel (below the canvas on a narrow window). The workflow's name and limits are
+  under **Settings**. The panel starts with what the item does; every other setting
+  is one line with its value, opened by a click. Its **⋯** menu holds the rest:
+  name and role, order, what a link connects, its key, another action, deleting.
+  A problem is said at its field, and its line is open. Changing a key renames it:
+  the links from and to a renamed node, and a node's link for failed items,
+  follow. Renaming in the text changes only what is typed.
 - The Delete key, **Delete step and its links**, **Delete action** and
   **Delete link** ask first and then remove.
 - `L` and the Delete key also work on the title of the selected node's fields,

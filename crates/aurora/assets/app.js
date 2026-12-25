@@ -5701,7 +5701,8 @@
     }
     function paint() {
       var group = chosen();
-      if (!group) { selected = null; }
+      // Moving an item changes its id, which finds it again after a renaming.
+      if (group) { selected.id = group.id; } else { selected = null; }
       parts().forEach(function (g) { g.classList.toggle('wf-chosen', g === group); });
       var work = $('.wf-work', form);
       if (work) { work.classList.toggle('wf-has-panel', !!group); }
@@ -5785,6 +5786,15 @@
       return held.id ? $('#' + held.id, root) : null;
     }
 
+    function rowOf(panel, slug) { return panel && $('details[data-row="' + slug + '"]', panel); }
+    function openRow(row) {
+      if (!row) { return; }
+      row.open = true;
+      var field = $('select, textarea, input:not([type="hidden"])', row);
+      if (field) { field.focus({ preventScroll: true }); }
+      row.scrollIntoView({ block: 'nearest' });
+    }
+
     function show(html, op, movesSent, restoring) {
       var doc = new DOMParser().parseFromString(html, 'text/html');
       var next = doc.getElementById('wf-draft');
@@ -5799,7 +5809,7 @@
       var open = $$('details[open]', now).map(function (was) {
         var held = holder(was);
         var at = holderIn(now, held, '');
-        return { held: held, n: at ? $$('details', at).indexOf(was) : -1 };
+        return { held: held, row: was.dataset.row, n: at ? $$('details', at).indexOf(was) : -1 };
       });
       var dialogs = $$('dialog[open]', now).map(function (d) {
         return { id: d.id, part: d.hasAttribute('data-picked') && shownPart(d) };
@@ -5809,7 +5819,7 @@
       var fresh = document.importNode(next, true);
       open.forEach(function (was) {
         var at = holderIn(fresh, was.held, op);
-        var item = at && $$('details', at)[was.n];
+        var item = at && (was.row ? rowOf(at, was.row) : $$('details', at)[was.n]);
         if (item) { item.open = true; }
       });
       var kept = canvas.moves() === movesSent ? null : $('input[name="layout"]', now).value;
@@ -5865,7 +5875,10 @@
     form.addEventListener('change', function (event) {
       // An opened list can swallow the release of the pointer.
       if (event.target.tagName === 'SELECT') { pressed = false; }
-      send('check');
+      var adds = event.target.matches('.wf-cond-new') && event.target.value;
+      send('check', null, adds && function () {
+        openRow($$('.wf-cond-item', chosen() || form).pop());
+      });
     });
     form.addEventListener('input', function () { latest++; });
     // Sent from here so that a refused save keeps the page and what can be
@@ -6037,6 +6050,25 @@
         var closing = chosen();
         select(null);
         focusItem(closing);
+        return;
+      }
+      var opens = event.target.closest('[data-wf-open]');
+      if (opens) {
+        // After the menu has closed and given the focus back.
+        setTimeout(function () { openRow(rowOf(chosen(), opens.dataset.wfOpen)); }, 0);
+        return;
+      }
+      var folds = event.target.closest('[data-wf-fold], [data-wf-uncond]');
+      if (folds) {
+        var line = folds.closest('details');
+        line.open = false;
+        if (folds.hasAttribute('data-wf-uncond')) {
+          var field = $('select', line);
+          field.value = '';
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          $('summary', line).focus();
+        }
         return;
       }
       var button = event.target.closest('[data-wf-do]');

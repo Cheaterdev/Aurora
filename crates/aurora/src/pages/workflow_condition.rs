@@ -17,6 +17,8 @@ pub const MAX_LINES: usize = 10;
 /// What a field list offers for a payload field; its name is typed beside it.
 pub const PAYLOAD: &str = "payload.";
 
+const ENDING: &str = "run_outcome";
+
 pub const FIELDS: [(&str, &str); 17] = [
     ("run_outcome", "Run outcome"),
     ("run_agent", "Run's agent"),
@@ -140,6 +142,26 @@ pub fn form(condition: Option<&Value>) -> Option<Form> {
         mode: "all",
         lines: vec![line(value)?],
     })
+}
+
+/// How the run must end, when the choice of success, failed or either (empty)
+/// can say it: the place of its line, if any, and the choice.
+pub fn ending(form: &Form) -> Option<(Option<usize>, &'static str)> {
+    if form.mode == "any" && !form.lines.is_empty() {
+        return None;
+    }
+    let mut own = (0..).zip(&form.lines).filter(|l| l.1.field == ENDING);
+    let Some((place, line)) = own.next() else {
+        return Some((None, ""));
+    };
+    if own.next().is_some() || line.not || line.op != "eq" {
+        return None;
+    }
+    match line.value.as_str() {
+        "success" | "succeeded" => Some((Some(place), "success")),
+        "failed" => Some((Some(place), "failed")),
+        _ => None,
+    }
 }
 
 /// The values a field is picked from; empty when it is typed.
@@ -300,6 +322,22 @@ fn read(
         }
         lines.push((now, same.then_some(n)));
     }
+    // Its line is not among those sent, so it is still here as it was.
+    if let Some(want) = get("ending".into())
+        && let Some((place, had)) = ending(was)
+        && want != had
+    {
+        lines.retain(|(_, kept)| place.is_none() || *kept != place);
+        if matches!(want.as_str(), "success" | "failed") {
+            let line = Line {
+                field: ENDING.into(),
+                op: "eq".into(),
+                value: want,
+                ..Line::default()
+            };
+            lines.insert(0, (line, None));
+        }
+    }
     if let Some(field) = get("new".into()).filter(|f| !f.is_empty())
         && lines.len() < MAX_LINES
     {
@@ -420,6 +458,53 @@ mod tests {
         ] {
             let got = edited(&stored, &[]);
             assert_eq!(got, stored);
+        }
+    }
+
+    #[test]
+    fn how_the_run_ends_is_one_choice() {
+        let typed = is("type_id", json!(3));
+        let failed = is("run_outcome", json!("failed"));
+        let won = is("run_outcome", json!("success"));
+        // Its own line is not sent; the choice stands for it.
+        let pick = |stored: &Value, hidden: Option<usize>, want: &str| {
+            let base = json!({ "links": [{ "condition": stored }] });
+            let shown = form(Some(stored)).expect("a form");
+            let at = "links.0.condition";
+            let mut sent = HashMap::from([
+                (format!("cond:{at}"), shown.lines.len().to_string()),
+                (format!("{at}:mode"), shown.mode.to_string()),
+                (format!("{at}:ending"), want.to_string()),
+            ]);
+            for (n, line) in shown.lines.iter().enumerate() {
+                if Some(n) != hidden {
+                    sent.insert(format!("{at}:{n}:field"), line.field.clone());
+                    sent.insert(format!("{at}:{n}:op"), line.op.clone());
+                    sent.insert(format!("{at}:{n}:value"), line.value.clone());
+                }
+            }
+            gather(&base, &mut sent, &choices());
+            serde_json::from_str(&sent[at]).unwrap_or(Value::Null)
+        };
+        assert_eq!(pick(&json!({}), None, "failed"), failed);
+        assert_eq!(pick(&failed, Some(0), "failed"), failed);
+        assert_eq!(pick(&failed, Some(0), "success"), won);
+        assert_eq!(pick(&failed, Some(0), ""), Value::Null);
+        assert_eq!(pick(&typed, None, ""), typed);
+        assert_eq!(
+            pick(&typed, None, "success"),
+            json!({ "all": [won, typed] })
+        );
+        let both = json!({ "all": [typed, failed] });
+        assert_eq!(pick(&both, Some(1), ""), json!({ "all": [typed] }));
+
+        for unusual in [
+            json!({ "any": [failed, typed] }),
+            json!({ "not": failed }),
+            json!({ "all": [failed, won] }),
+            is("run_outcome", json!("canceled")),
+        ] {
+            assert_eq!(ending(&form(Some(&unusual)).expect("a form")), None);
         }
     }
 

@@ -22,18 +22,15 @@ use super::time::{utc_iso, utc_text};
 use super::view::{Frame, layout};
 use super::window::{self, Entry, Window};
 use super::workflow_canvas::{
-    action_icon, action_words, canvas, capital, condition_of, is_block, items, role_hue, role_icon,
-    text, thumbnail, trigger_words,
+    action_icon, action_words, canvas, capital, is_block, items, text, thumbnail, trigger_words,
 };
-use super::workflow_condition as cond;
 use super::workflow_editor::{
     EditorData, ListData, NEEDS_AGENT, NEEDS_CONTENT, NEEDS_NAME, NEEDS_WEBHOOK, Shell,
 };
-use super::workflow_fields::{
-    Field, Group, Kind, hint, link_group, node_group, path_of, shown, workflow_group,
-};
+use super::workflow_fields::{Field, Kind, hint, path_of, shown, workflow_group};
 use super::workflow_import_view::{how_button, how_dialog, new_dialog, tiles};
 use super::workflow_ops::BLOCK_KINDS;
+use super::workflow_panel::{link_panel, node_panel};
 
 pub(super) const ICON_BACK: &str = "M15 18l-6-6 6-6";
 const ICON_UNDO: &str = "M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
@@ -104,7 +101,7 @@ fn pause_state(workflow: &Workflow) -> Markup {
 
 /// A dropdown with its trigger button. `align` is the side of the button the
 /// menu lines up with: "start" for a button at the left edge, else "end".
-fn dropdown(
+pub(super) fn dropdown(
     id: &str,
     button: Markup,
     variant: &str,
@@ -276,7 +273,7 @@ fn quiet(data: &EditorData) -> bool {
 }
 
 /// The problems of the node or link whose fields have the id `group`.
-fn problems_of<'a>(data: &'a EditorData, group: &str) -> Vec<&'a Problem> {
+pub(super) fn problems_of<'a>(data: &'a EditorData, group: &str) -> Vec<&'a Problem> {
     let own = [("wf-node-", "nodes"), ("wf-link-", "links")]
         .iter()
         .find_map(|(prefix, list)| Some(format!("{list}[{}]", group.strip_prefix(prefix)?)));
@@ -292,7 +289,17 @@ fn problems_of<'a>(data: &'a EditorData, group: &str) -> Vec<&'a Problem> {
         .collect()
 }
 
-fn field_id(field: &Field) -> String {
+pub(super) fn problem_box(problems: &[&Problem]) -> Markup {
+    html! {
+        div.alert.wf-panel-problems data-variant="destructive" role="note" {
+            (shell::icon(listing::ICON_WARN))
+            h3 { (listing::count(problems.len(), "problem", "problems")) }
+            section { ul { @for problem in problems { li { (problem.message) } } } }
+        }
+    }
+}
+
+pub(super) fn field_id(field: &Field) -> String {
     format!("wf-{}", field.name)
 }
 
@@ -305,7 +312,7 @@ fn field_problems<'a>(data: &'a EditorData, field: &Field) -> Vec<&'a Problem> {
     data.problems.iter().filter(|p| p.path == path).collect()
 }
 
-fn field_error(data: &EditorData, field: &Field) -> Markup {
+pub(super) fn field_error(data: &EditorData, field: &Field) -> Markup {
     let own = field_problems(data, field);
     html! {
         @if !own.is_empty() {
@@ -320,7 +327,7 @@ fn field_error(data: &EditorData, field: &Field) -> Markup {
 }
 
 /// How long the link of a wait field waits while the field is empty.
-fn default_wait(data: &EditorData, field: &Field) -> Option<i64> {
+pub(super) fn default_wait(data: &EditorData, field: &Field) -> Option<i64> {
     let index = field
         .name
         .strip_prefix("links.")?
@@ -336,7 +343,7 @@ fn default_wait(data: &EditorData, field: &Field) -> Option<i64> {
 }
 
 /// The control of a field, without its label.
-fn input(data: &EditorData, field: &Field) -> Markup {
+pub(super) fn input(data: &EditorData, field: &Field) -> Markup {
     let value = shown(&data.base, field);
     let id = field_id(field);
     let name = &field.name;
@@ -388,8 +395,9 @@ fn input(data: &EditorData, field: &Field) -> Markup {
 
 /// Said in place of a list the project has nothing for, with where to add it.
 /// The link opens beside the editor, so the draft is not lost.
-fn nothing_to_pick(data: &EditorData, field: &Field) -> Option<Markup> {
-    if !field.choices.is_empty() || !shown(&data.base, field).is_empty() {
+pub(super) fn nothing_to_pick(data: &EditorData, field: &Field) -> Option<Markup> {
+    // An empty list is shown as its text.
+    if !field.choices.is_empty() || !matches!(shown(&data.base, field).as_str(), "" | "[]") {
         return None;
     }
     let (what, href, place) = if field.name.ends_with(".action.webhook") {
@@ -461,7 +469,7 @@ fn row(data: &EditorData, field: &Field, unit: Option<&str>) -> Markup {
     }
 }
 
-fn right_words(right: &str) -> &str {
+pub(super) fn right_words(right: &str) -> &str {
     match right {
         "read" => "Read",
         "comment" => "Comment",
@@ -479,7 +487,7 @@ fn right_words(right: &str) -> &str {
 }
 
 /// The rights of a step as a check box each (see `gather_picks`).
-fn rights(data: &EditorData, field: &Field) -> Markup {
+pub(super) fn rights(data: &EditorData, field: &Field) -> Markup {
     let had: Vec<String> = shown(&data.base, field)
         .split(',')
         .map(|w| w.trim().to_string())
@@ -506,7 +514,7 @@ fn rights(data: &EditorData, field: &Field) -> Markup {
 
 /// The tests of a requirement as a check box each (see `gather_picks`). A
 /// named test the project lacks keeps its box, so that it can be cleared.
-fn tests(data: &EditorData, field: &Field) -> Markup {
+pub(super) fn tests(data: &EditorData, field: &Field) -> Markup {
     let had: Vec<String> = serde_json::from_str(&shown(&data.base, field)).unwrap_or_default();
     let offered: Vec<&str> = field.choices.iter().map(|c| c.0.as_str()).collect();
     if had.is_empty() && offered.is_empty() {
@@ -535,337 +543,6 @@ fn tests(data: &EditorData, field: &Field) -> Markup {
                 }
             }
             (field_error(data, field))
-        }
-    }
-}
-
-fn panel_problems(data: &EditorData, id: &str) -> Markup {
-    let own = problems_of(data, id);
-    html! {
-        @if !own.is_empty() {
-            div.alert.wf-panel-problems data-variant="destructive" role="note" {
-                (shell::icon(listing::ICON_WARN))
-                h3 { (listing::count(own.len(), "problem", "problems")) }
-                section {
-                    ul { @for problem in own { li { (problem.message) } } }
-                }
-            }
-        }
-    }
-}
-
-fn tile(node: Option<&Value>) -> Markup {
-    match node {
-        Some(node) => listing::tile(role_hue(text(node, "role")), role_icon(node)),
-        None => {
-            html! { span.project-tile.wf-zap-tile aria-hidden="true" { (shell::icon(listing::ICON_ZAP)) } }
-        }
-    }
-}
-
-fn panel_head(group: &Group, art: Markup, title: &str, sub: &str) -> Markup {
-    html! {
-        header.wf-panel-head {
-            (art)
-            div.wf-grow {
-                h2 tabindex="-1" { (title) }
-                @if !sub.is_empty() { p.meta { (sub) } }
-            }
-            button.btn data-variant="ghost" data-size="icon-sm" type="button" data-wf-close
-                aria-label={ "Close " (group.title) } { (shell::icon(listing::ICON_CLOSE)) }
-        }
-    }
-}
-
-fn op_buttons(group: &Group, which: &str) -> Markup {
-    html! {
-        @for (op, label) in group.ops.iter().filter(|(op, _)| op.starts_with(which)) {
-            button data-variant=(if which == "delete" { "ghost" } else { "outline" }) data-size="sm"
-                class=(if which == "delete" { "btn wf-delete" } else { "btn" })
-                type="submit" name="op" value=(op) {
-                @if which == "delete" { (shell::icon(listing::ICON_TRASH)) }
-                (label)
-            }
-        }
-    }
-}
-
-fn find<'a>(group: &'a Group, suffix: &str) -> Option<&'a Field> {
-    group.fields.iter().find(|f| {
-        f.name
-            .split_once('.')
-            .and_then(|(_, rest)| rest.split_once('.'))
-            .is_some_and(|(_, own)| own == suffix)
-    })
-}
-
-fn node_panel(data: &EditorData, i: usize, node: &Value) -> Markup {
-    let group = node_group(i, node, &data.choices);
-    let main = ["key", "agent", "role", "message", "rights"];
-    let key = text(node, "key");
-    let role = text(node, "role");
-    html! {
-        section.card.wf-panel id=(group.id) data-title=(group.title) aria-label={ "Step " (key) } {
-            (panel_head(&group, tile(Some(node)), key, role))
-            div.wf-panel-body {
-                (panel_problems(data, &group.id))
-                @for name in main {
-                    @if let Some(field) = find(&group, name) {
-                        @if name == "rights" { (rights(data, field)) } @else { (row(data, field, None)) }
-                    }
-                }
-                details.wf-more {
-                    summary { "More options" }
-                    div.wf-more-body {
-                        @for field in group.fields.iter().filter(|f| !main.iter().any(|m| find(&group, m).is_some_and(|g| g.name == f.name))) {
-                            (row(data, field, None))
-                        }
-                        div.wf-ops { (op_buttons(&group, "node-")) }
-                    }
-                }
-            }
-            footer.wf-panel-foot {
-                span.wf-grow {}
-                (op_buttons(&group, "delete"))
-            }
-        }
-    }
-}
-
-/// The condition of a link: its lines when the form can hold it, otherwise its
-/// words here and its text under More options.
-fn condition(data: &EditorData, field: &Field, link: &Value) -> (Markup, bool) {
-    let Some(form) = cond::form(link.get("condition")) else {
-        let words = condition_of(link);
-        return (
-            html! {
-                div.wf-field {
-                    span.label { (field.label) }
-                    span.wf-cond-words { (if words.is_empty() { "a condition".into() } else { words }) }
-                }
-            },
-            true,
-        );
-    };
-    let name = &field.name;
-    let id = field_id(field);
-    let markup = html! {
-        fieldset.wf-cond {
-            legend.label { (field.label) }
-            input type="hidden" name={ "cond:" (name) } value=(form.lines.len());
-            @if form.lines.len() > 1 {
-                select.select #{ (id) "-mode" } name={ (name) ":mode" } aria-label="How the lines join" {
-                    option value="all" selected[form.mode == "all"] { "All of these" }
-                    option value="any" selected[form.mode == "any"] { "Any of these" }
-                }
-            } @else {
-                input type="hidden" name={ (name) ":mode" } value=(form.mode);
-                @if form.lines.is_empty() { span.wf-cond-words { "Always" } }
-            }
-            @for (n, line) in form.lines.iter().enumerate() {
-                (condition_line(data, &format!("{name}:{n}"), &format!("{id}-{n}"), n + 1, line))
-            }
-            @if form.lines.len() < cond::MAX_LINES {
-                select.select #{ (id) "-new" } name={ (name) ":new" } aria-label="Add a condition" {
-                    option value="" selected { "Add a condition\u{2026}" }
-                    // Already capitalized, unlike the words of triggers and actions.
-                    @for (value, words) in cond::FIELDS {
-                        option value=(value) { (words) }
-                    }
-                }
-            }
-        }
-    };
-    (markup, false)
-}
-
-fn condition_line(
-    data: &EditorData,
-    name: &str,
-    id: &str,
-    number: usize,
-    line: &cond::Line,
-) -> Markup {
-    let offered = cond::values(&line.field, &data.choices);
-    let known = cond::FIELDS.iter().any(|(field, _)| *field == line.field);
-    let label = |what: &str| format!("Condition {number}: {what}");
-    html! {
-        div.wf-cond-line {
-            label.label.wf-cond-not {
-                input type="checkbox" name={ (name) ":not" } value="yes" checked[line.not];
-                "Not"
-            }
-            select.select #{ (id) "-field" } name={ (name) ":field" } aria-label=(label("field")) {
-                option value="" { "Remove this line" }
-                @for (value, words) in cond::FIELDS {
-                    option value=(value) selected[value == line.field] { (words) }
-                }
-                @if !known { option value=(line.field) selected { (line.field) " (unknown)" } }
-            }
-            @if line.field == cond::PAYLOAD {
-                input.input #{ (id) "-name" } type="text" name={ (name) ":name" } value=(line.name)
-                    placeholder="name" aria-label=(label("name in the event"));
-            }
-            select.select #{ (id) "-op" } name={ (name) ":op" } aria-label=(label("comparison")) {
-                @for (value, words) in cond::OPS {
-                    option value=(value) selected[value == line.op] { (words) }
-                }
-            }
-            @if line.op != "in" && !offered.is_empty() {
-                select.select #{ (id) "-value" } name={ (name) ":value" } aria-label=(label("value")) {
-                    @for (value, words) in &offered {
-                        option value=(value) selected[*value == line.value] { (words) }
-                    }
-                    @if !offered.iter().any(|(value, _)| *value == line.value) {
-                        option value=(line.value) selected { (line.value) }
-                    }
-                }
-            } @else {
-                input.input #{ (id) "-value" } type="text" name={ (name) ":value" } value=(line.value)
-                    placeholder=(if line.op == "in" { "separated by commas" } else { "" })
-                    aria-label=(label("value"));
-            }
-        }
-    }
-}
-
-fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
-    let group = link_group(i, link, &data.base, &data.choices);
-    let node = |key: &str| {
-        items(&data.base, "nodes")
-            .iter()
-            .find(|n| text(n, "key") == key)
-    };
-    let (from, to) = (text(link, "from"), text(link, "to"));
-    let trigger = from.is_empty();
-    let block = is_block(link);
-    let completed = text(link, "on") == COMPLETED_KIND;
-    let kind = link.get("action").map_or("", |a| text(a, "kind"));
-    let after = text(link, "after");
-    let title = if !after.is_empty() {
-        format!("After: {after}")
-    } else if trigger {
-        format!("When: {}", trigger_words(text(link, "on")))
-    } else {
-        format!(
-            "{from} \u{2192} {}",
-            if to.is_empty() { "\u{2026}" } else { to }
-        )
-    };
-    let art = html! {
-        @if trigger { (tile(None)) } @else { (tile(node(from))) }
-        span.wf-arrow { (shell::icon(ICON_ARROW)) }
-        @if block {
-            (listing::tile(role_hue(kind), action_icon(kind)))
-        } @else {
-            (tile(node(to)))
-        }
-    };
-    let of = |name: &str| find(&group, name);
-    let (condition_row, custom) =
-        of("condition").map_or((html! {}, false), |f| condition(data, f, link));
-    let wanted: &[&str] = match kind {
-        "create_card" => &[
-            "action.title",
-            "action.column_id",
-            "action.description",
-            "action.type_id",
-        ],
-        "comment" => &["action.text"],
-        "move" => &["action.column_id"],
-        "assign" => &["action.assignee_id"],
-        "add_label" | "remove_label" => &["action.label_id"],
-        "start_agent" => &["action.agent", "action.message", "action.context"],
-        "send_webhook" => &["action.webhook"],
-        "run_test" => &["action.definition"],
-        "refuse_move" => &["action.message"],
-        "require_tests" => &[
-            "action.definitions",
-            "action.replace",
-            "action.postpone_to",
-            "action.area",
-            "action.issue",
-        ],
-        _ => &[],
-    };
-    let what = match (block, trigger) {
-        (true, _) => "Action ",
-        (false, true) => "Trigger ",
-        (false, false) => "Link ",
-    };
-    html! {
-        section.card.wf-panel id=(group.id) data-title=(group.title)
-            aria-label={ (what) (text(link, "key")) } {
-            (panel_head(&group, art, &title, text(link, "key")))
-            div.wf-panel-body {
-                (panel_problems(data, &group.id))
-                @if kind == "refuse_move" {
-                    p.hint {
-                        "Asked before a card enters a column, also when it is created there. While \
-                         the condition holds, the move is refused, for people and agents."
-                    }
-                }
-                @if kind == "require_tests" {
-                    p.hint {
-                        "Says which tests are due, as a validation rule does. It does not act by \
-                         itself."
-                    }
-                }
-                div.wf-sentence {
-                    // A completed initiative has no step it follows; a `from`
-                    // left in a draft stays visible so that it can be cleared.
-                    @if let Some(field) = of("from").filter(|_| !completed || !from.is_empty()) {
-                        div.wf-field {
-                            label.label for=(field_id(field)) { "When" }
-                            select.select #(field_id(field)) name=(field.name) {
-                                option value="" selected[from.is_empty()] { "Any event of the project" }
-                                @for (choice, label) in &field.choices {
-                                    option value=(choice) selected[*choice == from] { "Step " (label) }
-                                }
-                                @if !from.is_empty() && !field.choices.iter().any(|c| c.0 == from) {
-                                    option value=(from) selected { (from) " (unknown)" }
-                                }
-                            }
-                        }
-                    }
-                    @if let Some(field) = of("on") { (row(data, field, None)) }
-                    @if let Some(field) = of("after") { (row(data, field, None)) }
-                    @if let Some(field) = of("branch") { (row(data, field, None)) }
-                    (condition_row)
-                    @if let Some(field) = of("action.kind") { (row(data, field, None)) }
-                    @if completed || matches!(kind, "start_node" | "delegate" | "") {
-                        @if let Some(field) = of("to") { (row(data, field, None)) }
-                    }
-                }
-                @for name in wanted {
-                    @if let Some(field) = of(name) {
-                        @if field.kind == Kind::Tests { (tests(data, field)) }
-                        @else { (row(data, field, None)) }
-                    }
-                }
-                @if let Some(field) = of("settle_seconds") { (row(data, field, Some("seconds"))) }
-                @if let Some(field) = of("round_limit") {
-                    (row(data, field, Some("times")))
-                    p.hint {
-                        "How often a card may come this way again before a person is asked. \
-                         Empty: the workflow's limit."
-                    }
-                }
-                @if let Some(field) = of("requires_confirmation") { (row(data, field, None)) }
-                details.wf-more {
-                    summary { "More options" }
-                    div.wf-more-body {
-                        @if let Some(field) = of("key") { (row(data, field, None)) }
-                        @if custom {
-                            @if let Some(field) = of("condition") { (row(data, field, None)) }
-                        }
-                    }
-                }
-            }
-            footer.wf-panel-foot {
-                span.wf-grow {}
-                (op_buttons(&group, "delete"))
-            }
         }
     }
 }
@@ -937,7 +614,7 @@ fn settings(data: &EditorData) -> Markup {
     ];
     let own = problems_of(data, &group.id);
     let sections = html! {
-        @if !own.is_empty() { (panel_problems(data, &group.id)) }
+        @if !own.is_empty() { (problem_box(&own)) }
         (section(GENERAL, "General", "What it is called and what it is for.", html! {
             div.window-form {
                 // A new workflow is named above the drawing, and a form has one name.

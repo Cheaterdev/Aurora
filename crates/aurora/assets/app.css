@@ -7981,7 +7981,8 @@ dialog.glance > div > section.dg-around {
   gap: 0;
   max-height: calc(100vh - 2 * var(--space-4));
   padding: 0;
-  overflow: hidden;
+  /* Its menu may reach over the edge; the body scrolls by itself. */
+  overflow: visible;
 }
 
 .wf-panel-head {
@@ -7990,6 +7991,27 @@ dialog.glance > div > section.dg-around {
   gap: 10px;
   padding: 14px 14px 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.wf-panel-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wf-panel-name .btn {
+  margin-block: -4px;
+}
+
+@media (hover: hover) {
+  .wf-panel-name .btn {
+    opacity: 0;
+  }
+
+  .wf-panel-head:hover .wf-panel-name .btn,
+  .wf-panel-name .btn:focus-visible {
+    opacity: 1;
+  }
 }
 
 .wf-panel-head h2 {
@@ -8027,8 +8049,10 @@ dialog.glance > div > section.dg-around {
   display: grid;
   align-content: start;
   gap: 14px;
+  min-height: 0;
   padding: 14px;
   overflow-y: auto;
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
 }
 
 .wf-field {
@@ -8081,21 +8105,15 @@ dialog.glance > div > section.dg-around {
   font-weight: 400;
 }
 
-.wf-sentence {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--radius-lg);
-  background: color-mix(in oklab, var(--muted) 45%, transparent);
-}
-
 .wf-cond-words {
   font-size: 0.8125rem;
 }
 
-.page fieldset.wf-cond {
-  display: grid;
-  gap: 8px;
+.page :is(fieldset.wf-cond, fieldset.wf-ending) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 6px;
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -8104,32 +8122,238 @@ dialog.glance > div > section.dg-around {
   background: none;
 }
 
-.wf-cond legend {
+:is(.wf-cond, .wf-ending) legend {
   margin-bottom: 6px;
   padding: 0;
 }
 
-.wf-cond select,
-.wf-cond input[type="text"] {
+.wf-cond > .select {
   width: 100%;
-  min-width: 0;
+}
+
+.wf-cond .field-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* A condition is a label that opens to its fields. */
+.wf-cond-item[open] {
+  flex-basis: 100%;
+}
+
+.wf-cond-label,
+.wf-cond-new {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  font-size: 0.8125rem;
+  color: var(--secondary-foreground);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.wf-cond-label {
+  list-style: none;
+}
+
+.wf-cond-label::-webkit-details-marker {
+  display: none;
+}
+
+.wf-cond-item[open] > .wf-cond-label {
+  border-color: var(--primary);
+}
+
+.wf-cond-new {
+  width: 118px;
+  border-style: dashed;
+  background: none;
+  color: var(--muted-foreground);
+  appearance: none;
+}
+
+.wf-cond-new option {
+  background: var(--popover);
+  color: var(--popover-foreground);
 }
 
 .wf-cond-line {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.wf-cond-line > :is(.select, .input) {
+  width: 100%;
+  min-width: 0;
+}
+
+.wf-cond-foot {
+  display: flex;
   align-items: center;
-  gap: 6px 8px;
+  gap: 6px;
 }
 
-.wf-cond-line > :not(.wf-cond-not) {
-  grid-column: 2;
-}
-
-.wf-cond-not {
-  grid-column: 1;
-  grid-row: 1;
+.wf-cond-foot .label {
+  margin: 0;
   font-weight: 400;
+}
+
+.wf-cond-text > summary {
+  margin-bottom: 8px;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.wf-seg {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 2px;
+  width: 100%;
+  padding: 3px;
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+
+.wf-seg label {
+  position: relative;
+  margin: 0;
+}
+
+.wf-seg input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.wf-seg span {
+  display: grid;
+  place-items: center;
+  height: 30px;
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.wf-seg input:checked + span {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+}
+
+.wf-seg input:focus-visible + span {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* The other settings, a line each */
+.wf-rows {
+  margin: 0 -14px -14px;
+  border-top: 1px solid var(--border);
+}
+
+.wf-row:not(:last-child) {
+  border-bottom: 1px solid var(--border);
+}
+
+.wf-row > summary,
+.wf-row-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 14px;
+  font-size: 0.8125rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.wf-row > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wf-row > summary:hover {
+  background: var(--accent);
+}
+
+.wf-row > summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.wf-row b {
+  font-weight: 500;
+}
+
+.wf-row-switch {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.wf-row-value {
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.wf-row-value[data-set] {
+  color: var(--foreground);
+}
+
+.wf-row > summary .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+}
+
+.wf-row[open] > summary .icon {
+  rotate: 90deg;
+}
+
+.wf-row-body {
+  display: grid;
+  gap: 10px;
+  padding: 4px 14px 14px;
+}
+
+:is(.wf-panel-body, .wf-row-body) > .hint {
+  margin: 0;
+}
+
+/* The line already says it. */
+.wf-row-body .wf-rights legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.wf-row > :is(.hint, .field-error) {
+  margin: 0;
+  padding: 0 14px 12px;
+}
+
+.js .wf-rare:not([open]),
+.js .wf-rows:not(:has(> .wf-row:not(.wf-rare), > .wf-rare[open])) {
+  display: none;
 }
 
 .page fieldset.wf-rights {
@@ -8184,52 +8408,12 @@ dialog.glance > div > section.dg-around {
   outline-offset: 2px;
 }
 
-.wf-more {
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-
-.wf-more > summary {
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-
-.wf-more-body {
-  display: grid;
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.wf-ops {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
 .wf-panel-problems {
   margin: 0;
 }
 
-.wf-panel-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 10px 14px;
-  border-top: 1px solid var(--border);
-}
-
-.wf-panel-foot .btn.wf-delete {
+.wf-panel-head [role="menuitem"].wf-delete {
   color: var(--danger);
-}
-
-.wf-sub {
-  margin: 6px 0 0;
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--muted-foreground);
 }
 
 @media (max-width: 900px) {
