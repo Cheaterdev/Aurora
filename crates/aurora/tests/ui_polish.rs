@@ -1084,6 +1084,16 @@ fn the_stylesheet_has_the_scales_the_narrow_rules_and_reduced_motion() {
     }
     assert!(css.contains("button.danger"));
     assert!(css.contains(":focus-visible"));
+    // A closed menu takes no click, with or without motion, and an entry that is
+    // a button has no box of its own.
+    let lines = css.replace('\r', "");
+    for wanted in [
+        "transition: none !important;",
+        "[data-popover][aria-hidden=\"true\"] {\n  pointer-events: none;",
+        "[role=\"menu\"] button[role^=\"menuitem\"] {\n  min-height: 0;\n  background: transparent;\n  border: 0;",
+    ] {
+        assert!(lines.contains(wanted), "{wanted}");
+    }
     // The site's rules sit below the library's components, so a site rule
     // never quietly beats a library control; the order is set before any rule.
     let order = "@layer theme, base, app, components, utilities, app-overrides;";

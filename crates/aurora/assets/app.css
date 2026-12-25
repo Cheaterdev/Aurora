@@ -283,6 +283,15 @@ button:where(:not(.btn, [role="tab"])):hover {
   background: var(--surface-alt);
 }
 
+/* A menu entry that is a button looks like one that is a link: none of the
+   plain or the destructive button's box. */
+[role="menu"] button[role^="menuitem"] {
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  font-weight: inherit;
+}
+
 .tabs [role="tab"] {
   background: transparent;
 }
@@ -595,7 +604,9 @@ main pre {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* None, not very short: a short one still starts, and an inherited
+       `visibility` then changes one level of the tree per frame. */
+    transition: none !important;
   }
 }
 
@@ -12815,6 +12826,14 @@ article.issue .card-tabs > [role="tablist"] > [role="tab"] {
 article.issue .card-tabs > [role="tablist"] > [role="tab"][aria-selected="true"],
 article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
   color: var(--foreground);
+}
+
+/* ---- menus ---- */
+
+/* The library fades a closed menu out, and its entries would take clicks until
+   the fade ends. */
+[data-popover][aria-hidden="true"] {
+  pointer-events: none;
 }
 
 } /* @layer app-overrides */
