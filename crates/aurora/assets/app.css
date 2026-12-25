@@ -12849,6 +12849,42 @@ article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
   pointer-events: none;
 }
 
+/* ---- nothing wider than a phone: the card page and the MCP address ---- */
+
+/* The library makes these full width, which the margin beside the legend
+   then pushes past the box. */
+.issue-side fieldset.field > :not(legend) {
+  width: auto;
+}
+
+.issue-side .check-list {
+  gap: var(--space-1);
+}
+
+/* A long name wraps, and a pill that tall reads as a blob. */
+.issue-side .check-list .chip {
+  border-radius: var(--radius-small);
+}
+
+.issue-main #documents {
+  padding: var(--space-2) var(--space-3);
+}
+
+.issue-main .links-list .btn.danger:not(:hover, :focus-visible) {
+  border-color: transparent;
+  background: none;
+  color: var(--muted-foreground);
+}
+
+.val-cmdline code#mcp-endpoint {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#mcp-check-result code {
+  overflow-wrap: anywhere;
+}
+
 } /* @layer app-overrides */
 
 /* ---- a task's artifacts ---- */
