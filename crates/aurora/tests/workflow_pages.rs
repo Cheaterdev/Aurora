@@ -800,8 +800,20 @@ async fn action_blocks_are_added_connected_edited_and_saved() {
         "name=\"links.1.action.agent\"",
         "name=\"links.1.action.message\"",
         "Delete action",
+        // The menu and a block's own choice group the kinds alike.
+        "<div role=\"heading\" id=\"wf-add-block-0\">Card actions</div>",
+        "<div role=\"heading\" id=\"wf-add-block-3\">Other actions</div>",
+        "<optgroup label=\"Card actions\">",
+        "<optgroup label=\"Other actions\">",
     ] {
         assert!(body.contains(part), "{part}: {body}");
+    }
+    // A chained block is offered neither of the two that cannot be chained.
+    for absent in [
+        "<option value=\"require_tests\"",
+        "<option value=\"refuse_move\"",
+    ] {
+        assert!(!body.contains(absent), "{absent}: {body}");
     }
 
     // Saving through the form, with every block's position, keeps the blocks.

@@ -11,7 +11,7 @@ use aurora_store::workflows::{Problem, RIGHTS};
 use serde_json::{Map, Value, json};
 
 use super::workflow_canvas::{action_words, capital, is_block, items, text, trigger_words};
-use super::workflow_ops::{BLOCK_KINDS, carry_renames, declares, default_action};
+use super::workflow_ops::{BLOCK_GROUPS, BLOCK_KINDS, carry_renames, declares, default_action};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -41,6 +41,8 @@ pub struct Field {
     pub kind: Kind,
     /// Shown as a list to choose from when not empty.
     pub choices: Vec<(String, String)>,
+    /// Headings the choices are listed under; empty for a flat list.
+    pub groups: &'static [(&'static str, &'static [&'static str])],
 }
 
 /// What the project offers for the lists.
@@ -77,6 +79,7 @@ fn field(prefix: &str, key: &str, label: &'static str, kind: Kind) -> Field {
         label,
         kind,
         choices: Vec::new(),
+        groups: &[],
     }
 }
 
@@ -235,6 +238,11 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         ],
     };
     if block {
+        for field in &mut group.fields {
+            if field.name.ends_with(".action.kind") {
+                field.groups = &BLOCK_GROUPS;
+            }
+        }
         let others: Vec<String> = items(def, "links")
             .iter()
             .filter(|l| is_block(l) && text(l, "key") != text(link, "key") && !declares(l))

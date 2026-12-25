@@ -164,7 +164,27 @@ pub fn default_action(kind: &str, choices: &Choices) -> Value {
     }
 }
 
-/// The kinds a block can do, in the order of the menu.
+/// The kinds under their headings, in the order the menu and a block's own
+/// choice show them.
+pub const BLOCK_GROUPS: [(&str, &[&str]); 4] = [
+    (
+        "Card actions",
+        &[
+            "move",
+            "create_card",
+            "comment",
+            "assign",
+            "add_label",
+            "remove_label",
+            "refuse_move",
+        ],
+    ),
+    ("Agent actions", &["start_agent"]),
+    ("Hook actions", &["send_webhook"]),
+    ("Other actions", &["run_test", "require_tests"]),
+];
+
+/// The kinds a block can do.
 pub const BLOCK_KINDS: [&str; 11] = [
     "move",
     "comment",
@@ -486,6 +506,18 @@ mod tests {
             assert!(!op(&mut def, wrong, &[]), "{wrong}");
         }
         assert_eq!(def, sample());
+    }
+
+    #[test]
+    fn every_block_kind_is_in_exactly_one_group() {
+        let grouped: Vec<&str> = BLOCK_GROUPS
+            .iter()
+            .flat_map(|(_, kinds)| kinds.iter().copied())
+            .collect();
+        for kind in BLOCK_KINDS {
+            assert_eq!(grouped.iter().filter(|g| **g == kind).count(), 1, "{kind}");
+        }
+        assert_eq!(grouped.len(), BLOCK_KINDS.len());
     }
 
     #[test]

@@ -29,7 +29,7 @@ use super::workflow_editor::{
 };
 use super::workflow_fields::{Field, Kind, hint, path_of, shown, workflow_group};
 use super::workflow_import_view::{how_button, how_dialog, new_dialog, tiles};
-use super::workflow_ops::BLOCK_KINDS;
+use super::workflow_ops::BLOCK_GROUPS;
 use super::workflow_panel::{link_panel, node_panel};
 
 pub(super) const ICON_BACK: &str = "M15 18l-6-6 6-6";
@@ -360,8 +360,23 @@ pub(super) fn input(data: &EditorData, field: &Field) -> Markup {
                 @if field.kind != Kind::Assignee {
                     option value="" selected[value.is_empty()] { "(none)" }
                 }
-                @for (choice, label) in &field.choices {
-                    option value=(choice) selected[*choice == value] { (label) }
+                @if field.groups.is_empty() {
+                    @for (choice, label) in &field.choices {
+                        option value=(choice) selected[*choice == value] { (label) }
+                    }
+                }
+                @for (heading, kinds) in field.groups {
+                    @let offered: Vec<&(String, String)> = kinds
+                        .iter()
+                        .filter_map(|kind| field.choices.iter().find(|c| c.0 == *kind))
+                        .collect();
+                    @if !offered.is_empty() {
+                        optgroup label=(heading) {
+                            @for (choice, label) in offered {
+                                option value=(choice) selected[*choice == value] { (label) }
+                            }
+                        }
+                    }
                 }
                 // Kept as it is until the person chooses another.
                 @if !value.is_empty() && !field.choices.iter().any(|c| c.0 == value) {
@@ -849,12 +864,14 @@ fn toolbar(data: &EditorData) -> Markup {
                 }
             }))
             (dropdown("wf-add-block", html! { (shell::icon(listing::ICON_WRENCH)) "Action" }, "outline", Some("sm"), "start", html! {
-                div role="group" aria-labelledby="wf-add-block-what" {
-                    div role="heading" id="wf-add-block-what" { "What happens, with no step" }
-                    @for kind in BLOCK_KINDS {
-                        button role="menuitem" type="submit" name="op" value={ "add-block:" (kind) }
-                            data-wf-block=(kind) {
-                            (shell::icon(action_icon(kind))) (capital(action_words(kind)))
+                @for (i, (heading, kinds)) in BLOCK_GROUPS.iter().enumerate() {
+                    div role="group" aria-labelledby={ "wf-add-block-" (i) } {
+                        div role="heading" id={ "wf-add-block-" (i) } { (heading) }
+                        @for kind in *kinds {
+                            button role="menuitem" type="submit" name="op"
+                                value={ "add-block:" (kind) } data-wf-block=(kind) {
+                                (shell::icon(action_icon(kind))) (capital(action_words(kind)))
+                            }
                         }
                     }
                 }
