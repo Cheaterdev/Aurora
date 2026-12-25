@@ -715,6 +715,8 @@ pub fn create_issue(
             assignee: new.assignee_id,
             priority: new.priority.map(|p| p.as_str().to_string()),
             labels: labels.clone(),
+            // A card being created is in no cycle yet.
+            in_open_cycle: false,
             mover: actor.user_id,
         },
     )?;

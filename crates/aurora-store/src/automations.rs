@@ -531,6 +531,7 @@ pub(crate) struct MoveFacts {
     pub assignee: Option<i64>,
     pub priority: Option<String>,
     pub labels: Vec<i64>,
+    pub in_open_cycle: bool,
     pub mover: i64,
 }
 
@@ -579,6 +580,7 @@ pub(crate) fn move_holds(
             type_id: facts.type_id,
             priority: facts.priority.clone(),
             labels: facts.labels.clone(),
+            in_open_cycle: facts.in_open_cycle,
         }),
         from_state,
         to_state: Some(to_state),

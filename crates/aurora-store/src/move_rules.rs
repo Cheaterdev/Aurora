@@ -117,6 +117,7 @@ pub(crate) fn refusing_move(
             assignee,
             priority,
             labels,
+            in_open_cycle: crate::cycles::in_open_cycle(conn, issue_id)?,
             mover,
         },
     )

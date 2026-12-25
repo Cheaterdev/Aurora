@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::auth::{Principal, Role, Scope};
 use crate::comments::{self, NewComment};
 use crate::completion::{self, Refusal, Settled};
+use crate::cycles::{self, CycleState, NewCycle};
 use crate::issues::{self, MoveTarget, NewIssue};
 use crate::projects::{self, Rejection, StateType};
 use crate::workflow_engine::{self as engine, NodeStarter, StartNode};
@@ -391,4 +392,36 @@ async fn a_move_a_workflow_link_makes_is_refused() {
             .await,
         0
     );
+}
+
+#[tokio::test]
+async fn a_rule_can_refuse_by_whether_the_card_is_in_the_open_cycle() {
+    let board = board().await;
+    let inside = board.create(board.todo, "low").await.unwrap();
+    let outside = board.create(board.todo, "low").await.unwrap();
+    let owner = board.owner;
+    board
+        .store
+        .write(move |tx| {
+            let new = NewCycle {
+                name: "First".into(),
+                ..NewCycle::default()
+            };
+            let cycle = cycles::create_cycle(tx, 2, &owner, "AA", new)?;
+            cycles::set_card_cycle(tx, 2, &owner, "AA", inside, Some(cycle.id))?;
+            cycles::set_cycle_state(tx, 2, &owner, "AA", cycle.id, CycleState::Open)
+        })
+        .await
+        .unwrap();
+    let mut definition = rule();
+    definition["links"][0]["condition"] =
+        json!({ "field": "in_open_cycle", "op": "eq", "value": true });
+    board.enable(definition).await;
+
+    let err = board
+        .shift(board.owner, inside, board.done)
+        .await
+        .unwrap_err();
+    assert!(message(err).contains("urgent work is closed in review"));
+    board.shift(board.owner, outside, board.done).await.unwrap();
 }
