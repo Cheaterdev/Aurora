@@ -5,6 +5,8 @@
 use std::net::SocketAddr;
 
 use aurora_store::Store;
+use aurora_store::auth::{Principal, Role, Scope};
+use aurora_store::test_definitions::{self, NewTestDefinition};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -1211,4 +1213,86 @@ async fn new_issue(server: &Server, title: &str) {
     let issue = json!({"title": title, "type_id": types[0]["id"]});
     let (status, body) = server.api("POST", "/projects/WEB/issues", issue).await;
     assert_eq!(status, 201, "{body}");
+}
+
+#[tokio::test]
+async fn a_block_that_requires_tests_is_added_and_edited_from_its_fields() {
+    let server = Server::start().await;
+    server
+        .store
+        .write(|tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            for name in ["unit", "lint, fast"] {
+                let new = NewTestDefinition {
+                    name: name.into(),
+                    command: vec!["x".into()],
+                    ..NewTestDefinition::default()
+                };
+                test_definitions::create(tx, 1, &owner, "WEB", new)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let page = "/p/WEB/workflow-new";
+    let text = json!({ "name": "checks" }).to_string();
+    let add = [
+        ("base", text.as_str()),
+        ("text", text.as_str()),
+        ("op", "add-block:require_tests"),
+    ];
+    let added = server.post(page, &add).await;
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert!(added.body.contains("All good"), "{}", added.body);
+    for part in [
+        "data-wf-block=\"require_tests\"",
+        "name=\"links.0.on\"",
+        "<option value=\"validation.requested\">Run now</option>",
+        "name=\"pick:links.0.action.definitions\"",
+        "name=\"links.0.action.definitions:unit\"",
+        "name=\"links.0.action.definitions:lint, fast\"",
+        "name=\"links.0.action.replace\"",
+        "name=\"links.0.action.postpone_to\"",
+        "name=\"links.0.action.area\"",
+        "name=\"links.0.action.issue\"",
+    ] {
+        assert!(added.body.contains(part), "{part}: {}", added.body);
+    }
+    for absent in ["links.0.settle_seconds", "links.0.requires_confirmation"] {
+        assert!(!added.body.contains(absent), "{absent}");
+    }
+
+    let (text, _) = draft_of(&added.body);
+    let saved = server
+        .post(
+            page,
+            &[
+                ("base", &text),
+                ("text", &text),
+                ("pick:links.0.action.definitions", "1"),
+                ("links.0.action.definitions:lint, fast", "yes"),
+                ("links.0.action.definitions:unit", "yes"),
+                ("links.0.action.replace", "yes"),
+                ("links.0.action.postpone_to", "task_completion"),
+                ("links.0.action.area", "docs"),
+                ("op", "save"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let (_, stored) = server
+        .api("GET", "/projects/WEB/workflows/checks", Value::Null)
+        .await;
+    let link = &stored["definition"]["links"][0];
+    assert_eq!(link["on"], "change.revision_added");
+    assert_eq!(
+        link["action"],
+        json!({ "kind": "require_tests", "definitions": ["lint, fast", "unit"],
+                "replace": true, "postpone_to": "task_completion", "area": "docs" })
+    );
+    server.shutdown().await;
 }

@@ -59,6 +59,7 @@ pub fn trigger_words(on: &str) -> &str {
         "run.finished" => "run finished",
         "run.limit_hit" => "run hit a limit",
         "initiative.completed" => "initiative completed",
+        "change.revision_added" => "revision added",
         "issue.completed" => "task completed",
         "validation.requested" => "Run now",
         other => other,

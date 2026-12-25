@@ -98,6 +98,13 @@ fn chain(def: &mut Value, first: &str, then: &str) -> bool {
     let passes_taken = links
         .iter()
         .any(|l| text(l, "after") == first && text(l, "key") != then && l["branch"] == "pass");
+    let requires = links.iter().any(|l| {
+        (text(l, "key") == first || text(l, "key") == then)
+            && l["action"]["kind"] == "require_tests"
+    });
+    if requires {
+        return false;
+    }
     let link = def
         .get_mut("links")
         .and_then(Value::as_array_mut)
@@ -140,12 +147,16 @@ pub fn default_action(kind: &str, choices: &Choices) -> Value {
         "run_test" => {
             json!({ "kind": kind, "definition": choices.tests.first().map_or("", String::as_str) })
         }
+        "require_tests" => {
+            let tests: Vec<&String> = choices.tests.iter().take(1).collect();
+            json!({ "kind": kind, "definitions": tests })
+        }
         _ => json!({ "kind": kind }),
     }
 }
 
 /// The kinds a block can do, in the order of the menu.
-pub const BLOCK_KINDS: [&str; 9] = [
+pub const BLOCK_KINDS: [&str; 10] = [
     "move",
     "comment",
     "create_card",
@@ -155,6 +166,7 @@ pub const BLOCK_KINDS: [&str; 9] = [
     "start_agent",
     "send_webhook",
     "run_test",
+    "require_tests",
 ];
 
 fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
@@ -165,7 +177,12 @@ fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
         return false;
     };
     let key = unused(links, &kind.replace('_', "-"));
-    links.push(json!({ "key": key, "on": "issue.moved", "action": default_action(kind, choices) }));
+    let on = if kind == "require_tests" {
+        "change.revision_added"
+    } else {
+        "issue.moved"
+    };
+    links.push(json!({ "key": key, "on": on, "action": default_action(kind, choices) }));
     true
 }
 

@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 
 use aurora_store::automations::TRIGGERS;
+use aurora_store::validation_policy::Trigger;
+use aurora_store::workflow_checks::EVENTS;
 use aurora_store::workflows::{Problem, RIGHTS};
 use serde_json::{Map, Value, json};
 
@@ -21,6 +23,9 @@ pub enum Kind {
     Int,
     Flag,
     Words,
+    /// Test definition names, ticked in a list. A name may hold a comma, so
+    /// they are shown and sent as a JSON list.
+    Tests,
     Ints,
     Json,
     /// Millionths of a dollar, shown and typed in dollars.
@@ -181,8 +186,16 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             .collect()
     };
     let block = is_block(link);
+    let kind = link["action"]["kind"].as_str().unwrap_or("");
+    // A block that requires tests neither follows a block nor is followed.
+    let chained = !text(link, "after").is_empty()
+        || items(def, "links")
+            .iter()
+            .any(|l| !text(link, "key").is_empty() && text(l, "after") == text(link, "key"));
     let actions = if block {
-        words(&BLOCK_KINDS, action_words)
+        let mut offered = words(&BLOCK_KINDS, action_words);
+        offered.retain(|(v, _)| v != "require_tests" || !chained || kind == "require_tests");
+        offered
     } else {
         words(
             &["start_node", "delegate", "create_card", "comment", "move"],
@@ -222,7 +235,11 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
     if block {
         let others: Vec<String> = items(def, "links")
             .iter()
-            .filter(|l| is_block(l) && text(l, "key") != text(link, "key"))
+            .filter(|l| {
+                is_block(l)
+                    && text(l, "key") != text(link, "key")
+                    && l["action"]["kind"] != "require_tests"
+            })
             .map(|l| text(l, "key").to_string())
             .collect();
         group.title = format!("Action {}", text(link, "key"));
@@ -257,11 +274,15 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             ));
         }
     }
-    // There are no fields for what such a block says, and the lists above
-    // would pick something else for it: it is edited as text.
-    if link["action"]["kind"] == "require_tests" {
-        let key = format!("{prefix}key");
-        group.fields.retain(|field| field.name == key);
+    // It takes an event and its action, nothing else a link can hold.
+    if kind == "require_tests" {
+        let own = ["key", "action.kind", "after"].map(|key| format!("{prefix}{key}"));
+        group.fields.retain(|field| {
+            own.contains(&field.name) && (field.name != own[2] || !text(link, "after").is_empty())
+        });
+        group
+            .fields
+            .extend(requirement_fields(&prefix, link, choices));
     }
     // A block after another has none of these, and a list would pick one.
     if !text(link, "after").is_empty() {
@@ -269,6 +290,47 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         group.fields.retain(|field| !none.contains(&field.name));
     }
     group
+}
+
+/// The event and the action fields of a block that requires tests.
+fn requirement_fields(prefix: &str, link: &Value, choices: &Choices) -> Vec<Field> {
+    use Kind::{Flag, Int, Required, Tests, Text};
+    let f = |key, label, kind| field(prefix, key, label, kind);
+    let events = EVENTS
+        .iter()
+        .map(|(on, _)| ((*on).to_string(), capital(trigger_words(on))))
+        .collect();
+    let at = EVENTS.iter().find(|(on, _)| *on == text(link, "on"));
+    let later: Vec<(String, String)> = [
+        (Trigger::TaskCompletion, "Task completion"),
+        (Trigger::InitiativeCompletion, "Initiative completion"),
+    ]
+    .into_iter()
+    .filter(|(to, _)| at.is_some_and(|(_, from)| to > from))
+    .map(|(to, label)| (to.as_str().to_string(), label.to_string()))
+    .collect();
+    let offered = !later.is_empty() || !link["action"]["postpone_to"].is_null();
+    let mut fields = vec![
+        labelled(f("on", "Event", Required), events),
+        chosen(
+            f("action.definitions", "Tests", Tests),
+            choices.tests.clone(),
+        ),
+        f(
+            "action.replace",
+            "Replace what broader levels require",
+            Flag,
+        ),
+    ];
+    if offered {
+        fields.push(labelled(
+            f("action.postpone_to", "Postpone to", Text),
+            later,
+        ));
+    }
+    fields.push(f("action.area", "Area", Text));
+    fields.push(f("action.issue", "Task number", Int));
+    fields
 }
 
 /// Every group of the draft, the workflow's own first.
@@ -288,6 +350,9 @@ pub fn hint(name: &str) -> Option<String> {
     match key {
         "projects" | "labels" | "cards" => Some("Separated by commas; empty: no narrowing.".into()),
         "condition" => Some("{} always holds.".into()),
+        "replace" => Some("With no test ticked, the event requires nothing.".into()),
+        "area" => Some("A path or @name. Empty: the whole project.".into()),
+        "issue" => Some("Only for this one task; not together with an area.".into()),
         _ => None,
     }
 }
@@ -321,7 +386,6 @@ pub fn shown(def: &Value, field: &Field) -> String {
         (Kind::Words | Kind::Ints, Some(Value::Array(list))) => {
             list.iter().map(plain).collect::<Vec<_>>().join(", ")
         }
-        (Kind::Json, Some(v)) => plain(v),
         (_, Some(v)) => plain(v),
     }
 }
@@ -357,11 +421,11 @@ fn micros(text: &str) -> Value {
     }
 }
 
-/// The rights a step may have, sent as one check box each: `pick:F` says the
-/// boxes of the field `F` were shown, and `F:right` is a ticked one. The field
-/// gets them as one list, in the order it had, so that nothing changes when
-/// nothing was ticked or cleared.
-pub fn gather_picks(base: &Value, sent: &mut HashMap<String, String>) {
+/// The rights of a step and the tests of a requirement, sent as one check box
+/// each: `pick:F` says the boxes of the field `F` were shown, and `F:word` is a
+/// ticked one. The field gets them as one list, in the order it had, so that
+/// nothing changes when nothing was ticked or cleared.
+pub fn gather_picks(base: &Value, sent: &mut HashMap<String, String>, choices: &Choices) {
     let shown_fields: Vec<String> = sent
         .keys()
         .filter_map(|k| k.strip_prefix("pick:").map(str::to_string))
@@ -372,6 +436,21 @@ pub fn gather_picks(base: &Value, sent: &mut HashMap<String, String>) {
             .map(|list| list.iter().map(plain).collect())
             .unwrap_or_default();
         let ticked = |word: &str| sent.contains_key(&format!("{name}:{word}"));
+        if name.ends_with(".action.definitions") {
+            let mut names: Vec<String> = had.iter().filter(|w| ticked(w)).cloned().collect();
+            for test in &choices.tests {
+                if ticked(test) && !names.iter().any(|w| w.eq_ignore_ascii_case(test)) {
+                    names.push(test.clone());
+                }
+            }
+            let list = if names.is_empty() {
+                String::new()
+            } else {
+                Value::from(names).to_string()
+            };
+            sent.insert(name, list);
+            continue;
+        }
         let mut words: Vec<String> = had
             .iter()
             .filter(|w| !RIGHTS.contains(&w.as_str()) || ticked(w))
@@ -408,7 +487,9 @@ fn parsed(kind: Kind, sent: &str) -> Option<Value> {
         Kind::Dollars => micros(sent),
         Kind::Words => list().map(Value::from).collect(),
         Kind::Ints => list().map(number).collect(),
-        Kind::Json => serde_json::from_str(sent).unwrap_or_else(|_| Value::from(sent)),
+        Kind::Json | Kind::Tests => {
+            serde_json::from_str(sent).unwrap_or_else(|_| Value::from(sent))
+        }
         _ => Value::from(sent),
     })
 }
@@ -533,6 +614,14 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 "start_agent" => &["kind", "agent", "context", "message"],
                 "send_webhook" => &["kind", "webhook"],
                 "run_test" => &["kind", "definition"],
+                "require_tests" => &[
+                    "kind",
+                    "definitions",
+                    "replace",
+                    "postpone_to",
+                    "area",
+                    "issue",
+                ],
                 _ => &["kind"],
             };
             let mut action = action.clone();
@@ -547,6 +636,7 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 }
             }
             put(def, &path, Some(action));
+            fit_event(def, link);
         }
         if let Some(link) = name.strip_suffix(".after") {
             let after = lookup(def, name).is_some();
@@ -556,6 +646,7 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 }
             } else if lookup(def, &format!("{link}.on")).is_none() {
                 put(def, &format!("{link}.on"), Some("issue.moved".into()));
+                fit_event(def, link);
             }
         }
         if let Some(node) = name.strip_suffix(".batch.mode") {
@@ -564,6 +655,39 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 put(def, &path, Some(json!({ "mode": "none" })));
             }
         }
+    }
+}
+
+/// A block that requires tests has events of its own and none of a link's
+/// other settings; another action cannot stay on an event only it has.
+fn fit_event(def: &mut Value, link: &str) {
+    let Some(at) = lookup(def, link) else {
+        return;
+    };
+    let on = text(at, "on");
+    let its = EVENTS.iter().any(|(event, _)| *event == on);
+    if at["action"]["kind"] == "require_tests" {
+        if !its {
+            put(
+                def,
+                &format!("{link}.on"),
+                Some("change.revision_added".into()),
+            );
+        }
+        for key in [
+            "from",
+            "to",
+            "after",
+            "branch",
+            "condition",
+            "settle_seconds",
+            "round_limit",
+            "requires_confirmation",
+        ] {
+            put(def, &format!("{link}.{key}"), None);
+        }
+    } else if its && !TRIGGERS.contains(&on) {
+        put(def, &format!("{link}.on"), Some("issue.moved".into()));
     }
 }
 
@@ -730,11 +854,69 @@ mod tests {
             ("nodes.0.rights:read", "yes"),
             ("nodes.0.rights:comment", "yes"),
         ]);
-        gather_picks(&def, &mut form);
+        gather_picks(&def, &mut form, &Choices::default());
         assert_eq!(form["nodes.0.rights"], "comment, read, custom");
         form.insert("nodes.0.rights:move".into(), "yes".into());
         form.remove("nodes.0.rights:read");
-        gather_picks(&def, &mut form);
+        gather_picks(&def, &mut form, &Choices::default());
         assert_eq!(form["nodes.0.rights"], "comment, custom, move");
+    }
+
+    #[test]
+    fn a_requirement_is_filled_from_its_fields() {
+        let def = json!({ "name": "w", "links": [
+            { "key": "c", "on": "issue.moved", "settle_seconds": 0,
+              "condition": { "field": "to_state_type", "op": "eq", "value": "completed" },
+              "action": { "kind": "comment", "text": "x" } }
+        ] });
+        let choices = Choices {
+            tests: vec!["unit".into(), "lint, fast".into()],
+            ..Choices::default()
+        };
+        let made = apply(
+            &def,
+            &sent(&[("links.0.action.kind", "require_tests")]),
+            &choices,
+        );
+        assert_eq!(
+            made["links"][0],
+            json!({ "key": "c", "on": "change.revision_added",
+                    "action": { "kind": "require_tests", "definitions": ["unit"] } })
+        );
+        let all: HashMap<String, String> = groups(&made, &choices)
+            .iter()
+            .flat_map(|g| &g.fields)
+            .map(|f| (f.name.clone(), shown(&made, f)))
+            .collect();
+        assert_eq!(apply(&made, &all, &choices), made);
+
+        let mut form = sent(&[
+            ("pick:links.0.action.definitions", "1"),
+            ("links.0.action.definitions:lint, fast", "yes"),
+            ("links.0.action.replace", "yes"),
+            ("links.0.action.postpone_to", "task_completion"),
+            ("links.0.action.area", "docs"),
+        ]);
+        gather_picks(&made, &mut form, &choices);
+        let out = apply(&made, &form, &choices);
+        assert_eq!(
+            out["links"][0]["action"],
+            json!({ "kind": "require_tests", "definitions": ["lint, fast"], "replace": true,
+                    "postpone_to": "task_completion", "area": "docs" })
+        );
+
+        let mut none = sent(&[("pick:links.0.action.definitions", "1")]);
+        gather_picks(&out, &mut none, &choices);
+        let cleared = apply(&out, &none, &choices);
+        assert_eq!(cleared["links"][0]["action"].get("definitions"), None);
+
+        let mut run_now = made.clone();
+        run_now["links"][0]["on"] = json!("validation.requested");
+        let back = apply(
+            &run_now,
+            &sent(&[("links.0.action.kind", "comment")]),
+            &choices,
+        );
+        assert_eq!(back["links"][0]["on"], "issue.moved");
     }
 }

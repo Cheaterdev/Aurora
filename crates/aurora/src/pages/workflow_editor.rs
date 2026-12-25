@@ -387,10 +387,6 @@ async fn submit(
     name: Option<String>,
     form: HashMap<String, String>,
 ) -> Result<Response, ApiError> {
-    let mut form = form;
-    if let Ok(base) = serde_json::from_str::<Value>(form.get("base").map_or("", String::as_str)) {
-        fields::gather_picks(&base, &mut form);
-    }
     let sent = |field: &str| form.get(field).map_or("", String::as_str);
     let text = sent("text").replace("\r\n", "\n");
     let base_text = sent("base").replace("\r\n", "\n");
@@ -409,6 +405,7 @@ async fn submit(
     }
     let base: Value = serde_json::from_str(&base_text).unwrap_or_else(|_| data.base.clone());
     let mut filled_form = form.clone();
+    fields::gather_picks(&base, &mut filled_form, &data.choices);
     cond::gather(&base, &mut filled_form, &data.choices);
     let from_fields = fields::apply(&base, &filled_form, &data.choices);
     let typed = text.trim() != base_text.trim();

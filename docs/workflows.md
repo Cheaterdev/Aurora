@@ -423,7 +423,8 @@ inheritance as rules.
 - The [state of a task](validation.md#the-state-of-a-task), **Validation
   first**, the effective policy shown for a task and what agents are told count
   these blocks with the rules.
-- The canvas editor shows the block but has no fields for it: edit it as text.
+- The canvas editor adds it from the **Action** menu and has a field for each
+  row of the table above; the tests are ticked from the project's definitions.
   A template keeps `area` and cannot carry `issue`.
 
 ### Blocks after blocks

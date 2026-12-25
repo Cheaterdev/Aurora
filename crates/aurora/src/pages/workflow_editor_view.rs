@@ -335,7 +335,7 @@ fn input(data: &EditorData, field: &Field) -> Markup {
             input type="hidden" name=(name) value="no";
             input.input #(id) type="checkbox" role="switch" name=(name) value="yes" checked[value == "yes"]
                 aria-invalid=[bad] aria-describedby=[described];
-        } @else if !field.choices.is_empty() {
+        } @else if !field.choices.is_empty() && field.kind != Kind::Tests {
             select.select #(id) name=(name) aria-invalid=[bad] aria-describedby=[described] {
                 // Nobody is a choice of its own there, and the field cannot be left out.
                 @if field.kind != Kind::Assignee {
@@ -387,7 +387,9 @@ fn nothing_to_pick(data: &EditorData, field: &Field) -> Option<Markup> {
             format!("/p/{key}/settings/webhooks"),
             "Project settings, Webhooks",
         )
-    } else if field.name.ends_with(".action.definition") {
+    } else if field.name.ends_with(".action.definition")
+        || field.name.ends_with(".action.definitions")
+    {
         let key = &data.shell.project.key;
         (
             "This project has no test definition yet.",
@@ -425,6 +427,7 @@ fn row(data: &EditorData, field: &Field, unit: Option<&str>) -> Markup {
             }
         } @else if field.kind == Kind::Flag {
             label.label.wf-switch-line { (input(data, field)) (field.label) }
+            @if let Some(help) = hint(&field.name) { p.hint { (help) } }
             (field_error(data, field))
         } @else {
             div class=(if long { "wf-field wf-col" } else { "wf-field" }) {
@@ -485,6 +488,41 @@ fn rights(data: &EditorData, field: &Field) -> Markup {
             @if !other.is_empty() {
                 p.hint { "Also kept: " @for (n, w) in other.iter().enumerate() { @if n > 0 { ", " } code { (w) } } }
             }
+        }
+    }
+}
+
+/// The tests of a requirement as a check box each (see `gather_picks`). A
+/// named test the project lacks keeps its box, so that it can be cleared.
+fn tests(data: &EditorData, field: &Field) -> Markup {
+    let had: Vec<String> = serde_json::from_str(&shown(&data.base, field)).unwrap_or_default();
+    let offered: Vec<&str> = field.choices.iter().map(|c| c.0.as_str()).collect();
+    if had.is_empty() && offered.is_empty() {
+        return row(data, field, None);
+    }
+    let is = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let name = &field.name;
+    let bad = (!field_problems(data, field).is_empty()).then_some("true");
+    let described = bad.map(|_| format!("{}-error", field_id(field)));
+    html! {
+        fieldset.wf-rights aria-describedby=[described] {
+            legend.label { (field.label) }
+            input type="hidden" name={ "pick:" (name) } value="1";
+            @for test in &had {
+                label.wf-right {
+                    input type="checkbox" name={ (name) ":" (test) } value="yes" checked
+                        aria-invalid=[bad];
+                    (test)
+                    @if !offered.iter().any(|o| is(o, test)) { " (unknown)" }
+                }
+            }
+            @for test in offered.iter().filter(|o| !had.iter().any(|h| is(o, h))) {
+                label.wf-right {
+                    input type="checkbox" name={ (name) ":" (test) } value="yes" aria-invalid=[bad];
+                    (test)
+                }
+            }
+            (field_error(data, field))
         }
     }
 }
@@ -728,6 +766,13 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
         "start_agent" => &["action.agent", "action.message", "action.context"],
         "send_webhook" => &["action.webhook"],
         "run_test" => &["action.definition"],
+        "require_tests" => &[
+            "action.definitions",
+            "action.replace",
+            "action.postpone_to",
+            "action.area",
+            "action.issue",
+        ],
         _ => &[],
     };
     let what = match (block, trigger) {
@@ -743,8 +788,8 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
                 (panel_problems(data, &group.id))
                 @if kind == "require_tests" {
                     p.hint {
-                        "Says which tests are due, as a validation rule does. Edit it as text \
-                         under Advanced."
+                        "Says which tests are due, as a validation rule does. It does not act by \
+                         itself."
                     }
                 }
                 div.wf-sentence {
@@ -774,7 +819,10 @@ fn link_panel(data: &EditorData, i: usize, link: &Value) -> Markup {
                     }
                 }
                 @for name in wanted {
-                    @if let Some(field) = of(name) { (row(data, field, None)) }
+                    @if let Some(field) = of(name) {
+                        @if field.kind == Kind::Tests { (tests(data, field)) }
+                        @else { (row(data, field, None)) }
+                    }
                 }
                 @if let Some(field) = of("settle_seconds") { (row(data, field, Some("seconds"))) }
                 @if let Some(field) = of("round_limit") {
