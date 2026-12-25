@@ -75,6 +75,8 @@ pub(super) struct Integration {
     pub review: bool,
     pub agent_approvals: bool,
     pub validation: bool,
+    /// Why integrating would be refused, known beforehand.
+    pub checked_out: Option<String>,
 }
 
 pub(super) struct Approvers {
@@ -175,6 +177,7 @@ fn load(
             review: aurora_store::review_gate::required(conn, project.id)?,
             agent_approvals: aurora_store::reviews::agent_approvals_count(conn, project.id)?,
             validation: aurora_store::validation_gate::required(conn, project.id)?,
+            checked_out: None,
         }),
         "approvers" => Section::Approvers(load_approvers(conn, actor, key)?),
         _ => return Err(Rejection::NotFound("section".into()).into()),
@@ -217,17 +220,29 @@ async fn section(
     name: Option<String>,
 ) -> PageResult {
     let at = key.clone();
-    let window = store
+    let asked = name.clone();
+    let (shell, mut section) = store
         .read(move |conn| {
             let shell = shell(conn, &actor, &at)?;
-            let section = load(conn, &actor, &at, name.as_deref().unwrap_or("general"))?;
-            let mut shown = view::section(&shell, &section);
-            if name.is_none() {
-                shown.address = format!("/p/{at}/settings");
-            }
-            Ok(view::window(&shell, &shown))
+            let section = load(conn, &actor, &at, asked.as_deref().unwrap_or("general"))?;
+            Ok((shell, section))
         })
         .await?;
+    if let Section::Integration(settings) = &mut section
+        && let Some(repo) = &shell.project.repo_path
+    {
+        settings.checked_out = crate::gitwork::integrate::checked_out_warning(
+            &crate::gitwork::Git::system(),
+            repo,
+            shell.project.base_branch.as_deref(),
+        )
+        .await;
+    }
+    let mut shown = view::section(&shell, &section);
+    if name.is_none() {
+        shown.address = format!("/p/{key}/settings");
+    }
+    let window = view::window(&shell, &shown);
     Ok(respond(&store, actor, key, &headers, StatusCode::OK, window).await?)
 }
 

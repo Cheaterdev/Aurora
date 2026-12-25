@@ -266,9 +266,10 @@ with a request id of the request log: the API, MCP and the page).
 
 **The flow.**
 
-1. The owner turns on "allow integration" for the project: the Repository
-   tab of the project's settings, or `PUT /projects/{key}/integration`
-   `{"allowed": true}`.
+1. The owner turns on "allow integration" for the project: the Integration
+   section of the project's settings, or `PUT /projects/{key}/integration`
+   `{"allowed": true}`. The base branch must not be checked out in the
+   repository (see "Checked-out target" below).
 2. A run on a task commits work; the task's change gets a revision (see "A
    task's change").
 3. A person, or a coordinator agent, asks to integrate the change: the
@@ -315,6 +316,17 @@ decision; a failed one is not kept and goes ahead again.
   newest revision started from. The newest revision of the change is what is
   integrated. The project's repository must be on this server; a worker's
   revision is not there and fails as not found.
+* **Checked-out target.** A branch that a working tree of the server's
+  repository has checked out is never moved: moving it would leave that
+  tree behind its own branch, and moving the tree with it cannot be done in
+  one crash-safe step. The attempt is `failed` and says so. This is told
+  beforehand: the Integration section of the project's settings (whether the
+  switch is on or off; the target is the base branch, else the repository's
+  default) and the task's Changes tab (while integration is allowed and the
+  change is worked on) show a warning. To integrate, check out another branch
+  in that folder or run `git checkout --detach` there, or give the project a
+  separate clone that does not have the base branch checked out. The API and
+  MCP carry no such warning.
 * **No work left out.** The history of that revision must hold every earlier
   revision of the change (the provider's `contains`), else the attempt is
   `failed` and names the missing ones (see "Continuing earlier work" in

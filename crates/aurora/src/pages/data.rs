@@ -659,6 +659,11 @@ pub struct ChangesData {
     pub integration_allowed: bool,
     /// The reader may ask to integrate.
     pub may_integrate: bool,
+    /// The branch the newest revision would be integrated into.
+    pub target: Option<String>,
+    /// Why that would be refused, known beforehand (filled in by the page
+    /// handler, which can ask the repository).
+    pub checked_out: Option<String>,
     /// Where the newest revision stands with the review gate.
     pub review_standing: aurora_store::review_gate::Standing,
     /// The reader may override that gate.
@@ -785,6 +790,13 @@ pub fn load_changes(
         integration_allowed: integration::allowed(conn, project.id)?,
         may_integrate: principal.scope.allows_writes()
             && integration::may_integrate(conn, principal, project.id)?,
+        target: match change.as_ref().and_then(|c| c.revisions.last()) {
+            Some(newest) => {
+                integration::target_of(conn, project.base_branch.as_deref(), newest.run_id)?
+            }
+            None => None,
+        },
+        checked_out: None,
         issue: issues::get_issue(conn, key, number)?.issue,
         project,
         reviews,

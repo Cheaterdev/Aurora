@@ -640,6 +640,15 @@ impl Provider for Git {
         self.bounded(limit).branch_tip(repo, name).await
     }
 
+    async fn checked_out_line(
+        &self,
+        repo: &Path,
+        name: Option<&str>,
+        limit: Duration,
+    ) -> Result<Option<String>, ProviderError> {
+        self.bounded(limit).checked_out_branch(repo, name).await
+    }
+
     async fn integrate(
         &self,
         repo: &Path,

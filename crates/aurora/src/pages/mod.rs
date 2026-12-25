@@ -1532,6 +1532,18 @@ async fn changes_data(
         }
         _ => None,
     };
+    let active = data.change.as_ref().is_some_and(|c| c.state.is_active());
+    if data.integration_allowed
+        && active
+        && let (Some(repo), Some(target)) = (&data.project.repo_path, &data.target)
+    {
+        data.checked_out = crate::gitwork::integrate::checked_out_warning(
+            &crate::gitwork::Git::system(),
+            repo,
+            Some(target),
+        )
+        .await;
+    }
     let has_revisions = data
         .change
         .as_ref()

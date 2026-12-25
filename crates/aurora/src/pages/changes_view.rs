@@ -438,6 +438,10 @@ pub fn part(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) ->
     html! {
         div.window-section data-part {
             (head_text("Changes", about, tools))
+            // Up here, beside the Integrate button it is about.
+            @if let Some(warning) = &data.checked_out {
+                div.alert.flash role="status" { section { (warning) } }
+            }
             section aria-labelledby="change-diff" {
                 h2.sr-only #change-diff { "Diff" }
                 (pair_form(change, from, to))

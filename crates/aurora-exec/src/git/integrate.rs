@@ -179,6 +179,20 @@ impl Git {
             .collect())
     }
 
+    /// See [`crate::vcs::Provider::checked_out_line`].
+    pub(super) async fn checked_out_branch(
+        &self,
+        repo: &Path,
+        name: Option<&str>,
+    ) -> Result<Option<String>, ProviderError> {
+        let name = match name {
+            Some(name) => name.to_string(),
+            None => self.resolve_base(repo, None).await.map_err(failed)?.name,
+        };
+        let held = self.checked_out(repo).await?;
+        Ok(held.contains(&format!("refs/heads/{name}")).then_some(name))
+    }
+
     async fn revision(&self, repo: &Path, revision: &RevisionId) -> Result<(), ProviderError> {
         if self.has_commit(repo, revision).await.map_err(failed)? {
             Ok(())

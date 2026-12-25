@@ -563,6 +563,25 @@ pub trait Provider: Send + Sync {
         limit: Duration,
     ) -> impl Future<Output = Result<RevisionId, ProviderError>> + Send;
 
+    /// The line [`Provider::integrate`] into `name` (`None`: the repository's
+    /// default line) would refuse because a working copy has it checked out,
+    /// so a caller can say so beforehand; `None` when nothing holds it. New.
+    /// Read only. Without it a provider is [`ErrorKind::Unsupported`].
+    fn checked_out_line(
+        &self,
+        repo: &Path,
+        name: Option<&str>,
+        limit: Duration,
+    ) -> impl Future<Output = Result<Option<String>, ProviderError>> + Send {
+        let _ = (repo, name, limit);
+        async {
+            Err(ProviderError::new(
+                ErrorKind::Unsupported,
+                "this provider cannot tell what is checked out",
+            ))
+        }
+    }
+
     /// Joins `revision` into the line `target`, only if `target` is still at
     /// `expected`; else [`ErrorKind::Stale`] and nothing changes. A join that
     /// would conflict changes nothing and returns the conflicts. The line

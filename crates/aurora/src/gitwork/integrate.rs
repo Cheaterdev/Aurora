@@ -74,6 +74,31 @@ pub async fn integrate<P: Provider>(
     Ok(Answer::Recorded(attempt))
 }
 
+/// How long a page waits to learn whether the base branch is checked out.
+const LOOK_LIMIT: Duration = Duration::from_secs(5);
+
+/// The warning a page shows before the first attempt, when integrating into
+/// `target` (`None`: the repository's default branch) would be refused
+/// because it is checked out. `None` otherwise, and when that cannot be told:
+/// the attempt itself still checks.
+pub async fn checked_out_warning<P: Provider>(
+    provider: &P,
+    repo: &str,
+    target: Option<&str>,
+) -> Option<String> {
+    let branch = provider
+        .checked_out_line(Path::new(repo), target, LOOK_LIMIT)
+        .await
+        .ok()
+        .flatten()?;
+    Some(format!(
+        "Integrate will be refused: the base branch {branch} is checked out in the repository on \
+         this server. Before integrating, check out another branch in that folder (or run \
+         git checkout --detach there), or give the project a separate clone that does not have \
+         {branch} checked out."
+    ))
+}
+
 /// What a caller answers for an [`Answer`]: the body the request log keeps
 /// for a repeat. A success, or a refusal marked [`Reply::kept`], is recorded
 /// under the request id; anything else (a failed attempt) is not, so the

@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use crate::common;
-use common::change::{repository, seed, tip};
+use common::change::{git, repository, seed, tip};
 
 const PASSWORD: &str = "Correct-Horse-Battery-9";
 const ORIGIN: (&str, &str) = ("Origin", "http://localhost");
@@ -719,6 +719,34 @@ async fn the_agent_approvals_setting_is_the_owners_and_is_on_the_settings_sheet(
         s.ok("GET", PATH, Value::Null).await,
         json!({"counts": true})
     );
+}
+
+#[tokio::test]
+async fn a_checked_out_base_branch_is_warned_of_before_the_first_attempt() {
+    let (s, _dir, repo) = world(false).await;
+    const WARNING: &str = "the base branch main is checked out";
+    let settings = "/p/AA/settings/integration";
+    let changes = "/p/AA/1/changes";
+
+    let page = s.page(&s.owner, settings).await;
+    assert!(!page.body.contains(WARNING), "{}", page.body);
+    git(&repo, &["checkout", "-q", "main"]);
+    // Before the switch is turned on, so turning it on is warned of.
+    let page = s.page(&s.owner, settings).await;
+    assert!(page.body.contains(WARNING), "{}", page.body);
+    let page = s.page(&s.owner, changes).await;
+    assert!(!page.body.contains(WARNING), "integration is off");
+
+    s.allow(true).await;
+    let page = s.page(&s.owner, changes).await;
+    assert!(page.body.contains(WARNING), "{}", page.body);
+    assert_eq!(s.count("SELECT COUNT(*) FROM change_integration").await, 0);
+
+    git(&repo, &["checkout", "-q", "--detach"]);
+    for path in [settings, changes] {
+        let page = s.page(&s.owner, path).await;
+        assert!(!page.body.contains(WARNING), "{}", page.body);
+    }
 }
 
 fn request_id_of(page: &str) -> String {

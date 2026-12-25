@@ -642,6 +642,9 @@ fn integration(shell: &Shell, settings: &Integration) -> Markup {
     };
     html! {
         (head(&shell.project.key, "Integration", "How finished work gets into the base branch.", html! {}))
+        @if let Some(warning) = &settings.checked_out {
+            div.alert.flash role="status" { section { (warning) } }
+        }
         div.window-switches {
             (switch("/integration", "allowed", "Allow integration",
                 "A person or a coordinator can join a finished change into the base branch. It never happens by itself.",

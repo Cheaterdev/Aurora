@@ -180,6 +180,19 @@ async fn a_checked_out_base_branch_is_refused_and_left_alone() {
 }
 
 #[tokio::test]
+async fn a_checked_out_line_is_told_beforehand() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, ..) = diverged(dir.path(), None, ("a.txt", "a\n"));
+    let held = async |name| git().checked_out_line(&repo, name, LIMIT).await.unwrap();
+    assert_eq!(held(Some("main")).await, None);
+
+    sh(&repo, &["checkout", "-q", "main"]);
+    assert_eq!(held(Some("main")).await.as_deref(), Some("main"));
+    assert_eq!(held(None).await.as_deref(), Some("main"));
+    assert_eq!(held(Some("work")).await, None);
+}
+
+#[tokio::test]
 async fn a_branch_that_moved_since_it_was_read_is_stale() {
     let dir = tempfile::tempdir().unwrap();
     let (repo, main, work) = diverged(dir.path(), Some(("b.txt", "b\n")), ("a.txt", "a\n"));
