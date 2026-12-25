@@ -120,19 +120,23 @@ fn an_agent_reads_definitions_and_cannot_write_them() {
         json!({"project": "TRK", "title": "One", "type": "Task"}),
     );
     assert_eq!(issue["isError"], false, "{issue}");
-    let rules = json!({"rules": [{"trigger": "task_completion", "definitions": ["unit"]}]});
-    let project = "/api/v1/projects/TRK/validation-policy";
+    let workflow = json!({"definition": {"name": "tests", "links": [
+        {"key": "r", "on": "issue.completed",
+         "action": {"kind": "require_tests", "definitions": ["unit"]}},
+    ]}});
+    let workflows = "/api/v1/projects/TRK/workflows";
+    let refused = call(&server, &agent, "POST", workflows, Some(&workflow));
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let made = call(&server, &owner, "POST", workflows, Some(&workflow));
+    assert_eq!(made.status, 201, "{}", made.body);
+    let enable = format!("{workflows}/tests/enable");
+    let on = call(&server, &owner, "POST", &enable, None);
+    assert_eq!(on.status, 200, "{}", on.body);
     let own = "/api/v1/projects/TRK/issues/1/validation-policy";
-    for path in [project, own] {
-        let refused = call(&server, &agent, "PUT", path, Some(&rules));
-        assert_eq!(refused.status, 403, "{path}: {}", refused.body);
-    }
-    let set = call(&server, &owner, "PUT", project, Some(&rules));
-    assert_eq!(set.status, 200, "{}", set.body);
     let effective = call(&server, &agent, "GET", own, None).json();
     assert_eq!(
         effective["effective"]["triggers"][1]["run"],
-        json!([{"definition": "unit", "from": {"level": "project", "rule": 1}}])
+        json!([{"definition": "unit", "from": {"level": "project", "workflow": "tests"}}])
     );
     let got = mcp(
         &server,

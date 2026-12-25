@@ -7,9 +7,10 @@ use crate::auth::{Principal, Role, Scope};
 use crate::gates::{self, Operation, Subject};
 use crate::projects::Rejection;
 use crate::test_definitions::{self, NewTestDefinition};
+use crate::tests_rules::set_rules;
 use crate::tests_support::projects::create_project;
 use crate::validation_gate::*;
-use crate::validation_policy::{Mode, Rule, Trigger, set_rules};
+use crate::validation_policy::{Mode, Rule, Trigger};
 use crate::validation_runs::{self, Finish, NewValidationRun, State};
 use crate::{Store, StoreError};
 
@@ -165,7 +166,7 @@ async fn the_state_follows_the_newest_revision_and_an_older_pass_goes_stale() {
     assert_eq!(found.revision.as_deref(), Some("abc2"));
     assert_eq!(found.stale_pass.as_deref(), Some("abc1"));
 
-    conn.execute("DELETE FROM validation_policy", []).unwrap();
+    conn.execute("DELETE FROM workflow", []).unwrap();
     assert_eq!(state(&conn).state, Status::NotRequired, "no policy");
 }
 

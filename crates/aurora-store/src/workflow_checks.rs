@@ -1,14 +1,15 @@
-//! What the `require_tests` blocks of enabled workflows make due. Each block
-//! says what one [validation rule](crate::validation_policy) says, and the
-//! rules' own resolver reads them.
+//! What the `require_tests` blocks of enabled workflows make due, in the shape
+//! [`crate::validation_policy`] resolves.
 //!
 //! Nothing here fires: [`crate::validation_triggers`] asks when a trigger
 //! happens. A pause and a held card do not stop these checks, since either
-//! would let fewer run than a rule does.
+//! would let fewer run than the owner asked for.
 //!
-//! Within one workflow a later block about the same definition and scope wins,
-//! as between rules. Between workflows, running a definition wins over
-//! postponing it.
+//! Within one workflow a later block about the same definition and scope wins.
+//! Between workflows, running a definition wins over postponing it.
+//!
+//! A workflow marked `tests_apart`, as an upgrade leaves some, is not resolved
+//! together with the others: neither side takes away what the other asks for.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,12 +40,13 @@ pub(crate) fn trigger_of(event: &str) -> Option<Trigger> {
         .map(|(_, trigger)| *trigger)
 }
 
-/// The enabled workflows with such a block that were on when `event` happened.
+/// The enabled workflows with such a block that were on when `event` happened,
+/// each with whether it is resolved apart.
 fn requiring(
     conn: &Connection,
     project_id: i64,
     event: Option<i64>,
-) -> Result<Vec<Workflow>, StoreError> {
+) -> Result<Vec<(Workflow, bool)>, StoreError> {
     let key: String =
         conn.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
             r.get(0)
@@ -54,13 +56,13 @@ fn requiring(
         if !workflow.definition.requires_tests() {
             continue;
         }
-        let since: i64 = conn.query_row(
-            "SELECT since_event FROM workflow WHERE id = ?1",
+        let (since, apart): (i64, bool) = conn.query_row(
+            "SELECT since_event, tests_apart FROM workflow WHERE id = ?1",
             [workflow.id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if event.is_none_or(|event| event > since) {
-            out.push(workflow);
+            out.push((workflow, apart));
         }
     }
     Ok(out)
@@ -94,24 +96,40 @@ pub(crate) struct Required {
     pub(crate) missing: BTreeSet<String>,
 }
 
-/// The workflows' statements about a task, or about no particular task; `None`
-/// when no workflow requires anything.
+/// The workflows' statements about a task, or about no particular task: one
+/// [`Required`] for each set of workflows resolved together, none when no
+/// workflow requires anything.
 pub(crate) fn layers(
     conn: &Connection,
     project_id: i64,
     issue_id: Option<i64>,
     event: Option<i64>,
-) -> Result<Option<Required>, StoreError> {
-    let found = requiring(conn, project_id, event)?;
-    if found.is_empty() {
-        return Ok(None);
-    }
+) -> Result<Vec<Required>, StoreError> {
+    let (apart, together): (Vec<_>, Vec<_>) = requiring(conn, project_id, event)?
+        .into_iter()
+        .partition(|(_, apart)| *apart);
     let number: Option<i64> = match issue_id {
         Some(id) => {
             Some(conn.query_row("SELECT number FROM issue WHERE id = ?1", [id], |r| r.get(0))?)
         }
         None => None,
     };
+    [together, apart]
+        .into_iter()
+        .filter(|set| !set.is_empty())
+        .map(|set| {
+            let set = set.into_iter().map(|(workflow, _)| workflow).collect();
+            resolved_together(conn, project_id, number, set)
+        })
+        .collect()
+}
+
+fn resolved_together(
+    conn: &Connection,
+    project_id: i64,
+    number: Option<i64>,
+    found: Vec<Workflow>,
+) -> Result<Required, StoreError> {
     let mut all = Stated::new();
     let mut replaced = BTreeSet::new();
     let mut by = BTreeMap::new();
@@ -213,11 +231,11 @@ pub(crate) fn layers(
             Scope::Task => layers.task = rules,
         }
     }
-    Ok(Some(Required {
+    Ok(Required {
         layers,
         by,
         missing,
-    }))
+    })
 }
 
 /// Whether a workflow that was on at `event` requires any test.

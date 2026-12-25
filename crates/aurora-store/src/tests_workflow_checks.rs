@@ -10,9 +10,10 @@ use crate::auth::{Principal, Role, Scope};
 use crate::events::{self, EventFilter};
 use crate::projects::emit_as;
 use crate::test_definitions::{self, NewTestDefinition, TestDefinitionPatch};
+use crate::tests_rules::{set_rules, set_task_rules};
 use crate::tests_support::projects::create_project;
 use crate::validation_gate::{self, Status};
-use crate::validation_policy::{Mode, Rule, Trigger, set_rules, set_task_rules, task_policy};
+use crate::validation_policy::{Mode, Rule, Trigger, task_policy};
 use crate::validation_runs;
 use crate::validation_triggers::{handle, run_manual};
 use crate::workflow_checks::EVENTS;
@@ -331,7 +332,7 @@ async fn the_gate_follows_the_workflows_that_are_on() {
     assert_eq!((found[0].0, found[0].1), (Status::Pending, true));
     let policy = task_policy(&conn, "TRK", 1).unwrap().effective;
     let from = &policy.triggers[0].run[0].from;
-    assert_eq!((from.workflow.as_deref(), from.rule), (Some("checks"), 0));
+    assert_eq!(from.workflow.as_deref(), Some("checks"));
 
     // A required name without a definition can never be met.
     conn.execute_batch(

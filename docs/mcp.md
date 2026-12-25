@@ -478,9 +478,9 @@ creates and changes them over REST.
 
 ### `get_validation_policy`
 
-The issue. Its own rules and the effective policy as `validation_policy`, in the
-shape `docs/api.md` ("Validation policy") describes. Reading only: the owner
-changes the policy over REST.
+The issue. What is required of it alone and the effective policy as
+`validation_policy`, in the shape `docs/api.md` ("Validation policy") describes.
+Reading only: the policy comes from the workflows that require tests.
 
 ### `attach_artifact`
 

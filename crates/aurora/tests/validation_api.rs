@@ -250,8 +250,12 @@ fn completing_a_task_runs_what_the_policy_lists_for_it() {
         assert!(done.status < 300, "{}", done.body);
         done.json()
     };
-    let rules = json!({"rules": [{"trigger": "task_completion", "definitions": ["pass"]}]});
-    call("PUT", "/api/v1/projects/TRK/validation-policy", Some(rules));
+    let workflow = json!({"definition": {"name": "tests", "links": [
+        {"key": "r", "on": "issue.completed",
+         "action": {"kind": "require_tests", "definitions": ["pass"]}},
+    ]}});
+    call("POST", "/api/v1/projects/TRK/workflows", Some(workflow));
+    call("POST", "/api/v1/projects/TRK/workflows/tests/enable", None);
     let columns = call("GET", "/api/v1/projects/TRK/columns", None);
     let done = columns
         .as_array()

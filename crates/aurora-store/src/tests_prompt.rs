@@ -1647,7 +1647,8 @@ async fn rendering_changes_nothing() {
 #[tokio::test]
 async fn the_first_message_states_the_validation_policy_only_when_there_is_one() {
     use crate::test_definitions::{self, NewTestDefinition};
-    use crate::validation_policy::{Mode, Rule, Trigger, set_rules};
+    use crate::tests_rules::set_rules;
+    use crate::validation_policy::{Mode, Rule, Trigger};
 
     let fx = fixture().await;
     let n = fx.issue("Checked", fx.task).await;

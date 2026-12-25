@@ -626,7 +626,7 @@ keeps the list it was created with, so editing a context's paths affects later
 runs only. An archived context adds no paths.
 
 A context with paths is also the named area `@name`, when its name is letters,
-digits and `- _ . :`. Areas that reference it, on tasks or in validation rules,
+digits and `- _ . :`. Areas that reference it, on tasks or in workflows,
 use its current paths, also after it is archived. A project's earlier named areas
 became contexts of the same name; where one already existed, the area's paths
 were added to it.

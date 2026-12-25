@@ -5,6 +5,7 @@ use crate::auth::{Principal, Role, Scope};
 use crate::issues::{self, NewIssue};
 use crate::project_contexts::{self, ContextInput};
 use crate::test_definitions::{self, NewTestDefinition};
+use crate::tests_rules::{set_rules, set_task_rules};
 use crate::tests_support::projects::{create_issue_type, create_project};
 use crate::validation_policy::*;
 use crate::{Rejection, Store, StoreError};
@@ -233,57 +234,9 @@ async fn a_postponed_check_runs_at_the_later_trigger() {
 }
 
 #[tokio::test]
-async fn only_the_owner_writes_and_bad_rules_are_refused() {
+async fn a_required_definition_stays() {
     let (_dir, mut conn, owner) = world().await;
-    let rules = [rule(Trigger::Manual, &["unit"])];
-    for role in [Role::Member, Role::Agent] {
-        let other = person(owner.user_id, role);
-        for refused in [
-            write(&mut conn, |tx| {
-                set_rules(tx, 2, &other, "TRK", None, &rules).map(drop)
-            }),
-            write(&mut conn, |tx| {
-                set_task_rules(tx, 2, &other, "TRK", 1, &rules).map(drop)
-            }),
-        ] {
-            assert!(matches!(
-                refused,
-                Err(StoreError::Rejected(Rejection::Forbidden(_)))
-            ));
-        }
-    }
-    for bad in [
-        rule(Trigger::Manual, &["nothing"]),
-        rule(Trigger::Manual, &[]),
-        later(rule(Trigger::TaskCompletion, &["unit"]), Trigger::Revision),
-        later(rule(Trigger::TaskCompletion, &["unit"]), Trigger::Manual),
-    ] {
-        let bad = [bad];
-        assert!(write(&mut conn, |tx| set_rules(tx, 2, &owner, "TRK", None, &bad)).is_err());
-    }
-    assert!(
-        write(&mut conn, |tx| {
-            set_rules(tx, 2, &owner, "TRK", Some("@nowhere"), &rules)
-        })
-        .is_err()
-    );
-}
-
-#[tokio::test]
-async fn repeating_writes_nothing_and_a_used_definition_stays() {
-    let (_dir, mut conn, owner) = world().await;
-    let rules = [rule(Trigger::Manual, &["unit"])];
-    set(&mut conn, &owner, None, &rules);
-    set(&mut conn, &owner, None, &rules);
-    let events = |conn: &Connection| -> i64 {
-        conn.query_row(
-            "SELECT COUNT(*) FROM event WHERE kind = 'validation_policy.changed'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    };
-    assert_eq!(events(&conn), 1);
+    set(&mut conn, &owner, None, &[rule(Trigger::Manual, &["unit"])]);
     let unit = test_definitions::get_by_name(&conn, "TRK", "unit").unwrap();
     let delete = |conn: &mut Connection| {
         write(conn, |tx| {
@@ -295,6 +248,5 @@ async fn repeating_writes_nothing_and_a_used_definition_stays() {
         Err(StoreError::Rejected(Rejection::Conflict(_)))
     ));
     set(&mut conn, &owner, None, &[]);
-    assert_eq!(events(&conn), 2);
     delete(&mut conn).unwrap();
 }

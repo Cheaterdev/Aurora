@@ -330,7 +330,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/validation/definitions/{id}/remove",
             post(validation::remove_definition),
         )
-        .route("/p/{key}/validation/rules", post(validation::save_rule))
         .route("/p/{key}/validation/run", post(validation::run_now))
         .route("/p/{key}/settings/webhooks/new", post(webhooks::create))
         .route("/p/{key}/settings/webhooks/{id}/save", post(webhooks::save))

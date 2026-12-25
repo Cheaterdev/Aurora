@@ -317,9 +317,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/projects/{key}/test-definitions/{id}` | Owner | - |
 | DELETE | `/projects/{key}/test-definitions/{id}` | Owner | - |
 | GET | `/projects/{key}/validation-policy` | Any | - |
-| PUT | `/projects/{key}/validation-policy` | Owner | - |
 | GET | `/projects/{key}/issues/{number}/validation-policy` | Any | - |
-| PUT | `/projects/{key}/issues/{number}/validation-policy` | Owner | - |
 | GET | `/projects/{key}/validation-runs` | Any | - |
 | POST | `/projects/{key}/validation-runs` | Owner | - |
 | GET | `/projects/{key}/validation-runs/{id}` | Any | - |
@@ -1055,16 +1053,17 @@ nothing writes no event.
 
 ### `DELETE /api/v1/projects/{key}/test-definitions/{id}`
 
-Owner only. `200` with what was removed, `403`, `404`, `409` (the validation
-policy or a [workflow](workflows.md#running-a-test) uses it).
+Owner only. `200` with what was removed, `403`, `404`, `409` (a
+[workflow](workflows.md#running-a-test) names it).
 
 ### Validation policy
 
-Ordered rules saying which test definitions run at which trigger. Aurora
-resolves them and queues [validation runs](#validation-runs) at the triggers.
-Only the owner changes them; everyone who can read the project reads them.
+Which test definitions run at which trigger. It is read-only: Aurora works it
+out from the [workflows that require tests](workflows.md#requiring-tests) and
+are on, and queues [validation runs](#validation-runs) at the triggers. To
+change it, change those workflows. Everyone who can read the project reads it.
 
-A rule is `{"trigger", "mode", "definitions", "postpone_to"}`:
+It is given as rules `{"trigger", "mode", "definitions", "postpone_to"}`:
 
 - `trigger`: `revision` (a new change revision touching an area),
   `task_completion`, `initiative_completion` or `manual`.
@@ -1076,9 +1075,8 @@ A rule is `{"trigger", "mode", "definitions", "postpone_to"}`:
   (`revision`, then `task_completion`, then `initiative_completion`; `manual`
   takes no part).
 
-The levels are the project, then areas (paths and `@names`), then the task. A
-later rule of the same scope about the same definition wins. When in doubt a
-check runs:
+The levels are the project, then areas (paths and `@names`), then the task.
+When in doubt a check runs:
 
 - A task with several areas gets the union over them, and an area without rules
   keeps the project's.
@@ -1089,38 +1087,25 @@ check runs:
 - A postponed definition runs at the later trigger even if a rule replaces that
   trigger's list.
 
-A scope has at most 50 rules, a project rules for at most 100 areas. The event
-`validation_policy.changed` carries the area or task and the number of rules.
-
 ### `GET /api/v1/projects/{key}/validation-policy`
 
 `{"project": [rules], "areas": [{"area", "rules"}]}`.
 
-### `PUT /api/v1/projects/{key}/validation-policy`
-
-Owner only. `{"rules": [...]}` replaces the project's rules; with `area` it
-replaces that area's. An empty list removes them. `200` with the policy, `403`,
-`404`, `422`.
-
 ### `GET /api/v1/projects/{key}/issues/{number}/validation-policy`
 
-`{"rules", "effective": {"areas", "triggers"}}`: the task's own rules and what
-applies to it. Each of the four triggers has `run`, a list of
+`{"rules", "effective": {"areas", "triggers"}}`: what is required of this task
+alone, and what applies to it. Each of the four triggers has `run`, a list of
 `{"definition", "from", "postponed_from"}`, and `postponed`, a list of
-`{"definition", "to", "from"}`. `from` is `{"level", "area", "rule"}`: `project`,
-`area` or `task`, and the rule's position in that scope from 1. Where only a
-[workflow](workflows.md#requiring-tests) asks for it, `from` has `workflow`, its
-name, and no `rule`.
-
-### `PUT /api/v1/projects/{key}/issues/{number}/validation-policy`
-
-Owner only. `{"rules": [...]}` replaces the task's rules. Answers like the `GET`.
+`{"definition", "to", "from"}`. `from` is `{"level", "area", "workflow"}`:
+`project`, `area` or `task`, the area if any, and the name of the workflow that
+asks for it.
 
 ### Validation runs
 
 A validation run executes one test definition against one revision of a task's
-change, with no agent or AI involved. The owner starts runs by hand, and the
-[validation policy](#validation-policy) queues them at its triggers:
+change, with no agent or AI involved. The owner starts runs by hand, and
+[workflows](workflows.md#requiring-tests) queue them at the triggers of the
+[validation policy](#validation-policy):
 
 - `revision`: a new change revision, tested against the areas of the files it
   changed (the task's declared areas when none are recorded).
@@ -1133,8 +1118,8 @@ change, with no agent or AI involved. The owner starts runs by hand, and the
 - `manual`: only on request, see below.
 
 A trigger queues one run per definition, revision, tested commit and trigger,
-however often its event is delivered. A project without rules or repository
-queues nothing, and history from before the server first ran this is not
+however often its event is delivered. A project without a workflow that
+requires tests, or without a repository, queues nothing, and history from before the server first ran this is not
 replayed. When 200 runs already wait, the run is not queued and the task gets a
 `validation_run.skipped` event. A failed run is one item in the
 [inbox](inbox.md) until a later run of the definition on the task passes.

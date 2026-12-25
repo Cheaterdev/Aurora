@@ -1,7 +1,7 @@
-//! The validation pages of a project: one page with the tests, the rules that
-//! say when they run and the recent runs in tabs (`/p/{key}/validation`, and
-//! `.../runs` with the runs in front), and one run with its output
-//! (`.../runs/{id}`).
+//! The validation pages of a project: one page with the tests and the recent
+//! runs in tabs (`/p/{key}/validation`, and `.../runs` with the runs in front),
+//! and one run with its output (`.../runs/{id}`). When the tests run is said by
+//! workflows; this page only shows what comes of them.
 //!
 //! The forms are plain posts through the same store functions as the REST API,
 //! so permissions and events are the same. A refused form comes back as the
@@ -16,9 +16,7 @@ use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::test_definitions::{
     self, CostClass, NewTestDefinition, TestDefinition, TestDefinitionPatch,
 };
-use aurora_store::validation_policy::{
-    self, EffectivePolicy, Mode, ProjectPolicy, Rule, TRIGGERS, Trigger,
-};
+use aurora_store::validation_policy::{self, EffectivePolicy, Trigger};
 use aurora_store::validation_runs::{self, NewValidationRun, Overview, ValidationRun};
 use aurora_store::{Rejection, Store, StoreError, now_millis, validation_triggers};
 use axum::extract::{Path, Query, State};
@@ -31,7 +29,7 @@ use super::{PageResult, html_response, no_store, ok, validation_view as view};
 use crate::routes::ApiError;
 use crate::validation::Validations;
 
-/// The posted fields, in order: a rule names several definitions.
+/// The posted fields, in order.
 #[derive(Clone, Default)]
 pub struct Fields(Vec<(String, String)>);
 
@@ -40,13 +38,6 @@ impl Fields {
         self.0
             .iter()
             .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
-    }
-
-    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
-        self.0
-            .iter()
-            .filter(move |(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
 
@@ -75,13 +66,7 @@ pub(super) struct PageQuery {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Tests,
-    Rules,
     Results,
-}
-
-pub struct TaskRules {
-    pub number: i64,
-    pub rules: Vec<Rule>,
 }
 
 pub struct PageData {
@@ -90,10 +75,12 @@ pub struct PageData {
     pub manage: bool,
     pub tab: Tab,
     pub definitions: Vec<TestDefinition>,
-    pub policy: ProjectPolicy,
+    /// The tests the project requires by hand.
+    pub by_hand: Vec<String>,
     /// What applies to the task or area asked for.
     pub effective: Option<EffectivePolicy>,
-    pub task: Option<TaskRules>,
+    /// The number of the task asked for.
+    pub task: Option<i64>,
     /// The task or area asked for, to fill the form again.
     pub asked: String,
     /// Why the effective policy asked for cannot be shown.
@@ -125,7 +112,7 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "saved" => "Saved.",
         "removed" => "Removed.",
         "queued" => "The run was queued. Reload to follow it.",
-        "nothing" => "No rule lists anything to run by hand for that card.",
+        "nothing" => "Nothing is required by hand for that card.",
         _ => return None,
     })
 }
@@ -166,10 +153,7 @@ fn load(
             Ok(number) => match validation_policy::task_policy(conn, key, number) {
                 Ok(found) => {
                     effective = Some(found.effective);
-                    task = Some(TaskRules {
-                        number,
-                        rules: found.rules,
-                    });
+                    task = Some(number);
                 }
                 Err(StoreError::Rejected(Rejection::NotFound(_))) => {
                     lookup_error = Some(format!("There is no card {asked_task}."));
@@ -187,8 +171,8 @@ fn load(
             Err(err) => return Err(err),
         }
     }
-    let asked = match &task {
-        Some(task) => format!("{}-{}", project.key, task.number),
+    let asked = match task {
+        Some(number) => format!("{}-{number}", project.key),
         None if asked_task.is_empty() => asked_area,
         None => asked_task,
     };
@@ -197,15 +181,17 @@ fn load(
     Ok(PageData {
         user: store_auth::get_user(conn, principal.user_id)?,
         manage: principal.is_owner(),
-        // The dialog that answers a question about a task or area belongs to the rules.
         tab: match query.tab.as_deref() {
             Some("results") => Tab::Results,
-            Some("rules") => Tab::Rules,
-            _ if !asked.is_empty() => Tab::Rules,
             _ => Tab::Tests,
         },
         definitions: test_definitions::list(conn, key)?,
-        policy: validation_policy::project_policy(conn, key)?,
+        by_hand: validation_policy::project_policy(conn, key)?
+            .project
+            .into_iter()
+            .filter(|rule| rule.trigger == Trigger::Manual)
+            .flat_map(|rule| rule.definitions)
+            .collect(),
         project,
         effective,
         task,
@@ -282,9 +268,9 @@ async fn refused(
     Ok(html_response(err.status(), view::page(&data)))
 }
 
-/// Applies one change of the definitions or the policy and answers with a
-/// redirect, or with the page and the reason. `back` is what the redirect
-/// says was done, and the tab it opens.
+/// Applies one change of the definitions and answers with a redirect, or with
+/// the page and the reason. `back` is what the redirect says was done, and the
+/// tab it opens.
 async fn change(
     store: &Store,
     principal: Principal,
@@ -295,11 +281,6 @@ async fn change(
     edit: impl FnOnce(&Transaction<'_>) -> Result<(), StoreError> + Send + 'static,
 ) -> Result<Response, ApiError> {
     let (done, tab) = back;
-    // A task's rules are shown with the task, so the answer goes back there.
-    let task = fields
-        .get("task")
-        .filter(|task| task.bytes().all(|b| b.is_ascii_digit()) && !task.is_empty())
-        .map(str::to_string);
     let fingerprint = fields.fingerprint(&what);
     let result = apply(
         store,
@@ -311,12 +292,10 @@ async fn change(
     .await;
     match result {
         Ok(()) => {
-            let at = task.map_or_else(|| format!("tab={tab}"), |n| format!("task={n}"));
-            Ok(Redirect::to(&format!("/p/{key}/validation?done={done}&{at}")).into_response())
+            Ok(Redirect::to(&format!("/p/{key}/validation?done={done}&tab={tab}")).into_response())
         }
         Err(err) => {
             let query = PageQuery {
-                task,
                 tab: Some(tab.to_string()),
                 ..PageQuery::default()
             };
@@ -475,119 +454,6 @@ pub(super) async fn remove_definition(
     let back = ("removed", "tests");
     change(&store, principal, key, fields, what, back, move |tx| {
         test_definitions::delete(tx, now_millis(), &principal, &at, id).map(drop)
-    })
-    .await
-}
-
-fn trigger_of(text: &str) -> Option<Trigger> {
-    TRIGGERS.into_iter().find(|t| t.as_str() == text)
-}
-
-fn rule_of(fields: &Fields) -> Result<Rule, StoreError> {
-    let trigger = trigger_of(fields.text("trigger"))
-        .ok_or_else(|| StoreError::from(Rejection::Invalid("choose a trigger".into())))?;
-    let rule = Rule {
-        trigger,
-        mode: if fields.text("mode") == "replace" {
-            Mode::Replace
-        } else {
-            Mode::Add
-        },
-        definitions: fields.all("definition").map(str::to_string).collect(),
-        postpone_to: trigger_of(fields.text("postpone_to")),
-    };
-    // An empty replacement is how a scope switches a trigger off.
-    if rule.definitions.is_empty() && (rule.mode == Mode::Add || rule.postpone_to.is_some()) {
-        return Err(Rejection::Invalid("choose at least one test".into()).into());
-    }
-    Ok(rule)
-}
-
-/// Adds, replaces or removes one rule of a scope. A rule is named by its
-/// position and by what it was when the page was drawn, so a page that is out
-/// of date changes nothing.
-fn edit_rules(
-    tx: &Transaction<'_>,
-    actor: &Principal,
-    key: &str,
-    fields: &Fields,
-) -> Result<(), StoreError> {
-    let invalid = |text: &str| StoreError::from(Rejection::Invalid(text.to_string()));
-    let task = match fields.get("task") {
-        Some(text) => Some(
-            text.parse::<i64>()
-                .map_err(|_| invalid("a card is given by its number"))?,
-        ),
-        None => None,
-    };
-    let area = fields.text("area").trim();
-    let area = (!area.is_empty()).then_some(area);
-    let mut rules = match task {
-        Some(number) => validation_policy::task_policy(tx, key, number)?.rules,
-        None => {
-            let policy = validation_policy::project_policy(tx, key)?;
-            match area {
-                Some(area) => {
-                    let wanted = aurora_store::areas::normalize(area)
-                        .map_err(|why| StoreError::from(Rejection::Invalid(why)))?;
-                    policy
-                        .areas
-                        .into_iter()
-                        .find(|scope| scope.area == wanted)
-                        .map(|scope| scope.rules)
-                        .unwrap_or_default()
-                }
-                None => policy.project,
-            }
-        }
-    };
-    let remove = fields.text("action") == "remove";
-    match fields.get("index") {
-        Some(index) => {
-            let index: usize = index
-                .parse()
-                .map_err(|_| invalid("there is no such rule"))?;
-            let now = rules.get(index).map(serde_json::to_string).transpose()?;
-            if now.as_deref() != Some(fields.text("expected")) {
-                return Err(invalid(
-                    "the rules changed since this page was loaded; look again",
-                ));
-            }
-            if remove {
-                rules.remove(index);
-            } else {
-                rules[index] = rule_of(fields)?;
-            }
-        }
-        None => rules.push(rule_of(fields)?),
-    }
-    let now = now_millis();
-    match task {
-        Some(number) => {
-            validation_policy::set_task_rules(tx, now, actor, key, number, &rules).map(drop)
-        }
-        None => validation_policy::set_rules(tx, now, actor, key, area, &rules).map(drop),
-    }
-}
-
-pub(super) async fn save_rule(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-    Form(form): Form<Vec<(String, String)>>,
-) -> Result<Response, ApiError> {
-    let fields = Fields(form);
-    let at = key.clone();
-    let what = format!("rule {key}");
-    let done = if fields.text("action") == "remove" {
-        "removed"
-    } else {
-        "saved"
-    };
-    let posted = fields.clone();
-    let back = (done, "rules");
-    change(&store, principal, key, fields, what, back, move |tx| {
-        edit_rules(tx, &principal, &at, &posted)
     })
     .await
 }

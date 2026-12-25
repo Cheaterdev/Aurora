@@ -119,8 +119,8 @@ fn newest(conn: &Connection, sql: &str, id: i64) -> Result<Option<Newest>, Store
         .optional()?)
 }
 
-/// The definitions the rules and the workflows require of `work`, by id, and
-/// the names a workflow requires that no definition has.
+/// The definitions the workflows require of `work`, by id, and the names a
+/// workflow requires that no definition has.
 fn required_checks(
     conn: &Connection,
     project_id: i64,
@@ -131,7 +131,7 @@ fn required_checks(
         return Ok(Default::default());
     }
     let due_at = |column, id, trigger| {
-        validation_triggers::due_from_both(conn, project_id, issue_id, column, id, trigger, None)
+        validation_triggers::due_for(conn, project_id, issue_id, column, id, trigger, None)
     };
     let mut due = due_at("id", work.revision_id, Trigger::Revision)?;
     for more in due_at("change_id", work.change_id, Trigger::TaskCompletion)? {
@@ -140,8 +140,9 @@ fn required_checks(
         }
     }
     let missing = workflow_checks::layers(conn, project_id, Some(issue_id), None)?
-        .map(|required| required.missing)
-        .unwrap_or_default();
+        .into_iter()
+        .flat_map(|required| required.missing)
+        .collect();
     Ok((due, missing))
 }
 
@@ -385,7 +386,10 @@ impl Gate for ValidationRequired {
         &[
             "validation_run.queued",
             "validation_run.finished",
-            "validation_policy.changed",
+            "workflow.updated",
+            "workflow.enabled",
+            "workflow.disabled",
+            "workflow.deleted",
             "change.revision_added",
             "project.updated",
             gates::OVERRIDDEN_EVENT,

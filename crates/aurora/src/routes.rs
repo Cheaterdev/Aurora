@@ -319,13 +319,13 @@ fn api_tables() -> (Table, Table) {
         )
         .route(
             "/projects/{key}/validation-policy",
-            &["GET", "PUT"],
-            get(validation_policy::get_project).put(validation_policy::put_project),
+            &["GET"],
+            get(validation_policy::get_project),
         )
         .route(
             "/projects/{key}/issues/{number}/validation-policy",
-            &["GET", "PUT"],
-            get(validation_policy::get_task).put(validation_policy::put_task),
+            &["GET"],
+            get(validation_policy::get_task),
         )
         .route(
             "/projects/{key}/issues/{number}/validation-runs",

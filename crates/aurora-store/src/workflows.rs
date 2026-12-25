@@ -57,6 +57,7 @@ use crate::workflow_checks;
 mod convert;
 pub mod rule_view;
 pub(crate) mod switch;
+pub(crate) mod validation_switch;
 
 pub use convert::convert_rule;
 
@@ -2357,7 +2358,7 @@ pub fn update_workflow(
         "UPDATE workflow SET name = ?1, description = ?2, round_limit = ?3, budget_json = ?4,
                              caps_json = ?5, version = version + 1, updated_by = ?6,
                              updated = ?7, hold_label = ?9, burst_json = ?10,
-                             plan_document = ?11, plan_label = ?12
+                             plan_document = ?11, plan_label = ?12, tests_apart = 0
          WHERE id = ?8",
         params![
             def.name,

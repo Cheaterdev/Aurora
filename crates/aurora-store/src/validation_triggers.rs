@@ -16,13 +16,11 @@
 //! was proven. A task whose newest revision is not in it (never integrated) is
 //! tested on its own revision instead, so its checks are not dropped.
 //!
-//! [Workflows](crate::workflow_checks) can require definitions too; a trigger
-//! queues what either asks for.
-//!
-//! The policy, such workflows and the definitions are the owner's, which is what lets these
-//! runs execute without the owner starting each one. When a project's queue is
-//! full the run is not queued and the task gets a `validation_run.skipped`
-//! event `{definition, revision_id, trigger}`.
+//! What is due is what the [workflows that require
+//! tests](crate::workflow_checks) ask for. They and the definitions are the
+//! owner's, which is what lets these runs execute without the owner starting
+//! each one. When a project's queue is full the run is not queued and the task
+//! gets a `validation_run.skipped` event `{definition, revision_id, trigger}`.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -42,21 +40,10 @@ pub const CONSUMER: &str = "validation";
 const BATCH: i64 = 50;
 
 /// Creates the cursor if it is missing, at the newest event: history is not
-/// replayed. Writing a policy does this, so a server without one has no
-/// consumer.
+/// replayed. Turning on a workflow that requires tests does this, so a server
+/// without one has no consumer.
 pub fn register_consumer(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
     events::register_consumer(tx, now, CONSUMER, Start::Latest).map(|_| ())
-}
-
-/// Whether a policy was written and the consumer is missing, as in a database
-/// from before the triggers.
-pub fn unregistered(conn: &Connection) -> Result<bool, StoreError> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM validation_policy)
-             AND NOT EXISTS (SELECT 1 FROM consumer_cursor WHERE name = ?1)",
-        [CONSUMER],
-        |row| row.get(0),
-    )?)
 }
 
 /// Whether there is an event the consumer has not handled.
@@ -114,10 +101,7 @@ pub fn handle(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<usize, St
         "initiative.completed" => Trigger::InitiativeCompletion,
         _ => return Ok(0),
     };
-    if !can_run(tx, project_id)?
-        && !(has_repository(tx, project_id)?
-            && workflow_checks::any(tx, project_id, Some(event.id))?)
-    {
+    if !has_repository(tx, project_id)? || !workflow_checks::any(tx, project_id, Some(event.id))? {
         return Ok(0);
     }
     match trigger {
@@ -125,12 +109,6 @@ pub fn handle(tx: &Transaction<'_>, now: i64, event: &Event) -> Result<usize, St
         Trigger::TaskCompletion => on_move(tx, now, project_id, event),
         _ => on_initiative(tx, now, project_id, event),
     }
-}
-
-/// A project without rules or without a repository has nothing the rules could
-/// run.
-pub(crate) fn can_run(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
-    Ok(has_repository(conn, project_id)? && validation_policy::has_rules(conn, project_id)?)
 }
 
 pub(crate) fn has_repository(conn: &Connection, project_id: i64) -> Result<bool, StoreError> {
@@ -185,23 +163,8 @@ fn newest_work(conn: &Connection, issue_id: i64) -> Result<Option<Work>, StoreEr
 
 /// The definitions due for the revisions matched by `column` = `id`: those of
 /// the paths they changed, or of the task's declared areas when none are
-/// recorded.
+/// recorded. Only the workflows that were on at `event` count.
 pub(crate) fn due_for(
-    conn: &Connection,
-    project_id: i64,
-    issue_id: i64,
-    column: &str,
-    id: i64,
-    trigger: Trigger,
-) -> Result<Vec<i64>, StoreError> {
-    due_with(conn, issue_id, column, id, |paths| {
-        validation_policy::due(conn, project_id, issue_id, paths, trigger)
-    })
-}
-
-/// What the rules ask for, and after them what the workflows that were on at
-/// `event` require beyond that.
-pub(crate) fn due_from_both(
     conn: &Connection,
     project_id: i64,
     issue_id: i64,
@@ -210,8 +173,8 @@ pub(crate) fn due_from_both(
     trigger: Trigger,
     event: Option<i64>,
 ) -> Result<Vec<i64>, StoreError> {
-    let mut due = due_for(conn, project_id, issue_id, column, id, trigger)?;
-    if let Some(required) = workflow_checks::layers(conn, project_id, Some(issue_id), event)? {
+    let mut due = Vec::new();
+    for required in workflow_checks::layers(conn, project_id, Some(issue_id), event)? {
         let more = due_with(conn, issue_id, column, id, |paths| {
             validation_policy::due_in(conn, project_id, &required.layers, paths, trigger)
         })?;
@@ -405,7 +368,7 @@ fn on_revision(
     let Some(work) = work_of(tx, revision_id)? else {
         return Ok(0);
     };
-    let due = due_from_both(
+    let due = due_for(
         tx,
         project_id,
         work.issue_id,
@@ -455,7 +418,7 @@ fn on_move(
         return Ok(0);
     };
     let trigger = Trigger::TaskCompletion;
-    let due = due_from_both(
+    let due = due_for(
         tx,
         project_id,
         work.issue_id,
@@ -527,7 +490,7 @@ fn on_initiative(
     let mut covered = Vec::new();
     let mut batch = Vec::new();
     for (work, merged) in &tasks {
-        let due = due_from_both(
+        let due = due_for(
             tx,
             project_id,
             work.issue_id,
@@ -626,7 +589,7 @@ pub fn run_manual(
         ));
     }
     let work = newest_work(tx, issue)?.ok_or_else(|| invalid("the task has no revision"))?;
-    let due = due_from_both(
+    let due = due_for(
         tx,
         project.id,
         issue,

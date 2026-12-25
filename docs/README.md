@@ -44,7 +44,7 @@ extension system.
 | [gates.md](gates.md) | Execution gates: every rule that stops a run or a workflow link, and the gate interface |
 | [inbox.md](inbox.md) | The attention inbox: the kinds of open decision, how each one is resolved, acting from the inbox, assignment, deferral and history |
 | [import.md](import.md) | `aurora import-plan` and `aurora import`: moving a project in from It's a Plan or a bundle file |
-| [validation.md](validation.md) | Validation: test definitions, policy rules and triggers, runs and task states, the gate on integration, what agents are told, output, and a sample policy. A definition runs on the server |
+| [validation.md](validation.md) | Validation: test definitions, the workflows that require them and their triggers, runs and task states, the gate on integration, what agents are told, output, and a sample policy. A definition runs on the server |
 | [review.md](review.md) | Code review: reviews, states, who may decide, comments, the agent reviewer, the approval gate on integration and its override, calls and events |
 | [version-control.md](version-control.md) | Version control: the provider interface, a task's change and revisions, the Changes tab, integration with its setting and gate, events, limits, and writing another provider |
 | [git-extension.md](git-extension.md) | The git integration extension |

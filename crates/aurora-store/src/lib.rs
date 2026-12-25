@@ -1347,6 +1347,8 @@ mod tests_reviewer_agent;
 #[cfg(test)]
 mod tests_reviews;
 #[cfg(test)]
+mod tests_rules;
+#[cfg(test)]
 mod tests_run_continue;
 #[cfg(test)]
 mod tests_run_list;
@@ -1370,6 +1372,8 @@ mod tests_validation_policy;
 mod tests_validation_runs;
 #[cfg(test)]
 mod tests_validation_triggers;
+#[cfg(test)]
+mod tests_validation_upgrade;
 #[cfg(test)]
 mod tests_webhooks;
 #[cfg(test)]

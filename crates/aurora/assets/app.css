@@ -9671,138 +9671,6 @@ a.diff-num:focus-visible {
   margin-bottom: var(--space-4);
 }
 
-/* Scopes down, triggers across. */
-.val-policy-wrap {
-  overflow-x: auto;
-}
-
-.val-policy {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-
-.val-policy thead th {
-  padding: 0 10px 10px;
-  border: 0;
-  background: none;
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-align: left;
-  vertical-align: bottom;
-  color: var(--muted-foreground);
-}
-
-.val-policy th:first-child {
-  width: 22%;
-  padding-left: 0;
-}
-
-.val-policy thead small {
-  display: block;
-  font-size: 0.6875rem;
-  font-weight: 400;
-}
-
-.val-policy tbody th {
-  padding: 14px 10px 14px 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-  background: none;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  text-align: left;
-  vertical-align: top;
-}
-
-.val-policy td {
-  padding: 8px;
-  border: 0;
-  border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
-  vertical-align: top;
-}
-
-.val-scope {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-
-.val-scope .icon {
-  flex: none;
-  width: 14px;
-  height: 14px;
-}
-
-.val-scope .mono {
-  min-width: 0;
-  font-size: 0.75rem;
-}
-
-.val-cell {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 4px;
-  min-height: 48px;
-}
-
-.val-rule,
-.val-add {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-height: 34px;
-  padding: 4px;
-  border: 1px dashed transparent;
-  border-radius: 8px;
-  background: none;
-  text-align: left;
-  color: var(--foreground);
-}
-
-:is(button.val-rule, .val-add):is(:hover, :focus-visible) {
-  border-color: var(--border);
-  background: color-mix(in oklab, var(--foreground) 5%, transparent);
-}
-
-:is(button.val-rule, .val-add):focus-visible {
-  outline: 2px solid var(--ring);
-}
-
-/* Quiet until pointed at; the icon alone stays, so touch finds it. */
-.val-add {
-  padding: 4px 8px;
-  font-size: 0.71875rem;
-  color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
-}
-
-.val-add .icon {
-  width: 13px;
-  height: 13px;
-}
-
-.val-add[data-first] {
-  flex: 1;
-  min-height: 48px;
-}
-
-.val-add span {
-  opacity: 0;
-}
-
-.val-add:is(:hover, :focus-visible) {
-  color: var(--foreground);
-}
-
-.val-add:is(:hover, :focus-visible) span {
-  opacity: 1;
-}
-
 .val-test {
   display: inline-flex;
   align-items: center;
@@ -9828,42 +9696,6 @@ a.diff-num:focus-visible {
   flex: none;
   width: 12px;
   height: 12px;
-}
-
-.val-only {
-  padding: 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-size: 0.65625rem;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--foreground);
-}
-
-.val-nothing {
-  padding: 2px 4px;
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-}
-
-.val-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin: var(--space-3) 0 0;
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-}
-
-.val-legend > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.val-legend .val-test:not([data-later]) {
-  color: var(--foreground);
 }
 
 /* The forms in the dialogs. */
@@ -10276,10 +10108,6 @@ a.diff-num:focus-visible {
   .val-facts > div:nth-child(odd) {
     padding-left: 0;
     border-left: 0;
-  }
-
-  .val-policy {
-    min-width: 680px;
   }
 }
 

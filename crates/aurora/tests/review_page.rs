@@ -630,9 +630,18 @@ async fn the_card_page_shows_validation_and_the_owner_overrides_its_gate_from_th
     )
     .await;
     s.ok(
-        "PUT",
-        "/api/v1/projects/AA/validation-policy",
-        json!({"rules": [{"trigger": "task_completion", "definitions": ["unit"]}]}),
+        "POST",
+        "/api/v1/projects/AA/workflows",
+        json!({"definition": {"name": "tests", "links": [
+            {"key": "r", "on": "issue.completed",
+             "action": {"kind": "require_tests", "definitions": ["unit"]}},
+        ]}}),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/AA/workflows/tests/enable",
+        Value::Null,
     )
     .await;
     let page = s.page(&s.cookie, "/p/AA/1").await;

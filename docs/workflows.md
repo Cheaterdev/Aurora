@@ -230,7 +230,7 @@ thing, and no node is needed for it.
 | `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
 | `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
 | `run_test` | [Runs](#running-a-test) the test definition `definition` on the card's revision and goes on by how it ends. |
-| `require_tests` | [Says](#requiring-tests) which tests are due, as a validation rule does. It does not act by itself. |
+| `require_tests` | [Says](#requiring-tests) which tests are due. It does not act by itself. |
 
 - It runs whether or not `AURORA_WORKFLOW_ENGINE` is set.
 - It acts as the user `automation`, with an agent's authority, as an
@@ -378,10 +378,10 @@ switched on. The agent steps of the workflow are not tried at all.
 
 ### Requiring tests
 
-A `require_tests` block says what one [validation rule](validation.md#policy)
-says. It is never fired: when its event happens, Aurora reads all such blocks of
-the workflows that are on and queues what they require, with the same
-inheritance as rules.
+A `require_tests` block makes up the [validation policy](validation.md#policy).
+It is never fired: when its event happens, Aurora reads all such blocks of the
+workflows that are on and queues what they require, with their
+[levels and inheritance](validation.md#levels-and-inheritance).
 
 ```json
 { "name": "checks",
@@ -395,7 +395,7 @@ inheritance as rules.
       "action": { "kind": "require_tests", "definitions": ["test-all"] } } ] }
 ```
 
-| `on` | A rule's trigger |
+| `on` | Trigger of the policy |
 |---|---|
 | `change.revision_added` | `revision` |
 | `issue.completed` (a card enters a completed column) | `task_completion` |
@@ -405,8 +405,8 @@ inheritance as rules.
 | Field of the action | Meaning | Default |
 |---|---|---|
 | `definitions` | Names of test definitions. Empty only with `replace`, to switch the event off | empty |
-| `replace` | `true` is a rule's `"mode": "replace"` | `false` |
-| `postpone_to` | As in a [rule](validation.md#levels-and-inheritance) | none |
+| `replace` | Drop what broader levels give for the event | `false` |
+| `postpone_to` | [Wait for a later trigger](validation.md#levels-and-inheritance) | none |
 | `area` | A path or `@name` | the project |
 | `issue` | The number of one task; not with `area` | the project |
 
@@ -414,15 +414,15 @@ inheritance as rules.
   confirmation or round limit, and no block follows it.
 - Within one workflow a later block about the same definition and scope wins.
   Between workflows, running a definition wins over postponing it.
-- Workflows and the validation policy are read apart and both apply. A `replace`
-  in a workflow drops nothing that a rule asks for, and the reverse.
+- The workflows are read together, except those
+  [from before the upgrade](validation.md#upgrading-from-validation-rules).
 - A pause and the hold label do **not** stop these checks. Turning the workflow
   off does; events from before it was turned on are not replayed.
 - **Only the owner** can save, change, turn on, turn off or delete a workflow
   with this block.
 - The [state of a task](validation.md#the-state-of-a-task), **Validation
-  first**, the effective policy shown for a task and what agents are told count
-  these blocks with the rules.
+  first**, the effective policy shown for a task and what agents are told are
+  made of these blocks.
 - The canvas editor adds it from the **Action** menu and has a field for each
   row of the table above; the tests are ticked from the project's definitions.
   A template keeps `area` and cannot carry `issue`.

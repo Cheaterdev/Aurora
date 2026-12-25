@@ -3,18 +3,16 @@
 //! refused one comes back open, with the reason and what was typed.
 
 use aurora_store::test_definitions::{CostClass, DEFAULT_TIMEOUT_SECONDS, TestDefinition};
-use aurora_store::validation_policy::{
-    EffectivePolicy, Level, Mode, Rule, Source, TRIGGERS, Trigger,
-};
+use aurora_store::validation_policy::{EffectivePolicy, Level, Source, Trigger};
 use aurora_store::validation_runs::{MAX_LISTED, RECENT_RUNS, Recent, State, ValidationRun};
 use maud::{Markup, html};
 
 use super::contexts::fresh_request_id;
-use super::dashboard_view::{ICON_DASHBOARDS, quiet};
+use super::dashboard_view::quiet;
 use super::forms::flash;
 use super::runs_view::{ICON_CHECK, ICON_X};
 use super::time::when_tag;
-use super::validation::{Fields, PageData, RunData, Tab, TaskRules};
+use super::validation::{Fields, PageData, RunData, Tab};
 use super::view::{Frame, duration_text, layout};
 use super::workflow_editor_view::ICON_BACK;
 use super::{listing, shell};
@@ -26,16 +24,6 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::InitiativeCompletion => "Initiative completion",
         Trigger::Manual => "By hand",
         Trigger::Workflow => "Workflow",
-    }
-}
-
-fn trigger_about(trigger: Trigger) -> &'static str {
-    match trigger {
-        Trigger::Revision => "a run commits work",
-        Trigger::TaskCompletion => "before the card is done",
-        Trigger::InitiativeCompletion => "when its last card is done",
-        Trigger::Manual => "Run now",
-        Trigger::Workflow => "a workflow's test block",
     }
 }
 
@@ -288,7 +276,7 @@ fn definition_fields(data: &PageData, id: &str, def: Option<&TestDefinition>) ->
         div.field {
             label.label for={ (id) "-areas" } { "Paths" }
             (text_lines(&format!("{id}-areas"), "areas", &areas, 2, "src/ui\n@store",
-                "What the test is about: paths or @names, one per line. The rules decide when it runs."))
+                "What the test is about: paths or @names, one per line. Workflows decide when it runs."))
         }
         details.val-more open[!env.is_empty()] {
             summary { "Environment" }
@@ -482,237 +470,9 @@ fn tests_panel(data: &PageData) -> Markup {
     }
 }
 
-// ---- when they run ----
+// ---- what runs for a card ----
 
-/// Where a rule lives.
-#[derive(Clone, Copy)]
-enum Scope<'a> {
-    Project,
-    Area(&'a str),
-    /// An area named in the form.
-    NewArea,
-    Task(i64),
-}
-
-impl Scope<'_> {
-    fn name(self, key: &str) -> String {
-        match self {
-            Scope::Project => "Whole project".to_string(),
-            Scope::Area(area) => area.to_string(),
-            Scope::NewArea => "A path".to_string(),
-            Scope::Task(number) => format!("{key}-{number}"),
-        }
-    }
-}
-
-fn rule_text(rule: &Rule) -> String {
-    let what = if rule.definitions.is_empty() {
-        "nothing".to_string()
-    } else {
-        rule.definitions.join(", ")
-    };
-    let mode = if rule.mode == Mode::Replace {
-        " only"
-    } else {
-        ""
-    };
-    let later = rule
-        .postpone_to
-        .map(|to| format!(", waits for {}", trigger_name(to).to_lowercase()))
-        .unwrap_or_default();
-    format!("{}: {what}{mode}{later}", trigger_name(rule.trigger))
-}
-
-/// The tests the project's own rules run at `trigger`.
-fn project_tests(data: &PageData, trigger: Trigger) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    for rule in &data.policy.project {
-        if rule.trigger == trigger && rule.postpone_to.is_none() {
-            for name in &rule.definitions {
-                if !names.contains(&name.as_str()) {
-                    names.push(name);
-                }
-            }
-        }
-    }
-    names.join(", ")
-}
-
-fn mode_field(data: &PageData, scope: Scope<'_>, trigger: Option<Trigger>, mode: &str) -> Markup {
-    let legend = match scope {
-        Scope::Task(_) => "The rules of the project and the card's paths",
-        _ => "The project's rules for this trigger",
-    };
-    let listed = match (scope, trigger) {
-        (Scope::Area(_), Some(trigger)) => project_tests(data, trigger),
-        _ => String::new(),
-    };
-    html! {
-        fieldset.field {
-            legend.label { (legend) }
-            div.val-choice {
-                label {
-                    input type="radio" name="mode" value="add" checked[mode != "replace"];
-                    span {
-                        "Add to them"
-                        small {
-                            @if listed.is_empty() { "What they list runs too." } @else { "Also run: " (listed) "." }
-                        }
-                    }
-                }
-                label {
-                    input type="radio" name="mode" value="replace" checked[mode == "replace"];
-                    span { "Replace them" small { "Only the tests picked here run. None picked: nothing runs." } }
-                }
-            }
-        }
-    }
-}
-
-fn rule_dialog(
-    data: &PageData,
-    id: &str,
-    scope: Scope<'_>,
-    existing: Option<(usize, &Rule)>,
-) -> Markup {
-    let key = &data.project.key;
-    let rule = existing.map(|(_, rule)| rule);
-    let expected = rule.map(|rule| serde_json::to_string(rule).unwrap_or_default());
-    // What was typed for a rule that changed meanwhile must not be saved over
-    // the one now in its place.
-    let draft = drafted(data, id).filter(|d| d.get("expected") == expected.as_deref());
-    let chosen = |name: &str, stored: &str| {
-        draft
-            .and_then(|d| d.get(name))
-            .map_or_else(|| stored.to_string(), str::to_string)
-    };
-    let trigger = chosen("trigger", rule.map_or("revision", |r| r.trigger.as_str()));
-    let mode = chosen(
-        "mode",
-        if rule.is_some_and(|r| r.mode == Mode::Replace) {
-            "replace"
-        } else {
-            "add"
-        },
-    );
-    let postpone = chosen(
-        "postpone_to",
-        rule.and_then(|r| r.postpone_to).map_or("", Trigger::as_str),
-    );
-    let ticked = |name: &str| match draft {
-        Some(d) => d.all("definition").any(|n| n == name),
-        None => rule.is_some_and(|r| r.definitions.iter().any(|n| n == name)),
-    };
-    // Only what comes after the rule's own trigger can be waited for.
-    let later: Vec<Trigger> = [Trigger::TaskCompletion, Trigger::InitiativeCompletion]
-        .into_iter()
-        .filter(|t| rule.is_none_or(|r| *t > r.trigger))
-        .collect();
-    let title = match (rule, scope) {
-        (Some(rule), _) => format!("{} \u{b7} {}", scope.name(key), trigger_name(rule.trigger)),
-        (None, Scope::NewArea) => "Rule for a path".to_string(),
-        (None, Scope::Project) => "Rule for the whole project".to_string(),
-        (None, _) => format!("Rule for {}", scope.name(key)),
-    };
-    let fields = html! {
-        @match scope {
-            Scope::Area(area) => { input type="hidden" name="area" value=(area); }
-            Scope::Task(number) => { input type="hidden" name="task" value=(number); }
-            Scope::NewArea => {
-                div.field {
-                    label.label for={ (id) "-area" } { "Path" }
-                    input.input.mono id={ (id) "-area" } name="area" required
-                        value=(chosen("area", "")) placeholder="src/ui or @name"
-                        spellcheck="false" autocomplete="off" aria-describedby={ (id) "-area-hint" };
-                    p.hint id={ (id) "-area-hint" } { "A path or an @name, as cards list them." }
-                }
-            }
-            Scope::Project => {}
-        }
-        @if let (Some((index, rule)), Some(expected)) = (existing, &expected) {
-            input type="hidden" name="index" value=(index);
-            input type="hidden" name="expected" value=(expected);
-            input type="hidden" name="trigger" value=(rule.trigger.as_str());
-        } @else {
-            div.field {
-                label.label for={ (id) "-trigger" } { "When" }
-                select.select id={ (id) "-trigger" } name="trigger" {
-                    @for t in TRIGGERS {
-                        option value=(t.as_str()) selected[trigger == t.as_str()] {
-                            (trigger_name(t)) ": " (trigger_about(t))
-                        }
-                    }
-                }
-            }
-        }
-        fieldset.field {
-            legend.label { "Run these tests" }
-            div.val-picks {
-                @if data.definitions.is_empty() { p.hint { "There are no tests yet." } }
-                @for def in &data.definitions {
-                    label {
-                        input type="checkbox" name="definition" value=(def.name) checked[ticked(&def.name)];
-                        span { (def.name) }
-                    }
-                }
-            }
-        }
-        @if matches!(scope, Scope::Project) {
-            input type="hidden" name="mode" value=(mode);
-        } @else {
-            (mode_field(data, scope, rule.map(|r| r.trigger), &mode))
-        }
-        @if !later.is_empty() {
-            div.field {
-                label.label for={ (id) "-postpone" } { "Run" }
-                select.select id={ (id) "-postpone" } name="postpone_to" aria-describedby={ (id) "-postpone-hint" } {
-                    option value="" selected[postpone.is_empty()] { "Right away" }
-                    @for t in later {
-                        option value=(t.as_str()) selected[postpone == t.as_str()] {
-                            "Wait for " (trigger_name(t).to_lowercase())
-                        }
-                    }
-                }
-                p.hint id={ (id) "-postpone-hint" } { "Waiting lets several revisions share one run of a slow test." }
-            }
-        }
-    };
-    form_dialog(
-        data,
-        FormDialog {
-            id,
-            title: &title,
-            about: match rule.map(|r| r.trigger) {
-                Some(Trigger::Revision) => "What runs when a run commits work.",
-                Some(Trigger::TaskCompletion) => "What runs before a card is done.",
-                Some(Trigger::InitiativeCompletion) => {
-                    "What runs when the last card of an initiative is done."
-                }
-                Some(Trigger::Manual) => "What Run now starts.",
-                // No rule has it.
-                Some(Trigger::Workflow) | None =>"Which tests run, and when.",
-            },
-            action: &format!("/p/{key}/validation/rules"),
-            busy: "Saving\u{2026}",
-            fields,
-            remove: existing.is_some().then(|| {
-                html! {
-                    button.btn.val-remove data-variant="ghost" type="submit" name="action" value="remove"
-                        formnovalidate data-confirm="Remove this rule?" {
-                        (shell::icon(listing::ICON_TRASH)) "Remove rule"
-                    }
-                }
-            }),
-            submit: html! {
-                button.btn type="submit" name="action" value="save" {
-                    @if existing.is_some() { "Save rule" } @else { "Add rule" }
-                }
-            },
-        },
-    )
-}
-
-/// A test in a rule: solid when it runs, dashed when it waits.
+/// A required test: solid when it runs, dashed when it waits.
 fn test_chip(name: &str, later: Option<Trigger>) -> Markup {
     match later {
         None => html! { span.val-test { (name) } },
@@ -722,133 +482,6 @@ fn test_chip(name: &str, later: Option<Trigger>) -> Markup {
                 (trigger_name(to).to_lowercase().trim_end_matches(" completion"))
             }
         },
-    }
-}
-
-fn rule_chips(rule: &Rule) -> Markup {
-    html! {
-        @if rule.mode == Mode::Replace {
-            span.val-only title="Replaces the broader rules for this trigger" { "only" }
-        }
-        @if rule.definitions.is_empty() { span.val-nothing { "nothing" } }
-        @for name in &rule.definitions { (test_chip(name, rule.postpone_to)) }
-    }
-}
-
-/// One rule as a button that opens its dialog; plain chips for a reader.
-fn rule_button(data: &PageData, id: &str, rule: &Rule) -> Markup {
-    html! {
-        @if data.manage {
-            button.val-rule type="button" data-action="open-dialog" data-dialog=(id) aria-controls=(id)
-                aria-label=(rule_text(rule)) title=(rule_text(rule)) { (rule_chips(rule)) }
-        } @else {
-            span.val-rule title=(rule_text(rule)) { (rule_chips(rule)) }
-        }
-    }
-}
-
-fn policy_row(data: &PageData, prefix: &str, scope: Scope<'_>, rules: &[Rule]) -> Markup {
-    let name = scope.name(&data.project.key);
-    let (icon, area) = match scope {
-        Scope::Area(area) if area.starts_with('@') => (listing::ICON_AT, Some(area)),
-        Scope::Area(area) => (listing::ICON_FOLDERS, Some(area)),
-        _ => (ICON_DASHBOARDS, None),
-    };
-    let dialog = if area.is_some() {
-        "area-new"
-    } else {
-        "project-new"
-    };
-    html! {
-        tr {
-            th scope="row" {
-                span.val-scope { (shell::icon(icon)) span.mono[area.is_some()] { (name) } }
-            }
-            @for trigger in TRIGGERS {
-                @let here: Vec<(usize, &Rule)> =
-                    rules.iter().enumerate().filter(|(_, rule)| rule.trigger == trigger).collect();
-                td {
-                    div.val-cell {
-                        @for (index, rule) in &here {
-                            (rule_button(data, &format!("{prefix}-{index}"), rule))
-                        }
-                        @if data.manage {
-                            button.val-add data-first[here.is_empty()] type="button"
-                                data-action="open-dialog" data-dialog=(dialog)
-                                data-fill-trigger=(trigger.as_str()) data-fill-area=[area]
-                                aria-label={ "Add a rule: " (name) ", " (trigger_name(trigger).to_lowercase()) } {
-                                (shell::icon(listing::ICON_PLUS))
-                                @if here.is_empty() { span { "Add a rule" } }
-                            }
-                        } @else if here.is_empty() {
-                            span.val-nothing { "\u{2013}" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn rule_count(data: &PageData) -> usize {
-    let in_areas: usize = data.policy.areas.iter().map(|a| a.rules.len()).sum();
-    data.policy.project.len() + in_areas
-}
-
-/// Nothing to say when anything runs before there is something to run.
-fn has_policy(data: &PageData) -> bool {
-    !data.definitions.is_empty() || rule_count(data) > 0
-}
-
-fn rules_panel(data: &PageData) -> Markup {
-    let shown = has_policy(data);
-    html! {
-        section.card.dash-card aria-labelledby="val-rules-h" {
-            (card_head("val-rules-h", "When tests run", html! {
-                @if shown {
-                    (open_button("check", "outline", true, listing::ICON_SEARCH, "Check a card"))
-                    @if data.manage {
-                        (open_button("area-new", "primary", true, listing::ICON_PLUS, "Path"))
-                    }
-                }
-            }))
-            section {
-                @if shown {
-                    div.val-policy-wrap {
-                        table.val-policy {
-                            caption.sr-only { "The rules of the project and its paths, by trigger" }
-                            thead {
-                                tr {
-                                    th scope="col" { "Where" }
-                                    @for trigger in TRIGGERS {
-                                        th scope="col" { (trigger_name(trigger)) small { (trigger_about(trigger)) } }
-                                    }
-                                }
-                            }
-                            tbody {
-                                (policy_row(data, "project", Scope::Project, &data.policy.project))
-                                @for (at, area) in data.policy.areas.iter().enumerate() {
-                                    (policy_row(data, &format!("area{at}"), Scope::Area(&area.area), &area.rules))
-                                }
-                            }
-                        }
-                    }
-                    p.val-legend {
-                        span { span.val-test { "unit" } "runs, added to the rules above it" }
-                        span { span.val-only { "only" } "replaces the project's rules for that trigger" }
-                        span {
-                            span.val-test data-later { (shell::icon(listing::ICON_CLOCK)) "later" }
-                            "waits for a later trigger"
-                        }
-                    }
-                } @else {
-                    (quiet(listing::ICON_ZAP, html! {
-                        strong { "Nothing runs on its own yet" }
-                        "Add a test first, then say when it runs: on a new revision, before a card is done, or by hand."
-                    }))
-                }
-            }
-        }
     }
 }
 
@@ -862,10 +495,6 @@ fn source_text(from: &Source) -> String {
         Some(name) => format!("workflow {name}, for {scope}"),
         None => scope,
     }
-}
-
-fn source_title(from: &Source) -> Option<String> {
-    (from.rule > 0).then(|| format!("Rule {}", from.rule))
 }
 
 fn flow(policy: &EffectivePolicy) -> Markup {
@@ -882,7 +511,7 @@ fn flow(policy: &EffectivePolicy) -> Markup {
                         @for due in &step.run {
                             p {
                                 (test_chip(&due.definition, None))
-                                span.hint title=[source_title(&due.from)] {
+                                span.hint {
                                     "from " (source_text(&due.from))
                                     @if let Some(from) = due.postponed_from {
                                         ", waited since " (trigger_name(from).to_lowercase())
@@ -893,7 +522,7 @@ fn flow(policy: &EffectivePolicy) -> Markup {
                         @for later in &step.postponed {
                             p {
                                 (test_chip(&later.definition, Some(later.to)))
-                                span.hint title=[source_title(&later.from)] { "from " (source_text(&later.from)) }
+                                span.hint { "from " (source_text(&later.from)) }
                             }
                         }
                     }
@@ -903,32 +532,11 @@ fn flow(policy: &EffectivePolicy) -> Markup {
     }
 }
 
-fn task_rules(data: &PageData, task: &TaskRules) -> Markup {
-    let name = format!("{}-{}", data.project.key, task.number);
-    html! {
-        div.field {
-            h3 { "Rules of this card" }
-            @if task.rules.is_empty() { p.hint { "None of its own." } }
-            div.val-cell {
-                @for (index, rule) in task.rules.iter().enumerate() {
-                    span.val-task-rule {
-                        span.hint { (trigger_name(rule.trigger)) }
-                        (rule_button(data, &format!("task-{index}"), rule))
-                    }
-                }
-            }
-            @if data.manage {
-                p { (open_button("task-new", "outline", true, listing::ICON_PLUS, &format!("Rule for {name}"))) }
-            }
-        }
-    }
-}
-
-/// "Check a task": what the rules come to for one task or area.
+/// "Check a task": what the workflows require of one task or area.
 fn check_dialog(data: &PageData) -> Markup {
     let key = &data.project.key;
     let asked = !data.asked.is_empty();
-    let about = "The rules of the project, the card's paths and the card itself, put together.";
+    let about = "What the workflows require of the project, the card's paths and the card itself.";
     html! {
         dialog.dialog #check aria-labelledby="check-title" aria-describedby="check-about"
             data-open-on-load[asked] {
@@ -948,40 +556,17 @@ fn check_dialog(data: &PageData) -> Markup {
                         }
                         @if let Some(policy) = &data.effective {
                             p.val-touches {
-                                @if let Some(task) = &data.task {
-                                    a href={ "/p/" (key) "/" (task.number) } { (key) "-" (task.number) }
+                                @if let Some(number) = data.task {
+                                    a href={ "/p/" (key) "/" (number) } { (key) "-" (number) }
                                     @if policy.areas.is_empty() { " declares no path" } @else { " touches" }
                                 } @else { "Work in" }
                                 @for area in &policy.areas { " " span.val-chip.mono { (area) } }
                             }
                             (flow(policy))
                         }
-                        @if let Some(task) = &data.task { (task_rules(data, task)) }
                     }
                     footer { button.btn type="button" data-action="close-dialog" { "Done" } }
                 }))
-            }
-        }
-    }
-}
-
-fn rule_dialogs(data: &PageData) -> Markup {
-    html! {
-        (rule_dialog(data, "project-new", Scope::Project, None))
-        (rule_dialog(data, "area-new", Scope::NewArea, None))
-        @for (index, rule) in data.policy.project.iter().enumerate() {
-            (rule_dialog(data, &format!("project-{index}"), Scope::Project, Some((index, rule))))
-        }
-        @for (at, area) in data.policy.areas.iter().enumerate() {
-            @for (index, rule) in area.rules.iter().enumerate() {
-                (rule_dialog(data, &format!("area{at}-{index}"), Scope::Area(&area.area), Some((index, rule))))
-            }
-        }
-        @if let Some(task) = &data.task {
-            @let scope = Scope::Task(task.number);
-            (rule_dialog(data, "task-new", scope, None))
-            @for (index, rule) in task.rules.iter().enumerate() {
-                (rule_dialog(data, &format!("task-{index}"), scope, Some((index, rule))))
             }
         }
     }
@@ -1169,7 +754,7 @@ fn results_panel(data: &PageData) -> Markup {
                 @if data.runs.is_empty() {
                     (quiet(listing::ICON_PLAY, html! {
                         strong { "Nothing has run yet" }
-                        "Results show here when a rule starts a test, or when you press Run now."
+                        "Results show here when a workflow requires a test, or when you press Run now."
                     }))
                 } @else {
                     ul.val-rows.val-results data-show="all" {
@@ -1187,7 +772,7 @@ fn run_now_dialog(data: &PageData) -> Markup {
     let draft = drafted(data, id);
     let typed = |name: &str| draft.and_then(|d| d.get(name)).unwrap_or_default();
     let chosen = typed("definition");
-    let by_hand = project_tests(data, Trigger::Manual);
+    let by_hand = data.by_hand.join(", ");
     form_dialog(
         data,
         FormDialog {
@@ -1212,7 +797,7 @@ fn run_now_dialog(data: &PageData) -> Markup {
                     label.label for="run-now-what" { "What to run" }
                     select.select #run-now-what name="definition" {
                         option value="manual" {
-                            "What the rules list for By hand"
+                            "What is required By hand"
                             @if !by_hand.is_empty() { " (" (by_hand) ")" }
                         }
                         @for def in &data.definitions {
@@ -1240,15 +825,15 @@ fn how_dialog() -> Markup {
         ),
         (
             listing::ICON_ZAP,
-            "Rules say when",
-            "On a new revision, before a card is done, when an initiative is done, or by hand. \
-             A path's rules add to the project's, or replace them for one trigger.",
+            "Workflows say when",
+            "A workflow can require tests on a new revision, before a card is done, when an \
+             initiative is done, or by hand: for the project, a path or one card.",
         ),
         (
             listing::ICON_CHECK_ALL,
             "Results can hold work back",
-            "With the project's validation gate on, a change is not integrated until what its \
-             rules ask for has passed.",
+            "With the project's validation gate on, a change is not integrated until what is \
+             required of it has passed.",
         ),
     ];
     html! {
@@ -1275,7 +860,6 @@ fn how_dialog() -> Markup {
 
 fn summary(data: &PageData) -> Markup {
     let tests = data.definitions.len();
-    let rules = rule_count(data);
     let failing = verdicts(data)
         .iter()
         .filter(|(_, s)| *s == State::Failed)
@@ -1285,7 +869,7 @@ fn summary(data: &PageData) -> Markup {
         @if tests == 0 && data.runs.is_empty() {
             "Commands that check a card's work, and when they run"
         } @else {
-            (listing::count(tests, "test", "tests")) " \u{b7} " (listing::count(rules, "rule", "rules"))
+            (listing::count(tests, "test", "tests"))
             @if let Some(last) = last { " \u{b7} last result " (when_tag(last)) }
             @if failing > 0 { ", " span.val-failing { (failing) " failing" } }
         }
@@ -1325,6 +909,10 @@ pub fn page(data: &PageData) -> Markup {
             section.page.projects-page.list-page.cards-page #list-page {
                 (listing::head("Validation", Some(summary(data)), html! {
                     (open_button("val-how", "ghost", false, listing::ICON_INFO, "How it works"))
+                    a.btn data-variant="ghost" href={ "/p/" (data.project.key) "/workflows" } {
+                        (shell::icon(listing::ICON_FLOW)) "Workflows"
+                    }
+                    (open_button("check", "outline", false, listing::ICON_SEARCH, "Check a card"))
                     @if data.manage && !data.definitions.is_empty() {
                         (open_button("run-now", "outline", false, listing::ICON_PLAY, "Run now"))
                     }
@@ -1333,20 +921,16 @@ pub fn page(data: &PageData) -> Markup {
                 div.tabs {
                     nav role="tablist" aria-orientation="horizontal" data-variant="line" aria-label="Validation" {
                         (tab(data, Tab::Tests, "tests", "Tests", &data.definitions.len().to_string()))
-                        (tab(data, Tab::Rules, "rules", "When they run", &rule_count(data).to_string()))
                         (tab(data, Tab::Results, "results", "Results", &results))
                     }
                     (panel(data, Tab::Tests, "tests", tests_panel(data)))
-                    (panel(data, Tab::Rules, "rules", rules_panel(data)))
                     (panel(data, Tab::Results, "results", results_panel(data)))
                 }
                 (how_dialog())
-                // Before the rules' dialogs: a refused rule of a task opens over it.
                 (check_dialog(data))
                 @if data.manage {
                     (new_definition_dialog(data))
                     @for def in &data.definitions { (definition_dialog(data, def)) }
-                    (rule_dialogs(data))
                     (run_now_dialog(data))
                 }
             }

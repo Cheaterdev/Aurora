@@ -1,4 +1,4 @@
-//! The validation pages: definitions and rules through the forms, the effective
+//! The validation pages: definitions through the forms, the effective
 //! policy, running and reading results, and who may do what. Needs `git` on
 //! `PATH`.
 
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use aurora_store::Store;
 use aurora_store::auth::{self, Principal, Role, Scope};
 use aurora_store::issues::{self, NewIssue};
+use aurora_store::workflows::{self, Draft};
 use aurora_store::{now_millis, projects};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -16,7 +17,6 @@ use crate::common::change;
 
 const PAGE: &str = "/p/TRK/validation";
 const DEFINITIONS: &str = "/p/TRK/validation/definitions";
-const RULES: &str = "/p/TRK/validation/rules";
 const RUN: &str = "/p/TRK/validation/run";
 const RESULTS: &str = "/p/TRK/validation/runs";
 const ORIGIN: (&str, &str) = ("Origin", "http://localhost");
@@ -216,10 +216,16 @@ fn definition<'a>(name: &'a str, command: &'a str, id: &'a str) -> Vec<(&'a str,
     ]
 }
 
-const RULE: &str = r#"{"trigger":"task_completion","mode":"add","definitions":["version"]}"#;
+fn owner() -> Principal {
+    Principal {
+        user_id: 1,
+        role: Role::Owner,
+        scope: Scope::Write,
+    }
+}
 
 #[tokio::test]
-async fn definitions_and_rules_are_managed_through_the_forms() {
+async fn definitions_are_managed_through_the_forms() {
     let world = World::start().await;
     let empty = world.get(PAGE).await;
     assert!(empty.contains("No tests yet"));
@@ -279,23 +285,6 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
     assert!(shown.contains("&quot;/opt/my tools/run&quot;\n--all"));
     world.done(&format!("{DEFINITIONS}/2/remove"), &[]).await;
 
-    let none = world
-        .post(
-            RULES,
-            &[
-                ("form", "project-new"),
-                ("trigger", "task_completion"),
-                ("action", "save"),
-                ("request_id", "form-rule-0"),
-            ],
-        )
-        .await;
-    assert!(
-        none.body.contains("choose at least one test"),
-        "{}",
-        none.body
-    );
-
     world
         .done(
             &save,
@@ -304,27 +293,29 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
         .await;
     assert!(world.get(PAGE).await.contains("git version"));
 
-    let add = [
-        ("form", "project-new"),
-        ("trigger", "task_completion"),
-        ("mode", "add"),
-        ("definition", "version"),
-        ("action", "save"),
-        ("request_id", "form-rule-1"),
-    ];
-    world.done(RULES, &add).await;
+    world
+        .store
+        .write(|tx| {
+            let draft = Draft {
+                definition: serde_json::json!({"name": "completion", "links": [
+                    {"key": "r", "on": "issue.completed",
+                     "action": {"kind": "require_tests", "definitions": ["version"]}},
+                ]}),
+            };
+            workflows::create_workflow(tx, 2, &owner(), "TRK", draft)?;
+            workflows::set_enabled(tx, 2, &owner(), "TRK", "completion", true).map(drop)
+        })
+        .await
+        .unwrap();
     let shown = world.get(&format!("{PAGE}?task=TRK-1")).await;
-    assert!(shown.contains("Card completion: version"));
-    assert!(shown.contains("from the project"));
-    assert!(shown.contains("Rules of this card"));
-    assert!(
-        shown.contains("id=\"tab-rules\" aria-controls=\"panel-rules\" aria-selected=\"true\"")
-    );
+    assert!(shown.contains("from workflow completion, for the project"));
+    assert!(shown.contains("data-open-on-load"));
     // The one field of "Check a task" takes a task or an area.
     let checked = world.get(&format!("{PAGE}?check=trk-1")).await;
-    assert!(checked.contains("Rules of this card"));
+    assert!(checked.contains("declares no path"));
     let checked = world.get(&format!("{PAGE}?check=src-1")).await;
-    assert!(checked.contains("Work in") && !checked.contains("Rules of this card"));
+    assert!(checked.contains("Work in"));
+    assert!(!checked.contains("When they run") && !checked.contains("validation/rules"));
     assert!(
         world
             .get(&format!("{PAGE}?task=99"))
@@ -335,102 +326,11 @@ async fn definitions_and_rules_are_managed_through_the_forms() {
     let used = world.post(&format!("{DEFINITIONS}/1/remove"), &[]).await;
     assert_eq!(used.status, 409, "{}", used.body);
 
-    let stale = world
-        .post(
-            RULES,
-            &[
-                ("form", "project-0"),
-                ("index", "0"),
-                ("expected", "{}"),
-                ("trigger", "task_completion"),
-                ("action", "save"),
-                ("request_id", "form-rule-2"),
-            ],
-        )
-        .await;
-    assert!((400..500).contains(&stale.status), "{}", stale.status);
-    assert!(stale.body.contains("changed since this page was loaded"));
-    // The dialog shows the rule as it is now, not what was typed for the old one.
-    assert!(
-        stale
-            .body
-            .contains("name=\"definition\" value=\"version\" checked")
-    );
-
-    // An area that switches the check off, and a rule of the task itself.
     world
-        .done(
-            RULES,
-            &[
-                ("area", "docs"),
-                ("trigger", "task_completion"),
-                ("mode", "replace"),
-                ("action", "save"),
-                ("request_id", "form-rule-3"),
-            ],
-        )
-        .await;
-    let docs = world.get(&format!("{PAGE}?area=docs")).await;
-    assert!(docs.contains("Work in"));
-    assert!(docs.contains("Card completion: nothing only"));
-    let of_task = world
-        .done(
-            RULES,
-            &[
-                ("task", "1"),
-                ("trigger", "manual"),
-                ("definition", "version"),
-                ("action", "save"),
-                ("request_id", "form-rule-4"),
-            ],
-        )
-        .await;
-    assert!(
-        of_task.head.contains("/p/TRK/validation?done=saved&task=1"),
-        "{}",
-        of_task.head
-    );
-    assert!(
-        world
-            .get(&format!("{PAGE}?task=1"))
-            .await
-            .contains("from this card")
-    );
-
-    for (id, fields) in [
-        ("form-rule-5", vec![("index", "0"), ("expected", RULE)]),
-        (
-            "form-rule-6",
-            vec![
-                ("area", "docs"),
-                ("index", "0"),
-                (
-                    "expected",
-                    r#"{"trigger":"task_completion","mode":"replace","definitions":[]}"#,
-                ),
-            ],
-        ),
-        (
-            "form-rule-7",
-            vec![
-                ("task", "1"),
-                ("index", "0"),
-                (
-                    "expected",
-                    r#"{"trigger":"manual","mode":"add","definitions":["version"]}"#,
-                ),
-            ],
-        ),
-    ] {
-        let mut fields = fields;
-        fields.push(("action", "remove"));
-        fields.push(("request_id", id));
-        world.done(RULES, &fields).await;
-    }
-    assert_eq!(
-        world.count("SELECT COUNT(*) FROM validation_policy").await,
-        0
-    );
+        .store
+        .write(|tx| workflows::delete_workflow(tx, 3, &owner(), "TRK", "completion"))
+        .await
+        .unwrap();
     world.done(&format!("{DEFINITIONS}/1/remove"), &[]).await;
     assert!(world.get(PAGE).await.contains("No tests yet"));
 }
@@ -510,7 +410,6 @@ async fn members_only_read_and_other_sites_are_refused() {
     assert!(world.get_as(&member, PAGE).await.body.contains("version"));
 
     let add = definition("other", "git", "form-definition-2");
-    let rule = [("trigger", "manual"), ("definition", "version")];
     let run = [("number", "1"), ("definition", "1")];
     let remove = format!("{DEFINITIONS}/1/remove");
     let save = format!("{DEFINITIONS}/1/save");
@@ -518,7 +417,6 @@ async fn members_only_read_and_other_sites_are_refused() {
         (DEFINITIONS, &add[..]),
         (save.as_str(), &add[..]),
         (remove.as_str(), &[][..]),
-        (RULES, &rule[..]),
         (RUN, &run[..]),
     ] {
         let resp = world.post_as(&member, ORIGIN, path, fields).await;
@@ -528,10 +426,6 @@ async fn members_only_read_and_other_sites_are_refused() {
         assert_eq!(resp.status, 403, "{path}: {}", resp.body);
     }
     assert_eq!(world.count("SELECT COUNT(*) FROM test_definition").await, 1);
-    assert_eq!(
-        world.count("SELECT COUNT(*) FROM validation_policy").await,
-        0
-    );
 
     let signed_out = send(world.addr, "GET", PAGE, &[], "").await;
     assert_eq!(signed_out.status, 303);

@@ -1,7 +1,7 @@
 # Validation
 
 Validation is how Aurora checks a task's work itself: named commands, run on the
-server against a revision of the task's change, at the moments a policy names.
+server against a revision of the task's change, at the moments workflows name.
 No agent or model takes part in a run, and a result is what the command's exit
 code said.
 
@@ -14,10 +14,12 @@ This page explains how the parts fit. The fields, routes and errors are in
 server's user, on code that may have been written by an agent a moment ago.
 Nothing sandboxes it.** `cargo test` runs the revision's build scripts and tests
 with every right that user has: its files, its credentials, the network, and the
-Aurora data folder. Policy runs start without anyone pressing a button.
+Aurora data folder. Runs a workflow requires start without anyone pressing a
+button.
 
-- Only the owner creates, changes and removes definitions and rules, or starts a
-  run. Writing a rule is permission for every later run it causes.
+- Only the owner creates, changes and removes definitions and the workflows
+  that require or run them, or starts a run. Turning such a workflow on is
+  permission for every later run it causes.
 - A run gets the server's environment without the `AURORA_` variables, then the
   definition's `env`. Any other secret in the server's environment is visible to
   the command.
@@ -31,7 +33,7 @@ Aurora data folder. Policy runs start without anyone pressing a button.
 ## What it needs
 
 The project needs a repository ([version-control.md](version-control.md)), at
-least one test definition and at least one policy rule or
+least one test definition and at least one
 [workflow that requires tests](workflows.md#requiring-tests). Without them,
 triggers queue nothing and every task is `not_required`. The programs the
 definitions call (`cargo`, `npm`, ...) must be installed on the server.
@@ -46,7 +48,7 @@ Each project has a **Validation** entry in its sidebar:
 
 | Page | What it does |
 |---|---|
-| `/p/{KEY}/validation` | Three tabs. **Tests**: the definitions with their last ten results. **When they run**: the rules of the project and its areas by trigger; **Check a task** shows the effective policy of a task or an area, with a task's own rules. **Results**: recent runs. **Run now** is above the tabs |
+| `/p/{KEY}/validation` | Two tabs. **Tests**: the definitions with their last ten results. **Results**: recent runs. Above the tabs are **Run now**, **Check a card** (the effective policy of a task or an area) and a link to **Workflows**, where it is set what runs when |
 | `/p/{KEY}/validation/runs` | The same page with **Results** open |
 | `/p/{KEY}/validation/runs/{id}` | One run and its output, with **Run again** |
 
@@ -65,7 +67,7 @@ otherwise on `PATH` (the definition's `env` may set one).
 
 | Field | Meaning | Default | Limit |
 |---|---|---|---|
-| `name` | How rules refer to it | required | 100 characters; ASCII case ignored |
+| `name` | How workflows refer to it | required | 100 characters; ASCII case ignored |
 | `command` | Program and arguments | required | 64 items of 1000 characters |
 | `dir` | Working folder inside the repository | its root | relative, no `..` |
 | `env` | Variables added for this command | none | 64 variables |
@@ -74,54 +76,58 @@ otherwise on `PATH` (the definition's `env` may set one).
 | `areas` | Paths and `@names` it is about; a description | none | |
 | `evidence` | What counts as passing | `exit_code` | only `exit_code` |
 
-`cost_class` and `areas` on a definition do not decide when it runs. The rules
-do. A project has at most 200 definitions, and one that a rule or a workflow names
-cannot be removed. A run keeps a copy of the definition as it was when it was queued.
+`cost_class` and `areas` on a definition do not decide when it runs. Workflows
+do. A project has at most 200 definitions, and one that a workflow names cannot
+be removed. A run keeps a copy of the definition as it was when it was queued.
 
 ## Policy
 
-A rule says: at this trigger, run these definitions.
+A workflow's [`require_tests` block](workflows.md#requiring-tests) says: when
+this happens, these definitions are due.
 
 ```json
-{"trigger": "revision", "mode": "add", "definitions": ["compile"]}
+{"key": "compile", "on": "change.revision_added",
+ "action": {"kind": "require_tests", "definitions": ["compile"]}}
 ```
 
-| Field | Values |
-|---|---|
-| `trigger` | `revision`, `task_completion`, `initiative_completion`, `manual` |
-| `definitions` | Names of test definitions |
-| `mode` | `add` (default) or `replace` |
-| `postpone_to` | A later trigger, when the definitions should wait for it |
+The blocks of the workflows that are on make up the policy: what a trigger
+queues, the effective policy, the state of a task and the gate below, and what
+agents are told.
 
 ### Levels and inheritance
 
-Rules are written for the **project**, for an **area** (a path such as
+A block is about the **project**, an **area** (a path such as
 `crates/aurora-store`, or `@name` for the paths of the project context with that
-name) or for one
-**task**. They apply in that order.
+name) or one **task**. They apply in that order.
 
-- `add` keeps what the broader levels give for the trigger. `replace` drops it,
-  for that trigger only. A `replace` rule with no definitions switches the
-  trigger off.
-- A later rule of the same scope about the same definition wins.
+- A block keeps what the broader levels give for the trigger. One with `replace`
+  drops it, for that trigger only; with no definitions it switches the trigger
+  off.
+- Within one workflow a later block about the same definition and scope wins.
 - Work that touches several areas gets the union over them. An area without
-  rules keeps the project's.
+  blocks keeps the project's.
 - An area's `replace` works only where the area contains the whole of the path
-  or area concerned; where they merely overlap, it adds. Among area rules,
+  or area concerned; where they merely overlap, it adds. Among area blocks,
   running a definition wins over postponing it.
 - `postpone_to` moves the definitions to a later trigger, in the order
   `revision`, `task_completion`, `initiative_completion`. A postponed
-  definition runs there even if a rule replaces that trigger's list. Nothing can
-  be postponed to `manual`.
+  definition runs there even if a block replaces that trigger's list. Nothing
+  can be postponed to `manual`.
 
-A scope has at most 50 rules, and a project has rules for at most 100 areas. The
-effective policy (on the page, or `GET .../validation-policy` of a task) names
-the rule each definition comes from.
+The effective policy (on the page, or `GET .../validation-policy` of a task)
+names the workflow each definition comes from.
 
-A workflow can require definitions in the same terms, with its
-[`require_tests` blocks](workflows.md#requiring-tests). The rules and those
-blocks count together: in what a trigger queues, in the effective policy, in the
-state of a task and the gate below, and in what agents are told.
+## Upgrading from validation rules
+
+Aurora used to have rules of its own beside the workflows. The upgrade turns
+them into workflows, one for each scope: **Tests for the project**, **Tests for
+area …** and **Tests for KEY-n**. They are on, queue the same runs, and only the
+events the rules had not handled yet reach them. A project without rules gets
+none. The routes that wrote rules are gone.
+
+Workflows that already required tests beside rules are still resolved apart
+from the converted ones until they are edited: a `replace` in them drops nothing
+a converted workflow asks for, and the reverse.
 
 ## Triggers
 
@@ -133,11 +139,12 @@ state of a task and the gate below, and in what agents are told.
 | `manual` | The owner asks | The task's newest revision |
 | `workflow` | A workflow's [test block](workflows.md#running-a-test) | The event's revision, else the task's newest |
 
-No rule names `workflow`; the block is what makes its runs due.
+No `require_tests` block names `workflow`; the test block is what makes its runs
+due.
 
 For an automatic trigger the areas are those of the changed files. When the
 files are unknown or only partly recorded, the task's declared areas and the
-project's rules count too.
+project's blocks count too.
 
 At an initiative's completion, one batch tests the newest integration result
 among its completed tasks and lists as `covered` the tasks whose newest revision
@@ -147,12 +154,12 @@ own revision.
 
 The owner can also start runs by hand: **Run now** with "Everything the policy
 lists by hand" queues the `manual` definitions, and choosing one definition runs
-it whether or not a rule names it. **Run again** repeats a run's definition, as
+it whether or not a workflow names it. **Run again** repeats a run's definition, as
 it is defined now, on the same revision.
 
 A trigger queues one run per definition, revision, tested commit and trigger.
 Editing a definition therefore does not re-run it on an old revision; start it
-by hand. Rules apply from when they are written: earlier events are not
+by hand. A workflow counts from when it is turned on: earlier events are not
 replayed.
 
 ## Runs and states
@@ -190,8 +197,8 @@ required of a task. For each check the newest run on that revision counts.
 | `passed` | All required checks passed |
 
 A new revision makes an earlier pass stale; the task then names the revision
-that did pass (`stale_pass`). The state follows the current rules and enabled
-workflows, so adding a rule can turn a task `pending` with nothing queued. Start
+that did pass (`stale_pass`). The state follows the enabled workflows as they
+are now, so adding one can turn a task `pending` with nothing queued. Start
 that run by hand. A name a workflow requires that no definition has is
 `inconclusive`.
 
@@ -213,7 +220,7 @@ given." when it is left empty). A newer revision needs its own override. See
 
 ## What agents are told
 
-When an automatic rule or workflow block reaches a task, the first message of a run has a section
+When a workflow block of an automatic trigger reaches a task, the first message of a run has a section
 **Checks for this task**: what to run for a change, what to run before finishing
 and what is postponed to which trigger. It tells the agent to run those instead
 of the whole suite, unless the run's instructions ask for more. A custom
@@ -227,7 +234,7 @@ Agents can read and cannot change or start anything:
 |---|---|
 | `list_test_definitions` | The definitions |
 | `get_test_definition` | One, by name |
-| `get_validation_policy` | A task's own rules and effective policy |
+| `get_validation_policy` | What is required of a task alone and its effective policy |
 | `get_issue` | Includes the task's `validation` state |
 
 A check an agent runs in its own working copy is not recorded as a validation
@@ -242,8 +249,8 @@ All paths are under `/api/v1/projects/{key}`. Details are in
 |---|---|---|
 | `GET`, `POST /test-definitions` | read: anyone; write: owner | List, create |
 | `GET`, `PATCH`, `DELETE /test-definitions/{id}` | read: anyone; write: owner | One definition |
-| `GET`, `PUT /validation-policy` | read: anyone; write: owner | Project and area rules |
-| `GET`, `PUT /issues/{number}/validation-policy` | read: anyone; write: owner | Task rules and effective policy |
+| `GET /validation-policy` | anyone | What is required of the project and its areas |
+| `GET /issues/{number}/validation-policy` | anyone | A task's effective policy |
 | `GET /validation-runs`, `GET /validation-runs/{id}` | anyone | Runs; output only for one run |
 | `POST /validation-runs` | owner | Run a definition on a revision |
 | `POST /issues/{number}/validation-runs` | owner | Queue the `manual` checks |
@@ -310,31 +317,25 @@ Create each definition with `POST /api/v1/projects/{key}/test-definitions`:
  "timeout_seconds": 7200, "cost_class": "expensive"}
 ```
 
-Then write the rules with `PUT /api/v1/projects/{key}/validation-policy`. First
-the project's:
+Then create a workflow with `POST /api/v1/projects/{key}/workflows` and turn it
+on with `POST .../workflows/checks/enable`:
 
 ```json
-{"rules": [
-  {"trigger": "revision", "definitions": ["compile"]},
-  {"trigger": "initiative_completion", "definitions": ["test-all"]}
-]}
-```
-
-And one request for each area:
-
-```json
-{"area": "crates/aurora-store",
- "rules": [{"trigger": "revision", "definitions": ["test-store"]}]}
-```
-
-```json
-{"area": "crates/aurora-exec",
- "rules": [{"trigger": "revision", "definitions": ["test-exec"]}]}
-```
-
-```json
-{"area": "crates/aurora",
- "rules": [{"trigger": "revision", "definitions": ["test-server"]}]}
+{"definition": {"name": "checks", "links": [
+  {"key": "compile", "on": "change.revision_added",
+   "action": {"kind": "require_tests", "definitions": ["compile"]}},
+  {"key": "all", "on": "initiative.completed",
+   "action": {"kind": "require_tests", "definitions": ["test-all"]}},
+  {"key": "store", "on": "change.revision_added",
+   "action": {"kind": "require_tests", "definitions": ["test-store"],
+              "area": "crates/aurora-store"}},
+  {"key": "exec", "on": "change.revision_added",
+   "action": {"kind": "require_tests", "definitions": ["test-exec"],
+              "area": "crates/aurora-exec"}},
+  {"key": "server", "on": "change.revision_added",
+   "action": {"kind": "require_tests", "definitions": ["test-server"],
+              "area": "crates/aurora"}}
+]}}
 ```
 
 A change under `crates/aurora-store` now runs `compile` and `test-store`. A

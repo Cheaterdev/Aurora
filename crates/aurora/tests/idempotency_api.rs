@@ -2208,26 +2208,6 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("{p}/test-definitions/1"),
             200,
         ),
-        sample(
-            "PUT",
-            "/projects/{key}/validation-policy",
-            &format!("{p}/validation-policy"),
-            200,
-        )
-        .body(
-            json!({"rules": [{"trigger": "manual", "mode": "replace"}]}),
-            json!({"rules": [{"trigger": "revision", "mode": "replace"}]}),
-        ),
-        sample(
-            "PUT",
-            "/projects/{key}/issues/{number}/validation-policy",
-            &format!("{p}/issues/1/validation-policy"),
-            200,
-        )
-        .body(
-            json!({"rules": [{"trigger": "manual", "mode": "replace"}]}),
-            json!({"rules": [{"trigger": "revision", "mode": "replace"}]}),
-        ),
         // Project REV has a repository set and change revisions: 2 is REV-1's,
         // after the integration world's. Its definition is the second made.
         sample(
@@ -2250,16 +2230,28 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"definition_id": 2, "revision_id": 2}),
             json!({"definition_id": 2, "revision_id": 3}),
         ),
+        // What the run by hand below starts, and what the override below skips.
         sample(
-            "PUT",
-            "/projects/{key}/validation-policy",
-            "/projects/REV/validation-policy",
-            200,
+            "POST",
+            "/projects/{key}/workflows",
+            "/projects/REV/workflows",
+            201,
         )
         .body(
-            json!({"rules": [{"trigger": "manual", "definitions": ["unit"]},
-                             {"trigger": "task_completion", "definitions": ["unit"]}]}),
-            json!({"rules": [{"trigger": "manual", "definitions": ["lint"]}]}),
+            json!({"definition": {"name": "tests", "links": [
+                {"key": "r", "on": "validation.requested",
+                 "action": {"kind": "require_tests", "definitions": ["unit"]}},
+                {"key": "c", "on": "issue.completed",
+                 "action": {"kind": "require_tests", "definitions": ["unit"]}}]}}),
+            json!({"definition": {"name": "other", "links": [
+                {"key": "r", "on": "validation.requested",
+                 "action": {"kind": "require_tests", "definitions": ["lint"]}}]}}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/workflows/{name}/enable",
+            "/projects/REV/workflows/tests/enable",
+            200,
         ),
         sample(
             "POST",

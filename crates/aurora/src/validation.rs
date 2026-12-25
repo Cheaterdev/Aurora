@@ -85,11 +85,6 @@ impl Validations {
         }
         remove_left_over(store).await;
 
-        if store.read(validation_triggers::unregistered).await? {
-            store
-                .write_background(move |tx| validation_triggers::register_consumer(tx, now))
-                .await?;
-        }
         let (this, events) = (self.clone(), store.clone());
         crate::supervise::spawn_supervised("validation triggers", async move {
             this.follow_events(events).await;

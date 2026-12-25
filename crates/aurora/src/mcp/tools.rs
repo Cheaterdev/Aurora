@@ -732,7 +732,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_validation_policy",
-            "Which checks a task needs and when: for each trigger (revision, task_completion, initiative_completion, manual) the test definitions to run, those postponed to a later trigger, and the project, area or task rule each comes from. Also the task's own rules. Do not run postponed checks early. Reading only: the owner changes the policy.",
+            "Which checks a task needs and when: for each trigger (revision, task_completion, initiative_completion, manual) the test definitions to run, those postponed to a later trigger, and the scope (project, area or task) and workflow each comes from. Also what is required of this task alone. Do not run postponed checks early. Reading only: it follows from the project's workflows, which only the owner can change for tests.",
             object(issue_props(), &[]),
         ),
         write_spec(

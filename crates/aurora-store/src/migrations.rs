@@ -557,12 +557,19 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "cycles",
         sql: include_str!("../migrations/0109_cycles.sql"),
     },
+    Migration {
+        version: 110,
+        name: VALIDATION_RULES_INTO_WORKFLOWS,
+        sql: include_str!("../migrations/0110_validation_rules_into_workflows.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].
 const IDEAS_INTO_INITIATIVES: &str = "ideas_into_initiatives";
 /// Likewise: see `workflows/switch.rs`.
 const RULES_INTO_WORKFLOWS: &str = "rules_into_workflows";
+/// Likewise: see `workflows/validation_switch.rs`.
+const VALIDATION_RULES_INTO_WORKFLOWS: &str = "validation_rules_into_workflows";
 
 /// The schema version this binary produces and understands.
 pub fn latest_version() -> i64 {
@@ -628,6 +635,9 @@ pub(crate) fn migrate(
         }
         if migration.name == RULES_INTO_WORKFLOWS {
             crate::workflows::switch::run(&tx)?;
+        }
+        if migration.name == VALIDATION_RULES_INTO_WORKFLOWS {
+            crate::workflows::validation_switch::run(&tx)?;
         }
         crate::failpoints::hit(crate::failpoints::Point::MidMigration);
         tx.execute(

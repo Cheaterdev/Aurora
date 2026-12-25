@@ -1,30 +1,13 @@
-//! REST handlers for the validation policy. The rules live in
-//! `aurora_store::validation_policy`.
+//! REST handlers for reading the validation policy, which
+//! `aurora_store::validation_policy` works out from the workflows.
 
-use aurora_store::auth::Principal;
-use aurora_store::validation_policy::{self, Rule};
-use aurora_store::{Store, now_millis};
+use aurora_store::Store;
+use aurora_store::validation_policy;
+use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
-use serde::Deserialize;
 
-use crate::idem;
-use crate::routes::{ApiJson, ApiResult};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ScopeBody {
-    area: Option<String>,
-    rules: Vec<Rule>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TaskBody {
-    rules: Vec<Rule>,
-}
+use crate::routes::ApiResult;
 
 pub(crate) async fn get_project(
     State(store): State<Store>,
@@ -36,25 +19,6 @@ pub(crate) async fn get_project(
     Ok(Json(found).into_response())
 }
 
-pub(crate) async fn put_project(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path(key): Path<String>,
-    ApiJson(body): ApiJson<ScopeBody>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        validation_policy::set_rules(
-            tx,
-            now_millis(),
-            &actor,
-            &key,
-            body.area.as_deref(),
-            &body.rules,
-        )
-    })
-    .await
-}
-
 pub(crate) async fn get_task(
     State(store): State<Store>,
     Path((key, number)): Path<(String, i64)>,
@@ -63,16 +27,4 @@ pub(crate) async fn get_task(
         .read(move |c| validation_policy::task_policy(c, &key, number))
         .await?;
     Ok(Json(found).into_response())
-}
-
-pub(crate) async fn put_task(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, number)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<TaskBody>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        validation_policy::set_task_rules(tx, now_millis(), &actor, &key, number, &body.rules)
-    })
-    .await
 }
