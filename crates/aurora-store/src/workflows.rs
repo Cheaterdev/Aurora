@@ -213,6 +213,11 @@ fn read_only() -> Vec<String> {
     vec!["read".into()]
 }
 
+/// The `agent` of a `start_agent` block that starts whichever team has the card
+/// when the block acts. No user can be called this. While the card has no team
+/// the block waits for one.
+pub const CARD_TEAM: &str = "@card";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LinkAction {
@@ -287,7 +292,7 @@ pub enum LinkAction {
     },
     /// Blocks only: starts a run of an agent on the card, with no node.
     StartAgent {
-        /// The agent's name.
+        /// The agent's name, or [`CARD_TEAM`].
         agent: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
@@ -1246,6 +1251,15 @@ fn check_start_agent(
     );
     if let Err(err) = crate::prompt::check_template("message", message) {
         p.add(format!("{at}.action.message"), err.to_string());
+    }
+    if name == CARD_TEAM {
+        if context.is_some() {
+            p.add(
+                format!("{at}.action.context"),
+                "the card's team chooses its own context; remove this one",
+            );
+        }
+        return;
     }
     let Some(agent) = world.agents.get(&name.to_lowercase()) else {
         p.add(
@@ -3279,6 +3293,23 @@ mod tests {
             go.clone(),
         ));
         says(&found, "links[0].round_limit", "cycle");
+    }
+
+    #[test]
+    fn a_block_may_start_the_cards_team_without_naming_a_context() {
+        let mut raw = block(
+            "issue.moved",
+            json!({}),
+            json!({"kind": "start_agent", "agent": CARD_TEAM}),
+        );
+        raw["budget"] = json!({"max_runs_per_day": 1});
+        assert_eq!(block_problems(raw.clone()), Vec::<String>::new());
+        raw["links"][0]["action"]["context"] = json!("Main");
+        says(
+            &block_problems(raw),
+            "links[0].action.context",
+            "its own context",
+        );
     }
 
     #[test]

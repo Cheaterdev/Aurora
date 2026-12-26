@@ -1321,6 +1321,72 @@ async fn the_rule_firing_log_is_readable_on_the_workflows_page() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_card_waiting_for_its_team_says_so_and_the_editor_offers_the_cards_team() {
+    let server = Server::start().await;
+    // This server runs without the consumers.
+    server
+        .store
+        .write(|tx| {
+            aurora_store::workflow_engine::register_consumer(tx, aurora_store::now_millis())
+        })
+        .await
+        .unwrap();
+    new_issue(&server, "one").await;
+    let (_, columns) = server
+        .api("GET", "/projects/WEB/columns", Value::Null)
+        .await;
+    let todo = columns
+        .as_array()
+        .and_then(|all| all.iter().find(|c| c["state_type"] == "unstarted"))
+        .map(|c| c["id"].clone())
+        .expect("an unstarted column");
+    let definition = json!({"name": "todo", "budget": {"max_runs_per_day": 5}, "links": [
+        {"key": "go", "on": "issue.moved", "settle_seconds": 0,
+         "action": {"kind": "start_agent", "agent": "@card"}}]});
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/workflows",
+            json!({ "definition": definition }),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = server
+        .api("POST", "/projects/WEB/workflows/todo/enable", json!({}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let editor = server.page("/p/WEB/workflows/todo").await;
+    assert!(editor.body.contains("start the card"), "{}", editor.body);
+    assert!(editor.body.contains("The card&#39;s team") || editor.body.contains("The card's team"));
+
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/issues/1/move",
+            json!({ "column_id": todo }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    server
+        .store
+        .write(|tx| {
+            let now = aurora_store::now_millis();
+            while aurora_store::workflow_engine::step(tx, now, &NoAgents)?.more {}
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let card = server.page("/p/WEB/1").await;
+    assert!(
+        card.body.contains("id=\"upcoming-starts\""),
+        "{}",
+        card.body
+    );
+    assert!(card.body.contains("This card has no team"));
+    server.shutdown().await;
+}
+
 /// For an engine run whose workflows start no agent.
 struct NoAgents;
 

@@ -3049,7 +3049,8 @@ mark {
   margin: 0;
 }
 
-.issue > #why-blocked {
+.issue > #why-blocked,
+.issue > #upcoming-starts {
   margin-bottom: var(--space-4);
 }
 

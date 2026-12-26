@@ -18,7 +18,7 @@ use super::{
     ICON_ARCHIVE, ICON_BOARD, ICON_LINK, ICON_PENCIL, Lookup, activity_list, author_mark,
     body_pieces, card_editor, card_words, comment_count, comments_list, elapsed, fields, folded,
     original_section, output_panel, people_notice, relations, run_fragment, run_mark, runs_list,
-    started_by, state_icon, triage_chip, workflow_confirmations, workflow_limits,
+    started_by, state_icon, triage_chip, upcoming_starts, workflow_confirmations, workflow_limits,
 };
 
 const TASK: &str = "task";
@@ -176,6 +176,7 @@ fn task(data: &IssueData) -> Markup {
                 (workflow_confirmations(data))
                 (workflow_limits(data))
                 (blocks::section(&data.blocks, &data.project.key))
+                (upcoming_starts(data))
                 (people_notice(data))
                 div #card-read { (card_words(issue)) }
                 (card_editor(issue))

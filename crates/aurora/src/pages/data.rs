@@ -98,6 +98,8 @@ pub struct IssueData {
     pub limit_markers: Vec<aurora_store::workflow_engine::Firing>,
     /// Every block the execution gates hold on the card now.
     pub blocks: Vec<aurora_store::why_blocked::ActiveBlock>,
+    /// Runs a workflow is still to start on the card.
+    pub upcoming: Vec<aurora_store::workflow_engine::Upcoming>,
     /// Where the task stands with validation.
     pub validation: aurora_store::validation_gate::Validation,
     /// `confirmed`, `rejected`, `gone`, `dismissed` or `unmarked`, right after
@@ -979,6 +981,7 @@ pub fn load_issue(
         waiting_links: aurora_store::workflow_engine::waiting(conn, key, number)?,
         limit_markers: aurora_store::workflow_engine::limit_markers(conn, key, number)?,
         blocks: aurora_store::why_blocked::for_issue(conn, key, number)?.blocks,
+        upcoming: aurora_store::workflow_engine::upcoming(conn, key, number)?,
         validation: aurora_store::validation_gate::for_issue(conn, key, number)?,
         link_answer: None,
         revisions: aurora_store::changes::for_issue(conn, key, number)?

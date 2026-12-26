@@ -4402,6 +4402,49 @@ fn workflow_confirmations(data: &IssueData) -> Markup {
     }
 }
 
+/// The runs a workflow is still to start on this card, each with when, or
+/// what it waits for.
+fn upcoming_starts(data: &IssueData) -> Markup {
+    html! {
+        @if !data.upcoming.is_empty() {
+            div.alert #upcoming-starts role="status" aria-labelledby="upcoming-starts-heading" {
+                (shell::icon(listing::ICON_CLOCK))
+                h2 #upcoming-starts-heading { "Waiting to start" }
+                section {
+                    ul.why-blocked {
+                        @for start in &data.upcoming {
+                            li {
+                                p {
+                                    @match &start.who {
+                                        None => {
+                                            strong { "This card has no team, so nothing starts." }
+                                            " Give it a team to start the work."
+                                        }
+                                        Some(who) if start.paused => {
+                                            strong { (who) }
+                                            " starts once the workflow is resumed."
+                                        }
+                                        Some(who) => {
+                                            strong { (who) }
+                                            " starts at "
+                                            time datetime=(super::time::utc_iso(start.due))
+                                                data-ts=(start.due) {
+                                                (super::time::utc_text(start.due))
+                                            }
+                                            "."
+                                        }
+                                    }
+                                }
+                                p.meta { "Workflow " (start.workflow) ", link " (start.link) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The limit stops waiting on this card. Everyone sees them; only people get
 /// the button.
 fn workflow_limits(data: &IssueData) -> Markup {
@@ -4757,6 +4800,7 @@ pub fn card_page(data: &IssueData, tab: CardTab, panel: Markup) -> Markup {
                         (workflow_confirmations(data))
                         (workflow_limits(data))
                         (super::blocks::section(&data.blocks, key))
+                        (upcoming_starts(data))
                         (people_notice(data))
                         div.issue-grid {
                             div.issue-main {

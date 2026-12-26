@@ -15,6 +15,10 @@
 //! them; an action block, which has neither, acts as the automation user. A
 //! start for a batching node waits for its batch: see `batch`.
 //!
+//! A block that starts the card's team ([`CARD_TEAM`]) takes the team which has
+//! the card when it acts. While the card has none and stays where the event left
+//! it, the firing stays pending; [`upcoming`] says so.
+//!
 //! Blocks that follow a block without a wait or a confirmation are applied by
 //! its firing, all or none. The first one that waits or asks gets a firing of
 //! its own, recorded in the same transaction, which takes the rest with it.
@@ -66,7 +70,7 @@ use crate::workflow_auto_pause;
 use crate::workflow_check;
 use crate::workflow_limits;
 use crate::workflow_plan;
-use crate::workflows::{self, Branch, Link, LinkAction, Node, Workflow};
+use crate::workflows::{self, Branch, CARD_TEAM, Link, LinkAction, Node, Workflow};
 
 mod batch;
 mod dry_run;
@@ -186,6 +190,12 @@ impl Body {
     /// What this firing applies: its link and the blocks joined to it.
     fn segment(&self) -> impl Iterator<Item = &Link> {
         std::iter::once(&self.link).chain(self.chain.iter().take_while(|l| l.joined()))
+    }
+
+    fn starts_card_team(&self) -> bool {
+        self.segment().any(
+            |l| matches!(&l.action, LinkAction::StartAgent { agent, .. } if agent == CARD_TEAM),
+        )
     }
 }
 
@@ -1498,8 +1508,11 @@ fn record(
             .to
             .as_ref()
             .is_some_and(|to| batch::setting(workflow, to).is_some());
+    // And one waiting for a team, or it would act once per event when it gets
+    // one.
+    let for_team = body.starts_card_team();
     let waiting: Option<(i64, String)> =
-        if settle == 0 && workflow.paused.is_none() && !checking && !batched {
+        if settle == 0 && workflow.paused.is_none() && !checking && !batched && !for_team {
             None
         } else {
             tx.query_row(
@@ -1682,6 +1695,8 @@ struct Due {
     column_id: i64,
     assignee: Option<i64>,
     body: String,
+    /// When its settle time ends.
+    due: i64,
 }
 
 /// Why a due firing did not act.
@@ -1728,7 +1743,7 @@ enum Done {
 
 const DUE: &str = "SELECT f.id, f.workflow_id, f.link_key, f.project_id, p.key,
         COALESCE(f.issue_id, 0), f.latest_event_id, COALESCE(f.column_id, 0), f.assignee_id,
-        f.body_json, f.workflow_version, f.initiative_id
+        f.body_json, f.workflow_version, f.initiative_id, f.due
     FROM workflow_firing f JOIN project p ON p.id = f.project_id";
 
 fn due_row(r: &Row<'_>) -> rusqlite::Result<Due> {
@@ -1745,6 +1760,7 @@ fn due_row(r: &Row<'_>) -> rusqlite::Result<Due> {
         body: r.get(9)?,
         version: r.get(10)?,
         initiative: r.get(11)?,
+        due: r.get(12)?,
     })
 }
 
@@ -1787,13 +1803,61 @@ fn next_due(
         while let Some(row) = rows.next()? {
             let due = due_row(row)?;
             // The firings of a paused workflow wait.
-            if gate::ask(tx, &WorkflowPause, due.project_id, due.id)?.allowed() {
+            if !waits_for_team(tx, &due)?
+                && gate::ask(tx, &WorkflowPause, due.project_id, due.id)?.allowed()
+            {
                 found = Some(due);
                 break;
             }
         }
     }
     Ok(found)
+}
+
+/// Whether the firing is to start the card's team and there is none to start.
+/// Once the card has moved on, or the workflow is off, it is due as any other,
+/// to end as stale.
+fn waits_for_team(conn: &Connection, due: &Due) -> Result<bool, StoreError> {
+    if !serde_json::from_str::<Body>(&due.body).is_ok_and(|b| b.starts_card_team()) {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM issue i JOIN workflow w ON w.id = ?2 AND w.enabled = 1
+         WHERE i.id = ?1 AND i.assignee_id IS NULL AND i.archived = 0 AND i.column_id = ?3)",
+        params![due.issue_id, due.workflow_id, due.column_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The agent of the team which has the card, or why there is none to start.
+fn card_team(conn: &Connection, issue_id: i64) -> Result<Result<i64, String>, StoreError> {
+    let holder: Option<(i64, String, Option<i64>)> = conn
+        .query_row(
+            "SELECT u.id, u.name, a.id FROM issue i JOIN user u ON u.id = i.assignee_id
+             LEFT JOIN agent a ON a.user_id = u.id WHERE i.id = ?1",
+            [issue_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(match holder {
+        None => Err("the card has no team".to_string()),
+        Some((_, _, Some(agent))) => Ok(agent),
+        Some((user, name, None)) if crate::teams::is_human_team(conn, user)? => {
+            Err(crate::teams::no_run_note(&name))
+        }
+        Some((_, name, None)) => Err(format!("{name}, who has the card, is not a team")),
+    })
+}
+
+/// Whether the agent has a run on the card that is still going: giving a card to
+/// a team starts one by itself, unless the team's settings say otherwise.
+fn at_work(conn: &Connection, issue_id: i64, agent_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND agent_id = ?2
+         AND status IN ('queued', 'starting', 'running') AND question_id IS NULL)",
+        [issue_id, agent_id],
+        |r| r.get(0),
+    )?)
 }
 
 /// Decides one due firing.
@@ -2368,7 +2432,8 @@ fn act(
     if card.column_id != due.column_id {
         return stale("the card was moved or closed");
     }
-    if card.assignee != due.assignee {
+    // Whoever has the card now is the one to start.
+    if card.assignee != due.assignee && !body.starts_card_team() {
         return stale("the card was reassigned");
     }
     // A pass must not be taken for work that was never tested.
@@ -2959,9 +3024,32 @@ fn act_block(
             other => return Ok(other),
         }
     }
+    let mut starting = None;
+    if let Some((agent, context, message, Some((issue_id, number)))) = start {
+        let agent_id = if agent == CARD_TEAM {
+            match card_team(tx, issue_id)? {
+                Ok(id) => (!at_work(tx, issue_id, id)?).then_some(id),
+                Err(why) => return refused(&why),
+            }
+        } else {
+            let found: Option<i64> = tx
+                .query_row(
+                    "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
+                     WHERE u.name = ?1 COLLATE NOCASE",
+                    [agent],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(id) = found else {
+                return refused(&format!("unknown agent {agent:?}"));
+            };
+            Some(id)
+        };
+        starting = agent_id.map(|id| (id, context, message, number));
+    }
     // Asked before the run of a `start_agent` block is made: from then on the
     // budget would count it twice.
-    let asked = runs_asked(tx, before)?.saturating_add(i64::from(start.is_some()));
+    let asked = runs_asked(tx, before)?.saturating_add(i64::from(starting.is_some()));
     // A new card's title can bring a mention in that was not there to see.
     if asked > 0 && unbounded {
         return refused("this would start a run, and the workflow has no budget");
@@ -2978,18 +3066,7 @@ fn act_block(
         return Ok(Err(why));
     }
     let mut run = None;
-    if let Some((agent, context, message, Some((_, number)))) = start {
-        let agent_id: Option<i64> = tx
-            .query_row(
-                "SELECT a.id FROM agent a JOIN user u ON u.id = a.user_id
-                 WHERE u.name = ?1 COLLATE NOCASE",
-                [agent],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(agent_id) = agent_id else {
-            return refused(&format!("unknown agent {agent:?}"));
-        };
+    if let Some((agent_id, context, message, number)) = starting {
         let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
         // Inside `_under`: the run takes the limits of the run it answers.
         let made = starter.start_node(
@@ -3028,9 +3105,7 @@ fn act_block(
             run = Some(Box::new(made));
         } else if !workflow.unbudgeted() {
             // To a rule, the run another one started for the event is its own.
-            return refused(&format!(
-                "this event already started a run of agent {agent}"
-            ));
+            return refused("this event already started a run of that agent");
         }
     }
     Ok(Ok(Done::Board {
@@ -3560,6 +3635,9 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
                 format!("remove the label {}", label(*label_id)?)
             }
             LinkAction::SendWebhook { webhook } => format!("send it to the webhook {webhook}"),
+            LinkAction::StartAgent { agent, .. } if agent == CARD_TEAM => {
+                "start a run of the card's team".to_string()
+            }
             LinkAction::StartAgent { agent, .. } => format!("start a run of agent {agent}"),
             LinkAction::RunTest { definition } => format!("run the test {definition}"),
             LinkAction::RequireTests { .. } => "require tests".to_string(),
@@ -3572,6 +3650,86 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
         .map(|link| words(&link.action))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(all.join("; then "))
+}
+
+/// A start of a run that the card has coming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upcoming {
+    pub workflow: String,
+    pub link: String,
+    /// Who is to start: an agent's name. Absent while the card has no team.
+    pub who: Option<String>,
+    /// When the link's settle time ends.
+    pub due: i64,
+    pub paused: bool,
+}
+
+/// The starts still to come on a card: those a link holds back for its settle
+/// time, for a paused workflow, or for the card to get a team. What would end
+/// without a start is left out.
+pub fn upcoming(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<Vec<Upcoming>, StoreError> {
+    let pending: Vec<Due> = conn
+        .prepare(&format!(
+            "{DUE} JOIN issue i ON i.id = f.issue_id
+             WHERE p.key = ?1 AND i.number = ?2 AND f.state = 'pending'
+               AND i.archived = 0 AND i.column_id = f.column_id
+               AND NOT EXISTS (SELECT 1 FROM workflow_batch_item b WHERE b.firing_id = f.id)
+             ORDER BY f.due, f.id"
+        ))?
+        .query_map(params![project_key, number], due_row)?
+        .collect::<Result<_, _>>()?;
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workflows = workflows::enabled_workflows(conn, project_key)?;
+    let mut out = Vec::new();
+    for due in pending {
+        let Some(workflow) = workflows.iter().find(|w| w.id == due.workflow_id) else {
+            continue;
+        };
+        let Ok(body) = serde_json::from_str::<Body>(&due.body) else {
+            continue;
+        };
+        // It asks a person first, and is shown with what waits for one.
+        let asks = body.link.requires_confirmation && body.confirmed_by.is_none();
+        if asks || held(conn, due.issue_id, workflow)? {
+            continue;
+        }
+        let Some(agent) = body.segment().find_map(|l| match &l.action {
+            LinkAction::StartAgent { agent, .. } => Some(agent.clone()),
+            LinkAction::StartNode | LinkAction::Delegate => {
+                body.node.as_ref().map(|n| n.agent.clone())
+            }
+            _ => None,
+        }) else {
+            continue;
+        };
+        let who = if agent != CARD_TEAM {
+            Some(agent)
+        } else {
+            match card_team(conn, due.issue_id)? {
+                Ok(id) if !at_work(conn, due.issue_id, id)? => Some(conn.query_row(
+                    "SELECT u.name FROM agent a JOIN user u ON u.id = a.user_id WHERE a.id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )?),
+                Err(_) if waits_for_team(conn, &due)? => None,
+                _ => continue,
+            }
+        };
+        out.push(Upcoming {
+            workflow: workflow.definition.name.clone(),
+            link: due.link_key,
+            who,
+            due: due.due,
+            paused: workflow.paused.is_some(),
+        });
+    }
+    Ok(out)
 }
 
 /// The firings on a card that wait for a person.

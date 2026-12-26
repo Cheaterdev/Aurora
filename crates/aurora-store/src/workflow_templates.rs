@@ -23,8 +23,8 @@ use crate::agents::{self, NewAgent};
 use crate::auth::Principal;
 use crate::projects::{Project, invalid};
 use crate::workflows::{
-    self, Draft, Edit, LinkAction, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS,
-    Workflow,
+    self, CARD_TEAM, Draft, Edit, LinkAction, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_CHARS,
+    MAX_NAME_CHARS, Workflow,
 };
 
 /// Given instead of a file, means the template shipped with Aurora.
@@ -284,7 +284,8 @@ fn each_reference(def: &mut Map<String, Value>, swap: &mut Swap<'_>) -> Result<(
             let value = link
                 .get_mut("action")
                 .and_then(|action| action.get_mut(field))
-                .filter(|v| !v.is_null());
+                // The card's team means the same in every project.
+                .filter(|v| !v.is_null() && v.as_str() != Some(CARD_TEAM));
             if let Some(value) = value {
                 let place = Place {
                     path: format!("links[{i}].action.{field}"),
@@ -562,7 +563,7 @@ pub fn export(
                     "a context of an agent cannot be carried to another project; remove it first",
                 ));
             }
-            LinkAction::StartAgent { agent, .. } => Some(agent.clone()),
+            LinkAction::StartAgent { agent, .. } => Some(agent.clone()).filter(|a| a != CARD_TEAM),
             LinkAction::RequireTests { issue: Some(_), .. } => {
                 return Err(refused(
                     &format!("links[{i}].action.issue"),
@@ -1084,7 +1085,9 @@ fn block_agent(
             .iter()
             .find(|l| Some(l.key.as_str()) == key);
         match here.map(|l| &l.action) {
-            Some(LinkAction::StartAgent { agent, .. }) => return Ok(Some(agent.clone())),
+            Some(LinkAction::StartAgent { agent, .. }) if agent != CARD_TEAM => {
+                return Ok(Some(agent.clone()));
+            }
             Some(LinkAction::Assign {
                 assignee_id: Some(id),
             }) => {

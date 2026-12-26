@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use aurora_store::idea_planner;
 use aurora_store::workflow_layout::{BLOCK, Layout, START};
-use aurora_store::workflows::Problem;
+use aurora_store::workflows::{CARD_TEAM, Problem};
 use maud::{Markup, html};
 use serde_json::Value;
 
@@ -116,6 +116,7 @@ pub fn action_icon(kind: &str) -> &'static str {
 fn block_words(link: &Value) -> String {
     let action = link.get("action").unwrap_or(&Value::Null);
     match text(action, "kind") {
+        "start_agent" if text(action, "agent") == CARD_TEAM => "start the card's team".to_string(),
         "start_agent" if !text(action, "agent").is_empty() => {
             format!("start {}", text(action, "agent"))
         }

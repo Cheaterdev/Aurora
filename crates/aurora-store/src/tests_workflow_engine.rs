@@ -16,6 +16,7 @@ mod actions;
 mod auto_pause;
 mod batch;
 mod blocks;
+mod card_team;
 mod check;
 mod completed;
 mod confirm;

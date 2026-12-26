@@ -8,7 +8,7 @@ use aurora_store::automations::TRIGGERS;
 use aurora_store::idea_planner;
 use aurora_store::validation_policy::Trigger;
 use aurora_store::workflow_checks::EVENTS;
-use aurora_store::workflows::{Problem, RIGHTS};
+use aurora_store::workflows::{CARD_TEAM, Problem, RIGHTS};
 use serde_json::{Map, Value, json};
 
 use super::workflow_canvas::{action_words, capital, is_block, items, text, trigger_words};
@@ -265,7 +265,12 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             ),
             labelled(f("action.assignee_id", "Assign to", Kind::Assignee), people),
             labelled(f("action.label_id", "Label", Int), by_id(&choices.labels)),
-            chosen(f("action.agent", "Team", Required), choices.agents.clone()),
+            labelled(
+                f("action.agent", "Team", Required),
+                std::iter::once((CARD_TEAM.to_string(), "The card's team".to_string()))
+                    .chain(choices.agents.iter().map(|a| (a.clone(), a.clone())))
+                    .collect(),
+            ),
             f("action.context", "Context", Text),
             f("action.message", "What to tell the agent", Long),
             chosen(
