@@ -136,7 +136,77 @@ fn clean_description(text: &str) -> Result<String, StoreError> {
     Ok(text.to_string())
 }
 
+/// A team or a user as a caller names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Named {
+    Id(i64),
+    Name(String),
+}
+
+/// Which team holds a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Brief {
+    pub user_id: i64,
+    pub name: String,
+    pub sort: TeamSort,
+}
+
 // ---- reading ----
+
+/// The enabled user called `name` (any ASCII case): a team or anyone else.
+pub fn user_named(conn: &Connection, name: &str) -> Result<i64, StoreError> {
+    conn.query_row(
+        "SELECT id FROM user WHERE name = ?1 COLLATE NOCASE AND disabled = 0",
+        [name.trim()],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| invalid(format!("no user or team named {name:?}")))
+}
+
+/// The user id of the team `wanted`. A person's name is not their team's.
+pub fn find(conn: &Connection, wanted: &Named) -> Result<i64, StoreError> {
+    let (id, name) = match wanted {
+        Named::Id(id) => (Some(*id), None),
+        Named::Name(name) => (None, Some(name.trim())),
+    };
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT u.id FROM user u
+             WHERE (u.id = ?1 OR u.name = ?2 COLLATE NOCASE)
+               AND (u.id IN (SELECT user_id FROM agent)
+                    OR u.id IN (SELECT user_id FROM human_team))",
+            params![id, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    found.ok_or_else(|| not_found("team"))
+}
+
+/// `None` for a user that is not a team.
+pub fn brief(conn: &Connection, user_id: i64) -> Result<Option<Brief>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT u.name, h.user_id IS NOT NULL FROM user u
+             LEFT JOIN agent a ON a.user_id = u.id
+             LEFT JOIN human_team h ON h.user_id = u.id
+             WHERE u.id = ?1 AND (a.id IS NOT NULL OR h.user_id IS NOT NULL)",
+            [user_id],
+            |row| {
+                Ok(Brief {
+                    user_id,
+                    name: row.get(0)?,
+                    sort: if row.get::<_, bool>(1)? {
+                        TeamSort::Human
+                    } else {
+                        TeamSort::Agent
+                    },
+                })
+            },
+        )
+        .optional()?)
+}
 
 /// Whether the user stands for a human team.
 pub fn is_human_team(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
@@ -540,6 +610,17 @@ pub fn update(
         tx.execute(sql, params![duty.as_str(), user_id])?;
     }
     if let Some(members) = &patch.members {
+        // Cards given to the person go to this team, so it stays theirs alone.
+        let person: Option<i64> = tx.query_row(
+            "SELECT (SELECT personal_of FROM human_team WHERE user_id = ?1)",
+            [user_id],
+            |row| row.get(0),
+        )?;
+        if person.is_some_and(|person| members.is_empty() || members.iter().any(|m| *m != person)) {
+            return Err(invalid(
+                "a person's own team has that person and no one else",
+            ));
+        }
         // A member disabled since they joined may stay.
         let kept: BTreeSet<i64> = before.members.iter().map(|m| m.user_id).collect();
         let added: Vec<i64> = members

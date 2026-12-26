@@ -24,7 +24,7 @@ pub struct Notification {
     /// A run's outcome (`needs_person`, `limit_reached`, `failed`,
     /// `interrupted` or `stopped_by_budget`), `confirmation`, `workflow_limit`,
     /// `workflow_paused`, `triage_stuck`, `removal_reminder`, `idea_questions`,
-    /// `idea_breakdown` or `review_comment`.
+    /// `idea_breakdown`, `review_comment` or `mention`.
     pub kind: String,
     /// Present for the run kinds only, as is `outcome`.
     pub run_id: Option<i64>,
@@ -120,6 +120,29 @@ pub(crate) fn add_for_review_comment(
     Ok(())
 }
 
+/// Tells the members of the human team `team` that a comment mentions it; once
+/// per person and comment, and not the author.
+pub(crate) fn add_for_mention(
+    tx: &Transaction<'_>,
+    now: i64,
+    comment_id: i64,
+    issue_id: i64,
+    team: i64,
+    author: i64,
+    message: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO notification
+             (user_id, comment_id, issue_id, message, kind, created)
+         SELECT u.id, ?1, ?2, ?3, 'mention', ?4
+         FROM human_team_member m JOIN user u ON u.id = m.user_id
+         WHERE m.team_user_id = ?5 AND u.disabled = 0 AND u.id <> ?6
+         ORDER BY u.id",
+        params![comment_id, issue_id, message, now, team, author],
+    )?;
+    Ok(())
+}
+
 /// The person's notifications, newest first. The reason of a confirmation says
 /// what became of it.
 pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreError> {
@@ -129,7 +152,8 @@ pub fn list(conn: &Connection, user_id: i64) -> Result<Vec<Notification>, StoreE
                 CASE WHEN n.run_id IS NOT NULL THEN n.kind END,
                 CASE WHEN n.kind IN
                           ('workflow_paused', 'triage_stuck', 'removal_reminder',
-                           'idea_questions', 'idea_breakdown', 'review_comment') THEN n.message
+                           'idea_questions', 'idea_breakdown', 'review_comment', 'mention')
+                          THEN n.message
                      WHEN n.run_id IS NOT NULL THEN r.outcome_reason
                      ELSE 'workflow \"' || f.workflow_name || '\", link \"' || f.link_key || '\": '
                           || CASE

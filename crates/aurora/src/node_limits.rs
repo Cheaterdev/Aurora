@@ -73,7 +73,11 @@ fn given(body: Option<&Value>, field: &str) -> bool {
 
 fn create_card(project: Option<&str>, body: Option<&Value>) -> Call {
     let call = Call::new("create_cards", project, Reach::Wide).writing(body, "description");
-    if given(body, "assignee_id") || given(body, "assignee") {
+    // A follow-up asked of a `team` is assigned to it.
+    if ["assignee_id", "assignee", "team"]
+        .iter()
+        .any(|field| given(body, field))
+    {
         call.and("delegate")
     } else {
         call
@@ -130,7 +134,7 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
         ["projects", _, "webhooks", ..] => return None,
         ["projects", key, ..] if read => Call::new("read", Some(key), Reach::Wide),
         [
-            "search" | "events" | "runs" | "queue" | "usage" | "agents" | "inbox",
+            "search" | "events" | "runs" | "queue" | "usage" | "agents" | "teams" | "inbox",
             ..,
         ] if read => Call::new("read", None, Reach::Wide),
         ["contexts", ..] if read => Call::new("read", None, Reach::Wide),
@@ -172,7 +176,9 @@ pub(crate) fn rest_call(method: &Method, path: &str, body: Option<&Value>) -> Op
             "questions" | "proposal" | "discovery",
         ] if post => Call::new("plan_ideas", Some(key), Reach::Wide),
         // Handing the card on is the only edit a right covers.
-        ["projects", key, "issues", n] if patch && only(body, &["assignee_id"], &[]) => {
+        ["projects", key, "issues", n]
+            if patch && only(body, &["assignee_id", "assignee"], &[]) =>
+        {
             Call::new("delegate", Some(key), Reach::Card(n.parse().ok()?))
         }
         ["projects", key, "comments", _] if patch || delete => {
@@ -212,6 +218,8 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "get_idea_evaluation"
         | "list_idea_approvers"
         | "list_agents"
+        | "list_teams"
+        | "get_team"
         | "get_usage"
         | "list_runs"
         | "get_run"

@@ -27,7 +27,8 @@
 //! containing other characters (spaces) cannot be mentioned. Unknown names
 //! stay plain text. Creating a comment emits one `mention.created` per
 //! distinct user (the author included: nothing is special-cased); an edit
-//! emits it only for users added by that edit.
+//! emits it only for users added by that edit. A mention of a human team (event
+//! `user_kind` `team`) also notifies its members, the author excepted.
 //!
 //! # Events
 //!
@@ -54,6 +55,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::links::IssueRef;
+use crate::notifications;
 use crate::projects::{Project, Rejection, emit, get_project, invalid, not_found};
 
 pub const MAX_BODY_CHARS: usize = 20_000;
@@ -182,7 +184,12 @@ struct Mentionable {
 
 /// Existing, enabled users by ASCII-lowercased name.
 fn mentionable_users(conn: &Connection) -> Result<HashMap<String, Mentionable>, StoreError> {
-    let mut stmt = conn.prepare("SELECT id, name, kind FROM user WHERE disabled = 0")?;
+    // A team of people is of the kind `team`, which starts no run.
+    let mut stmt = conn.prepare(
+        "SELECT id, name,
+                CASE WHEN id IN (SELECT user_id FROM human_team) THEN 'team' ELSE kind END
+         FROM user WHERE disabled = 0",
+    )?;
     let rows = stmt
         .query_map([], |row| {
             Ok(Mentionable {
@@ -473,6 +480,24 @@ fn emit_mention(
     body: &str,
 ) -> Result<(), StoreError> {
     let issue = &comment.issue;
+    if user.kind == "team" {
+        let message = format!(
+            "{} mentioned {} on {}: {}",
+            comment.author.name,
+            user.name,
+            issue.identifier,
+            snippet(body)
+        );
+        notifications::add_for_mention(
+            tx,
+            now,
+            comment.id,
+            issue_id,
+            user.id,
+            comment.author.id,
+            &message,
+        )?;
+    }
     emit(
         tx,
         now,

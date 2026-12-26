@@ -214,7 +214,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
-| `create_follow_up` | ISSUE, **context_id**, **title**, description, type_id, priority, request_id | no | - |
+| `create_follow_up` | ISSUE, team, context_id, **title**, description, type_id, priority, request_id | no | - |
 | `get_issue_areas` | ISSUE | yes | - |
 | `get_change` | ISSUE | yes | issues.read |
 | `get_change_files` | ISSUE, revision | yes | issues.read |
@@ -281,6 +281,9 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_idea_approvers` | **project** | yes | - |
 | `set_idea_approver` | **project**, **user_id**, **approver**, request_id | no | - |
 | `list_agents` | none | yes | - |
+| `list_teams` | none | yes | - |
+| `get_team` | **team** | yes | - |
+| `save_team` | team, sort, name, description, duty, members, areas, command, args, projects, model, instructions, work_dir, role, on_assign, on_mention, enabled, max_concurrent, timeout_seconds, request_id | no | - |
 | `get_usage` | from, to | yes | - |
 | `list_runs` | issue, project, outcome, limit, offset | yes | - |
 | `get_run` | **id** | yes | - |
@@ -366,7 +369,7 @@ a task" in `api.md`). A card that covers requirements of an idea also has
 
 `project`, `title`; optional `description`, `type_id` or `type` (needed unless
 the project has one type), `column_id` / `column` / `state_type` (default first
-backlog column), `assignee_id` or `assignee` (user name), `context_id`, `parent`, `initiative`
+backlog column), `assignee_id` or `assignee` (team or user name; a person means their own team), `context_id`, `parent`, `initiative`
 (id), `priority` (`urgent`, `high`, `medium`, `low`), `labels` (ids or names),
 `request_id`. Returns the issue detail.
 
@@ -553,11 +556,12 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 
 ### `create_follow_up`
 
-`issue` or `project` + `number` of the task that needs the work, `context_id` of
-the context that is to do it, `title`, and optionally `description`, `type_id`,
-`priority` and `request_id`. Makes a task in that context which blocks this one.
-Asking again with the same context and title returns the open one (`created:
-false`). See `POST .../follow-ups` in [api.md](api.md).
+`issue` or `project` + `number` of the task that needs the work, `team` (user id
+or name) or `context_id` of who is to do it, `title`, and optionally
+`description`, `type_id`, `priority` and `request_id`. Makes a task for them
+which blocks this one; with `team` it is assigned to that team, and `context_id`
+picks among the areas it owns. Asking again the same with the same title returns
+the open one (`created: false`). See `POST .../follow-ups` in [api.md](api.md).
 
 ```json
 {"name": "create_follow_up", "arguments": {"issue": "DEMO-12", "context_id": 3, "title": "Add the due date column"}}
@@ -983,6 +987,25 @@ is refused.
 ### `set_idea_approver`
 
 `project`, `user_id`, `approver` (true or false). Owner only.
+
+### `list_teams`
+
+No arguments. Read only. Every agent team and human team, as `GET
+/api/v1/teams` in [api.md](api.md).
+
+### `get_team`
+
+`team` (user id or name). Read only.
+
+### `save_team`
+
+Without `team` it makes one and needs `sort` (`agent` or `human`); with `team`
+it changes that one. Owner only. The fields are those of `POST` and `PATCH
+/api/v1/teams` in [api.md](api.md).
+
+```json
+{"name": "save_team", "arguments": {"sort": "human", "name": "designers", "members": ["alice"]}}
+```
 
 ### `list_agents`
 

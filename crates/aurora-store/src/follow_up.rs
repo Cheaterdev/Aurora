@@ -9,12 +9,16 @@ use crate::auth::Principal;
 use crate::issues::{self, IssueDetail, NewIssue, Priority};
 use crate::links;
 use crate::projects::{get_project, invalid};
+use crate::teams::{self, Named};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FollowUp {
-    /// The context that is to do the work.
-    pub context_id: i64,
+    /// The team that is to do the work, by user id or name.
+    pub team: Option<Named>,
+    /// The context that is to do the work. Without `team` it is required; with
+    /// one it picks among the areas the team owns here.
+    pub context_id: Option<i64>,
     pub title: String,
     pub description: Option<String>,
     /// Defaults to the waiting task's type.
@@ -29,9 +33,37 @@ pub struct Made {
     pub issue: IssueDetail,
 }
 
-/// Asks `wanted.context_id` for work that task `number` waits on. Asking again
-/// with the same context and title returns the task already made while it is
-/// open, so a repeat without a request id makes no second one.
+/// The context the task for `team` gets: the area it owns in the project, if
+/// any. `wanted` picks one when it owns several.
+fn area_of(
+    conn: &Connection,
+    team: i64,
+    project_id: i64,
+    wanted: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    let owned = conn
+        .prepare(
+            "SELECT id FROM project_context
+             WHERE team_user_id = ?1 AND project_id = ?2 AND archived = 0 ORDER BY id",
+        )?
+        .query_map([team, project_id], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    match (wanted, owned.as_slice()) {
+        (Some(id), _) if owned.contains(&id) => Ok(Some(id)),
+        (Some(id), _) => Err(invalid(format!(
+            "context {id} is not an area of that team in this project"
+        ))),
+        (None, []) => Ok(None),
+        (None, [only]) => Ok(Some(*only)),
+        (None, _) => Err(invalid(format!(
+            "that team owns several areas here; say which with context_id, one of {owned:?}"
+        ))),
+    }
+}
+
+/// Asks a team, or the context `wanted.context_id`, for work that task `number`
+/// waits on. Asking the same again with the same title returns the task already
+/// made while it is open, so a repeat without a request id makes no second one.
 pub fn create(
     tx: &Transaction<'_>,
     now: i64,
@@ -42,10 +74,27 @@ pub fn create(
 ) -> Result<Made, StoreError> {
     let waiting = issues::get_issue(tx, key, number)?.issue;
     let project = get_project(tx, key)?;
-    crate::project_contexts::check_tag(tx, project.id, wanted.context_id)?;
-    if waiting.context_id == Some(wanted.context_id) {
+    let team = wanted
+        .team
+        .as_ref()
+        .map(|named| teams::find(tx, named))
+        .transpose()?;
+    let context = match (team, wanted.context_id) {
+        (Some(team), context) => area_of(tx, team, project.id, context)?,
+        (None, Some(context)) => {
+            crate::project_contexts::check_tag(tx, project.id, context)?;
+            Some(context)
+        }
+        (None, None) => return Err(invalid("say whom to ask: team or context_id")),
+    };
+    if context.is_some() && waiting.context_id == context {
         return Err(invalid(
             "that is this task's own context; a follow-up is for work in another one",
+        ));
+    }
+    if context.is_none() && team == waiting.assignee_id {
+        return Err(invalid(
+            "that is this task's own team; a follow-up is for work of another one",
         ));
     }
     let open: Option<i64> = tx
@@ -53,11 +102,12 @@ pub fn create(
             "SELECT n.number FROM issue_link l
              JOIN issue n ON n.id = l.from_issue_id
              JOIN \"column\" c ON c.id = n.column_id
-             WHERE l.to_issue_id = ?1 AND l.kind = 'blocks' AND n.context_id = ?2
+             WHERE l.to_issue_id = ?1 AND l.kind = 'blocks' AND n.context_id IS ?2
+               AND (?4 IS NULL OR n.assignee_id = ?4)
                AND n.title = ?3 AND n.archived = 0
                AND c.state_type NOT IN ('completed', 'canceled')
              ORDER BY n.number LIMIT 1",
-            params![waiting.id, wanted.context_id, wanted.title.trim()],
+            params![waiting.id, context, wanted.title.trim(), team],
             |row| row.get(0),
         )
         .optional()?;
@@ -71,7 +121,8 @@ pub fn create(
         title: wanted.title,
         description: wanted.description,
         type_id: wanted.type_id.or(Some(waiting.type_id)),
-        context_id: Some(wanted.context_id),
+        context_id: context,
+        assignee_id: team,
         priority: wanted.priority,
         ..NewIssue::default()
     };

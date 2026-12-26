@@ -37,6 +37,7 @@ use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::{self, Git, Provider};
 use crate::ideas;
+use crate::teams::{self, Assigning};
 use crate::{
     agents, areas, artifacts, auth, automations, contexts, dashboards, extensions, idem, inbox,
     markdown, notes, prompts, runs, test_definitions, validation, validation_policy, webhooks,
@@ -134,6 +135,16 @@ fn api_tables() -> (Table, Table) {
             "/users",
             &["GET", "POST"],
             get(auth::list_users).post(auth::create_user),
+        )
+        .route(
+            "/teams",
+            &["GET", "POST"],
+            get(teams::list_teams).post(teams::create_team),
+        )
+        .route(
+            "/teams/{team}",
+            &["GET", "PATCH"],
+            get(teams::get_team).patch(teams::update_team),
         )
         .route(
             "/agents",
@@ -1807,10 +1818,15 @@ async fn create_issue(
     State(store): State<Store>,
     Extension(actor): Extension<Principal>,
     Path(key): Path<String>,
-    ApiJson(body): ApiJson<NewIssue>,
+    ApiJson(body): ApiJson<Assigning<NewIssue>>,
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::CREATED, move |tx| {
-        issues::create_issue(tx, now_millis(), &actor, &key, body)
+        let assignee = body.assignee_id(tx)?;
+        let mut new = body.rest;
+        if let Some(assignee) = assignee {
+            new.assignee_id = assignee;
+        }
+        issues::create_issue(tx, now_millis(), &actor, &key, new)
     })
     .await
 }
@@ -1848,10 +1864,15 @@ async fn update_issue(
     State(store): State<Store>,
     Extension(actor): Extension<Principal>,
     Path((key, number)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<IssuePatch>,
+    ApiJson(body): ApiJson<Assigning<IssuePatch>>,
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
-        issues::update_issue(tx, now_millis(), &actor, &key, number, body)
+        let assignee = body.assignee_id(tx)?;
+        let mut patch = body.rest;
+        if assignee.is_some() {
+            patch.assignee_id = assignee;
+        }
+        issues::update_issue(tx, now_millis(), &actor, &key, number, patch)
     })
     .await
 }

@@ -512,6 +512,17 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/documents/{id}/links` | Writer | documents.write |
 | DELETE | `/projects/{key}/documents/{id}/links/{link_id}` | Writer | documents.write |
 
+### Teams
+
+[Teams](#teams)
+
+| Method | Path | Who | Extension |
+|---|---|---|---|
+| GET | `/teams` | Any | - |
+| POST | `/teams` | Owner | - |
+| GET | `/teams/{team}` | Any | - |
+| PATCH | `/teams/{team}` | Owner | - |
+
 ### Agents, templates and contexts
 
 [Agents](#agents), [Prompt templates](#prompt-templates), [Agent contexts](#agent-contexts)
@@ -1597,7 +1608,8 @@ then issue position.
 ### `POST /api/v1/projects/{key}/issues`
 
 Body `{"title", "description"?, "type_id"?, "column_id"?, "assignee_id"?,
-"parent"?, "initiative"?, "priority"?, "labels"?: [label ids]}`. `type_id` is
+"assignee"?, "parent"?, "initiative"?, "priority"?, "labels"?: [label ids]}`
+(see [Teams](#teams) for the assignee). `type_id` is
 required unless the project has exactly one issue type. `column_id` defaults to
 the first backlog column. Title at most 300 characters, description at most
 50000. Parents nest at most 8 deep. `201` with the issue; `422` for ids of
@@ -1681,7 +1693,8 @@ or an agent's text that mentions an agent. Answers `200` with the issue detail.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}`
 
-Body, any of: `title`, `description`, `type_id`, `assignee_id`, `parent`,
+Body, any of: `title`, `description`, `type_id`, `assignee_id` or `assignee`
+(see [Teams](#teams)), `parent`,
 `initiative` (initiative id), `priority`, `labels` (the full new set). `null`
 clears `description`, `assignee_id`, `parent`, `initiative` and `priority`.
 The column is changed with `move`. `200` with the issue detail. `409` for a
@@ -1966,15 +1979,19 @@ Body `{"kind": "blocks"|"relates"|"duplicates", "to": number | "KEY-n", "directi
 
 ### `POST /api/v1/projects/{key}/issues/{number}/follow-ups`
 
-Asks another context for work the issue needs. Body `{"context_id", "title",
-"description"?, "type_id"?, "priority"?}`; the type defaults to the issue's. In
-one transaction it creates a task in that context, as `POST .../issues` would
+Asks another team or context for work the issue needs. Body `{"team"?,
+"context_id"?, "title", "description"?, "type_id"?, "priority"?}`, with `team`
+(user id or name), `context_id` or both; the type defaults to the issue's. A
+task asked of a team is assigned to it and gets the area the team owns in the
+project; `context_id` picks one when it owns several. In one transaction it
+creates the task, as `POST .../issues` would
 (the same rights, and the same routing to the wanted column), and makes it
 block the issue. `201` with `{"created": true, "issue": {...}}`. While a task
-with that context and title still blocks the issue and is not completed,
+for the same team or context with that title still blocks the issue and is not completed,
 canceled or archived, it is returned with `"created": false` and nothing is
-written. `422` for the issue's own context, an archived one or one of another
-project. In a workflow node's run it needs the node right `create_cards`.
+written. `422` for the issue's own context or team, an archived context, one of
+another project or one the team does not own. In a workflow node's run it needs
+the node right `create_cards`, and `delegate` when `team` is given.
 
 ### `GET /api/v1/projects/{key}/dependency-graph`
 
@@ -3113,6 +3130,45 @@ Body: exactly one of `{"issue": number}` or `{"initiative": id}`. `201` with
 ### `DELETE /api/v1/projects/{key}/documents/{id}/links/{link_id}`
 
 `204`.
+
+## Teams
+
+Cards are given to teams. A team is `{user_id, name, sort, description, duty,
+agent_id, members: [{user_id, name}], areas: [{context_id, project, name}]}`.
+`sort` is `agent` or `human`; an agent team has an `agent_id` and no members.
+`duty` is `owner` or `role`. A registered agent sees only the areas of its
+allowed projects. `{team}` in a path is the team's user id or its name.
+
+A card's `assignee_id` is a team's `user_id`; `assignee` gives the name instead
+(give one of the two). Naming a person means their own team, so a person is
+never stored as assignee. Reading one issue gives `team`: `{user_id, name,
+sort}`, or `null`.
+
+`@name` of an agent team in a comment starts its agent as a mention of the agent
+does. `@name` of a human team notifies its members (not the author) and starts
+nothing.
+
+### `GET /api/v1/teams`
+
+Every team of both sorts, by name.
+
+### `POST /api/v1/teams`
+
+`sort` is required. A human team: `{"sort": "human", "name", "description"?,
+"duty"?, "members"?: [user ids or names of people], "areas"?: [context ids]}`.
+An agent team: `"sort": "agent"`, `duty`, `areas` and the fields of
+`POST /api/v1/agents` (without `create_key`). `201` with the team.
+
+### `GET /api/v1/teams/{team}`
+
+One team.
+
+### `PATCH /api/v1/teams/{team}`
+
+Any of `name`, `description`, `duty`, `members`, `areas`; `members` and `areas`
+replace the whole list. An agent team keeps its name and has no members (its
+engine settings are changed with `PATCH /api/v1/agents/{id}`). A person's own
+team keeps that person as its only member.
 
 ## Agents
 
@@ -4325,7 +4381,9 @@ long for triage](#cards-that-wait-too-long) (`kind` is `triage_stuck`), and abou
 an open [removal request](#removal-gate) (`kind` is `removal_reminder`, with the
 words in `reason`), and about an [idea](#ideas) with new questions (`kind` is
 `idea_questions`) or one whose planning reached its round limit (`kind` is
-`idea_breakdown`), both with an empty `issue` and the idea named in `reason`. All
+`idea_breakdown`), both with an empty `issue` and the idea named in `reason`,
+and for the members of a human team a comment mentions (`kind` is `mention`,
+with the words in `reason`). All
 but
 the run kinds have a null `run_id` and `outcome`. `confirmation` and
 `workflow_limit` have a `firing_id` and a `reason` that says whether the link or

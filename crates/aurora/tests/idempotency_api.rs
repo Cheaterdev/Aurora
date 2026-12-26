@@ -2009,6 +2009,12 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample("POST", "/users", "/users", 201)
             .body(json!({"name": "user-new"}), json!({"name": "user-other"})),
+        sample("POST", "/teams", "/teams", 201).body(
+            json!({"sort": "human", "name": "team-new"}),
+            json!({"sort": "human", "name": "team-other"}),
+        ),
+        sample("PATCH", "/teams/{team}", "/teams/team-new", 200)
+            .body(json!({"description": "one"}), json!({"description": "two"})),
         sample("POST", "/agents", "/agents", 201).body(
             json!({"name": "bot-new", "command": "echo"}),
             json!({"name": "bot-other", "command": "echo"}),
@@ -3868,6 +3874,11 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             "set_context_rules",
             json!({"agent": w.agent_runs, "rules": [{"kind": "label", "value": "mcp", "context": "Mcp"}]}),
             json!({"agent": w.agent_runs, "rules": [{"kind": "label", "value": "mcp", "context": "Other"}]}),
+        ),
+        (
+            "save_team",
+            json!({"sort": "human", "name": "mcp-team"}),
+            json!({"sort": "human", "name": "mcp-team-other"}),
         ),
         (
             "save_project_context",

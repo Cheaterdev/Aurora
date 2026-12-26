@@ -34,6 +34,7 @@ use aurora_store::request_log::{self, Reply, RequestKey, Run};
 use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::search::{self, Kind, SearchQuery, Segment};
+use aurora_store::teams::Named as TeamNamed;
 use aurora_store::webhooks::{self, NewWebhook, UrlPolicy, WebhookPatch};
 use aurora_store::workflow_templates::{self, ExportOptions, Import};
 use aurora_store::workflows::rule_view;
@@ -49,6 +50,7 @@ use serde_json::{Map, Value, json};
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::routes::LinkTarget;
+use crate::teams;
 
 mod attach;
 pub(crate) use attach::with_run;
@@ -127,6 +129,10 @@ fn string(description: &str) -> Value {
 
 fn integer(description: &str) -> Value {
     json!({ "type": "integer", "description": description })
+}
+
+fn team_schema() -> Value {
+    json!({"type": ["integer", "string"], "description": "Team user id or name"})
 }
 
 fn nullable_integer(description: &str) -> Value {
@@ -423,11 +429,16 @@ fn build_specs() -> Vec<Spec> {
                         column_props(),
                     ),
                     vec![
-                        ("assignee_id", integer("User id to assign")),
+                        (
+                            "assignee_id",
+                            integer(
+                                "Team (or agent user) id to assign; a person's id means their own team",
+                            ),
+                        ),
                         ("context_id", integer("Context id in this project")),
                         (
                             "assignee",
-                            string("User name to assign, instead of assignee_id"),
+                            string("Team or user name to assign, instead of assignee_id"),
                         ),
                         ("parent", link_to_schema()),
                         ("initiative", integer("Initiative id of the same project")),
@@ -442,12 +453,21 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "create_follow_up",
-            "Ask another context for work your task needs: makes a task in that context which blocks your task. Asking again with the same context and title returns the open one.",
+            "Ask another team (or context) for work your task needs: makes a task for it which blocks your task. Give team, context_id or both. Asking again the same with the same title returns the open one.",
             object(
                 with(
                     issue_props(),
                     vec![
-                        ("context_id", integer("The context that is to do the work")),
+                        (
+                            "team",
+                            json!({"type": ["integer", "string"], "description": "The team that is to do the work, by user id or name (see list_teams)"}),
+                        ),
+                        (
+                            "context_id",
+                            integer(
+                                "The context that is to do the work; with team, which of its areas",
+                            ),
+                        ),
                         ("title", string("Title, at most 300 characters")),
                         ("description", string("What is needed and why (Markdown)")),
                         (
@@ -457,7 +477,7 @@ fn build_specs() -> Vec<Spec> {
                         ("priority", priority_schema(false)),
                     ],
                 ),
-                &["context_id", "title"],
+                &["title"],
             ),
             false,
             false,
@@ -476,14 +496,19 @@ fn build_specs() -> Vec<Spec> {
                         ),
                         ("type_id", integer("Issue type id")),
                         ("type", string("Issue type name, instead of type_id")),
-                        ("assignee_id", nullable_integer("User id; null unassigns")),
+                        (
+                            "assignee_id",
+                            nullable_integer(
+                                "Team (or agent user) id; a person's id means their own team; null unassigns",
+                            ),
+                        ),
                         (
                             "context_id",
                             nullable_integer("Project context id; null clears it"),
                         ),
                         (
                             "assignee",
-                            json!({"type": ["string", "null"], "description": "User name, instead of assignee_id; null unassigns"}),
+                            json!({"type": ["string", "null"], "description": "Team or user name, instead of assignee_id; null unassigns"}),
                         ),
                         (
                             "parent",
@@ -1851,6 +1876,64 @@ fn build_specs() -> Vec<Spec> {
             object(vec![], &[]),
         ),
         read_spec(
+            "list_teams",
+            "List the teams, the ones cards are given to: agent teams and teams of people, each with its sort, description, duty, members and areas. Give a card to one by its user_id or name with update_issue; @name in a comment mentions it (an agent team is woken, the members of a human team are notified).",
+            object(vec![], &[]),
+        ),
+        read_spec(
+            "get_team",
+            "Read one team with its members and areas.",
+            object(vec![("team", team_schema())], &["team"]),
+        ),
+        write_spec(
+            "save_team",
+            "Make a team (leave out team, give sort) or change one (give team; only the fields you pass change, members and areas replace the whole list). Owner only. A human team takes name, description, duty, members and areas. An agent team is made from name, command and the other agent fields; changing it takes description, duty and areas.",
+            object(
+                vec![
+                    ("team", team_schema()),
+                    (
+                        "sort",
+                        json!({"type": "string", "enum": ["agent", "human"]}),
+                    ),
+                    ("name", string("A name that can be written as @name")),
+                    ("description", string("What the team owns or does")),
+                    ("duty", json!({"type": "string", "enum": ["owner", "role"]})),
+                    (
+                        "members",
+                        json!({"type": "array", "items": {"type": ["integer", "string"]}, "description": "People, by user id or name"}),
+                    ),
+                    (
+                        "areas",
+                        json!({"type": "array", "items": {"type": "integer"}, "description": "Context ids"}),
+                    ),
+                    ("command", string("Agent team: the program to run")),
+                    (
+                        "args",
+                        json!({"type": "array", "items": {"type": "string"}}),
+                    ),
+                    (
+                        "projects",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Agent team: allowed project keys"}),
+                    ),
+                    ("model", string("Agent team: model")),
+                    ("instructions", string("Agent team: standing instructions")),
+                    ("work_dir", string("Agent team: working folder")),
+                    ("role", string("Agent team: role")),
+                    ("on_assign", boolean("Agent team: start when assigned")),
+                    ("on_mention", boolean("Agent team: start when mentioned")),
+                    ("enabled", boolean("Agent team: enabled")),
+                    ("max_concurrent", integer("Agent team: runs at once")),
+                    (
+                        "timeout_seconds",
+                        integer("Agent team: time limit of a run"),
+                    ),
+                ],
+                &[],
+            ),
+            false,
+            false,
+        ),
+        read_spec(
             "get_usage",
             "What agent runs used over a period of UTC days: totals and a breakdown per project, per agent and per day, each with the run count, input and output tokens, working time (start to end, not the time queued), reported cost and how many runs were stopped by the model provider's usage limit (limit_hits). Tokens and cost cover only runs whose agent reported them (runs_with_tokens, runs_with_cost say how many). Counted by the day a run ended; default is the last 30 days.",
             object(
@@ -2864,6 +2947,9 @@ async fn run(
     match name {
         "list_projects" => list_projects(store, access, args).await,
         "list_agents" => list_agents(store, p, access, args).await,
+        "list_teams" => list_teams(store, access, args).await,
+        "get_team" => get_team(store, access, args).await,
+        "save_team" => save_team(store, p, access, args, key).await,
         "get_usage" => get_usage(store, access, args).await,
         "list_runs" => list_runs(store, p, access, args).await,
         "get_run" => get_run(store, p, access, args).await,
@@ -2992,6 +3078,61 @@ async fn run(
         "get_idea_evaluation" => get_idea_evaluation(store, args).await,
         _ => Err(format!("tool {name} is not implemented")),
     }
+}
+
+// ---- teams ----
+
+fn take_team(args: &mut Args) -> Result<Option<TeamNamed>, String> {
+    match args.take("team") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(|_| expected("team", "a user id or a name")),
+    }
+}
+
+async fn list_teams(store: &Store, access: &Access, args: Args) -> Outcome {
+    args.finish()?;
+    let list: Vec<_> = store
+        .read(aurora_store::teams::list)
+        .await
+        .map_err(describe)?
+        .into_iter()
+        .map(|t| teams::scoped(t, access))
+        .collect();
+    let names: Vec<&str> = list.iter().map(|t| t.name.as_str()).collect();
+    done(
+        format!("{} team(s): {}", list.len(), names.join(", ")),
+        json!({ "teams": js(&list) }),
+    )
+}
+
+async fn get_team(store: &Store, access: &Access, mut args: Args) -> Outcome {
+    let team = take_team(&mut args)?.ok_or("argument `team` is required")?;
+    args.finish()?;
+    let found = store
+        .read(move |c| aurora_store::teams::get(c, aurora_store::teams::find(c, &team)?))
+        .await
+        .map_err(describe)?;
+    let found = teams::scoped(found, access);
+    done(format!("Team {}", found.name), js(&found))
+}
+
+async fn save_team(
+    store: &Store,
+    p: Principal,
+    access: &Access,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let team = take_team(&mut args)?;
+    let access = access.clone();
+    write_tool(store, request, move |tx| {
+        let saved = teams::save(tx, now_millis(), &p, team.as_ref(), args.map)?;
+        let saved = teams::scoped(saved, &access);
+        Ok(made(format!("Saved team {}", saved.name), js(&saved)))
+    })
+    .await
 }
 
 // ---- projects ----

@@ -128,6 +128,9 @@ pub struct ChildRef {
 pub struct IssueDetail {
     #[serde(flatten)]
     pub issue: Issue,
+    /// The team holding the card; `None` when nobody or an agent user without
+    /// a registry entry does.
+    pub team: Option<crate::teams::Brief>,
     /// Ordered by column position, then issue position.
     pub children: Vec<ChildRef>,
     pub links: IssueLinks,
@@ -345,7 +348,12 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
     let original = intake::original_of(conn, issue.id)?;
     let removal = removal::open(conn, issue.id)?;
     let serves = idea_tracing::served(conn, issue.id)?;
+    let team = match issue.assignee_id {
+        Some(id) => crate::teams::brief(conn, id)?,
+        None => None,
+    };
     Ok(IssueDetail {
+        team,
         serves,
         removal,
         issue,
