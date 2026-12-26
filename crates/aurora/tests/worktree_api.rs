@@ -1021,9 +1021,11 @@ async fn a_project_without_a_repository_behaves_as_before() {
         .lines()
         .find_map(|l| l.strip_prefix("PRINT-CWD: "))
         .unwrap();
+    // Its team's thread on the card has a folder of its own.
+    let folders = std::fs::canonicalize(server.data.join("contexts")).unwrap();
     assert!(
-        Path::new(cwd).ends_with(Path::new("runs").join(id.to_string()).join("work")),
-        "{cwd}"
+        std::fs::canonicalize(cwd).unwrap().starts_with(folders),
+        "{id}: {cwd}"
     );
     let refused = server
         .api(

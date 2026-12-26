@@ -194,7 +194,12 @@ pub(crate) fn queue(
             max_queue_wait_ms: 0,
         }),
     };
-    let pick = match (run.project_context_id, run.context_id) {
+    // A team's thread on the card is found again when the restart starts.
+    let chosen = match run.context_id {
+        Some(id) if !crate::threads::is_thread(tx, id)? => Some(id),
+        _ => None,
+    };
+    let pick = match (run.project_context_id, chosen) {
         (None, Some(id)) => Pick::Id(id),
         _ => Pick::Auto,
     };

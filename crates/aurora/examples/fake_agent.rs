@@ -187,6 +187,10 @@ fn main() {
         );
         let _ = std::io::stdout().flush();
     }
+    // Like a real agent, it works in its working copy wherever it was started.
+    if let Ok(copy) = std::env::var("AURORA_WORKDIR") {
+        let _ = std::env::set_current_dir(copy);
+    }
 
     let option = |name: &str| {
         args.iter()

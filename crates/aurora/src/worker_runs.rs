@@ -163,6 +163,8 @@ struct RunSpec {
     work_dir: Option<String>,
     message: String,
     context_id: Option<i64>,
+    /// Names the build folder: a team's threads in a project share one.
+    build_key: Option<i64>,
     /// The working copy to make, when the run has one (`clone_url` is set):
     /// `branch` is the new branch, made from `base_branch` (`None`: the
     /// repository's default) in the worker's clone of `clone_url`, under its
@@ -240,7 +242,7 @@ fn spec_of(
     let private = agent
         .private
         .ok_or_else(|| StoreError::from(Rejection::Invalid("the agent has no command".into())))?;
-    let args = spawn::context_args(
+    let mut args = spawn::context_args(
         &private.command,
         private.args,
         run.context_model.as_deref(),
@@ -266,6 +268,9 @@ fn spec_of(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
     let has_copy = clone_url.is_some();
+    if has_copy && run.context_id.is_some() {
+        args.extend(adapter::reach_working_copy(adapter));
+    }
     // For a run with a working copy, `base_ref` already holds the run's own
     // request or the project's setting.
     let base_branch = if has_copy { base_ref } else { requested_base };
@@ -293,6 +298,10 @@ fn spec_of(
         work_dir: private.work_dir,
         message: detail.message,
         context_id: run.context_id,
+        build_key: run
+            .context_id
+            .map(|id| aurora_store::threads::build_key(tx, id))
+            .transpose()?,
         branch: run.branch,
         base_branch,
         clone_url,

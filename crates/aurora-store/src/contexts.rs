@@ -680,9 +680,12 @@ pub fn record_use(
     // What a review leaves behind is not kept: the saved session stays the
     // one that did the work, for when the card is sent back.
     let session_ref = match session_ref {
-        Some(_) if is_review(tx, run_id)? => None,
+        Some(_) if sits_out(tx, id, run_id)? => None,
         other => other,
     };
+    if !is_review(tx, run_id)? {
+        crate::threads::note_work(tx, id)?;
+    }
     tx.execute(
         "UPDATE agent_context
          SET last_used = ?1, last_run_id = ?2, session_ref = COALESCE(?3, session_ref)
@@ -721,7 +724,7 @@ pub fn mark_instructions_sent(
     let current = context_config(tx, id)?;
     check_run_of(tx, &current, run_id)?;
     // A review's session is not kept, so the saved one was not told.
-    if newer_run_owns(&current, run_id) || is_review(tx, run_id)? {
+    if newer_run_owns(&current, run_id) || sits_out(tx, id, run_id)? {
         return Ok(());
     }
     tx.execute(
@@ -752,7 +755,7 @@ pub fn mark_standing_sent(
 ) -> Result<(), StoreError> {
     let current = context_config(tx, id)?;
     check_run_of(tx, &current, run_id)?;
-    if newer_run_owns(&current, run_id) || is_review(tx, run_id)? {
+    if newer_run_owns(&current, run_id) || sits_out(tx, id, run_id)? {
         return Ok(());
     }
     tx.execute(
@@ -834,16 +837,24 @@ pub fn restart_context(
          WHERE id = ?3",
         params![now, run_id, id],
     )?;
-    emit_as(
-        tx,
-        now,
-        None,
-        None,
-        "agent_context",
-        id,
-        "agent_context.restarted",
-        &json!({ "run_id": run_id }),
+    // Aurora's own sessions are not in the log, so neither is their restart.
+    let owned: bool = tx.query_row(
+        "SELECT project_owned FROM agent_context WHERE id = ?1",
+        [id],
+        |row| row.get(0),
     )?;
+    if !owned {
+        emit_as(
+            tx,
+            now,
+            None,
+            None,
+            "agent_context",
+            id,
+            "agent_context.restarted",
+            &json!({ "run_id": run_id }),
+        )?;
+    }
     context_config(tx, id)
 }
 
@@ -1360,17 +1371,25 @@ pub fn plan_start(context: &Context) -> StartPlan {
     plan
 }
 
-/// [`plan_start`] for the run `run_id`: a review never continues the saved
-/// session, so it does not judge work from inside the session that did it.
+/// Whether the run leaves the saved session alone: a review does, unless the
+/// session is its team's thread on the card and no work was done in it.
+fn sits_out(conn: &Connection, context_id: i64, run_id: i64) -> Result<bool, StoreError> {
+    Ok(is_review(conn, run_id)? && crate::threads::worked(conn, context_id)?.unwrap_or(true))
+}
+
+/// [`plan_start`] for the run `run_id`: a review never continues the session
+/// that did the work, so it does not judge it from inside.
 pub fn plan_run(
     conn: &Connection,
     context: &Context,
     run_id: i64,
 ) -> Result<StartPlan, StoreError> {
-    if !is_review(conn, run_id)? {
+    if !sits_out(conn, context.id, run_id)? {
         let mut plan = plan_start(context);
-        if !context.has_session && crate::project_contexts::engine_replaced(conn, context.id)? {
-            let why = "the team's engine changed, so this run started a new session";
+        if !context.has_session
+            && let Some(replaced) = crate::project_contexts::engine_replaced(conn, context.id)?
+        {
+            let why = format!("{replaced}, so this run started a new session");
             plan.note = Some(match plan.note {
                 Some(held) => format!("{why}; {held}"),
                 None => why.to_string(),

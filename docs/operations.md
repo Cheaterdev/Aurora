@@ -514,6 +514,13 @@ rules are in `docs/api.md` (Runs); this is what runs where.
 
 ## Agent contexts in runs
 
+A team's thread on a card ([agents.md](agents.md)) is such a context, made by
+Aurora: it starts in `<data folder>/contexts/<id>` too, and Claude Code is given
+the run's working copy with `--add-dir` (with
+`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`, so it reads the repository's
+`CLAUDE.md`). A team's threads in one project share one build folder. Nothing
+removes old threads yet.
+
 A run that uses an agent context (`docs/api.md`, "Contexts in runs") continues
 the context's saved session, saves the session the agent reports as soon as it
 reports it and again when the run ends, and runs one at a time per context (a

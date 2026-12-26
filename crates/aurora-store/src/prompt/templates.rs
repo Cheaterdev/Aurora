@@ -441,7 +441,7 @@ pub fn render_prompt_with(
         None => None,
     };
     if let Some(session) = replaced
-        && crate::project_contexts::engine_replaced(conn, session)?
+        && crate::project_contexts::engine_replaced(conn, session)?.is_some()
         && !layer.is_some_and(|layer| layer.resumed)
         && let Some(handoffs) = handoffs_block(conn, context.project_id, request.number)?
     {

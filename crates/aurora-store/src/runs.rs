@@ -529,6 +529,9 @@ pub struct Run {
     pub context_id: Option<i64>,
     /// The run started from the context's saved session.
     pub context_resumed: bool,
+    /// For a run in its team's thread on the card (see `threads`), the first
+    /// run of that thread; `None` for a run without one.
+    pub thread_first_run: Option<i64>,
     /// Something to know about the run's context: a resume that failed and
     /// started fresh, instructions held back until a person approves them.
     pub context_note: Option<String>,
@@ -716,14 +719,17 @@ const RUN_SELECT: &str = concat!(
         END, r.reaped,
         r.input_tokens, r.output_tokens, r.cost_micros, r.reported_duration_ms, r.duration_ms,
         r.budget_stop, r.context_id, r.context_resumed, r.context_note, r.context_reason,
-        COALESCE(r.project_context_name, cx.name, 'deleted context ' || r.context_deleted_name),
+        COALESCE(r.project_context_name, CASE WHEN cx.project_owned = 0 THEN cx.name END,
+                 'deleted context ' || r.context_deleted_name),
         r.limit_hit, r.limit_reset_at, r.area_override, r.changed_paths, r.changed_paths_cut,
         r.outcome, r.outcome_reason, r.outcome_detail, r.repo_evidence,
         r.plan_json, r.lines_added, r.lines_removed, r.files_edited, r.activity, ",
     step_columns!(),
     ", r.project_context_id, r.project_context_revision, r.context_model, r.context_effort,
         r.worker_id, r.lease_until, r.cancel_requested, r.not_before, r.restart_of,
-        r.restart_attempt, r.continues_run, r.continue_note
+        r.restart_attempt, r.continues_run, r.continue_note,
+        (SELECT MIN(x.id) FROM run x JOIN card_thread t ON t.session_id = x.context_id
+         WHERE x.context_id = r.context_id)
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -822,6 +828,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             restart_attempt: row.get(76)?,
             continues_run: row.get(77)?,
             continue_note: row.get(78)?,
+            thread_first_run: row.get(79)?,
             artifacts: Vec::new(),
         },
         message: row.get(28)?,

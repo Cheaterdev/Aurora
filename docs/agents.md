@@ -780,8 +780,19 @@ are **not sent** until a person approves that version with
 `POST /api/v1/contexts/{id}/approve-instructions`. So an agent cannot give a
 later run of itself orders without a person seeing them.
 
-**Reviews.** A review never continues the saved session, and its own session is
-not kept, so a card sent back resumes the session that did the work. A run is a
+**A thread per card and team.** A run of a program that can continue a session
+(Claude Code), with no context chosen by a person or a rule, uses the team's own
+**thread** on the card: the owner team, a reviewer, a tester and any other team
+each have one, and a later run of the same team on the same card continues it.
+A card's area (when the team has one) supplies the instructions, sent again after
+they change. A thread is replaced by a new one, with the card's latest handoffs,
+when the team's engine changed, the saved session is gone, or it was made on
+another machine; the run says so. A run shows `thread_first_run`, the first run
+of its thread. Threads are not listed with the agent's contexts.
+
+**Reviews.** A review never continues the session that did the work, and its own
+session is then not kept, so a card sent back resumes the work. A team that only
+reviews a card keeps its thread and continues it at the next review. A run is a
 review when a review request started it, when its workflow node's key or role
 (for a block without a node: the block's key) contains `review` or `validat`,
 or when the first word of its message does; a restart of a review is one too. A

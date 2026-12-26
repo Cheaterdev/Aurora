@@ -4028,9 +4028,23 @@ fn run_side(data: &RunPageData) -> Markup {
                             @if let Some(name) = &run.context_name {
                                 strong { (name) }
                                 @if let Some(revision) = run.project_context_revision { " · Revision " (revision) }
-                                @if run.context_resumed { " · Continued a saved session" }
+                                @if run.context_resumed && run.thread_first_run.is_none() { " · Continued a saved session" }
                             }
                             @if let Some(reason) = &run.context_reason { @if run.context_name.is_some() { " · " } (reason) }
+                            @if run.thread_first_run.is_none() {
+                                @if let Some(note) = &run.context_note { " · " (note) }
+                            }
+                        }))
+                    }
+                    @if let Some(first) = run.thread_first_run {
+                        (side_fact("Thread", html! {
+                            (run.agent) "'s own on this card · "
+                            @if first == run.id {
+                                "New"
+                            } @else {
+                                @if run.context_resumed { "Continued" } @else { "Started over" }
+                                ", begun by " a href={ "/p/" (key) "/runs/" (first) } { "run " (first) }
+                            }
                             @if let Some(note) = &run.context_note { " · " (note) }
                         }))
                     }

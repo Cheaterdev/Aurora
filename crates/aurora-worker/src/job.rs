@@ -56,6 +56,8 @@ struct RunSpec {
     work_dir: Option<String>,
     message: String,
     context_id: Option<i64>,
+    /// `None` from an older server: the context names the build folder.
+    build_key: Option<i64>,
     server_url: String,
     limit: Option<Duration>,
 }
@@ -109,6 +111,7 @@ impl RunSpec {
             work_dir: offer["work_dir"].as_str().map(str::to_string),
             message: text("message")?,
             context_id: offer["context_id"].as_i64(),
+            build_key: offer["build_key"].as_i64(),
             server_url: text("server_url")?,
             limit,
         })
@@ -468,7 +471,8 @@ async fn start(
         .map(|id| work_dir.join("contexts").join(id.to_string()));
     let build_vars = aurora_exec::build::vars_from_env();
     let build_dir = spec
-        .context_id
+        .build_key
+        .or(spec.context_id)
         .map(|id| aurora_exec::build::folder(work_dir, id, &spec.project));
     let prepared = spawn::prepare(&Spec {
         run_id: spec.run_id,

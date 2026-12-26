@@ -698,7 +698,7 @@ pub(crate) struct Selected {
     pub reason: &'static str,
 }
 
-fn launch_profile(agent: &Agent) -> String {
+pub(crate) fn launch_profile(agent: &Agent) -> String {
     let settings = agent.private.as_ref().map(|private| {
         (
             &private.command,
@@ -715,7 +715,9 @@ fn launch_profile(agent: &Agent) -> String {
 
 pub fn launch_matches(conn: &Connection, session: i64, agent: &Agent) -> Result<bool, StoreError> {
     let expected: String = conn.query_row(
-        "SELECT profile FROM project_context_session WHERE session_id = ?1 AND agent_id = ?2",
+        "SELECT profile FROM project_context_session WHERE session_id = ?1 AND agent_id = ?2
+         UNION ALL
+         SELECT profile FROM card_thread WHERE session_id = ?1 AND agent_id = ?2",
         params![session, agent.id],
         |row| row.get(0),
     )?;
@@ -887,10 +889,17 @@ pub(crate) fn issue_and_area(
     )?)
 }
 
-/// Whether the engine changed since the last saved session of this area and
-/// agent, so that the session `session` had to start anew.
-pub(crate) fn engine_replaced(conn: &Connection, session: i64) -> Result<bool, StoreError> {
-    Ok(conn.query_row(
+/// Why the session `session` had to start anew although an earlier one was
+/// saved: the team's engine changed, or its thread on the card cannot be
+/// continued.
+pub(crate) fn engine_replaced(
+    conn: &Connection,
+    session: i64,
+) -> Result<Option<String>, StoreError> {
+    if let Some(why) = crate::threads::replaced(conn, session)? {
+        return Ok(Some(why));
+    }
+    let changed: bool = conn.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM project_context_session new
              JOIN project_context_session old ON old.session_id = (
@@ -902,5 +911,6 @@ pub(crate) fn engine_replaced(conn: &Connection, session: i64) -> Result<bool, S
                AND (old.profile <> new.profile OR old.generation <> new.generation))",
         [session],
         |row| row.get(0),
-    )?)
+    )?;
+    Ok(changed.then(|| "the team's engine changed".to_string()))
 }

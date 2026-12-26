@@ -216,6 +216,16 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             }
         }
     }
+    // Started outside its working copy, Claude Code reads the repository's
+    // CLAUDE.md from an added folder only when told to.
+    const ADDED_MEMORY: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
+    if spec.context_dir.is_some()
+        && spec.worktree.is_some()
+        && is_claude(spec.command)
+        && std::env::var_os(ADDED_MEMORY).is_none()
+    {
+        command.env(ADDED_MEMORY, "1");
+    }
     command
         .env("AURORA_URL", spec.base_url)
         .env("AURORA_API_KEY", spec.key)

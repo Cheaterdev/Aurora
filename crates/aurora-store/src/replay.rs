@@ -1548,8 +1548,10 @@ pub fn table_snapshot(conn: &Connection) -> Result<Snapshot, StoreError> {
         let (id, worker) = row?;
         s.run_workers.insert(id, worker);
     }
-    let mut stmt =
-        conn.prepare("SELECT id, agent_id, name, status, instructions_version FROM agent_context")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, agent_id, name, status, instructions_version FROM agent_context
+         WHERE project_owned = 0",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,

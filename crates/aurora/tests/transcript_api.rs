@@ -892,6 +892,7 @@ async fn a_member_may_cancel_and_the_page_buttons_follow_the_run() {
         &format!("href=\"/api/v1/runs/{id}/transcript.txt?download=1\""),
         "data-action=\"cancel-run\"",
         "data-active=\"true\"",
+        "own on this card",
     ] {
         assert!(page.body.contains(needle), "{needle}\n{}", page.body);
     }

@@ -3794,7 +3794,11 @@ agent's key); anything shaped like an API key in it is stored as
   `docs/operations.md`).
 
 A run is `{..., context_id, context_resumed, context_note, context_reason,
-context_name}`; they are `null` for a run without a context.
+context_name}`; they are `null` for a run without a context. A run in its team's
+thread on the card (see "A thread per card and team" in
+[agents.md](agents.md)) also has `thread_first_run`, the first run of that thread,
+and `context_name` is `null` unless the card's area named it; `context_id` then
+is not one of the agent's contexts.
 
 ## Extensions
 

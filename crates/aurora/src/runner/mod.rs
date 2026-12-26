@@ -732,7 +732,31 @@ pub(crate) fn settle_context(
     Ok(())
 }
 
+/// What the first message calls the run's context: nothing for a team's thread
+/// without an area, whose context has only a made-up name.
+fn spoken_name(run: &runs::Run, context: &contexts::Context) -> String {
+    match &run.context_name {
+        Some(name) => name.clone(),
+        None if run.thread_first_run.is_some() => String::new(),
+        None => context.name.clone(),
+    }
+}
+
+/// A program that can continue a session keeps one per card for its team.
+fn join_thread(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
+    let agent = agents::agent_config(tx, runs::get_run(tx, run_id)?.run.agent_id)?;
+    let continues = agent.private.as_ref().is_some_and(|private| {
+        adapter::for_agent(agent.tool.as_deref(), &private.command)
+            .is_some_and(|adapter| adapter.sessions.is_some())
+    });
+    if continues {
+        aurora_store::threads::attach(tx, now, run_id)?;
+    }
+    Ok(())
+}
+
 fn settle_context_state(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
+    join_thread(tx, now, run_id)?;
     let detail = runs::get_run(tx, run_id)?;
     let Some(context) = detail.run.context_id else {
         return Ok(());
@@ -774,6 +798,8 @@ pub(crate) fn render_first_message(
     public_url: Option<&str>,
 ) -> Result<(), StoreError> {
     let id = created.run.id;
+    join_thread(tx, now, id)?;
+    created.run = runs::get_run(tx, id)?.run;
     let project = created.run.project.clone();
     // The path and the branch are known from the run's id before git has
     // made anything, so the message can name them.
@@ -789,11 +815,7 @@ pub(crate) fn render_first_message(
     };
     let layer = match &context {
         Some((context, plan)) => Some(prompt::ContextLayer {
-            name: created
-                .run
-                .context_name
-                .clone()
-                .unwrap_or_else(|| context.name.clone()),
+            name: spoken_name(&created.run, context),
             resumed: plan.resume,
             instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
             standing_sent: contexts::standing_sent(tx, context.id)?,
@@ -1588,7 +1610,7 @@ impl Runner {
         control: &Control,
     ) -> Option<(Outcome, Option<i64>)> {
         let fail = |text: String| Some((Outcome::new(RunStatus::Failed).error(text), None));
-        let (detail, agent, context) = match self
+        let (detail, agent, context, build_key) = match self
             .inner
             .store
             .read(move |c| {
@@ -1603,7 +1625,12 @@ impl Runner {
                     }
                     None => None,
                 };
-                Ok((detail, agent, context))
+                let build_key = detail
+                    .run
+                    .context_id
+                    .map(|id| aurora_store::threads::build_key(c, id))
+                    .transpose()?;
+                Ok((detail, agent, context, build_key))
             })
             .await
         {
@@ -1669,7 +1696,7 @@ impl Runner {
             message: first_message,
             ..
         } = detail;
-        let args = match spawn::context_args(
+        let mut args = match spawn::context_args(
             &private.command,
             private.args,
             started_run.context_model.as_deref(),
@@ -1678,6 +1705,9 @@ impl Runner {
             Ok(args) => args,
             Err(why) => return fail(why),
         };
+        if context_dir.is_some() && tree.is_some() {
+            args.extend(adapter::reach_working_copy(adapter));
+        }
         let base_url = self
             .inner
             .store
@@ -1695,7 +1725,7 @@ impl Runner {
             work_dir: private.work_dir.clone(),
             tree,
             context_dir,
-            build_dir: started_run.context_id.map(|id| {
+            build_dir: build_key.map(|id| {
                 aurora_exec::build::folder(&self.inner.config.data_dir, id, &started_run.project)
             }),
             build_vars: aurora_exec::build::vars_from_env(),
@@ -2196,10 +2226,7 @@ impl Runner {
             note.push_str(held);
         }
         let layer = prompt::ContextLayer {
-            name: run
-                .context_name
-                .clone()
-                .unwrap_or_else(|| context.name.clone()),
+            name: spoken_name(&run, &context),
             resumed: false,
             instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
             standing_sent: None,

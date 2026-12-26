@@ -727,7 +727,7 @@ async fn a_claude_named_command_gets_an_mcp_config_and_placeholders_are_substitu
         "the key is never printed"
     );
     let cwd = output.lines().find(|l| l.starts_with("CWD: ")).unwrap();
-    assert!(cwd.contains("work"), "an empty folder per run: {cwd}");
+    assert!(cwd.contains("contexts"), "the thread's own folder: {cwd}");
 }
 
 #[tokio::test]

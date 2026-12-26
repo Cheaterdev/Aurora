@@ -359,10 +359,11 @@ async fn the_second_run_resumes_the_saved_session_in_the_stable_folder_of_its_co
             .is_dir()
     );
 
-    // A run without a context starts cold, as before.
-    let cold = server.run_through(agent, 1, None).await;
-    assert_eq!(cold["context_id"], Value::Null);
-    assert!(!text(&cold, "output_tail").contains("contexts"));
+    // A run without a chosen context is in the team's own thread on the card.
+    let own = server.run_through(agent, 1, None).await;
+    assert_eq!(own["context_resumed"], false, "{own}");
+    assert_eq!(own["thread_first_run"], own["id"]);
+    assert_eq!(own["context_name"], Value::Null);
     server.shutdown().await;
 }
 
@@ -1190,8 +1191,9 @@ async fn a_run_takes_its_area_from_the_team_and_a_new_engine_gets_the_handoffs()
     let third = server.run_through(agent, 2, None).await;
     assert_eq!(third["project_context_id"], ui, "{third}");
     let message = text(&third, "message");
-    // The team's session goes on, so its instructions are not repeated.
-    assert_eq!(third["context_resumed"], true, "{third}");
+    // Another card is another thread, told the area from the start.
+    assert_eq!(third["context_resumed"], false, "{third}");
+    assert!(message.contains("Rules of UI."), "{message}");
     assert!(
         message.contains("belongs to the context \"UI\""),
         "{message}"
@@ -1204,6 +1206,128 @@ async fn a_run_takes_its_area_from_the_team_and_a_new_engine_gets_the_handoffs()
             id_of(&third)
         )),
         r#"{"paths":["web"],"shared":[]}"#
+    );
+    server.shutdown().await;
+}
+
+// ---- a thread per card and team ----
+
+#[tokio::test]
+async fn every_team_on_a_card_keeps_a_thread_of_its_own() {
+    let mut server = Server::boot_as(options(), true).await;
+    server.agent("bot", &[], json!({})).await;
+    server.agent("checker", &[], json!({})).await;
+    let columns = server.owner("GET", "/projects/AA/columns", None).await;
+    let column = |state: &str| {
+        columns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["state_type"] == state)
+            .map(id_of)
+            .unwrap()
+    };
+    let block = |key: &str, state: &str, agent: &str, message: &str| {
+        json!({"key": key, "on": "issue.moved", "settle_seconds": 0,
+               "condition": {"field": "to_state_type", "op": "eq", "value": state},
+               "action": {"kind": "start_agent", "agent": agent, "message": message}})
+    };
+    server
+        .owner(
+            "POST",
+            "/projects/AA/workflows",
+            Some(json!({"definition": {
+                "name": "loop",
+                "budget": {"max_runs_per_day": 10},
+                "links": [
+                    block("build", "unstarted", "bot", "Build it."),
+                    block("review", "started", "checker", "Review it."),
+                ],
+            }})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": column("completed")})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/AA/workflows/loop/enable", None)
+        .await;
+
+    let mut runs = Vec::new();
+    for (n, state) in ["unstarted", "started", "unstarted", "started"]
+        .iter()
+        .enumerate()
+    {
+        server
+            .owner(
+                "POST",
+                "/projects/AA/issues/1/move",
+                Some(json!({"column_id": column(state)})),
+            )
+            .await;
+        let started = Instant::now();
+        while server.sql::<i64>("SELECT COUNT(*) FROM run WHERE status = 'succeeded'") <= n as i64 {
+            assert!(started.elapsed() < Duration::from_secs(30), "run {n}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        runs.push(
+            server
+                .run(server.sql::<i64>("SELECT MAX(id) FROM run"))
+                .await,
+        );
+    }
+    let (build, review, rework, again) = (&runs[0], &runs[1], &runs[2], &runs[3]);
+    assert_ne!(build["context_id"], review["context_id"], "{review}");
+    assert_eq!(review["context_resumed"], false, "{review}");
+    assert_eq!(review["thread_first_run"], review["id"]);
+    for (later, first) in [(rework, build), (again, review)] {
+        assert_eq!(later["context_id"], first["context_id"], "{later}");
+        assert_eq!(later["context_resumed"], true, "{later}");
+        assert_eq!(later["thread_first_run"], first["id"]);
+        assert_eq!(later["context_name"], Value::Null, "{later}");
+        let tail = text(later, "output_tail");
+        assert!(
+            tail.contains(&format!("--resume|{}", session_of(id_of(first)))),
+            "{tail}"
+        );
+    }
+
+    // Another card is another thread.
+    let other = server.run_through(1, 2, None).await;
+    assert_eq!(other["context_resumed"], false, "{other}");
+    assert_ne!(other["context_id"], build["context_id"]);
+
+    // A thread that cannot be resumed is replaced, and the run says so.
+    std::fs::remove_file(server.sessions.path().join(session_of(id_of(build)))).unwrap();
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": column("completed")})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/AA/workflows/loop/disable", None)
+        .await;
+    let lost = server.run_through(1, 1, None).await;
+    assert_eq!(lost["context_resumed"], false, "{lost}");
+    assert!(
+        text(&lost, "context_note").contains("resuming the saved session failed"),
+        "{lost}"
+    );
+    server
+        .owner("PATCH", "/agents/1", Some(json!({"model": "newer"})))
+        .await;
+    let changed = server.run_through(1, 1, None).await;
+    assert_eq!(changed["context_resumed"], false, "{changed}");
+    assert_ne!(changed["context_id"], build["context_id"]);
+    assert!(
+        text(&changed, "context_note").contains("engine changed"),
+        "{changed}"
     );
     server.shutdown().await;
 }
