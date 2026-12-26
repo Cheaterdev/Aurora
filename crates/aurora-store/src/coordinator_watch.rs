@@ -44,8 +44,13 @@ pub(crate) struct Stopped {
 pub(crate) enum Next {
     /// Its team is started once more.
     Retry { agent: i64, why: String },
-    /// A person is asked.
-    Ask { run: i64, question: String },
+    /// A person is asked, or a model decides in their place. `repeatable`
+    /// says the card's end is one that may be tried again.
+    Ask {
+        run: i64,
+        question: String,
+        repeatable: bool,
+    },
     /// The question was put; the card is a person's now.
     Asked,
 }
@@ -206,6 +211,7 @@ fn next(conn: &Connection, row: &Row, outcome: &str, failed: bool) -> Result<Nex
     Ok(Next::Ask {
         run: row.run,
         question,
+        repeatable: repeat,
     })
 }
 

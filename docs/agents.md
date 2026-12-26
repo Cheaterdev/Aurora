@@ -82,6 +82,10 @@ a key later with `POST /api/v1/keys` and `user_id`.)
 | `placement` | `server` (this server starts the runs) or `worker` (a remote worker claims them; see below). | `server` |
 | `tool` | The tool the agent's program is: `claude`, `codex` or a custom tool's name (1 to 40 characters of `A-Z a-z 0-9 . _ -`). Required with `placement: worker`. It also chooses how the output is read. | none |
 
+An agent can also be the model of the project's coordinator, which uses its
+program and model for single calls that can only reply; see [the coordinator's
+model](api.md#the-coordinators-model).
+
 A project can pin one of its documents as its **coordinator notes** (`PUT
 /projects/{key}/notes`, owners only; see [api.md](api.md)). Archiving that
 document unpins it. A run of an agent with role `coordinator` that is

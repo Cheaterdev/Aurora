@@ -36,7 +36,16 @@ pub struct Adapter {
     /// The arguments, added for a run that only answers a question, that keep
     /// the program from changing files or running commands. Empty: it has none.
     pub read_only_args: &'static [&'static str],
+    /// The whole argument list of one call that can only reply: the program
+    /// reads its message on standard input, has no tool, MCP server or saved
+    /// session, and uses `model` within `max_cost_micros`. It is used instead
+    /// of the agent's own arguments. None: the program cannot be held to
+    /// that, so it cannot be the coordinator's model.
+    pub judge_args: Option<JudgeArgs>,
 }
+
+/// See [`Adapter::judge_args`].
+pub type JudgeArgs = fn(model: &str, max_cost_micros: Option<i64>) -> Vec<String>;
 
 impl Adapter {
     pub fn resume_args(&self, session: &str) -> Vec<String> {
@@ -129,6 +138,7 @@ mod tests {
         reads_stream: false,
         mcp_args: none,
         read_only_args: &[],
+        judge_args: None,
     };
 
     #[test]

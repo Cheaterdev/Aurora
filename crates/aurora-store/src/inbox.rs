@@ -11,6 +11,7 @@
 //! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 //! | `needs_person` (uncommitted) | a successful run left files uncommitted in its working copy and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
 //! | `coordinator_question` | the coordinator asked about a stopped card and the run it asked about is still the card's newest | a newer run, a person's comment or a person moving the card to another column after the question, Dismiss. It takes the place of that run's `run_failed` |
+//! | `coordinator_proposal` | a card the coordinator proposed is unanswered, in a backlog column with nobody doing it | Accept, Refuse, giving it a team, moving it on |
 //! | `run_failed` | the card's newest run failed, was interrupted or was stopped by a budget | a newer run, a person moving the card to another column after the run ended, Dismiss |
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
@@ -59,6 +60,8 @@ pub enum Kind {
     NeedsPerson,
     /// The coordinator asks what to do with a card that stopped.
     CoordinatorQuestion,
+    /// The coordinator proposes a new card.
+    CoordinatorProposal,
     /// The card's newest run failed, was interrupted or was stopped by a
     /// budget.
     RunFailed,
@@ -83,10 +86,11 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
         Kind::CoordinatorQuestion,
+        Kind::CoordinatorProposal,
         Kind::RunFailed,
         Kind::ReviewRequest,
         Kind::ValidationFailed,
@@ -103,6 +107,7 @@ impl Kind {
             Kind::Confirmation => "confirmation",
             Kind::NeedsPerson => "needs_person",
             Kind::CoordinatorQuestion => "coordinator_question",
+            Kind::CoordinatorProposal => "coordinator_proposal",
             Kind::RunFailed => "run_failed",
             Kind::ReviewRequest => "review_request",
             Kind::ValidationFailed => "validation_failed",
@@ -120,6 +125,7 @@ impl Kind {
             "confirmation" => Kind::Confirmation,
             "needs_person" => Kind::NeedsPerson,
             "coordinator_question" => Kind::CoordinatorQuestion,
+            "coordinator_proposal" => Kind::CoordinatorProposal,
             "run_failed" => Kind::RunFailed,
             "review_request" => Kind::ReviewRequest,
             "validation_failed" => Kind::ValidationFailed,
@@ -306,6 +312,17 @@ const SIGNALS: &str = concat!(
                          AND e.time >= f.asked
                          AND json_extract(e.payload_json, '$.from.column_id')
                              <> json_extract(e.payload_json, '$.to.column_id'))
+     UNION ALL
+     SELECT 'coordinator_proposal', p.key, 'card', i.number, i.title,
+            cp.created, 'the coordinator proposes this card',
+            'nothing is done on it until you accept it',
+            NULL, NULL, NULL, NULL
+     FROM coordinator_proposal cp INDEXED BY coordinator_proposal_waiting
+     JOIN issue i ON i.id = cp.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE cp.state = 'waiting' AND i.assignee_id IS NULL AND i.archived = 0
+       AND c.state_type = 'backlog'
      UNION ALL
      SELECT 'run_failed', p.key, 'card', i.number, i.title,
             COALESCE(r.finished, r.created),

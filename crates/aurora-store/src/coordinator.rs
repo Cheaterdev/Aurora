@@ -16,7 +16,9 @@
 //! while it is paused or off ([`CoordinatorHold`]).
 //!
 //! A card that stopped gets one more start, within the same day's limit, and
-//! then one question ([`coordinator_watch`](crate::coordinator_watch)).
+//! then one question ([`coordinator_watch`](crate::coordinator_watch)). When
+//! the owner has named a model, it decides first
+//! ([`coordinator_model`](crate::coordinator_model)).
 //!
 //! Events: `coordinator.updated` `{state, daily_limit}` and `coordinator.queued`,
 //! `coordinator.retried`, `coordinator.asked` `{issue_id, number, run_id}`,
@@ -30,6 +32,7 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::{self, Principal, Role, Scope};
+use crate::coordinator_model;
 use crate::coordinator_watch::{self as watch, At, Next, Stopped};
 use crate::events::{self, EventFilter, Start};
 use crate::gates::{self, Block, Gate, Lasting, Lift, Mover, Operation, Owner, Subject, Verdict};
@@ -87,6 +90,10 @@ impl State {
 pub struct Settings {
     pub state: State,
     pub daily_limit: i64,
+    /// The registered agent whose program and model the model calls use;
+    /// none: no model is called.
+    pub model_agent_id: Option<i64>,
+    pub daily_calls: i64,
     #[serde(skip)]
     user_id: Option<i64>,
 }
@@ -99,6 +106,14 @@ pub struct Change {
     pub state: Option<State>,
     pub on: Option<bool>,
     pub daily_limit: Option<i64>,
+    /// `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    pub model_agent_id: Option<Option<i64>>,
+    pub daily_calls: Option<i64>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(de).map(Some)
 }
 
 /// An open-cycle card that does not start now, and why.
@@ -114,6 +129,9 @@ pub struct Overview {
     pub state: State,
     pub daily_limit: i64,
     pub started_today: i64,
+    pub model_agent_id: Option<i64>,
+    pub daily_calls: i64,
+    pub calls_today: i64,
     pub waiting: Vec<Waiting>,
 }
 
@@ -141,20 +159,33 @@ pub struct Request<'a> {
 pub fn settings(conn: &Connection, project_id: i64) -> Result<Settings, StoreError> {
     let row = conn
         .query_row(
-            "SELECT state, daily_limit, user_id FROM coordinator WHERE project_id = ?1",
+            "SELECT state, daily_limit, user_id, model_agent_id, daily_calls
+             FROM coordinator WHERE project_id = ?1",
             [project_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
+            },
         )
         .optional()?;
     Ok(match row {
-        Some((state, daily_limit, user_id)) => Settings {
+        Some((state, daily_limit, user_id, model_agent_id, daily_calls)) => Settings {
             state: State::parse(&state),
             daily_limit,
+            model_agent_id,
+            daily_calls,
             user_id: Some(user_id),
         },
         None => Settings {
             state: State::Off,
             daily_limit: DEFAULT_DAILY_LIMIT,
+            model_agent_id: None,
+            daily_calls: coordinator_model::DEFAULT_DAILY_CALLS,
             user_id: None,
         },
     })
@@ -184,7 +215,26 @@ pub fn set(
             "the daily limit must be 0 to {MAX_DAILY_LIMIT}"
         )));
     }
-    if state == current.state && daily_limit == current.daily_limit {
+    let daily_calls = change.daily_calls.unwrap_or(current.daily_calls);
+    if !(0..=coordinator_model::MAX_DAILY_CALLS).contains(&daily_calls) {
+        return Err(invalid(format!(
+            "the daily limit of model calls must be 0 to {}",
+            coordinator_model::MAX_DAILY_CALLS
+        )));
+    }
+    let model_agent_id = change.model_agent_id.unwrap_or(current.model_agent_id);
+    if let Some(Some(agent)) = change.model_agent_id
+        && let Err(why) = coordinator_model::engine_of(tx, project.id, agent)?
+    {
+        return Err(invalid(format!(
+            "that agent cannot be the coordinator's model: {why}"
+        )));
+    }
+    if state == current.state
+        && daily_limit == current.daily_limit
+        && daily_calls == current.daily_calls
+        && model_agent_id == current.model_agent_id
+    {
         return Ok(current);
     }
     let user_id = match current.user_id {
@@ -195,12 +245,22 @@ pub fn set(
         }
     };
     tx.execute(
-        "INSERT INTO coordinator (project_id, state, daily_limit, user_id, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO coordinator
+             (project_id, state, daily_limit, user_id, updated, model_agent_id, daily_calls)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (project_id) DO UPDATE SET
              state = excluded.state, daily_limit = excluded.daily_limit,
-             updated = excluded.updated",
-        params![project.id, state.as_str(), daily_limit, user_id, now],
+             updated = excluded.updated, model_agent_id = excluded.model_agent_id,
+             daily_calls = excluded.daily_calls",
+        params![
+            project.id,
+            state.as_str(),
+            daily_limit,
+            user_id,
+            now,
+            model_agent_id,
+            daily_calls
+        ],
     )?;
     emit(
         tx,
@@ -210,18 +270,30 @@ pub fn set(
         "coordinator",
         project.id,
         "coordinator.updated",
-        &json!({ "state": state, "daily_limit": daily_limit }),
+        &json!({
+            "state": state,
+            "daily_limit": daily_limit,
+            "model_agent_id": model_agent_id,
+            "daily_calls": daily_calls,
+        }),
     )?;
     settings(tx, project.id)
 }
 
-/// Runs it started today (UTC), the second starts included.
-fn started_today(conn: &Connection, project_id: i64, now: i64) -> Result<i64, StoreError> {
+/// Runs it started today (UTC), the second starts and a model's retries
+/// included.
+pub(crate) fn started_today(
+    conn: &Connection,
+    project_id: i64,
+    now: i64,
+) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "SELECT (SELECT COUNT(*) FROM coordinator_pick p JOIN cycle c ON c.id = p.cycle_id
                  WHERE c.project_id = ?1 AND p.run_id IS NOT NULL AND p.picked >= ?2)
               + (SELECT COUNT(*) FROM coordinator_follow f JOIN cycle c ON c.id = f.cycle_id
-                 WHERE c.project_id = ?1 AND f.retried >= ?2)",
+                 WHERE c.project_id = ?1 AND f.retried >= ?2)
+              + (SELECT COUNT(*) FROM coordinator_call
+                 WHERE project_id = ?1 AND run_id IS NOT NULL AND finished >= ?2)",
         [project_id, now - now.rem_euclid(DAY_MILLIS)],
         |r| r.get(0),
     )?)
@@ -368,6 +440,15 @@ fn judge(conn: &Connection, pass: &Pass<'_>, card: &Card) -> Result<Judged, Stor
     if !card.backlog && any_run {
         return wait("it already had a run; a person decides what happens next".into());
     }
+    let proposed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM coordinator_proposal
+                        WHERE issue_id = ?1 AND state = 'waiting')",
+        [card.id],
+        |r| r.get(0),
+    )?;
+    if proposed {
+        return wait("it is a proposed card you have not accepted".into());
+    }
     if let Some(initiative) = card.initiative {
         let found = crate::initiatives::find(conn, pass.project.id, initiative)?;
         use crate::initiatives::InitiativeStatus as Status;
@@ -495,6 +576,9 @@ pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, Stor
                 Next::Retry { .. } if started >= current.daily_limit => {
                     over_limit(current.daily_limit)
                 }
+                Next::Ask { .. } if coordinator_model::deciding(conn, pass.cycle, card.id)? => {
+                    "a model is deciding what to do about it".into()
+                }
                 Next::Retry { .. } | Next::Ask { .. } => continue,
             };
             told.insert(card.id);
@@ -523,6 +607,9 @@ pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, Stor
         state: current.state,
         daily_limit: current.daily_limit,
         started_today: started,
+        model_agent_id: current.model_agent_id,
+        daily_calls: current.daily_calls,
+        calls_today: coordinator_model::calls_today(conn, project.id, now)?,
         waiting,
     })
 }
@@ -534,14 +621,18 @@ fn stopped(conn: &Connection, pass: &Pass<'_>, now: i64) -> Result<Vec<Stopped>,
 }
 
 /// Why a second start of the card must wait, if it must.
-fn retry_waits(conn: &Connection, pass: &Pass<'_>, card: i64) -> Result<bool, StoreError> {
+pub(crate) fn retry_waits(
+    conn: &Connection,
+    project_id: i64,
+    card: i64,
+) -> Result<bool, StoreError> {
     let closed: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM issue i JOIN initiative n ON n.id = i.initiative_id
                         WHERE i.id = ?1 AND n.status NOT IN ('planned', 'active'))",
         [card],
         |r| r.get(0),
     )?;
-    Ok(closed || !crate::areas::hold_for(conn, pass.project.id, card, None)?.is_empty())
+    Ok(closed || !crate::areas::hold_for(conn, project_id, card, None)?.is_empty())
 }
 
 /// Retries or asks about each stopped card, and returns the runs made.
@@ -563,11 +654,13 @@ fn follow_up(
     for card in stopped(tx, pass, now)? {
         match &card.next {
             Next::Asked => {}
-            Next::Ask { run, question } => {
-                watch::ask(tx, &at, &card, *run, question)?;
+            Next::Ask { run, question, .. } => {
+                if !coordinator_model::defer(tx, now, &at, &card, *run, question)? {
+                    watch::ask(tx, &at, &card, *run, question)?;
+                }
             }
             Next::Retry { agent, why } => {
-                if started >= daily_limit || retry_waits(tx, pass, card.id)? {
+                if started >= daily_limit || retry_waits(tx, pass.project.id, card.id)? {
                     continue;
                 }
                 tx.execute_batch("SAVEPOINT coordinator_card")?;
@@ -805,6 +898,8 @@ fn held(conn: &Connection, run_id: i64) -> Result<Option<State>, StoreError> {
              WHERE q.id = ?1 AND q.status = 'queued' AND k.state <> 'on'
                AND (EXISTS (SELECT 1 FROM coordinator_pick p
                             WHERE p.run_id IN (q.id, q.restart_of))
+                    OR EXISTS (SELECT 1 FROM coordinator_call m
+                               WHERE m.run_id IN (q.id, q.restart_of))
                     OR EXISTS (SELECT 1 FROM coordinator_follow f
                                WHERE f.retry_run_id IN (q.id, q.restart_of)))",
             [run_id],

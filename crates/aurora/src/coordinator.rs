@@ -1,6 +1,7 @@
 //! The coordinator's background task and its API. The rules are
 //! `aurora_store::coordinator`; this wakes them on events, launches what they
-//! started, and serves `GET`/`PUT /projects/{key}/coordinator`.
+//! started, and serves `GET`/`PUT /projects/{key}/coordinator`. The model
+//! calls go beside it ([`crate::coordinator_model`]).
 
 use std::time::Duration;
 
@@ -53,7 +54,7 @@ impl Starter for Runner {
     }
 }
 
-fn launch(runner: &Runner, started: Vec<Created>) {
+pub(crate) fn launch(runner: &Runner, started: Vec<Created>) {
     for created in started {
         if created.run.status == RunStatus::Queued {
             runner.wake();
@@ -68,7 +69,9 @@ pub async fn spawn(store: Store, runner: Runner) -> Result<JoinHandle<()>, Store
     store
         .write_background(|tx| coordinator::register_consumer(tx, now_millis()))
         .await?;
-    Ok(tokio::spawn(async move {
+    let data_dir = crate::transcript::data_dir(&store);
+    let model = crate::coordinator_model::work(store.clone(), runner.clone(), data_dir);
+    let rules = async move {
         let mut failing = false;
         // The day of the last pass over every project; none yet at start-up.
         let mut day = None;
@@ -113,6 +116,10 @@ pub async fn spawn(store: Store, runner: Runner) -> Result<JoinHandle<()>, Store
             }
             tokio::time::sleep(IDLE).await;
         }
+    };
+    // One task, so that what aborts the coordinator ends its model call too.
+    Ok(tokio::spawn(async move {
+        tokio::join!(rules, model);
     }))
 }
 
@@ -127,13 +134,37 @@ pub(crate) async fn get_coordinator(
     Ok(Json(overview).into_response())
 }
 
-/// Switches, pauses or sets the daily limit (the owner only).
+/// Switches, pauses, sets the daily limits or names the model (the owner
+/// only).
 pub(crate) async fn put_coordinator(
     State(store): State<Store>,
     Extension(actor): Extension<Principal>,
     Path(key): Path<String>,
     ApiJson(body): ApiJson<Change>,
 ) -> ApiResult<Response> {
+    if let Some(Some(agent_id)) = body.model_agent_id
+        && actor.is_owner()
+    {
+        // Whether its program can be held to replying is the adapters' to say.
+        let held = store
+            .read(move |c| {
+                let agent = aurora_store::agents::agent_config(c, agent_id)?;
+                let command = agent.private.map(|p| p.command).unwrap_or_default();
+                Ok(
+                    crate::runner::adapter::for_agent(agent.tool.as_deref(), &command)
+                        .is_some_and(|a| a.judge_args.is_some()),
+                )
+            })
+            .await?;
+        if !held {
+            return Err(StoreError::from(aurora_store::projects::Rejection::Invalid(
+                "that agent cannot be the coordinator's model: Aurora cannot switch its \
+                 program's own tools off"
+                    .into(),
+            ))
+            .into());
+        }
+    }
     idem::json(&store, StatusCode::OK, move |tx| {
         coordinator::set(tx, now_millis(), &actor, &key, body)
     })

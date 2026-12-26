@@ -11,7 +11,8 @@ use aurora_store::inbox_triage;
 use aurora_store::projects::Rejection;
 use aurora_store::rusqlite::Transaction;
 use aurora_store::{
-    Store, StoreError, confirmation, idea_delivery, idea_planning, now_millis, workflow_engine,
+    Store, StoreError, confirmation, coordinator_model, idea_delivery, idea_planning, now_millis,
+    workflow_engine,
 };
 use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -37,6 +38,8 @@ enum Action {
     AnswerQuestion(i64),
     Accept(i64),
     Refuse(i64),
+    /// Accept or refuse a card the coordinator proposed.
+    Proposal(bool),
 }
 
 impl Action {
@@ -51,6 +54,8 @@ impl Action {
             ("card", "reject_link") => card(Action::RejectLink(form.firing?)),
             ("card", "dismiss") => card(Action::Dismiss(form.firing?)),
             ("card", "dismiss_run") => card(Action::DismissRun(form.run?)),
+            ("card", "accept_proposal") => card(Action::Proposal(true)),
+            ("card", "refuse_proposal") => card(Action::Proposal(false)),
             ("idea", "answer_question") => idea(Action::AnswerQuestion(form.question?)),
             ("idea", "accept") => idea(Action::Accept(form.proposal?)),
             ("idea", "refuse") => idea(Action::Refuse(form.proposal?)),
@@ -71,6 +76,8 @@ impl Action {
             Action::AnswerQuestion(_) => "question_answered",
             Action::Accept(_) => "breakdown_accepted",
             Action::Refuse(_) => "breakdown_refused",
+            Action::Proposal(true) => "proposal_accepted",
+            Action::Proposal(false) => "proposal_refused",
         }
     }
 
@@ -98,6 +105,7 @@ impl Action {
             }),
             Action::AnswerQuestion(_) => has(Kind::IdeaQuestions),
             Action::Accept(_) | Action::Refuse(_) => has(Kind::IdeaBreakdown),
+            Action::Proposal(_) => has(Kind::CoordinatorProposal),
         }
     }
 
@@ -129,6 +137,9 @@ impl Action {
             Action::Accept(id) => idea_delivery::accept(tx, now, by, key, number, id).map(drop),
             Action::Refuse(id) => {
                 idea_planning::refuse(tx, now, by, key, number, id, text).map(drop)
+            }
+            Action::Proposal(accepted) => {
+                coordinator_model::decide(tx, now, by, key, number, accepted).map(drop)
             }
         }
     }

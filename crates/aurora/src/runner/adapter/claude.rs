@@ -20,7 +20,30 @@ pub static ADAPTER: Adapter = Adapter {
         "Bash",
         "PowerShell",
     ],
+    judge_args: Some(judge_args),
 };
+
+fn judge_args(model: &str, max_cost_micros: Option<i64>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--safe-mode",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.push(format!("--model={model}"));
+    if let Some(micros) = max_cost_micros {
+        args.push(format!("--max-budget-usd={}", micros as f64 / 1_000_000.0));
+    }
+    args
+}
 
 /// `--mcp-config <file>`, unless the agent's own arguments already point it at
 /// a config.

@@ -27,6 +27,7 @@ mod containment;
 mod context_resume_api;
 mod contexts_api;
 mod contrast;
+mod coordinator_model_api;
 mod coordinator_restore;
 mod crash_matrix;
 mod cycles_api;

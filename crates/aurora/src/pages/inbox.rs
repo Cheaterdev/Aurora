@@ -63,6 +63,12 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             listing::ICON_QUESTION,
             3,
         ),
+        Kind::CoordinatorProposal => (
+            "Proposed card",
+            "Cards the coordinator proposes",
+            listing::ICON_IDEA,
+            4,
+        ),
         Kind::RunFailed => (
             "Run failed",
             "Runs that did not finish",
@@ -208,6 +214,8 @@ fn notice(done: &str) -> Option<&'static str> {
         "question_answered" => "The question is answered.",
         "breakdown_accepted" => "The breakdown is accepted.",
         "breakdown_refused" => "The breakdown is refused and goes back to planning.",
+        "proposal_accepted" => "The proposed card is accepted and is in the backlog.",
+        "proposal_refused" => "The proposed card is refused and canceled.",
         "assigned" => "Assigned.",
         "unassigned" => "No one is assigned now.",
         "deferred" => "Put aside until the day you chose.",
@@ -334,6 +342,10 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                                     "outline", "Dismiss"))
                             }
                         }
+                    }
+                    Kind::CoordinatorProposal => {
+                        (button_form(item, filter, "accept_proposal", html! {}, "primary", "Accept"))
+                        (button_form(item, filter, "refuse_proposal", html! {}, "outline", "Refuse"))
                     }
                     Kind::RunFailed => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {
@@ -655,6 +667,8 @@ fn history_line(entry: &Entry) -> Markup {
         "question_answered" => ("answered a question on", ": "),
         "breakdown_accepted" => ("accepted the breakdown of", ""),
         "breakdown_refused" => ("refused the breakdown of", ": "),
+        "proposal_accepted" => ("accepted the proposed card", ""),
+        "proposal_refused" => ("refused the proposed card", ""),
         "assigned" => ("assigned", " to "),
         "unassigned" => ("took the assignment off", ""),
         "deferred" => ("put aside", " until "),

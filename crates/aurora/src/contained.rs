@@ -7,6 +7,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::watch;
 
@@ -45,14 +46,30 @@ pub(crate) fn inherit_env(command: &mut Command) {
 /// caller) with no input. `started` is awaited with the process id once the
 /// process exists.
 pub(crate) async fn run<F: Future<Output = ()>>(
+    command: Command,
+    limit: Duration,
+    stop: &mut watch::Receiver<bool>,
+    tail_bytes: usize,
+    started: impl FnOnce(u32) -> F,
+) -> Finished {
+    run_with_input(command, None, limit, stop, tail_bytes, started).await
+}
+
+/// [`run`] with `input` written to the program's standard input, then closed.
+pub(crate) async fn run_with_input<F: Future<Output = ()>>(
     mut command: Command,
+    input: Option<String>,
     limit: Duration,
     stop: &mut watch::Receiver<bool>,
     tail_bytes: usize,
     started: impl FnOnce(u32) -> F,
 ) -> Finished {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -68,6 +85,13 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         }
     };
     let pid = child.id().unwrap_or(0);
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // In a task: a program that does not read must not stop the time limit.
+        tokio::spawn(async move {
+            let _ = stdin.write_all(input.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
 
     let tail: SharedTail = Arc::new(Mutex::new(Tail::new(tail_bytes)));
     let mut readers = Vec::new();

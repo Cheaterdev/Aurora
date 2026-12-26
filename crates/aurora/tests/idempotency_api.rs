@@ -304,6 +304,10 @@ fn id(value: &Value) -> i64 {
 
 /// The ids of the entities the samples act on.
 struct World {
+    /// An agent that can be the coordinator's model, and a card of TRK it
+    /// proposed.
+    model_agent: i64,
+    proposed: i64,
     /// A cycle of TRK for the cycle samples.
     cycle: i64,
     /// One that stays planned for the card assignment samples: an open cycle
@@ -399,6 +403,64 @@ struct World {
     /// A base build of INT that is still going.
     held_build: i64,
     remote_build: (String, i64, String),
+}
+
+/// The model agent (no model call runs in these tests) and a proposed card.
+async fn coordinator_world(s: &Server) -> (i64, i64) {
+    let made = s
+        .ok(
+            "POST",
+            "/api/v1/agents",
+            Some(
+                json!({"name": "mind", "command": "claude", "model": "small",
+                        "on_assign": false, "projects": ["TRK"]}),
+            ),
+        )
+        .await;
+    let agent = made["id"]
+        .as_i64()
+        .or(made["agent"]["id"].as_i64())
+        .unwrap();
+    let kind: i64 = s
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT t.id FROM issue_type t JOIN project p ON p.id = t.project_id
+                 WHERE p.key = 'TRK' ORDER BY t.id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let card = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/issues",
+            Some(json!({"title": "Proposed by the coordinator", "type_id": kind})),
+        )
+        .await["number"]
+        .as_i64()
+        .unwrap();
+    s.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO coordinator_call (project_id, kind, question, state, created)
+                 SELECT id, 'question', 'q', 'done', 1 FROM project WHERE key = 'TRK'",
+                [],
+            )?;
+            let call = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO coordinator_proposal (issue_id, call_id, state, created)
+                 SELECT i.id, ?1, 'waiting', 1 FROM issue i JOIN project p ON p.id = i.project_id
+                 WHERE p.key = 'TRK' AND i.number = ?2",
+                [call, card],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (agent, card)
 }
 
 /// An agent team of TRK with one built base waiting for approval.
@@ -1456,7 +1518,10 @@ async fn build_world(s: &Server) -> World {
     let team_base = waiting_base(s).await;
     let held_build = base_build_world(s).await;
     let remote_build = remote_build_world(s).await;
+    let (model_agent, proposed) = coordinator_world(s).await;
     World {
+        model_agent,
+        proposed,
         team_base,
         held_build,
         remote_build,
@@ -2633,7 +2698,24 @@ fn samples(w: &World) -> Vec<Sample> {
             "/projects/TRK/coordinator",
             200,
         )
-        .body(json!({"state": "on"}), json!({"state": "paused"})),
+        .body(
+            json!({"state": "on", "model_agent_id": w.model_agent}),
+            json!({"state": "paused"}),
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/coordinator/calls",
+            "/projects/TRK/coordinator/calls",
+            201,
+        )
+        .body(json!({"question": "Why?"}), json!({"question": "Who?"})),
+        sample(
+            "PUT",
+            "/projects/{key}/coordinator/proposals/{number}",
+            &format!("/projects/TRK/coordinator/proposals/{}", w.proposed),
+            200,
+        )
+        .body(json!({"accepted": true}), json!({"accepted": false})),
         sample(
             "PUT",
             "/projects/{key}/agent-approvals",
@@ -4542,7 +4624,7 @@ async fn mcp_tool_errors_are_not_remembered_and_bad_ids_are_refused() {
     let s = Server::start().await;
     let w = build_world(&s).await;
     // The card after the last one the world makes.
-    let call = json!({"issue": "TRK-13", "body": "late comment", "request_id": "mcp-late-0001"});
+    let call = json!({"issue": "TRK-14", "body": "late comment", "request_id": "mcp-late-0001"});
 
     let failed = s.mcp("add_comment", call.clone()).await;
     assert_eq!(failed["isError"], true, "{failed}");

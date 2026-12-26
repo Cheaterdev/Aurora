@@ -100,6 +100,17 @@ pub fn layers_for(
     if !registered {
         return Ok(CoordinatorLayers::default());
     }
+    project_layers(conn, project_id, key, base)
+}
+
+/// What [`layers_for`] tells, for a caller that has already decided who may
+/// read the project.
+pub(crate) fn project_layers(
+    conn: &Connection,
+    project_id: i64,
+    key: &str,
+    base: Option<&str>,
+) -> Result<CoordinatorLayers, StoreError> {
     let url = |path: String| match base {
         Some(base) => format!("{base}{path}"),
         None => path,

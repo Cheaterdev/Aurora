@@ -4,6 +4,7 @@ use rusqlite::Transaction;
 
 use crate::auth::{Principal, Role, Scope};
 use crate::coordinator::{self, Change, Request, Starter, State};
+use crate::coordinator_model;
 use crate::cycles::{self, CycleState, NewCycle};
 use crate::issues::Priority;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
@@ -491,4 +492,141 @@ async fn a_stalled_card_is_retried_only_after_a_while_and_a_canceled_one_asked_a
     assert_eq!(pass(&store, later).await, 1);
     assert_eq!(numbers(&store).await, [3, 1]);
     assert_eq!(questions(&store).await[0].0, 3);
+}
+
+/// A second agent, `mind`, as the coordinator's model.
+async fn with_model(store: &Store, daily_calls: i64) {
+    store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind, role) VALUES (5, 'mind', 'agent', 'agent')",
+                [],
+            )?;
+            let mind = crate::agents::create_agent(
+                tx,
+                NOW,
+                &owner(),
+                crate::agents::NewAgent {
+                    user_id: Some(5),
+                    command: "mind".into(),
+                    model: Some("small".into()),
+                    projects: vec!["TRK".into()],
+                    on_assign: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            let change = Change {
+                model_agent_id: Some(Some(mind.id)),
+                daily_calls: Some(daily_calls),
+                ..Change::default()
+            };
+            coordinator::set(tx, NOW, &owner(), "TRK", change).map(|_| ())
+        })
+        .await
+        .unwrap();
+}
+
+/// Makes the queued call and ends it with `said`; returns the runs started.
+async fn call(store: &Store, now: i64, said: &'static str) -> Option<usize> {
+    store
+        .write(move |tx| {
+            let Some(claimed) = coordinator_model::claim(tx, now)? else {
+                return Ok(None);
+            };
+            let ended = coordinator_model::Ended {
+                said: Ok(said.to_string()),
+                cost_micros: Some(5),
+            };
+            let started = coordinator_model::finish(tx, now, claimed.call_id, ended, &Fake)?;
+            Ok(Some(started.len()))
+        })
+        .await
+        .unwrap()
+}
+
+async fn decisions(store: &Store) -> Vec<String> {
+    store
+        .read(|c| {
+            Ok(coordinator_model::calls(c, "TRK")?
+                .into_iter()
+                .map(|call| format!("{} {}", call.state, call.decision.unwrap_or_default()))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// Card 3 failed, was retried and failed again, with the model set.
+async fn stuck(daily_calls: i64) -> (tempfile::TempDir, Store) {
+    let (dir, store) = one_card_ended("failed").await;
+    with_model(&store, daily_calls).await;
+    assert_eq!(pass(&store, NOW).await, 1);
+    end(&store, 3, "failed").await;
+    assert_eq!(pass(&store, NOW).await, 0);
+    (dir, store)
+}
+
+#[tokio::test]
+async fn a_model_decides_about_a_stuck_card_once() {
+    let (_dir, store) = stuck(5).await;
+    // The model is asked first, not the owner.
+    assert!(questions(&store).await.is_empty());
+    assert!(waiting(&store).await[0].1.contains("a model is deciding"));
+    let change = |limit| Change {
+        daily_limit: Some(limit),
+        ..Change::default()
+    };
+    self::change(&store, change(3)).await;
+    let said = "TOOL {\"tool\":\"retry_card\"}\nTOOL {\"tool\":\"ask_owner\",\"question\":\"x\"}";
+    assert_eq!(call(&store, NOW, said).await, Some(1));
+    assert_eq!(decisions(&store).await, ["done retry_card"]);
+    assert_eq!(numbers(&store).await, [3, 3, 3]);
+    let overview = store
+        .read(|c| coordinator::overview(c, "TRK", NOW))
+        .await
+        .unwrap();
+    assert_eq!((overview.started_today, overview.calls_today), (3, 1));
+
+    // It fails again: the card has had its call, so the owner is asked.
+    end(&store, 3, "failed").await;
+    pass(&store, NOW).await;
+    assert_eq!(call(&store, NOW, "").await, None);
+    assert_eq!(questions(&store).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_call_without_a_usable_decision_leaves_the_rules_question() {
+    for said in [
+        "I would restart it.",
+        "TOOL {\"tool\":\"delete_card\",\"number\":1}",
+        "TOOL {\"tool\":\"retry_card\",\"number\":1}",
+    ] {
+        let (_dir, store) = stuck(5).await;
+        assert_eq!(call(&store, NOW, said).await, Some(0), "{said}");
+        assert_eq!(decisions(&store).await, ["failed fallback"]);
+        let asked = questions(&store).await;
+        assert!(asked[0].1.contains("tried once more"), "{}", asked[0].1);
+    }
+    // No call left today: the owner is asked at once.
+    let (_dir, store) = stuck(0).await;
+    assert!(decisions(&store).await.is_empty());
+    assert_eq!(questions(&store).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_canceled_run_is_not_repeated_by_a_model_and_a_moved_on_card_is_left() {
+    let later = NOW + crate::coordinator_watch::STALL_AFTER;
+    let (_dir, store) = one_card_ended("canceled").await;
+    with_model(&store, 5).await;
+    pass(&store, later).await;
+    let said = "TOOL {\"tool\":\"retry_card\"}";
+    assert_eq!(call(&store, later, said).await, Some(0));
+    assert_eq!(decisions(&store).await, ["failed fallback"]);
+
+    let (_dir, store) = stuck(5).await;
+    finish(&store, 3).await;
+    // Closed without a call: nothing is paid for.
+    assert_eq!(call(&store, NOW, "").await, None);
+    assert_eq!(decisions(&store).await, ["done stale"]);
+    assert!(questions(&store).await.is_empty());
 }

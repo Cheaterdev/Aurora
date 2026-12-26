@@ -155,10 +155,39 @@ fn commit() -> String {
     }
 }
 
+/// The reply is every line of the message that starts with `FAKE-SAY: `,
+/// followed by the arguments it got and the `AURORA_*` variables it can see.
+fn judge(args: &[String], input: &str) {
+    let mut reply: Vec<String> = input
+        .lines()
+        .filter_map(|line| {
+            line.trim_start_matches(['>', ' '])
+                .strip_prefix("FAKE-SAY: ")
+        })
+        .map(str::to_string)
+        .collect();
+    reply.push(format!("ARGS: {}", args.join("|")));
+    let seen: Vec<String> = std::env::vars()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("AURORA_"))
+        .collect();
+    reply.push(format!("ENV: [{}]", seen.join(",")));
+    println!(
+        "{}",
+        serde_json::json!({"type": "result", "subtype": "success", "result": reply.join("\n"),
+                           "total_cost_usd": 0.01})
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
+    // Called as a model that can only reply (the coordinator's calls).
+    if args.iter().any(|a| a == "--strict-mcp-config") {
+        judge(&args, &input);
+        return;
+    }
     // A replayed session is only its recorded lines.
     if !args.iter().any(|a| a == "--replay") {
         println!("STDIN-BEGIN\n{input}\nSTDIN-END");

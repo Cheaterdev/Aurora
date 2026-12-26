@@ -450,6 +450,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/cycle-requirement` | Owner | - |
 | GET | `/projects/{key}/coordinator` | Any | - |
 | PUT | `/projects/{key}/coordinator` | Owner | - |
+| GET | `/projects/{key}/coordinator/calls` | Any | - |
+| POST | `/projects/{key}/coordinator/calls` | Owner | - |
+| PUT | `/projects/{key}/coordinator/proposals/{number}` | Owner | - |
 
 ### Initiatives and documents
 
@@ -2612,9 +2615,9 @@ same value again writes nothing. It takes a request id.
 
 ### `GET /api/v1/projects/{key}/coordinator`
 
-`{"state", "daily_limit", "started_today", "waiting": [{"number", "title",
-"why"}]}`. The coordinator starts the ready cards of the open cycle by itself,
-with no model involved. `state` is `off` (the default), `on` or `paused`;
+`{"state", "daily_limit", "started_today", "model_agent_id", "daily_calls",
+"calls_today", "waiting": [{"number", "title", "why"}]}`. The coordinator starts
+the ready cards of the open cycle by itself, with no model involved. `state` is `off` (the default), `on` or `paused`;
 `waiting` lists the open-cycle cards it does not take now.
 
 A card is ready when it is in a backlog or unstarted column, its initiative is
@@ -2638,12 +2641,61 @@ coordinator asks in the inbox (`coordinator_question`), once per cycle. Events:
 ### `PUT /api/v1/projects/{key}/coordinator`
 
 Owner only (`403` otherwise). Body: any of `state`, `on` (`true` is `on`,
-`false` is `off`) and `daily_limit` (0 to 1000, 10 by default). While it is
+`false` is `off`), `daily_limit` (0 to 1000, 10 by default), `model_agent_id`
+and `daily_calls` (see [model calls](#the-coordinators-model)). While it is
 paused or off it starts nothing, and runs it had queued wait
 (`waiting_on: "coordinator"`). Runs already going are left alone, and so are
 starts made by assigning a team or by a workflow. A change writes
-`coordinator.updated` `{state, daily_limit}`; each card it takes writes
-`coordinator.queued` `{issue_id, number, run_id}`. It takes a request id.
+`coordinator.updated` `{state, daily_limit, model_agent_id, daily_calls}`; each
+card it takes writes `coordinator.queued` `{issue_id, number, run_id}`. It takes
+a request id.
+
+### The coordinator's model
+
+A model is called only for judgment, and only once the owner names one:
+`model_agent_id` is `null` by default and nothing is paid for. It names a
+registered agent that is enabled, runs on the server, works on the project, has
+a `model`, and whose program can be kept from acting (today: Claude Code); any
+other is refused with `422`. Only the agent's `command`, `model`, time limit
+(at most 10 minutes) and cost limit are used, not its arguments or
+instructions. The program is started in an empty folder with no API key, no MCP
+server and its tools off; it reads the message on standard input and only its
+reply is read. `daily_calls` (0 to 1000, 10 by default) is how many calls a day
+(UTC) the project may make. Calls wait while the coordinator is paused or off.
+
+The model acts by writing lines `TOOL {json}`; nothing else in its reply does
+anything:
+
+| Tool | In a call about | Effect |
+|---|---|---|
+| `retry_card` | a stopped card | One more start, within `daily_limit`. Not after a canceled run, a budget stop or a change left waiting. |
+| `ask_owner` `{question}` | a stopped card | The question in the inbox (`coordinator_question`). |
+| `answer` `{text}` | the owner's question | The answer. |
+| `propose_card` `{title, description}` | either | A backlog card with nobody doing it, in the inbox (`coordinator_proposal`) until the owner accepts or refuses it. At most 3 a call. |
+
+A stopped card that the rules would ask about gets one call per cycle instead.
+A call that fails or decides nothing leaves the rules' question. A call the
+server stopped during is not made again.
+
+### `GET /api/v1/projects/{key}/coordinator/calls`
+
+`{"calls": [{"id", "kind", "card", "question", "state", "answer", "decision",
+"outcome", "error", "cost_micros", "message", "created", "finished"}]}`, the 50
+newest, oldest first. `kind` is `stuck` or `question`; `state` is `queued`,
+`running`, `done` or `failed`; `message` is what the model was sent.
+
+### `POST /api/v1/projects/{key}/coordinator/calls`
+
+Owner only. Body `{"question"}` (1 to 4000 characters); `201` with the queued
+call. `409` when the coordinator is not on, no usable model is named or the
+day's calls are used up. It takes a request id.
+
+### `PUT /api/v1/projects/{key}/coordinator/proposals/{number}`
+
+Owner only. Body `{"accepted": bool}`; `200` with `{"number", "accepted"}`.
+Refusing moves the card to a canceled column. `404` when the coordinator did not
+propose the card, `409` when it was decided the other way. It takes a request
+id.
 
 ## Initiatives
 
@@ -4913,7 +4965,7 @@ for a person. Reading only; the actions, assignment and deferral are on the
 
 Read scope. The items of the `/inbox` page, with its filters as query
 parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
-`coordinator_question`, `run_failed`, `review_request`, `validation_failed`, `outside_paths`,
+`coordinator_question`, `coordinator_proposal`, `run_failed`, `review_request`, `validation_failed`, `outside_paths`,
 `link_confirmation`, `workflow_limit`, `held`, `idea_questions`,
 `idea_breakdown`; an item matches when any of its signals has that kind). An
 empty value is no filter. The answer is `{"count", "items", "deferred"}`:

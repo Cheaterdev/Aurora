@@ -15,6 +15,7 @@ pub mod config;
 mod contained;
 pub mod contexts;
 pub mod coordinator;
+mod coordinator_model;
 pub mod copies;
 pub mod dashboards;
 pub mod extensions;
