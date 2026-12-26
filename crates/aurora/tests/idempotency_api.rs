@@ -1708,7 +1708,8 @@ async fn waiting_idea(s: &Server) -> i64 {
 fn tasks(title: &str, requirement: i64) -> Value {
     json!({
         "tasks": [{
-            "key": "a", "title": title, "goal": "g", "done_when": "d", "size": "small"
+            "key": "a", "title": title, "goal": "g", "done_when": "d", "size": "small",
+            "team": "owner"
         }],
         "coverage": [{"requirement_id": requirement, "tasks": ["a"]}]
     })

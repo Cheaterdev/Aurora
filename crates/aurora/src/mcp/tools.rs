@@ -1550,7 +1550,7 @@ fn build_specs() -> Vec<Spec> {
                     ("version", integer("Version of the idea you read")),
                     (
                         "tasks",
-                        json!({"type": "array", "items": {"type": "object"}, "description": "New tasks: {key, title, goal, done_when, size: small|medium|large, depends_on?: [task key or KEY-n of a card of the project]}"}),
+                        json!({"type": "array", "items": {"type": "object"}, "description": "New tasks: {key, title, goal, done_when, size: small|medium|large, team: name of the team or person that does it, depends_on?: [task key or KEY-n of a card of the project]}"}),
                     ),
                     (
                         "coverage",

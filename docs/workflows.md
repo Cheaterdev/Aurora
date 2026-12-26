@@ -656,7 +656,8 @@ since, `planned` and without cards. For one with cards, use **Plan again**.
 - The first message is the node's `message`, then the idea (initiative id,
   version, text,
   requirements), what was wrong with the last proposal, what changed since the
-  planned version, the project's unfinished cards, the discovery report of this
+  planned version, the project's unfinished cards, the teams that can take a
+  task (every task of a proposal names one), the discovery report of this
   version (or the request to record one first) and how to answer. The
   project's rules come with the [first-message template](agents.md).
 - Before it proposes, the run records a **discovery report** with

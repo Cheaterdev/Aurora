@@ -225,7 +225,8 @@ fn board_with(dir: &Path, args: &[&str], failpoint: Option<&str>, trigger: &str)
 
 fn task(key: &str, depends_on: &[&str]) -> Value {
     json!({"key": key, "title": format!("Build {key}"), "goal": "A goal",
-           "done_when": "It works", "size": "small", "depends_on": depends_on})
+           "done_when": "It works", "size": "small", "team": "planner",
+           "depends_on": depends_on})
 }
 
 fn propose(initiative: i64, version: i64, tasks: Value, coverage: Value) -> Value {
@@ -279,6 +280,8 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
         "AA-1",
         "Existing work",
         "propose_idea_breakdown",
+        "### Teams",
+        "- planner (agents)",
     ] {
         assert!(first.contains(part), "{part}: {first}");
     }
@@ -393,7 +396,16 @@ fn the_planner_asks_resumes_is_sent_back_and_its_proposal_is_accepted() {
         count(&b.db, "SELECT COUNT(*) FROM idea_card_requirement"),
         2
     );
-    // The new cards and the end of planning start nothing more.
+    // The cards have their team, and neither that nor the end of planning
+    // starts anything more.
+    assert_eq!(
+        count(
+            &b.db,
+            "SELECT COUNT(*) FROM issue i JOIN agent a ON a.user_id = i.assignee_id
+             WHERE i.initiative_id IS NOT NULL"
+        ),
+        2
+    );
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(count(&b.db, RUNS), 4);
 
@@ -424,7 +436,8 @@ fn the_planner_records_its_discovery_and_a_repeated_card_is_flagged() {
                 version,
                 json!([
                     {"key": "search", "title": "existing WORK", "goal": "A goal",
-                     "done_when": "It works", "size": "small", "depends_on": []},
+                     "done_when": "It works", "size": "small", "team": "planner",
+                     "depends_on": []},
                     task("export", &[]),
                 ]),
                 json!([{"requirement_id": ids[0], "tasks": ["search"]},

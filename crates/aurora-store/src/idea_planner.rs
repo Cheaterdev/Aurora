@@ -23,6 +23,7 @@ use crate::ideas::{self, IdeaDetail, Stage};
 use crate::initiatives::{self, InitiativeStatus};
 use crate::issues::{self, NewIssue};
 use crate::projects::{self, Project, Rejection, conflict};
+use crate::teams::TeamSort;
 
 /// The `on` of a planner link.
 pub const TRIGGER: &str = "idea.approved";
@@ -41,6 +42,7 @@ pub const REQUESTED: &str = "idea.planning_requested";
 /// A planner run ended without asking or proposing while the idea waited.
 pub const NEEDS_ATTENTION: &str = "idea.planner_needs_attention";
 const MAX_PLAN_CARDS: i64 = 200;
+const MAX_TEAM_CHARS: usize = 200;
 
 /// Whether an idea event may leave the idea waiting for its planner.
 pub(crate) fn is_due(kind: &str) -> bool {
@@ -484,6 +486,7 @@ pub(crate) fn brief(conn: &Connection, issue_id: i64) -> Result<String, StoreErr
         ));
     }
     text.push_str(&current_plan(conn, &project)?);
+    text.push_str(&teams_list(conn, &project)?);
     let cards = idea_delivery::cards(conn, &key, number)?;
     if !cards.is_empty() {
         let names: Vec<&str> = cards.iter().map(|c| c.issue.as_str()).collect();
@@ -513,7 +516,8 @@ pub(crate) fn brief(conn: &Connection, issue_id: i64) -> Result<String, StoreErr
          project \"{key}\", initiative {initiative} and version {version}:\n\
          - `ask_idea_questions` with `questions`, when you need information;\n\
          - `propose_idea_breakdown` with `tasks` (key, title, goal, done_when, size small, medium \
-         or large, depends_on: task keys, or existing cards of the project as {key}-n) and \
+         or large, team: the name of one listed above, depends_on: task keys, or existing cards \
+         of the project as {key}-n) and \
          `coverage` (requirement_id, tasks), covering every must requirement. Tasks that look like existing cards are flagged for the person who \
          decides, so do not repeat work the project already has.\n"
     ));
@@ -538,6 +542,39 @@ fn describe(key: &str, initiative: i64, detail: &IdeaDetail) -> String {
         ));
     }
     text
+}
+
+fn teams_list(conn: &Connection, project: &Project) -> Result<String, StoreError> {
+    let mut text = "\n### Teams\nEach task needs the one that does it.\n".to_string();
+    for team in idea_delivery::teams_for(conn, project)? {
+        let sort = match team.sort {
+            TeamSort::Agent => "agents",
+            TeamSort::Human => "people",
+        };
+        text.push_str(&format!("- {} ({sort})", team.name));
+        let areas: Vec<&str> = team
+            .areas
+            .iter()
+            .filter(|a| a.project == project.key)
+            .map(|a| a.name.as_str())
+            .collect();
+        if !areas.is_empty() {
+            text.push_str(&format!(", owns {}", areas.join(", ")));
+        }
+        let about: String = team
+            .description
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(MAX_TEAM_CHARS)
+            .collect();
+        if !about.is_empty() {
+            text.push_str(&format!(": {about}"));
+        }
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 fn current_plan(conn: &Connection, project: &Project) -> Result<String, StoreError> {

@@ -58,6 +58,7 @@ pub(super) async fn deliver(store: &Store) -> [i64; 2] {
             goal: "A goal".into(),
             done_when: "It works".into(),
             size: Size::Small,
+            team: "test actor".into(),
             depends_on: Vec::new(),
         };
         let covers = |requirement_id: i64, tasks: &[&str]| Coverage {

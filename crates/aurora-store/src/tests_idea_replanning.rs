@@ -30,6 +30,7 @@ fn task(key: &str) -> Task {
         goal: "A goal".into(),
         done_when: "It works".into(),
         size: Size::Small,
+        team: "test actor".into(),
         depends_on: Vec::new(),
     }
 }

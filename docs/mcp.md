@@ -908,8 +908,9 @@ the idea to `needs_answers`. For the owner, an approver or the idea's planner ru
 `project`, `initiative` or `number`, `version`; `tasks` and `coverage`, and for
 an idea that has cards also `changes` and `removals`, shaped as in `api.md`:
 
-- `tasks`: `[{key, title, goal, done_when, size, depends_on?}]`, `size` being
-  `small`, `medium` or `large`. `depends_on` names tasks of the breakdown by
+- `tasks`: `[{key, title, goal, done_when, size, team, depends_on?}]`, `size`
+  being `small`, `medium` or `large`. `team` names the team that does the task,
+  or a person for their own team. `depends_on` names tasks of the breakdown by
   key, or cards of the same project as `KEY-n`. A key must not look like
   `KEY-n`.
 - `coverage`: `[{requirement_id, tasks}]`, tasks by key (or the idea's cards as
@@ -919,7 +920,8 @@ an idea that has cards also `changes` and `removals`, shaped as in `api.md`:
 - `removals`: `[{card, reason}]`.
 
 A dependency on a card of another project, on a missing or archived card, on
-itself or on a card being removed is refused as invalid. A dependency cycle,
+itself or on a card being removed is refused as invalid. A task without a team
+that can take it, a dependency cycle,
 also through the `blocks` links between the cards named, and a new or changed
 card failing the readiness checks are problems of the proposal. Checked at
 once. The same callers as `ask_idea_questions`.

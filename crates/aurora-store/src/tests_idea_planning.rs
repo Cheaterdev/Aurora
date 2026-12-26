@@ -108,6 +108,7 @@ fn breakdown(requirement_id: i64) -> Breakdown {
         goal: "A goal".into(),
         done_when: "It works".into(),
         size: Size::Small,
+        team: "test actor".into(),
         depends_on: depends_on.iter().map(|k| k.to_string()).collect(),
     };
     Breakdown {
@@ -185,6 +186,33 @@ async fn an_uncovered_requirement_and_a_cycle_go_back_to_the_planner() {
         ["the dependencies form a cycle through the tasks read, write"]
     );
     assert_eq!(made(&store).await, before);
+}
+
+#[tokio::test]
+async fn every_task_names_a_team_and_its_card_is_given_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let must = seed(&store).await;
+    approve(&store).await;
+
+    let mut wrong = breakdown(must);
+    wrong.tasks[0].team = String::new();
+    wrong.tasks[1].team = "nobody".into();
+    propose(&store, 2, wrong).await.unwrap();
+    assert_eq!(
+        proposal(&store).await.problems,
+        [
+            "task \"read\" has no team: name the one that does it in `team`",
+            "task \"write\" names \"nobody\", which is no team or person",
+        ]
+    );
+    assert_eq!(made(&store).await[0], 0);
+
+    let id = propose(&store, 2, breakdown(must)).await.unwrap();
+    accept(&store, id).await.unwrap();
+    let held = "SELECT COUNT(*) FROM issue i JOIN user u ON u.id = i.assignee_id
+                WHERE u.name = 'test actor'";
+    assert_eq!(count(&store, held).await, 2);
 }
 
 #[tokio::test]

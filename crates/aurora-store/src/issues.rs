@@ -685,7 +685,25 @@ pub fn create_issue(
     project_key: &str,
     new: NewIssue,
 ) -> Result<IssueDetail, StoreError> {
-    create(tx, now, actor, project_key, new, None)
+    create(tx, now, actor, project_key, new, Origin::Direct)
+}
+
+/// A card of an accepted plan. It has its team from the start and waits:
+/// being given it here starts no run.
+pub(crate) fn create_planned(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    new: NewIssue,
+) -> Result<IssueDetail, StoreError> {
+    create(tx, now, actor, project_key, new, Origin::Planned)
+}
+
+enum Origin {
+    Direct,
+    Proposed(i64),
+    Planned,
 }
 
 /// A task a summoned team proposed in the answer of run `run_id`. Its event
@@ -698,7 +716,7 @@ pub(crate) fn create_proposed(
     new: NewIssue,
     run_id: i64,
 ) -> Result<IssueDetail, StoreError> {
-    create(tx, now, actor, project_key, new, Some(run_id))
+    create(tx, now, actor, project_key, new, Origin::Proposed(run_id))
 }
 
 fn create(
@@ -707,7 +725,7 @@ fn create(
     actor: &Principal,
     project_key: &str,
     new: NewIssue,
-    proposed_by_run: Option<i64>,
+    origin: Origin,
 ) -> Result<IssueDetail, StoreError> {
     let title = clean_title(&new.title)?;
     let description = new.description.unwrap_or_default();
@@ -853,10 +871,16 @@ fn create(
     {
         map.insert("intake".into(), json!(crossing));
     }
-    if let Some(run_id) = proposed_by_run
-        && let Some(map) = payload.as_object_mut()
-    {
-        map.insert("proposal".into(), json!(run_id));
+    if let Some(map) = payload.as_object_mut() {
+        match origin {
+            Origin::Direct => {}
+            Origin::Proposed(run_id) => {
+                map.insert("proposal".into(), json!(run_id));
+            }
+            Origin::Planned => {
+                map.insert("starts_nothing".into(), json!(true));
+            }
+        }
     }
     emit(
         tx,

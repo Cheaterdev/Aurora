@@ -2,7 +2,7 @@
 //! accepting it, which makes the cards under a new initiative.
 //!
 //! A proposal passes when every must requirement is covered by a task, every
-//! task covers a requirement, the dependencies form no cycle, no task repeats
+//! task covers a requirement and names a team that can take it, the dependencies form no cycle, no task repeats
 //! the title of another task or of an unfinished card, and every card the tasks
 //! would make or change passes the project's readiness checks (while its intake
 //! gate is on). Dependencies may name cards of the project, so the cycle check
@@ -22,7 +22,7 @@ use crate::ideas::{self, IdeaDetail, RequirementKind, Stage};
 use crate::issues::{self, IssuePatch, NewIssue};
 use crate::links::{self, LinkKind};
 use crate::projects::{self, Project, conflict};
-use crate::{intake, removal};
+use crate::{intake, removal, teams};
 
 const SIZE_LABEL_COLOR: &str = "#8a8f98";
 const MAX_QUOTED_CHARS: usize = 300;
@@ -198,6 +198,68 @@ fn unfinished_card_titled(
     Ok(None)
 }
 
+/// Why a card of the project cannot be given to who `name` names.
+enum NoTeam {
+    Unnamed,
+    Unknown,
+    Unavailable,
+}
+
+/// The assignee a task's `team` stands for: a team, or a person's own team. An
+/// agent team has to be on and allowed to work on the project.
+fn team_for(
+    conn: &Connection,
+    project: &Project,
+    name: &str,
+) -> Result<Result<i64, NoTeam>, StoreError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(Err(NoTeam::Unnamed));
+    }
+    let named: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM user WHERE name = ?1 COLLATE NOCASE AND disabled = 0
+               AND (kind = 'human' OR id IN (SELECT user_id FROM agent)
+                    OR id IN (SELECT user_id FROM human_team WHERE removed IS NULL))",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(named) = named else {
+        return Ok(Err(NoTeam::Unknown));
+    };
+    let holder = teams::assignee_for(conn, named)?;
+    let unavailable = conn
+        .query_row(
+            "SELECT 1 FROM agent a WHERE a.user_id = ?1
+               AND (a.enabled = 0 OR NOT EXISTS (SELECT 1 FROM agent_project p
+                    WHERE p.agent_id = a.id AND p.project_id = ?2))",
+            [holder, project.id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    Ok(if unavailable {
+        Err(NoTeam::Unavailable)
+    } else {
+        Ok(holder)
+    })
+}
+
+/// The teams a task of the project can be given to.
+pub(crate) fn teams_for(
+    conn: &Connection,
+    project: &Project,
+) -> Result<Vec<teams::Team>, StoreError> {
+    let mut found = Vec::new();
+    for team in teams::list(conn)? {
+        if team_for(conn, project, &team.name)?.is_ok() {
+            found.push(team);
+        }
+    }
+    Ok(found)
+}
+
 /// Everything wrong with the breakdown; empty when it passes. Changes nothing.
 pub(crate) fn check(
     tx: &Transaction<'_>,
@@ -266,6 +328,21 @@ pub(crate) fn check(
                 "task {:?} repeats the unfinished card {}-{number}",
                 task.key, project.key
             ));
+        }
+        match team_for(tx, project, &task.team)? {
+            Ok(_) => {}
+            Err(NoTeam::Unnamed) => problems.push(format!(
+                "task {:?} has no team: name the one that does it in `team`",
+                task.key
+            )),
+            Err(NoTeam::Unknown) => problems.push(format!(
+                "task {:?} names {:?}, which is no team or person",
+                task.key, task.team
+            )),
+            Err(NoTeam::Unavailable) => problems.push(format!(
+                "task {:?} names the team {:?}, which is off or may not work on this project",
+                task.key, task.team
+            )),
         }
     }
     let cycle = in_cycle(tx, project, breakdown)?;
@@ -426,9 +503,11 @@ fn make_cards(
             type_id,
             initiative,
             labels: vec![label(tx, now, actor, project, size_label(task.size))?],
+            // None only while the check tries out a task it has already faulted.
+            assignee_id: team_for(tx, project, &task.team)?.ok(),
             ..NewIssue::default()
         };
-        let card = issues::create_issue(tx, now, actor, &project.key, new)?.issue;
+        let card = issues::create_planned(tx, now, actor, &project.key, new)?.issue;
         numbers.insert(task.key.as_str(), card.number);
         made.push((card.id, card.number));
     }
@@ -604,6 +683,7 @@ fn rewrite(
         goal: change.goal.clone(),
         done_when: change.done_when.clone(),
         size: Size::Small,
+        team: String::new(),
         depends_on: Vec::new(),
     };
     let patch = IssuePatch {

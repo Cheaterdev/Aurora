@@ -2991,7 +2991,7 @@ Body `{"document_id"}`, a live document of the project. `201`, the idea.
 `{proposal, auto_accept, cards}`. `proposal` is the newest one or `null`: `{id,
 idea_version, breakdown, created, created_by, problems, accepted, accepted_by,
 initiative, duplicates}`; `problems` is empty when it passed, and `breakdown` is `{tasks:
-[{key, title, goal, done_when, size, depends_on}], coverage: [{requirement_id,
+[{key, title, goal, done_when, size, team, depends_on}], coverage: [{requirement_id,
 tasks}]}`. `cards` lists what was made from the idea: `{issue, task,
 idea_version, requirements}`.
 
@@ -3003,6 +3003,13 @@ The proposal format, as it is sent:
   `small`, `medium` or `large`. `depends_on` lists what has to be finished
   first: keys of tasks of the breakdown, or cards of the same project as
   `KEY-n` (any card that is not archived, not only the idea's).
+  `team` is the name of who does it: a team, or a person for their own team.
+  An agent team has to be on and allowed to work on the project. A task without
+  one, or naming one that cannot take it, is a problem of the proposal, and a
+  stored proposal made without teams can no longer be accepted: refuse it, so
+  it is planned again. The card is made with that assignee (and the area the
+  team owns there). Being given to a team this way starts no run: the card
+  waits to be moved on, started or taken by hand.
 - `coverage`: `[{requirement_id, tasks}]`, each `must` or `should`
   requirement at most once, `tasks` being task keys (or the idea's cards as
   `KEY-n`).

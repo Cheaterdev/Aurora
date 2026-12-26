@@ -97,6 +97,7 @@ fn breakdown(requirement_id: i64) -> Breakdown {
             goal: "A goal".into(),
             done_when: "It works".into(),
             size: Size::Small,
+            team: "owner".into(),
             depends_on: Vec::new(),
         }],
         coverage: vec![Coverage {

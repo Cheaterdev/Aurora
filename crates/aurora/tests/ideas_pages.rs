@@ -278,6 +278,7 @@ async fn deliver(server: &Server) {
                     title: "Write the file".into(),
                     goal: "A goal".into(),
                     done_when: "It works".into(),
+                    team: "owner".into(),
                     size: Size::Small,
                     depends_on: Vec::new(),
                 }],
@@ -399,7 +400,7 @@ async fn a_sketch_is_approved_planned_and_its_proposal_accepted() {
             json!({
                 "version": version,
                 "tasks": [{"key": "csv", "title": "Write the file", "goal": "A file is written",
-                           "done_when": "A CSV opens", "size": "small"}],
+                           "done_when": "A CSV opens", "size": "small", "team": "owner"}],
                 "coverage": [{"requirement_id": 1, "tasks": ["csv"]}]
             }),
         )
@@ -826,9 +827,10 @@ async fn propose(server: &Server, version: i64) -> i64 {
                 "version": version,
                 "tasks": [
                     {"key": "fmt", "title": "Choose the columns", "goal": "Columns are fixed",
-                     "done_when": "The column list is written down", "size": "small"},
+                     "done_when": "The column list is written down", "size": "small",
+                     "team": "owner"},
                     {"key": "csv", "title": "Write the file", "goal": "A file is written",
-                     "done_when": "A CSV opens in a spreadsheet", "size": "medium",
+                     "done_when": "A CSV opens in a spreadsheet", "size": "medium", "team": "owner",
                      "depends_on": ["fmt"]}
                 ],
                 "coverage": [{"requirement_id": 1, "tasks": ["fmt", "csv"]}]
@@ -862,6 +864,7 @@ async fn a_proposal_shows_its_tasks_and_is_accepted_from_the_page() {
     assert!(order(&page, "Choose the columns", "Write the file"));
     assert!(page.contains("A CSV opens in a spreadsheet"));
     assert!(page.contains("Medium"));
+    assert!(page.contains("<dt>Team</dt><dd>owner</dd>"), "{page}");
     // The dependency reads as the other card's place in the list.
     assert!(page.contains(">after 1<"), "{page}");
     assert!(page.contains("Writes a CSV file"));

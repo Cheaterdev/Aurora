@@ -337,6 +337,7 @@ fn task_row(data: &IdeaData, proposal: &Proposal, n: usize, task: &Task) -> Mark
                 dl {
                     dt { "Goal" } dd.requirement-text { (task.goal) }
                     dt { "Done when" } dd.requirement-text { (task.done_when) }
+                    @if !task.team.is_empty() { dt { "Team" } dd { (task.team) } }
                     dt { "Covers" }
                     dd {
                         @if covers.is_empty() { "No requirement" }

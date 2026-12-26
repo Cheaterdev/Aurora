@@ -53,6 +53,11 @@ pub struct Task {
     pub goal: String,
     pub done_when: String,
     pub size: Size,
+    /// Who does it: the name of a team, or of a person for their own team. The
+    /// check refuses a task without one; proposals stored before it was asked
+    /// for have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub team: String,
     /// What has to be finished first: keys of tasks of the breakdown, or cards
     /// of the project as `KEY-n`.
     #[serde(default)]

@@ -76,6 +76,7 @@ fn seed_proposal(db: &Path) -> i64 {
                     goal: "A goal".into(),
                     done_when: "It works".into(),
                     size: Size::Small,
+                    team: "owner".into(),
                     depends_on,
                 };
                 let breakdown = Breakdown {
