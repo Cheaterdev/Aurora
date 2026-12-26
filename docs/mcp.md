@@ -244,6 +244,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `update_document` | **project**, **id**, title, body, parent, base_revision, request_id | no | documents.write |
 | `list_cycles` | **project**, state | yes | - |
 | `get_cycle` | **project**, **id** | yes | - |
+| `check_cycle` | **project**, **id** | yes | - |
 | `list_initiatives` | **project**, status | yes | - |
 | `get_initiative` | **project**, **id** | yes | - |
 | `create_initiative` | **project**, **name**, description, status, target_date, request_id | no | - |
@@ -772,6 +773,12 @@ cycle or changes its state.
 ### `get_cycle`
 
 `project`, `id`. One cycle.
+
+### `check_cycle`
+
+`project`, `id`. What keeps the cycle from opening: `{ready, problems,
+proposals}`, the same as `GET .../cycles/{id}/check` in `api.md`. It changes
+nothing.
 
 ### `set_card_cycle`
 

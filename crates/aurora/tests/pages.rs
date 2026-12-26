@@ -3018,12 +3018,39 @@ async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() 
     assert!(!shown.contains("style="), "{shown}");
 
     let state = "/projects/WEB/cycles/1/state";
-    let (status, _) = server
+    let (status, refused) = server
         .api(&cookie, "POST", state, json!({"state": "open"}))
+        .await;
+    assert_eq!(status, 409, "{refused}");
+    // What the script shows as the refusal.
+    let words = refused["error"].as_str().unwrap();
+    assert!(words.starts_with("The cycle cannot open."), "{words}");
+
+    let (_, me) = server.api(&cookie, "GET", "/auth/me", Value::Null).await;
+    let id = me["user"]["id"].as_i64().or_else(|| me["id"].as_i64());
+    let team = json!({"assignee_id": id.expect("who I am"), "description": "Do it"});
+    for number in &numbers[..2] {
+        let path = format!("/projects/WEB/issues/{number}");
+        let (status, card) = server.api(&cookie, "PATCH", &path, team.clone()).await;
+        assert_eq!(status, 200, "{card}");
+    }
+    let (status, opened) = server
+        .api(&cookie, "POST", state, json!({"state": "open"}))
+        .await;
+    assert_eq!(status, 200, "{opened}");
+    let shown = page(one, cookie.clone()).await.body;
+    assert!(shown.contains(r#"data-state="paused""#), "{shown}");
+    assert!(!shown.contains("are not started"), "{shown}");
+
+    // An open cycle that stops meeting the rules says so.
+    let path = format!("/projects/WEB/issues/{}", numbers[1]);
+    let (status, _) = server
+        .api(&cookie, "PATCH", &path, json!({"description": null}))
         .await;
     assert_eq!(status, 200);
     let shown = page(one, cookie.clone()).await.body;
-    assert!(shown.contains(r#"data-state="paused""#), "{shown}");
+    assert!(shown.contains("are not started"), "{shown}");
+    assert!(shown.contains("has no description"), "{shown}");
 
     // Only one cycle is open at a time: the other one says which to close.
     let (status, _) = server

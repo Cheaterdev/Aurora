@@ -226,6 +226,73 @@ fn a_kill_during_a_state_change_leaves_the_cycle_as_it_was() {
 }
 
 #[test]
+fn a_cycle_with_problems_is_refused_with_the_same_findings_over_http_and_mcp() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.clone();
+    let project = json!({"key": "AA", "name": "A"});
+    ok(&addr, &owner, "POST", "/api/v1/projects", Some(project));
+    let types = "/api/v1/projects/AA/issue-types";
+    ok(&addr, &owner, "POST", types, Some(json!({"name": "Task"})));
+    let issues = "/api/v1/projects/AA/issues";
+    for title in ["Vague", "Needed"] {
+        ok(&addr, &owner, "POST", issues, Some(json!({"title": title})));
+    }
+    let cycles = "/api/v1/projects/AA/cycles";
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        cycles,
+        Some(json!({"name": "First"})),
+    );
+    let join = "/api/v1/projects/AA/issues/1/cycle";
+    ok(&addr, &owner, "PUT", join, Some(json!({"cycle_id": 1})));
+    let link = "/api/v1/projects/AA/issues/2/links";
+    ok(
+        &addr,
+        &owner,
+        "POST",
+        link,
+        Some(json!({"to": 1, "kind": "blocks"})),
+    );
+
+    let checked = ok(
+        &addr,
+        &owner,
+        "GET",
+        "/api/v1/projects/AA/cycles/1/check",
+        None,
+    );
+    assert_eq!(checked["ready"], false, "{checked}");
+    assert_eq!(checked["proposals"][0]["identifier"], "AA-2", "{checked}");
+
+    let open = json!({"state": "open"});
+    let (status, refused) = call(&addr, &owner, "POST", STATE, Some(open), None);
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["problems"], checked["problems"]);
+    assert_eq!(refused["proposals"], checked["proposals"]);
+    let words = refused["error"].as_str().expect("a message");
+    assert!(words.contains("AA-1 has no description"), "{words}");
+
+    let asked = tool(
+        &addr,
+        &owner,
+        "check_cycle",
+        json!({"project": "AA", "id": 1}),
+    );
+    assert_eq!(asked["result"]["structuredContent"], checked, "{asked}");
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM cycle WHERE state = 'planned'"),
+        1
+    );
+    drop(server);
+    assert_checks_green(&db, "after the refusal");
+}
+
+#[test]
 fn the_owner_puts_cards_in_cycles_over_http_and_mcp() {
     let dir = tempfile::tempdir().expect("a folder");
     let db = dir.path().join("test.db");

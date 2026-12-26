@@ -3,6 +3,7 @@
 //! which lets only an owner do it.
 
 use aurora_store::auth::{self, Principal, Role, User};
+use aurora_store::cycle_check;
 use aurora_store::cycles::{self, Cycle, CycleCard, CycleState};
 use aurora_store::initiatives::{Initiative, InitiativeStatus, Progress};
 use aurora_store::issues::Issue;
@@ -57,6 +58,8 @@ struct CycleData {
     initiatives: Vec<Initiative>,
     /// What the dialogs offer a person who may change the cycle.
     offers: Option<Offers>,
+    /// What keeps cards of the open cycle from starting; empty otherwise.
+    held: String,
     last_event: i64,
 }
 
@@ -150,7 +153,13 @@ fn load_cycle(
     } else {
         None
     };
+    let held = if entry.cycle.state == CycleState::Open {
+        cycle_check::check(conn, key, id)?.text()
+    } else {
+        String::new()
+    };
     Ok(CycleData {
+        held,
         user,
         other_open: cycles::list_cycles(conn, key, Some(CycleState::Open))?
             .into_iter()
@@ -896,7 +905,11 @@ fn one(data: &CycleData) -> Markup {
                 a.wf-back href={ "/p/" (key) "/cycles" } { (shell::icon(ICON_BACK)) "Cycles" }
                 div #cycle-content data-cycle-id=(cycle.id) {
                     (head(data, &progress))
-                    p.field-msg #page-msg role="alert" {}
+                    p.field-msg.error[!data.held.is_empty()] #page-msg role="alert" {
+                        @if !data.held.is_empty() {
+                            "Cards with these problems are not started. " (data.held)
+                        }
+                    }
                     div.val-stack {
                         (stage_card(data, &progress))
                         div.ini-columns {

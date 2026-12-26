@@ -408,6 +408,11 @@ async fn a_rule_can_refuse_by_whether_the_card_is_in_the_open_cycle() {
                 ..NewCycle::default()
             };
             let cycle = cycles::create_cycle(tx, 2, &owner, "AA", new)?;
+            // What a card needs for its cycle to open.
+            tx.execute(
+                "UPDATE issue SET description = 'do it', assignee_id = ?1",
+                [owner.user_id],
+            )?;
             cycles::set_card_cycle(tx, 2, &owner, "AA", inside, Some(cycle.id))?;
             cycles::set_cycle_state(tx, 2, &owner, "AA", cycle.id, CycleState::Open)
         })

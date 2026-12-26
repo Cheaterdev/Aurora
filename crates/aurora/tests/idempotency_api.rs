@@ -294,8 +294,11 @@ fn id(value: &Value) -> i64 {
 
 /// The ids of the entities the samples act on.
 struct World {
-    /// A cycle of TRK for the card assignment samples.
+    /// A cycle of TRK for the cycle samples.
     cycle: i64,
+    /// One that stays planned for the card assignment samples: an open cycle
+    /// takes only ready cards.
+    card_cycle: i64,
     /// Idea number and proposal id of the two planned ideas.
     proposals: [(i64, i64); 2],
     /// Two approved ideas nothing was proposed for: number, requirement id and
@@ -1231,8 +1234,18 @@ async fn build_world(s: &Server) -> World {
         .await["id"]
         .as_i64()
         .unwrap();
+    let card_cycle = s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/cycles",
+            Some(json!({"name": "For cards"})),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap();
     World {
         cycle,
+        card_cycle,
         _copy_repo: copy_repo,
         kept_run,
         _int_repo: int_repo,
@@ -2199,7 +2212,7 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("{p}/issues/9/cycle"),
             200,
         )
-        .body(json!({"cycle_id": w.cycle}), json!({"cycle_id": null})),
+        .body(json!({"cycle_id": w.card_cycle}), json!({"cycle_id": null})),
         sample("PUT", "/projects/{key}/notes", &format!("{p}/notes"), 200).body(
             json!({"document_id": d(0)}),
             json!({"document_id": d(1)}),
@@ -3823,7 +3836,7 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
         ),
         (
             "set_card_cycle",
-            json!({"issue": "TRK-5", "cycle": w.cycle}),
+            json!({"issue": "TRK-5", "cycle": w.card_cycle}),
             json!({"issue": "TRK-5", "cycle": null}),
         ),
         (

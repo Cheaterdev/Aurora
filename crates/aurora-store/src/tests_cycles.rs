@@ -401,6 +401,8 @@ mod hold {
                 for n in 0..3 {
                     let card = NewIssue {
                         title: format!("card {n}"),
+                        description: Some("do it".into()),
+                        assignee_id: Some(actor.user_id),
                         ..NewIssue::default()
                     };
                     create_issue(tx, 2, "TRK", card)?;

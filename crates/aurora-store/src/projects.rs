@@ -29,6 +29,9 @@ pub enum Rejection {
     /// Valid credentials that may not do this.
     #[error("{0}")]
     Forbidden(String),
+    /// A conflict that says what keeps a cycle from opening.
+    #[error("{}", .0.refusal())]
+    CycleNotReady(Box<crate::cycle_check::Check>),
 }
 
 pub(crate) fn not_found(what: &str) -> StoreError {

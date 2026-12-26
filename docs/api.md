@@ -436,6 +436,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/cycles` | Owner | - |
 | GET | `/projects/{key}/cycles/{id}` | Any | - |
 | PATCH | `/projects/{key}/cycles/{id}` | Owner | - |
+| GET | `/projects/{key}/cycles/{id}/check` | Any | - |
 | POST | `/projects/{key}/cycles/{id}/state` | Owner | - |
 | PUT | `/projects/{key}/issues/{number}/cycle` | Owner | - |
 | GET | `/projects/{key}/cycle-requirement` | Any | - |
@@ -2426,6 +2427,31 @@ project.
 
 The cycle.
 
+### `GET /api/v1/projects/{key}/cycles/{id}/check`
+
+What keeps the cycle from opening, without opening it: `{ready, problems,
+proposals}`. `409` for a closed cycle. The rules:
+
+- every card of the cycle is not canceled or archived, has a description, and
+  has a team (today: an assignee or a project context);
+- no cards block each other in a circle;
+- no card of the cycle is linked (blocks either way, relates, parent, subtask)
+  to a canceled or archived card;
+- its blockers, related cards, parent and subtasks are in the same cycle or done.
+  Cards it blocks may stay outside. `duplicates` links are not looked at.
+
+A problem is `{kind, card, other, text}`; `kind` is `canceled`, `archived`,
+`no_description`, `no_team`, `block_circle`, `link_to_canceled`,
+`link_to_archived` or `linked_outside`, and `text` names the card and the fix.
+A proposal is a card that would have to join: `{number, identifier, title,
+column, reasons, cycle}`, where `cycle` is `{id, name, state}` of the cycle it is
+in now, or null. Adding it moves it.
+
+A cycle that is open can stop meeting the rules as cards and links change. A card
+of it that is not done and has a problem is then not started: its runs wait
+(`waiting_on: "cycle"`) until the problem is fixed, whatever the setting below
+says, and the cycle's page lists the problems. Runs already going are left alone.
+
 ### `PATCH /api/v1/projects/{key}/cycles/{id}`
 
 Any of `name`, `objective`, `criteria`, `initiative_id`, `position`; `null`
@@ -2438,12 +2464,19 @@ Body `{state}`. Returns the cycle. Asking for the state it is in changes
 nothing. `409` for a move the list above does not allow, or for opening while
 another cycle of the project is open.
 
+Opening (also again after a pause) checks the cycle first. With problems it is
+refused with `409` and stays as it was; the body is `{error, problems,
+proposals}`, the last two as from `check`.
+
 ### `PUT /api/v1/projects/{key}/issues/{number}/cycle`
 
 Body `{cycle_id}`: a cycle of the project that is not closed, or `null` to take
 the card out. The field must be there. The card leaves the cycle it was in.
 Returns the issue as `GET` does; asking for what is already so writes no event.
-`404` for a cycle that is not of the project, `409` for a closed one.
+`404` for a cycle that is not of the project, `409` for a closed one. An open
+cycle also refuses (`409`) a card that is canceled, archived, without a
+description or without a team; its links are not asked, so that linked cards can
+join one at a time.
 
 ### `GET /api/v1/projects/{key}/cycle-requirement`
 

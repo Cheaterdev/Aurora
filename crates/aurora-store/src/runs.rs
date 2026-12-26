@@ -1157,7 +1157,7 @@ pub fn create_run_choosing(
                                (SELECT COALESCE(shares_limits_of, id) FROM agent WHERE id = ?1)
                            AND q.status = 'queued' AND NOT {} AND NOT {}",
                         blocker_hold::WAITS,
-                        cycles::WAITS
+                        cycles::waits()
                     ),
                     [agent.id],
                     |row| row.get(0),

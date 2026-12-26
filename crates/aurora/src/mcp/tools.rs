@@ -17,6 +17,7 @@ use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
+use aurora_store::cycle_check;
 use aurora_store::cycles::{self, CycleState};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
@@ -1267,6 +1268,14 @@ fn build_specs() -> Vec<Spec> {
         read_spec(
             "get_cycle",
             "Read one cycle: its objective, completion criteria, state and initiative.",
+            object(
+                vec![project(), ("id", integer("Cycle id"))],
+                &["project", "id"],
+            ),
+        ),
+        read_spec(
+            "check_cycle",
+            "What keeps a cycle from opening, without opening it: cards with no description or team, block circles, and links to cards that are canceled, archived, or neither in the cycle nor done. Returns ready, problems and proposals (the cards that would have to join).",
             object(
                 vec![project(), ("id", integer("Cycle id"))],
                 &["project", "id"],
@@ -2593,6 +2602,9 @@ fn describe(err: StoreError) -> String {
         StoreError::Rejected(Rejection::Invalid(reason)) => format!("invalid: {reason}"),
         StoreError::Rejected(Rejection::Forbidden(reason)) => format!("not allowed: {reason}"),
         StoreError::Rejected(Rejection::Unauthorized(reason)) => reason,
+        StoreError::Rejected(refused @ Rejection::CycleNotReady(_)) => {
+            format!("conflict: {refused}")
+        }
         other => {
             tracing::error!(error = %other, "store operation failed in an MCP tool");
             "internal error; nothing was reported back, try again".to_string()
@@ -2941,6 +2953,7 @@ async fn run(
         "update_document" => update_document(store, p, args, key).await,
         "list_cycles" => list_cycles(store, args).await,
         "get_cycle" => get_cycle(store, args).await,
+        "check_cycle" => check_cycle(store, args).await,
         "list_initiatives" => list_initiatives(store, args).await,
         "get_initiative" => get_initiative(store, args).await,
         "create_initiative"
@@ -3234,6 +3247,22 @@ async fn get_cycle(store: &Store, mut args: Args) -> Outcome {
         format!("Cycle {id} [{}]: {}", cycle.state.as_str(), cycle.name),
         js(&cycle),
     )
+}
+
+async fn check_cycle(store: &Store, mut args: Args) -> Outcome {
+    let key = args.req_str("project")?;
+    let id = args.req_i64("id")?;
+    args.finish()?;
+    let check = store
+        .read(move |c| cycle_check::check(c, &key, id))
+        .await
+        .map_err(describe)?;
+    let summary = if check.ready {
+        format!("Cycle {id} is ready to open")
+    } else {
+        format!("Cycle {id} cannot open: {}", check.text())
+    };
+    done(summary, js(&check))
 }
 
 async fn list_initiatives(store: &Store, mut args: Args) -> Outcome {

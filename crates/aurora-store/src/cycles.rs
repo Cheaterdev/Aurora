@@ -11,6 +11,10 @@
 //! [`CycleHold`]; runs that already started are left alone. Nothing about the
 //! wait is stored, so it survives a restart. The same membership is the
 //! workflow condition field `in_open_cycle` ([`in_open_cycle`]).
+//!
+//! A cycle opens only when [`crate::cycle_check`] finds nothing wrong. Cards
+//! and links can still change afterwards, so the same gate holds back a card
+//! of the open cycle that breaks a rule, with or without that setting.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -19,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::StoreError;
 use crate::auth::Principal;
+use crate::cycle_check;
 use crate::failpoints::{self, Point};
 use crate::gates::{Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, present};
@@ -423,6 +428,12 @@ pub fn set_cycle_state(
             to.as_str()
         )));
     }
+    if to == CycleState::Open {
+        let check = cycle_check::check(tx, project_key, id)?;
+        if !check.ready {
+            return Err(Rejection::CycleNotReady(Box::new(check)).into());
+        }
+    }
     tx.execute(
         "UPDATE cycle SET state = ?1, updated = ?2 WHERE id = ?3",
         params![to, now, id],
@@ -469,6 +480,10 @@ pub fn set_card_cycle(
     if current == cycle {
         return Ok(card);
     }
+    let joins_open = match cycle {
+        Some(id) => find(tx, project.id, id)?.state == CycleState::Open,
+        None => false,
+    };
     if let Some(from) = current {
         tx.execute(
             "DELETE FROM cycle_card WHERE cycle_id = ?1 AND issue_id = ?2",
@@ -480,6 +495,10 @@ pub fn set_card_cycle(
             "INSERT INTO cycle_card (cycle_id, issue_id, added) VALUES (?1, ?2, ?3)",
             params![to, card_id, now],
         )?;
+        // Asked of the card as a member; a refusal rolls the move back.
+        if joins_open {
+            cycle_check::may_join(tx, &project.key, to, card_id)?;
+        }
     }
     tx.execute(
         "UPDATE issue SET updated = ?1 WHERE id = ?2",
@@ -567,12 +586,18 @@ pub fn set_required(
 }
 
 /// A condition on a run `q`: it is queued and waits for its card to be in the
-/// open cycle.
-pub(crate) const WAITS: &str = "(q.status = 'queued'
-      AND EXISTS (SELECT 1 FROM project cp
-                  WHERE cp.id = q.project_id AND cp.require_open_cycle <> 0)
-      AND NOT EXISTS (SELECT 1 FROM cycle_card cm JOIN cycle cc ON cc.id = cm.cycle_id
-                      WHERE cm.issue_id = q.issue_id AND cc.state = 'open'))";
+/// open cycle, or to meet the cycle's rules.
+pub(crate) fn waits() -> String {
+    format!(
+        "(q.status = 'queued'
+          AND ((EXISTS (SELECT 1 FROM project cp
+                        WHERE cp.id = q.project_id AND cp.require_open_cycle <> 0)
+                AND NOT EXISTS (SELECT 1 FROM cycle_card cm JOIN cycle cc ON cc.id = cm.cycle_id
+                                WHERE cm.issue_id = q.issue_id AND cc.state = 'open'))
+               OR {}))",
+        cycle_check::held_run_sql()
+    )
+}
 
 /// The name of [`CycleHold`] in decision events.
 pub const CYCLE_HOLD_GATE: &str = "cycle";
@@ -580,15 +605,29 @@ pub const CYCLE_HOLD_GATE: &str = "cycle";
 /// Whether this queued run waits for the open cycle now.
 pub(crate) fn queued_waits(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
-        &format!("SELECT EXISTS (SELECT 1 FROM run q WHERE q.id = ?1 AND {WAITS})"),
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM run q WHERE q.id = ?1 AND {})",
+            waits()
+        ),
         [run_id],
         |row| row.get(0),
     )?)
 }
 
-/// The block on starting a run of the card, if the project's requirement holds
-/// it back.
+/// The block on starting a run of the card, if the project's requirement or a
+/// rule of the open cycle holds it back.
 fn hold_on(conn: &Connection, issue_id: i64) -> Result<Option<Block>, StoreError> {
+    if let Some(check) = cycle_check::of_open_card(conn, issue_id)? {
+        return Ok(Some(Block {
+            reason: format!(
+                "the card is not started until this is fixed. {}",
+                check.text()
+            ),
+            owner: Owner::Cycles,
+            lasting: Lasting::Permanent,
+            lift: Lift::Nobody,
+        }));
+    }
     let asked: bool = conn.query_row(
         "SELECT p.require_open_cycle <> 0 FROM issue i JOIN project p ON p.id = i.project_id
          WHERE i.id = ?1",
@@ -636,7 +675,17 @@ impl Gate for CycleHold {
     }
 
     fn rechecked_on(&self) -> &'static [&'static str] {
-        &["cycle.state_changed", "issue.updated", "project.updated"]
+        &[
+            "cycle.state_changed",
+            "issue.updated",
+            "issue.moved",
+            "issue.archived",
+            "issue.unarchived",
+            "issue.created",
+            "link.added",
+            "link.removed",
+            "project.updated",
+        ]
     }
 
     fn check(

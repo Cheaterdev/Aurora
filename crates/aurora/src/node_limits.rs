@@ -202,6 +202,7 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         | "get_document"
         | "list_cycles"
         | "get_cycle"
+        | "check_cycle"
         | "list_initiatives"
         | "get_initiative"
         | "list_ideas"

@@ -557,12 +557,12 @@ fn claims(
          JOIN project p ON p.id = q.project_id
          JOIN issue i ON i.id = q.issue_id
          WHERE q.status IN ('queued', 'starting', 'running') AND q.issue_id <> ?1
-           AND NOT {} AND NOT {}
+           AND NOT {} AND NOT {cycle_waits}
            AND p.repo_path IS NOT NULL
            AND p.repo_path = (SELECT repo_path FROM project WHERE id = ?2)
          ORDER BY q.id",
         crate::blocker_hold::WAITS,
-        crate::cycles::WAITS
+        cycle_waits = crate::cycles::waits()
     ))?;
     let rows = stmt
         .query_map(params![issue_id, project_id], |row| {
@@ -762,7 +762,7 @@ pub fn override_hold(
             .collect();
         if blocking == [crate::cycles::CYCLE_HOLD_GATE] {
             return Err(conflict(
-                "the run waits for the open cycle; \"Run anyway\" does not lift that",
+                "the run waits for the open cycle or its rules; \"Run anyway\" does not lift that",
             ));
         }
         let mut lifted = Vec::new();

@@ -9,6 +9,7 @@ use std::path::Path as FsPath;
 
 use aurora_store::auth::{Principal, Role};
 use aurora_store::comments::{self, NewComment};
+use aurora_store::cycle_check;
 use aurora_store::cycles::{self, CyclePatch, CycleState, NewCycle};
 use aurora_store::documents::{self, DocumentMove, DocumentPatch, DocumentTarget, NewDocument};
 use aurora_store::events::{self, EventFilter, Start};
@@ -842,6 +843,11 @@ fn api_tables() -> (Table, Table) {
             get(get_cycle).patch(update_cycle),
         )
         .route(
+            "/projects/{key}/cycles/{id}/check",
+            &["GET"],
+            get(check_cycle),
+        )
+        .route(
             "/projects/{key}/cycles/{id}/state",
             &["POST"],
             post(set_cycle_state),
@@ -1137,6 +1143,8 @@ pub struct ApiError {
     message: String,
     /// Seconds for a `Retry-After` header (429).
     retry_after: Option<u64>,
+    /// What a refused opening of a cycle found, sent beside the message.
+    cycle: Option<Box<cycle_check::Check>>,
 }
 
 impl ApiError {
@@ -1145,6 +1153,7 @@ impl ApiError {
             status,
             message: message.into(),
             retry_after: None,
+            cycle: None,
         }
     }
 
@@ -1153,6 +1162,7 @@ impl ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
             message: message.to_string(),
             retry_after: Some(wait.retry_after_secs),
+            cycle: None,
         }
     }
 
@@ -1172,6 +1182,12 @@ impl ApiError {
 impl From<StoreError> for ApiError {
     fn from(err: StoreError) -> Self {
         let (status, message) = match err {
+            StoreError::Rejected(Rejection::CycleNotReady(check)) => {
+                let message = Rejection::CycleNotReady(check.clone()).to_string();
+                let mut refused = ApiError::new(StatusCode::CONFLICT, message);
+                refused.cycle = Some(check);
+                return refused;
+            }
             StoreError::Rejected(Rejection::NotFound(what)) => {
                 (StatusCode::NOT_FOUND, format!("{what} not found"))
             }
@@ -1205,7 +1221,12 @@ impl From<StoreError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut response = (self.status, Json(json!({ "error": self.message }))).into_response();
+        let mut body = json!({ "error": self.message });
+        if let Some(check) = &self.cycle {
+            body["problems"] = json!(check.problems);
+            body["proposals"] = json!(check.proposals);
+        }
+        let mut response = (self.status, Json(body)).into_response();
         if let Some(secs) = self.retry_after {
             response
                 .headers_mut()
@@ -3019,6 +3040,15 @@ async fn update_cycle(
         cycles::update_cycle(tx, now_millis(), &actor, &key, id, body)
     })
     .await
+}
+
+/// What keeps the cycle from opening, without opening it.
+async fn check_cycle(
+    State(store): State<Store>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let check = store.read(move |c| cycle_check::check(c, &key, id)).await?;
+    Ok(Json(check).into_response())
 }
 
 #[derive(Deserialize)]
