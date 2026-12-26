@@ -909,6 +909,82 @@ mod crash {
     }
 
     #[test]
+    fn killing_the_server_during_two_runs_of_one_team_leaves_both_threads_usable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let sessions = tempfile::tempdir().expect("temp dir");
+        let db = dir.path().join("aurora.db");
+        let key = bootstrap(&db);
+        let ready = Duration::from_secs(60);
+
+        let mut first = Server::spawn(&db, None);
+        first.wait_ready(ready).expect("the server starts");
+        let a = first.addr.clone();
+        let post = |addr: &str, path: &str, body: Value| {
+            ok(addr, &key, "POST", &format!("/api/v1{path}"), Some(body))
+        };
+        post(&a, "/projects", json!({"key": "AA", "name": "A"}));
+        post(&a, "/projects/AA/issue-types", json!({"name": "Task"}));
+        for title in ["one", "two"] {
+            post(&a, "/projects/AA/issues", json!({ "title": title }));
+        }
+        let made = post(
+            &a,
+            "/agents",
+            json!({
+                "name": "bot",
+                "command": super::fake_agent().display().to_string(),
+                "args": ["--session-store", sessions.path().display().to_string(),
+                         "--sleep", "6"],
+                "projects": ["AA"],
+                "max_concurrent": 2,
+            }),
+        );
+        let runs = format!("/agents/{}/runs", made["id"].as_i64().expect("an agent"));
+        post(&a, &runs, json!({"issue": "AA-1"}));
+        post(&a, &runs, json!({"issue": "AA-2"}));
+        wait_for(
+            "both running with a saved session",
+            &db,
+            "SELECT COUNT(*) FROM run r JOIN agent_context c ON c.id = r.context_id
+             WHERE r.status = 'running' AND c.session_ref IS NOT NULL",
+            2,
+        );
+        first.kill();
+        drop(first);
+
+        let mut second = Server::spawn(&db, None);
+        second.wait_ready(ready).expect("the restart works");
+        wait_for(
+            "interrupted",
+            &db,
+            "SELECT COUNT(*) FROM run WHERE status = 'interrupted'",
+            2,
+        );
+        assert_checks_green(&db, "after the restart");
+
+        let b = second.addr.clone();
+        post(&b, &runs, json!({"issue": "AA-1"}));
+        post(&b, &runs, json!({"issue": "AA-2"}));
+        wait_for(
+            "both threads resumed and ended",
+            &db,
+            "SELECT COUNT(*) FROM run r WHERE r.id > 2 AND r.status = 'succeeded'
+               AND r.context_resumed = 1
+               AND r.context_id IN (SELECT context_id FROM run o
+                                    WHERE o.issue_id = r.issue_id AND o.id <= 2)",
+            2,
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(DISTINCT build_slot) FROM run WHERE id > 2"
+            ),
+            2,
+            "the killed runs hold no folder, and the new ones do not share one"
+        );
+    }
+
+    #[test]
     fn killing_the_server_during_a_run_keeps_the_saved_session_and_never_restarts_the_run() {
         let dir = tempfile::tempdir().expect("temp dir");
         let sessions = tempfile::tempdir().expect("temp dir");
@@ -1206,6 +1282,74 @@ async fn a_run_takes_its_area_from_the_team_and_a_new_engine_gets_the_handoffs()
             id_of(&third)
         )),
         r#"{"paths":["web"],"shared":[]}"#
+    );
+    server.shutdown().await;
+}
+
+// ---- runs of one team at once ----
+
+#[tokio::test]
+async fn a_team_runs_as_many_cards_at_once_as_its_limit_each_in_its_own_build_folder() {
+    let mut server = Server::boot().await;
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("go").display().to_string();
+    let (agent, _) = server
+        .agent("bot", &["--wait-file", &gate], json!({"max_concurrent": 2}))
+        .await;
+
+    let first = id_of(&server.start(agent, 1, None).await);
+    let second = id_of(&server.start(agent, 2, None).await);
+    let one = server.wait_status(first, "running").await;
+    let two = server.wait_status(second, "running").await;
+    assert_ne!(one["context_id"], two["context_id"]);
+    let folders: Vec<PathBuf> = {
+        let conn = aurora_store::rusqlite::Connection::open(&server.db).unwrap();
+        [(&one, 0), (&two, 1)]
+            .iter()
+            .map(|(run, slot)| {
+                let context = run["context_id"].as_i64().unwrap();
+                let key = aurora_store::threads::build_key(&conn, context).unwrap();
+                assert_eq!(
+                    aurora_store::threads::build_slot(&conn, id_of(run)).unwrap(),
+                    *slot
+                );
+                aurora_exec::build::slot_folder(&server.data, key, "AA", *slot)
+            })
+            .collect()
+    };
+    assert_ne!(folders[0], folders[1]);
+    assert_eq!(
+        folders[0].parent(),
+        folders[1].parent(),
+        "one team's folder"
+    );
+    std::fs::write(&gate, "").unwrap();
+    server.wait_status(first, "succeeded").await;
+    server.wait_status(second, "succeeded").await;
+    for folder in &folders {
+        assert!(folder.is_dir(), "{}", folder.display());
+    }
+
+    std::fs::remove_file(&gate).unwrap();
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"max_concurrent": 1})),
+        )
+        .await;
+    let third = id_of(&server.start(agent, 3, None).await);
+    let fourth = id_of(&server.start(agent, 4, None).await);
+    server.wait_status(third, "running").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.run(fourth).await["status"], "queued");
+    std::fs::write(&gate, "").unwrap();
+    server.wait_status(third, "succeeded").await;
+    server.wait_status(fourth, "succeeded").await;
+    assert_eq!(
+        server.sql::<i64>("SELECT MAX(build_slot) FROM run WHERE id > 2"),
+        0,
+        "one at a time uses the first folder"
     );
     server.shutdown().await;
 }

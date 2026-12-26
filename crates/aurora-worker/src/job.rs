@@ -58,6 +58,8 @@ struct RunSpec {
     context_id: Option<i64>,
     /// `None` from an older server: the context names the build folder.
     build_key: Option<i64>,
+    /// Which of that folder's slots; 0 from an older server.
+    build_slot: i64,
     /// How the program is told which session to start from.
     session: Session,
     server_url: String,
@@ -149,6 +151,7 @@ impl RunSpec {
             message: text("message")?,
             context_id: offer["context_id"].as_i64(),
             build_key: offer["build_key"].as_i64(),
+            build_slot: offer["build_slot"].as_i64().unwrap_or(0).max(0),
             session: Session::read(offer),
             server_url: text("server_url")?,
             limit,
@@ -597,7 +600,7 @@ async fn start(
     let build_dir = spec
         .build_key
         .or(spec.context_id)
-        .map(|id| aurora_exec::build::folder(work_dir, id, &spec.project));
+        .map(|id| aurora_exec::build::slot_folder(work_dir, id, &spec.project, spec.build_slot));
     let prepared = spawn::prepare(&Spec {
         run_id: spec.run_id,
         issue: &spec.issue,

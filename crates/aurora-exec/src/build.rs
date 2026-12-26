@@ -73,6 +73,16 @@ pub fn folder(data_dir: &Path, context_id: i64, project: &str) -> PathBuf {
     context_root(data_dir, context_id).join(part)
 }
 
+/// The folder for one of several runs at once: slot 0 is [`folder`], a later
+/// slot lies beside it. A project's folder name holds no dot, so none collide.
+pub fn slot_folder(data_dir: &Path, context_id: i64, project: &str, slot: i64) -> PathBuf {
+    let mut path = folder(data_dir, context_id, project);
+    if slot > 0 {
+        path.set_extension((slot + 1).to_string());
+    }
+    path
+}
+
 /// Removes every build folder of a context. `Ok(false)` when there was none.
 /// Refuses to touch anything that is not inside the data folder's `builds`
 /// folder; a link in its place is removed as a link, never followed.

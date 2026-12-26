@@ -432,6 +432,11 @@ fn engine(agent: &Agent) -> Markup {
                 label.label for="a-max" { "Runs at once (1-16)" }
                 input.input #a-max name="max_concurrent" type="number" min="1" max="16"
                     value=(agent.max_concurrent);
+                p.hint {
+                    "Runs on different cards work side by side. Each gets its own working copy, \
+                     unless a working folder is set above, which they share. A build folder per \
+                     project is kept on disk for each run at once, also after lowering this number."
+                }
             }
             div.field {
                 label.label for="a-timeout" { "Timeout in seconds (60-86400)" }

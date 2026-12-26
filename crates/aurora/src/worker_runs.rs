@@ -180,6 +180,8 @@ struct RunSpec {
     context_id: Option<i64>,
     /// Names the build folder: a team's threads in a project share one.
     build_key: Option<i64>,
+    /// Which of those folders: runs at once never share one.
+    build_slot: i64,
     /// The working copy to make, when the run has one (`clone_url` is set):
     /// `branch` is the new branch, made from `base_branch` (`None`: the
     /// repository's default) in the worker's clone of `clone_url`, under its
@@ -478,6 +480,7 @@ fn spec_of(
             .context_id
             .map(|id| threads::build_key(tx, id))
             .transpose()?,
+        build_slot: threads::build_slot(tx, run.id)?,
         branch: run.branch,
         base_branch,
         clone_url,

@@ -941,6 +941,8 @@ fn join_thread(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreE
     if continues {
         aurora_store::threads::attach(tx, now, run_id)?;
     }
+    // After the thread: the build folder is the thread's team's.
+    aurora_store::threads::take_build_slot(tx, run_id)?;
     Ok(())
 }
 
@@ -1832,6 +1834,10 @@ impl Runner {
                     .context_id
                     .map(|id| threads::build_key(c, id))
                     .transpose()?;
+                let build_key = match build_key {
+                    Some(id) => Some((id, threads::build_slot(c, run_id)?)),
+                    None => None,
+                };
                 let (pending, base_folder) = match detail.run.context_id {
                     Some(id) => (threads::pending_fork(c, id)?, threads::folder(c, id)?),
                     None => (None, None),
@@ -1962,8 +1968,13 @@ impl Runner {
             work_dir: private.work_dir.clone(),
             tree,
             context_dir,
-            build_dir: build_key.map(|id| {
-                aurora_exec::build::folder(&self.inner.config.data_dir, id, &started_run.project)
+            build_dir: build_key.map(|(id, slot)| {
+                aurora_exec::build::slot_folder(
+                    &self.inner.config.data_dir,
+                    id,
+                    &started_run.project,
+                    slot,
+                )
             }),
             build_vars: aurora_exec::build::vars_from_env(),
             data_dir: self.inner.config.data_dir.clone(),

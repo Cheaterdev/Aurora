@@ -392,8 +392,61 @@ pub(crate) fn note_work(tx: &Transaction<'_>, context_id: i64) -> Result<(), Sto
     Ok(())
 }
 
+/// Gives a starting run the first of its build folders that no other active run
+/// on the same machine uses. A question's run builds nothing and takes none.
+pub fn take_build_slot(tx: &Transaction<'_>, run_id: i64) -> Result<(), StoreError> {
+    let mine: Option<i64> = tx
+        .query_row(
+            "SELECT context_id FROM run
+             WHERE id = ?1 AND status = 'starting' AND question_id IS NULL",
+            [run_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(mine) = mine else {
+        return Ok(());
+    };
+    let key = build_key(tx, mine)?;
+    let others: Vec<(i64, i64)> = tx
+        .prepare(
+            "SELECT other.context_id, other.build_slot FROM run me
+             JOIN run other ON other.id <> me.id AND other.project_id = me.project_id
+                 AND other.worker_id IS me.worker_id
+             WHERE me.id = ?1 AND other.status IN ('starting', 'running')
+               AND other.context_id IS NOT NULL AND other.build_slot IS NOT NULL",
+        )?
+        .query_map([run_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut taken = Vec::new();
+    for (context, slot) in others {
+        if build_key(tx, context)? == key {
+            taken.push(slot);
+        }
+    }
+    let mut slot = 0;
+    while taken.contains(&slot) {
+        slot += 1;
+    }
+    tx.execute(
+        "UPDATE run SET build_slot = ?2 WHERE id = ?1",
+        [run_id, slot],
+    )?;
+    Ok(())
+}
+
+/// Which of its build folders a run was given.
+pub fn build_slot(conn: &Connection, run_id: i64) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(build_slot, 0) FROM run WHERE id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The key of the build folder of a run's context. A team's threads in a project
-/// share one, so that a new card does not build everything from nothing.
+/// share one, so that a new card does not build everything from nothing; runs at
+/// once each use a folder of their own under it (see [`take_build_slot`]).
 pub fn build_key(conn: &Connection, context_id: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "SELECT COALESCE((
