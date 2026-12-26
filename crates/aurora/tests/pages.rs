@@ -3090,15 +3090,29 @@ async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() 
     assert!(shown.contains(r#"data-state="paused""#), "{shown}");
     assert!(!shown.contains("are not started"), "{shown}");
 
-    // An open cycle that stops meeting the rules says so.
+    // A card of the open cycle cannot be emptied.
     let path = format!("/projects/WEB/issues/{}", numbers[1]);
-    let (status, _) = server
+    let (status, refused) = server
         .api(&cookie, "PATCH", &path, json!({"description": null}))
         .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 409, "{refused}");
+    let words = refused["error"].as_str().unwrap();
+    assert!(words.contains("write what to do"), "{words}");
+
+    // An open cycle that stops meeting the rules says so.
+    let new = json!({"title": "outside", "type_id": 1});
+    let (status, outside) = server
+        .api(&cookie, "POST", "/projects/WEB/issues", new)
+        .await;
+    assert_eq!(status, 201, "{outside}");
+    let link = json!({"kind": "relates", "to": outside["number"]});
+    let (status, linked) = server
+        .api(&cookie, "POST", &format!("{path}/links"), link)
+        .await;
+    assert_eq!(status, 201, "{linked}");
     let shown = page(one, cookie.clone()).await.body;
     assert!(shown.contains("are not started"), "{shown}");
-    assert!(shown.contains("has no description"), "{shown}");
+    assert!(shown.contains("in this cycle or done"), "{shown}");
 
     // Only one cycle is open at a time: the other one says which to close.
     let (status, _) = server

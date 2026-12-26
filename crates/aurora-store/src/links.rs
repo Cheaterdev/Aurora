@@ -408,6 +408,7 @@ fn link_issues(
             key = project.key
         )));
     }
+    crate::cycle_check::guard_link(tx, &project.key, from_id, to_id)?;
     tx.execute(
         "INSERT INTO issue_link (from_issue_id, to_issue_id, kind, created, created_by)
          VALUES (?1, ?2, ?3, ?4, ?5)",

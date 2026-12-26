@@ -1089,6 +1089,7 @@ pub fn update_issue(
     if changes.is_empty() {
         return detail(tx, &project, number);
     }
+    crate::cycle_check::guard_edit(tx, &current, &next)?;
     tx.execute(
         "UPDATE issue SET title = ?1, description = ?2, type_id = ?3, assignee_id = ?4,
                           parent_id = ?5, priority = ?6, updated = ?7, initiative_id = ?8,

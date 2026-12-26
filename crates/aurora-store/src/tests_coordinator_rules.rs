@@ -356,13 +356,11 @@ async fn only_the_owner_switches_it_and_a_card_without_a_team_waits() {
         })
         .await;
     assert!(refused.is_err());
+    // The API refuses this in an open cycle, so it is written as old data would
+    // hold it.
     store
         .write(|tx| {
-            let patch = IssuePatch {
-                assignee_id: Some(None),
-                ..IssuePatch::default()
-            };
-            issues::update_issue(tx, NOW, &owner(), "TRK", 3, patch)?;
+            tx.execute("UPDATE issue SET assignee_id = NULL WHERE number = 3", [])?;
             Ok(())
         })
         .await

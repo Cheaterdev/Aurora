@@ -6,6 +6,9 @@
 //! that would have to join. [`crate::cycles::set_cycle_state`] refuses to open a
 //! cycle with problems. In a cycle that is already open, a card with a problem
 //! is not started: [`crate::cycles::CycleHold`].
+//!
+//! Cards of an accepted plan and of the open cycle are also kept sound: the
+//! writes which would empty one or link it to a gone card are refused.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -14,6 +17,7 @@ use serde::Serialize;
 
 use crate::StoreError;
 use crate::cycles::CycleState;
+use crate::issues::Issue;
 use crate::links;
 use crate::projects::{StateType, conflict, get_project, not_found};
 
@@ -415,6 +419,104 @@ pub(crate) fn of_open_card(conn: &Connection, issue_id: i64) -> Result<Option<Ch
     card.retain(|c| !c.done);
     let check = evaluate(conn, &key, cycle_id, &card)?;
     Ok((!check.ready).then_some(check))
+}
+
+/// Why the card must stay sound, if it has to: it was made from an accepted
+/// plan, or it is in the open cycle.
+fn bound(conn: &Connection, issue_id: i64) -> Result<Option<&'static str>, StoreError> {
+    let (planned, open): (bool, bool) = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM idea_card WHERE issue_id = ?1),
+                EXISTS (SELECT 1 FROM cycle_card m JOIN cycle c ON c.id = m.cycle_id
+                        WHERE m.issue_id = ?1 AND c.state = 'open')",
+        [issue_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(if open {
+        Some("is in the open cycle")
+    } else if planned {
+        Some("is a card of an accepted plan")
+    } else {
+        None
+    })
+}
+
+// The two below say the same as [`NO_DESCRIPTION`] and [`NO_TEAM`].
+
+fn blank(card: &Issue) -> bool {
+    card.description
+        .trim_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r'])
+        .is_empty()
+}
+
+fn teamless(card: &Issue) -> bool {
+    card.assignee_id.is_none() && card.context_id.is_none()
+}
+
+/// Refuses an edit that takes the description or the team from a card which
+/// must stay sound. A card that lacks one already can still be edited.
+pub(crate) fn guard_edit(
+    conn: &Connection,
+    before: &Issue,
+    after: &Issue,
+) -> Result<(), StoreError> {
+    let description = blank(after) && !blank(before);
+    let team = teamless(after) && !teamless(before);
+    if !description && !team {
+        return Ok(());
+    }
+    let Some(why) = bound(conn, before.id)? else {
+        return Ok(());
+    };
+    let mut text = format!("{} {why}.", before.identifier);
+    if description {
+        text.push_str(" It would have no description: write what to do instead of emptying it.");
+    }
+    if team {
+        text.push_str(&format!(" It would have no team: {NO_TEAM_FIX}."));
+    }
+    Err(conflict(text))
+}
+
+/// Refuses a new link from a card which must stay sound to one that is gone.
+pub(crate) fn guard_link(
+    conn: &Connection,
+    key: &str,
+    one: i64,
+    other: i64,
+) -> Result<(), StoreError> {
+    let end = |id: i64| {
+        conn.query_row(
+            "SELECT i.number, i.archived <> 0, c.state_type FROM issue i
+             JOIN \"column\" c ON c.id = i.column_id WHERE i.id = ?1",
+            [id],
+            |row| {
+                let number: i64 = row.get(0)?;
+                let archived: bool = row.get(1)?;
+                let state: StateType = row.get(2)?;
+                let gone = if archived {
+                    Some("archived")
+                } else if state == StateType::Canceled {
+                    Some("canceled")
+                } else {
+                    None
+                };
+                Ok((number, gone))
+            },
+        )
+    };
+    for (card, target) in [(one, other), (other, one)] {
+        let ((number, card_gone), (that, target_gone)) = (end(card)?, end(target)?);
+        let Some(gone) = target_gone.filter(|_| card_gone.is_none()) else {
+            continue;
+        };
+        if let Some(why) = bound(conn, card)? {
+            return Err(conflict(format!(
+                "{key}-{number} {why} and cannot be linked to {key}-{that}, which is {gone}: \
+                 restore that card first, or leave the link out."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses to put into an open cycle a card that could never be started there.

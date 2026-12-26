@@ -5,9 +5,10 @@ use crate::agents::{self, NewAgent};
 use crate::auth::Principal;
 use crate::cycle_check::{self, Check, ProblemKind};
 use crate::cycles::{self, CycleState, NewCycle};
+use crate::issues::IssuePatch;
 use crate::projects::{self, Rejection, StateType};
 use crate::runs::{self, Limits, NewRun, RunReason, RunStatus};
-use crate::tests_support::issues::{NewIssue, create_issue};
+use crate::tests_support::issues::{NewIssue, create_issue, update_issue};
 use crate::tests_support::projects::{create_issue_type, create_project};
 use crate::tests_support::test_actor;
 use crate::{Store, StoreError, links};
@@ -358,4 +359,59 @@ async fn an_open_cycle_holds_a_card_that_breaks_a_rule() {
 
     w.join(outside, w.cycle).await.unwrap();
     assert_eq!(pass(1001).await, (1, 0));
+}
+
+#[tokio::test]
+async fn a_card_of_the_open_cycle_cannot_be_emptied_or_linked_to_a_gone_card() {
+    let w = world().await;
+    let (card, gone) = (w.card().await, w.card().await);
+    w.column(gone, StateType::Canceled).await;
+    w.join(card, w.cycle).await.unwrap();
+    let edit = async |patch: IssuePatch| {
+        w.store
+            .write(move |tx| update_issue(tx, 5, "TRK", card, patch).map(|_| ()))
+            .await
+    };
+    let emptied = || IssuePatch {
+        description: Some(Some(" \n".into())),
+        assignee_id: Some(None),
+        ..IssuePatch::default()
+    };
+    // A cycle that only plans holds nothing yet.
+    edit(emptied()).await.unwrap();
+    let owner = w.owner;
+    edit(IssuePatch {
+        description: Some(Some("do it".into())),
+        assignee_id: Some(Some(owner.user_id)),
+        ..IssuePatch::default()
+    })
+    .await
+    .unwrap();
+    w.open().await.unwrap();
+
+    let err = edit(emptied()).await.unwrap_err().to_string();
+    assert!(err.contains("TRK-1 is in the open cycle"), "{err}");
+    assert!(err.contains("write what to do"), "{err}");
+    assert!(err.contains("give it an assignee"), "{err}");
+    let err = w
+        .store
+        .write(move |tx| {
+            links::add_link(tx, 6, &owner, "TRK", gone, card, links::LinkKind::Blocks).map(|_| ())
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("TRK-2, which is canceled"), "{err}");
+    assert_eq!(w.check().await.problems, []);
+
+    // A card broken before stays editable.
+    w.sql("UPDATE issue SET description = '' WHERE number = ?1", card)
+        .await;
+    edit(IssuePatch {
+        title: Some("renamed".into()),
+        description: Some(None),
+        ..IssuePatch::default()
+    })
+    .await
+    .unwrap();
 }

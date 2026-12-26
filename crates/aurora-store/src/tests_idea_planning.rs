@@ -213,6 +213,17 @@ async fn every_task_names_a_team_and_its_card_is_given_to_it() {
     let held = "SELECT COUNT(*) FROM issue i JOIN user u ON u.id = i.assignee_id
                 WHERE u.name = 'test actor'";
     assert_eq!(count(&store, held).await, 2);
+
+    // In no cycle yet, and already kept sound.
+    let refused = write(&store, |tx, actor| {
+        let patch = issues::IssuePatch {
+            description: Some(None),
+            ..issues::IssuePatch::default()
+        };
+        issues::update_issue(tx, 50, actor, "TRK", 1, patch).map(|_| ())
+    })
+    .await;
+    assert!(is_conflict(&refused), "{refused:?}");
 }
 
 #[tokio::test]
