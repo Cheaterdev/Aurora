@@ -629,9 +629,15 @@ pub fn create_agent(
         ],
     )
     .map_err(|err| {
-        refusal(err, || {
-            format!("{} is already registered as an agent", user.name)
-        })
+        // A trigger refuses the user of a human team. Asked only now, so that
+        // registering also works on an older schema in upgrade tests.
+        if matches!(crate::teams::is_human_team(tx, user.id), Ok(true)) {
+            invalid(format!("{} is a team of people", user.name))
+        } else {
+            refusal(err, || {
+                format!("{} is already registered as an agent", user.name)
+            })
+        }
     })?;
     let id = tx.last_insert_rowid();
     for (project_id, _) in &projects {
@@ -1017,6 +1023,16 @@ pub fn delete_agent(
     if contexts > 0 {
         return Err(conflict(format!(
             "the agent has {contexts} context(s) on record; disable it instead of deleting it"
+        )));
+    }
+    let areas: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM project_context WHERE team_user_id = ?1",
+        [agent.user_id],
+        |r| r.get(0),
+    )?;
+    if areas > 0 {
+        return Err(conflict(format!(
+            "the agent's team owns {areas} area(s); release them first"
         )));
     }
     tx.execute(

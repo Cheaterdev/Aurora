@@ -232,6 +232,19 @@ fn expressible(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= MAX_MENTION_CHARS && name.chars().all(is_name_char)
 }
 
+/// The trimmed name, if it can be written as `@name`.
+pub(crate) fn clean_mention_name(name: &str) -> Result<String, StoreError> {
+    let name = name.trim();
+    if expressible(name) {
+        Ok(name.to_string())
+    } else {
+        Err(crate::projects::invalid(format!(
+            "a team name must be 1-{MAX_MENTION_CHARS} letters, digits, '.', '_' or '-', \
+             so that it can be mentioned"
+        )))
+    }
+}
+
 /// Up to [`MAX_CANDIDATES`] names containing `query` (any case), those that
 /// start with it first. People who are not disabled, and the agents a mention
 /// in this project would start: registered, enabled, mentions on and the

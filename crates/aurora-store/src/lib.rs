@@ -87,6 +87,7 @@ pub mod runs;
 pub mod search;
 pub mod settings;
 pub mod snapshot;
+pub mod teams;
 pub mod test_definitions;
 pub mod validation_gate;
 pub mod validation_policy;
@@ -1363,6 +1364,8 @@ mod tests_runs;
 mod tests_search;
 #[cfg(test)]
 mod tests_settings;
+#[cfg(test)]
+mod tests_teams;
 #[cfg(test)]
 mod tests_test_definitions;
 #[cfg(test)]

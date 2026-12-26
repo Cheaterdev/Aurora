@@ -388,6 +388,7 @@ pub fn list_key_holders(conn: &Connection) -> Result<Vec<User>, StoreError> {
         "{USER_SELECT} WHERE id NOT IN (SELECT user_id FROM extension)
            AND id NOT IN (SELECT user_id FROM automation_actor)
            AND id NOT IN (SELECT user_id FROM workers)
+           AND id NOT IN (SELECT user_id FROM human_team)
          ORDER BY id"
     ))?;
     let rows = stmt.query_map([], user_row)?;
@@ -916,6 +917,11 @@ pub fn create_key(
     if is_worker {
         return Err(forbidden(
             "a worker's key is made by pairing the worker, not here",
+        ));
+    }
+    if crate::teams::is_human_team(tx, user_id)? {
+        return Err(forbidden(
+            "nobody signs in as a team; its members use their own keys",
         ));
     }
     insert_key(

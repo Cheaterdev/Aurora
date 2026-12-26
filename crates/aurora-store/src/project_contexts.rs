@@ -10,7 +10,7 @@ use crate::agents::{self, Agent};
 use crate::areas;
 use crate::auth::{Principal, Role};
 use crate::contexts;
-use crate::projects::{Rejection, emit, get_project, invalid, not_found, refusal};
+use crate::projects::{Rejection, conflict, emit, get_project, invalid, not_found, refusal};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectContext {
@@ -27,6 +27,8 @@ pub struct ProjectContext {
     /// Runs may change only `paths` (and the shared ones); see
     /// `crate::write_limit`.
     pub limit_paths: bool,
+    /// The user of the team that owns this area (see `crate::teams`).
+    pub team_user_id: Option<i64>,
     pub agents: Vec<ContextAgent>,
 }
 
@@ -208,7 +210,8 @@ pub fn import_legacy(
 pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, StoreError> {
     let project = get_project(conn, project)?;
     let mut stmt = conn.prepare(
-        "SELECT id, name, instructions, revision, archived, paths, limit_paths, owns
+        "SELECT id, name, instructions, revision, archived, paths, limit_paths, owns,
+                team_user_id
          FROM project_context WHERE project_id = ?1 ORDER BY archived, name, id",
     )?;
     let mut links = conn.prepare(
@@ -230,6 +233,7 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
             paths: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
             limit_paths: row.get(6)?,
             owns: row.get(7)?,
+            team_user_id: row.get(8)?,
             agents: Vec::new(),
         })
     })?;
@@ -250,6 +254,69 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
         Ok(context)
     })
     .collect()
+}
+
+/// Gives an area to a team, or takes it from the one that has it. An area has
+/// one owning team, so one that another team holds is refused. The revision is
+/// left alone: agents keep their sessions.
+pub(crate) fn set_owner(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    context: i64,
+    team: Option<i64>,
+) -> Result<(), StoreError> {
+    let (project, name, archived, current) = tx
+        .query_row(
+            "SELECT project_id, name, archived, team_user_id FROM project_context WHERE id = ?1",
+            [context],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| not_found("project context"))?;
+    if let Some(team) = team {
+        if archived {
+            return Err(invalid(format!("the context {name:?} is archived")));
+        }
+        if current.is_some_and(|owner| owner != team) {
+            return Err(conflict(format!(
+                "the context {name:?} already has an owning team"
+            )));
+        }
+        // An agent team holds areas only where the agent may work.
+        let outside: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent a WHERE a.user_id = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM agent_project ap WHERE ap.agent_id = a.id AND ap.project_id = ?2))",
+            params![team, project],
+            |row| row.get(0),
+        )?;
+        if outside {
+            return Err(invalid(
+                "an agent team can only own areas of projects its agent is registered for",
+            ));
+        }
+    }
+    tx.execute(
+        "UPDATE project_context SET team_user_id = ?1 WHERE id = ?2",
+        params![team, context],
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project,
+        "project_context",
+        context,
+        "project_context.owner_changed",
+        &json!({"from": current, "to": team}),
+    )
 }
 
 pub fn linked_to_agent(

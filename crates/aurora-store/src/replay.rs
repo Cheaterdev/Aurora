@@ -300,6 +300,8 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         | "key.created"
         | "key.rotated"
         | "key.revoked" => {}
+        // Teams are not modelled here.
+        "team.created" | "team.updated" => {}
         // Workers, their keys and settings are not modelled here, like users.
         "worker.paired" | "worker.revoked" | "worker.settings_changed" => {}
         // Server settings are not modelled here either.
@@ -1164,6 +1166,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "project_context.updated"
         | "project_context.agent_linked"
         | "project_context.agent_unlinked"
+        | "project_context.owner_changed"
         | "run.hold_overridden"
         | "gate.decided"
         | "gate.overridden"
