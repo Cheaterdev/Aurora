@@ -445,6 +445,16 @@ fn api_tables() -> (Table, Table) {
             put(update_project_context),
         )
         .route(
+            "/projects/{key}/contexts/{id}/versions",
+            &["GET"],
+            get(list_area_versions),
+        )
+        .route(
+            "/projects/{key}/contexts/{id}/approve",
+            &["POST"],
+            post(approve_area_instructions),
+        )
+        .route(
             "/projects/{key}/contexts/{id}/agents/{agent}",
             &["PUT"],
             put(link_project_context),
@@ -1857,6 +1867,36 @@ async fn update_project_context(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::OK, move |tx| {
         aurora_store::project_contexts::save(tx, now_millis(), &actor, &key, Some(id), body)
+    })
+    .await
+}
+
+async fn list_area_versions(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+) -> ApiResult<Response> {
+    let versions = store
+        .read(move |c| aurora_store::area_versions::list(c, &actor, &key, id))
+        .await?;
+    Ok(Json(versions).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveArea {
+    /// The version of the instructions the person read.
+    version: i64,
+}
+
+async fn approve_area_instructions(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, id)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ApproveArea>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        aurora_store::area_versions::approve(tx, now_millis(), &actor, &key, id, body.version)
     })
     .await
 }

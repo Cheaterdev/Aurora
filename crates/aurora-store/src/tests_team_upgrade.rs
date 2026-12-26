@@ -8,7 +8,7 @@ use crate::agents::{self, NewAgent};
 use crate::auth::{Principal, Role, Scope};
 use crate::events::{self, Event, EventFilter};
 use crate::issues::{self, IssueFilter, IssuePatch, NewIssue};
-use crate::project_contexts::{self, ContextInput, LinkInput};
+use crate::project_contexts::{self, LinkInput};
 use crate::runs::{self, Limits, NewRun, RunReason};
 use crate::teams;
 use crate::{Store, automations, invariants, projects, prompt, workflows};
@@ -85,16 +85,16 @@ async fn old_world() -> (tempfile::TempDir, std::path::PathBuf) {
         projects::create_project(tx, 1, &owner(), "TRK", "Tracker", None)?;
         projects::create_issue_type(tx, 1, &owner(), "TRK", "Task")?;
         for name in ["ui", "store", "docs", "shared", "empty"] {
-            let input = ContextInput {
-                name: name.into(),
-                instructions: if name == "empty" {
-                    String::new()
-                } else {
-                    format!("Care for {name}")
-                },
-                ..ContextInput::default()
+            // As that release stored it: `save` needs tables it did not have.
+            let instructions = match name {
+                "empty" => String::new(),
+                _ => format!("Care for {name}"),
             };
-            project_contexts::save(tx, 1, &owner(), "TRK", None, input)?;
+            tx.execute(
+                "INSERT INTO project_context (project_id, name, instructions, paths)
+                 VALUES (1, ?1, ?2, '[]')",
+                params![name, instructions],
+            )?;
         }
         for (agent, contexts) in [
             ("multi", &["ui", "store"][..]),

@@ -1118,7 +1118,11 @@ updating, or filtering issues in that project.
 
 `project`, `name`, optional `instructions`, `archived`, `paths`,
 `limit_paths`, `context_id`, and `request_id`. The owner can create a context or
-replace the fields of an existing context by passing its ID. `limit_paths`
+replace the fields of an existing context by passing its ID; absent
+`instructions` are kept. The agent team that owns an area and may manage its
+contexts (`manage_contexts`) changes its `instructions` and `paths` only, and
+its instructions wait for a person's approval
+([api.md](api.md#put-apiv1projectskeycontextsid)). `limit_paths`
 limits runs in the context to its paths ([agents.md](agents.md#limiting-changes-to-a-contexts-paths));
 it is on for a new context and kept when absent. No tool allows a revision that
 breaks the limit.

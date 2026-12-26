@@ -11,6 +11,7 @@ macro_rules! open_blocker {
 }
 
 pub mod agents;
+pub mod area_versions;
 pub mod areas;
 pub mod artifact_retention;
 pub mod artifact_review;

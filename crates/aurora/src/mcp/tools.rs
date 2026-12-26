@@ -1068,7 +1068,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "save_project_context",
-            "Create or replace a project context. Only the owner can change contexts.",
+            "Create or replace a project context. The owner changes any context. An agent team that may manage its contexts changes the instructions and paths of its own area; its instructions wait for a person's approval.",
             object(
                 vec![
                     project(),
@@ -1080,7 +1080,10 @@ fn build_specs() -> Vec<Spec> {
                             "One line saying what the context owns, told to the other contexts too. Absent keeps it.",
                         ),
                     ),
-                    ("instructions", string("Project instructions")),
+                    (
+                        "instructions",
+                        string("Project instructions. Absent keeps them."),
+                    ),
                     ("archived", boolean("Archive the context")),
                     (
                         "paths",
@@ -4946,7 +4949,7 @@ async fn save_project_context(
     let input = aurora_store::project_contexts::ContextInput {
         name: args.req_str("name")?,
         owns: args.opt_str("owns")?,
-        instructions: args.opt_str("instructions")?.unwrap_or_default(),
+        instructions: args.opt_str("instructions")?,
         archived: args.opt_bool("archived")?.unwrap_or(false),
         paths: match args.take("paths") {
             None | Some(Value::Null) => None,

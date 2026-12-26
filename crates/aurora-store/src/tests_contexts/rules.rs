@@ -65,7 +65,7 @@ async fn project_context_controls_runs_and_snapshots_the_instructions() {
                 None,
                 ContextInput {
                     name: "UI".into(),
-                    instructions: "Original instructions".into(),
+                    instructions: Some("Original instructions".into()),
                     archived: false,
                     paths: None,
                     limit_paths: None,
@@ -122,7 +122,7 @@ async fn project_context_controls_runs_and_snapshots_the_instructions() {
                 Some(context.id),
                 ContextInput {
                     name: "Renamed".into(),
-                    instructions: "New instructions".into(),
+                    instructions: Some("New instructions".into()),
                     archived: false,
                     paths: None,
                     limit_paths: None,

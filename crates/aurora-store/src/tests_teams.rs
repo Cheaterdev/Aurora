@@ -1,6 +1,7 @@
 //! Teams of agents and of people, and migration 0113 that added them.
 
 use crate::agents::{self, NewAgent};
+use crate::area_versions::{self, State};
 use crate::auth::{self, Principal, Role, Scope};
 use crate::comments;
 use crate::events::{self, Event, EventFilter};
@@ -333,6 +334,149 @@ async fn an_upgraded_file_keeps_its_agents_and_areas() {
     assert_eq!((contexts[0].revision, contexts[0].agents.len()), (3, 1));
     assert!(!agent.manage_workflows && !agent.manage_contexts && !agent.manage_automations);
     assert_eq!(agent.projects, ["AA"]);
+    // The text it had counts as approved.
+    let versions = store
+        .read(|c| area_versions::list(c, &owner(), "AA", 1))
+        .await
+        .unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].instructions, "Care");
+    assert_eq!(versions[0].state, State::InForce);
+    assert_eq!(contexts[0].pending_version, None);
+    store.close().await;
+}
+
+fn as_agent(user_id: i64) -> Principal {
+    Principal {
+        user_id,
+        role: Role::Agent,
+        scope: Scope::Write,
+    }
+}
+
+fn input(name: &str, instructions: Option<&str>) -> ContextInput {
+    ContextInput {
+        name: name.into(),
+        instructions: instructions.map(Into::into),
+        ..ContextInput::default()
+    }
+}
+
+#[tokio::test]
+async fn a_teams_instructions_wait_until_a_person_approves_them() {
+    let (_dir, store, ui, storage) = world().await;
+    store
+        .write(move |tx| {
+            let new = NewAgent {
+                manage_contexts: Some(true),
+                ..new_agent("Pages", &["AA"])
+            };
+            let team = teams::create_agent(tx, 2, &owner(), new, Duty::Owner, &[ui])?;
+            let actor = as_agent(team.user_id);
+            let save = |id, value| project_contexts::save(tx, 3, &actor, "AA", Some(id), value);
+            project_contexts::save(tx, 2, &owner(), "AA", Some(ui), input("ui", Some("first")))?;
+            let revision = project_contexts::find(tx, "AA", ui)?.revision;
+
+            let mut value = input("ui", Some("second"));
+            value.paths = Some(vec!["pages/".into()]);
+            let written = save(ui, value)?;
+            // The paths apply at once; the earlier text stays in force.
+            assert_eq!(written.paths, ["pages"]);
+            assert_eq!(written.instructions, "first");
+            assert_eq!(written.pending_version, Some(2));
+            assert_eq!(written.revision, revision);
+            // The same text again is not another version, and the owner
+            // saving the text in force leaves the waiting one.
+            assert_eq!(
+                save(ui, input("ui", Some("second")))?.pending_version,
+                Some(2)
+            );
+            let kept = project_contexts::save(
+                tx,
+                4,
+                &owner(),
+                "AA",
+                Some(ui),
+                input("ui", Some("first")),
+            )?;
+            assert_eq!(kept.pending_version, Some(2));
+
+            for refused in [
+                save(ui, input("renamed", None)),
+                save(storage, input("store", Some("mine"))),
+                save(
+                    ui,
+                    ContextInput {
+                        limit_paths: Some(false),
+                        ..input("ui", None)
+                    },
+                ),
+                save(
+                    ui,
+                    ContextInput {
+                        archived: true,
+                        ..input("ui", None)
+                    },
+                ),
+                area_versions::approve(tx, 5, &actor, "AA", ui, 2),
+            ] {
+                assert!(matches!(rejection(refused), Rejection::Forbidden(_)));
+            }
+
+            let third = save(ui, input("ui", Some("third")))?;
+            assert_eq!(third.pending_version, Some(3));
+            let stale = area_versions::approve(tx, 6, &owner(), "AA", ui, 2);
+            assert!(matches!(rejection(stale), Rejection::Conflict(_)));
+            let approved = area_versions::approve(tx, 6, &owner(), "AA", ui, 3)?;
+            assert_eq!(approved.instructions, "third");
+            assert_eq!(approved.pending_version, None);
+            assert_eq!(approved.revision, revision + 1);
+            let again = area_versions::approve(tx, 7, &owner(), "AA", ui, 3)?;
+            assert_eq!(again.revision, revision + 1);
+
+            // Writing the text in force back withdraws what was waiting.
+            save(ui, input("ui", Some("fourth")))?;
+            assert_eq!(save(ui, input("ui", Some("third")))?.pending_version, None);
+            save(ui, input("ui", Some("sixth")))?;
+
+            let states: Vec<(i64, State)> = area_versions::list(tx, &actor, "AA", ui)?
+                .iter()
+                .map(|v| (v.version, v.state))
+                .collect();
+            assert_eq!(
+                states,
+                [
+                    (6, State::Waiting),
+                    (5, State::InForce),
+                    (4, State::Past),
+                    (3, State::Past),
+                    (2, State::Past),
+                    (1, State::Past),
+                ]
+            );
+            let other = area_versions::list(tx, &actor, "AA", storage);
+            assert!(matches!(rejection(other), Rejection::Forbidden(_)));
+
+            // Without the right, the owning team changes nothing.
+            let new = new_agent("Plain", &["AA"]);
+            let plain = teams::create_agent(tx, 8, &owner(), new, Duty::Owner, &[storage])?;
+            let refused = project_contexts::save(
+                tx,
+                9,
+                &as_agent(plain.user_id),
+                "AA",
+                Some(storage),
+                input("store", Some("mine")),
+            );
+            assert!(matches!(rejection(refused), Rejection::Forbidden(_)));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kinds: Vec<String> = log(&store).await.into_iter().map(|e| e.kind).collect();
+    let count = |kind: &str| kinds.iter().filter(|k| *k == kind).count();
+    assert_eq!(count("project_context.instructions_proposed"), 5);
+    assert_eq!(count("project_context.instructions_approved"), 1);
     store.close().await;
 }
 

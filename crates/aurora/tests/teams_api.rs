@@ -315,6 +315,66 @@ async fn rest_makes_assigns_mentions_and_asks_teams() {
 }
 
 #[tokio::test]
+async fn an_agent_team_writes_its_area_and_a_person_approves() {
+    const TEAM_KEY: &str = "aur_team_key_for_tests_only_not_a_secret";
+    let s = Server::start().await;
+    let area = s
+        .ok(
+            "POST",
+            "/projects/TRK/contexts",
+            json!({"name": "web", "instructions": "first"}),
+        )
+        .await;
+    let area = format!("/projects/TRK/contexts/{}", area["id"]);
+    let id: i64 = area.rsplit('/').next().unwrap().parse().unwrap();
+    let team = s
+        .ok(
+            "POST",
+            "/teams",
+            json!({"sort": "agent", "name": "bot", "command": "no-such-program",
+                   "projects": ["TRK"], "areas": [id], "manage_contexts": true}),
+        )
+        .await;
+    let user = team["user_id"].as_i64().unwrap();
+    s.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO api_key (user_id, name, prefix, key_hash, scope, created)
+                 VALUES (?1, 'tests', 'aur_team', ?2, 'write', 1)",
+                (user, format!("{:x}", Sha256::digest(TEAM_KEY.as_bytes()))),
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let written = s
+        .tool(
+            TEAM_KEY,
+            "save_project_context",
+            json!({"project": "TRK", "context_id": id, "name": "web", "instructions": "second"}),
+        )
+        .await;
+    assert_eq!(written["isError"], false, "{written}");
+    let listed = s.ok("GET", "/projects/TRK/contexts", Value::Null).await;
+    assert_eq!(listed[0]["instructions"], "first");
+    assert_eq!(listed[0]["pending_version"], 2);
+
+    let approve = format!("{area}/approve");
+    for key in [TEAM_KEY, MEMBER_KEY] {
+        let (status, reply) = s.api(key, "POST", &approve, json!({"version": 2})).await;
+        assert_eq!(status, 403, "{reply}");
+    }
+    let versions = s.ok("GET", &format!("{area}/versions"), Value::Null).await;
+    assert_eq!(versions[0]["state"], "waiting");
+    assert_eq!(versions[0]["by"], "bot");
+    assert_eq!(versions[1]["state"], "in_force");
+    let approved = s.ok("POST", &approve, json!({"version": 2})).await;
+    assert_eq!(approved["instructions"], "second");
+    assert_eq!(approved["pending_version"], Value::Null);
+}
+
+#[tokio::test]
 async fn mcp_makes_assigns_mentions_and_asks_teams() {
     let s = Server::start().await;
     let agent = s

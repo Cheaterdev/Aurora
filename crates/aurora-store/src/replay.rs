@@ -1171,6 +1171,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "project_context.agent_linked"
         | "project_context.agent_unlinked"
         | "project_context.owner_changed"
+        | "project_context.instructions_proposed"
+        | "project_context.instructions_approved"
         | "run.hold_overridden"
         | "gate.decided"
         | "gate.overridden"

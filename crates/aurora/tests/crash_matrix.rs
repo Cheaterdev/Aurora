@@ -788,19 +788,19 @@ fn a_crash_during_the_conversion_to_teams_leaves_the_old_file_or_the_converted_o
                     },
                 )?;
                 for name in ["ui", "store"] {
-                    let input = aurora_store::project_contexts::ContextInput {
-                        name: name.into(),
-                        instructions: "Care".into(),
-                        ..Default::default()
-                    };
-                    let context =
-                        aurora_store::project_contexts::save(tx, 2, &owner, "TRK", None, input)?;
+                    // As that release stored it: `save` needs newer tables.
+                    tx.execute(
+                        "INSERT INTO project_context (project_id, name, instructions, paths)
+                         VALUES (1, ?1, 'Care', '[]')",
+                        [name],
+                    )?;
+                    let context = tx.last_insert_rowid();
                     aurora_store::project_contexts::set_link(
                         tx,
                         2,
                         &owner,
                         "TRK",
-                        context.id,
+                        context,
                         agent.id,
                         Default::default(),
                     )?;

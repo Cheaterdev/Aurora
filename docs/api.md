@@ -400,7 +400,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/contexts` | Any | - |
 | POST | `/projects/{key}/contexts` | Owner | - |
 | POST | `/projects/{key}/contexts/import` | Owner | - |
-| PUT | `/projects/{key}/contexts/{id}` | Owner | - |
+| PUT | `/projects/{key}/contexts/{id}` | Owner; the owning agent team with `manage_contexts` | - |
+| GET | `/projects/{key}/contexts/{id}/versions` | Person; the owning agent team | - |
+| POST | `/projects/{key}/contexts/{id}/approve` | Owner | - |
 | PUT | `/projects/{key}/contexts/{id}/agents/{agent}` | Owner | - |
 | GET | `/projects/{key}/shared-paths` | Any | - |
 | PUT | `/projects/{key}/shared-paths` | Owner | - |
@@ -2138,14 +2140,37 @@ unknown.
 ### `PUT /api/v1/projects/{key}/contexts/{id}`
 
 Replace the context's name, instructions, and archive state as the owner.
-Archiving preserves issue tags and run history. `paths` replaces the list when
-present and keeps it when absent; changing only the paths keeps the revision.
+Archiving preserves issue tags and run history. `instructions` and `paths` each
+replace what is stored when present and keep it when absent; changing only the
+paths keeps the revision.
+
+The agent team that owns the area, when its registry entry has
+`manage_contexts`, may also call this to change `instructions` and `paths`.
+`name` must be the current one, and `archived`, `owns` and `limit_paths` must be
+absent or unchanged. Paths apply at once. Instructions become a new version that
+waits for approval: the answer and the list keep the earlier text in
+`instructions` and give the waiting version in `pending_version`, and runs are
+told the earlier text only. Writing the text in force back withdraws what was
+waiting.
 
 Both writes take `limit_paths`: runs in the context may change only its paths
 and the shared ones ([agents.md](agents.md#limiting-changes-to-a-contexts-paths)).
 It is on for a new context unless `false` is sent, off for contexts that existed
 before the switch, and absent on `PUT` keeps it. It does not change the
 revision.
+
+### `GET /api/v1/projects/{key}/contexts/{id}/versions`
+
+The versions of the instructions, newest first: `version`, `instructions`, `by`
+(absent for text from before versions were kept), `created`, `approved_by` and
+`state` (`in_force`, `waiting` or `past`). For people and the owning agent team.
+
+### `POST /api/v1/projects/{key}/contexts/{id}/approve`
+
+`{"version": n}`: the owner puts the waiting version in force and gets the
+context back. Errors: not the owner (403), no version yet (404), `n` is no longer
+the newest version or the context is archived (409). Approving a version already
+approved changes nothing.
 
 ### `GET /api/v1/projects/{key}/shared-paths`
 

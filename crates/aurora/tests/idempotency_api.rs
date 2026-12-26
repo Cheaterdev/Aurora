@@ -366,6 +366,8 @@ struct World {
     /// for the REST samples, then the same three for the MCP cases.
     contexts: Vec<i64>,
     project_context: i64,
+    /// A project context with instructions waiting for approval.
+    waiting_area: i64,
     /// Extensions for the update, enable (starts disabled), disable, rotate
     /// and delete samples.
     ext: Vec<i64>,
@@ -1106,6 +1108,25 @@ async fn build_world(s: &Server) -> World {
             Some(json!({"name": "Fixture project context"})),
         )
         .await);
+    // An area whose team wrote instructions nobody approved yet.
+    let waiting_area = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/contexts",
+            Some(json!({"name": "Waiting area"})),
+        )
+        .await);
+    s.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO project_context_version (context_id, version, instructions, created)
+                 VALUES (?1, 1, 'Proposed', 1)",
+                [waiting_area],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let mut ext = Vec::new();
     for n in 0..5 {
         let made = s
@@ -1464,6 +1485,7 @@ async fn build_world(s: &Server) -> World {
         run_waiting,
         contexts,
         project_context,
+        waiting_area,
         rules,
         hooks,
         hook_delivery,
@@ -2344,6 +2366,9 @@ fn samples(w: &World) -> Vec<Sample> {
             &format!("/projects/TRK/contexts/{}", w.project_context), 200)
             .body(json!({"name": "Edited context", "instructions": "revised"}),
                   json!({"name": "Another edited context", "instructions": "other"})),
+        sample("POST", "/projects/{key}/contexts/{id}/approve",
+            &format!("/projects/TRK/contexts/{}/approve", w.waiting_area), 200)
+            .body(json!({"version": 1}), json!({"version": 2})),
         sample("PUT", "/projects/{key}/contexts/{id}/agents/{agent}",
             &format!("/projects/TRK/contexts/{}/agents/{}", w.project_context, w.agent_runs), 200)
             .body(json!({"unlink": false}), json!({"unlink": true})),

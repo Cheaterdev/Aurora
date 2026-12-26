@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::StoreError;
 use crate::agents::{self, Agent};
+use crate::area_versions;
 use crate::areas;
 use crate::auth::{Principal, Role};
 use crate::contexts;
@@ -19,7 +20,11 @@ pub struct ProjectContext {
     /// One line saying what the context owns; agents of the other contexts
     /// are told it too.
     pub owns: String,
+    /// The text in force.
     pub instructions: String,
+    /// The version of the instructions waiting for a person's approval (see
+    /// `crate::area_versions`).
+    pub pending_version: Option<i64>,
     pub revision: i64,
     pub archived: bool,
     /// Paths every task in the context touches (see `crate::areas`).
@@ -49,8 +54,9 @@ pub struct ContextInput {
     /// Absent keeps the stored line.
     #[serde(default)]
     pub owns: Option<String>,
+    /// Absent keeps the stored text.
     #[serde(default)]
-    pub instructions: String,
+    pub instructions: Option<String>,
     #[serde(default)]
     pub archived: bool,
     /// Absent keeps the stored paths.
@@ -185,7 +191,7 @@ pub fn import_legacy(
         ContextInput {
             name: input.name,
             owns: None,
-            instructions: source.instructions,
+            instructions: Some(source.instructions),
             archived: false,
             paths: None,
             limit_paths: None,
@@ -211,7 +217,10 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
     let project = get_project(conn, project)?;
     let mut stmt = conn.prepare(
         "SELECT id, name, instructions, revision, archived, paths, limit_paths, owns,
-                team_user_id
+                team_user_id,
+                (SELECT CASE WHEN v.approved IS NULL THEN v.version END
+                 FROM project_context_version v WHERE v.context_id = project_context.id
+                 ORDER BY v.version DESC LIMIT 1)
          FROM project_context WHERE project_id = ?1 ORDER BY archived, name, id",
     )?;
     let mut links = conn.prepare(
@@ -234,6 +243,7 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
             limit_paths: row.get(6)?,
             owns: row.get(7)?,
             team_user_id: row.get(8)?,
+            pending_version: row.get(9)?,
             agents: Vec::new(),
         })
     })?;
@@ -254,6 +264,18 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
         Ok(context)
     })
     .collect()
+}
+
+/// One context of the project.
+pub(crate) fn find(
+    conn: &Connection,
+    project: &str,
+    id: i64,
+) -> Result<ProjectContext, StoreError> {
+    list(conn, project)?
+        .into_iter()
+        .find(|context| context.id == id)
+        .ok_or_else(|| not_found("project context"))
 }
 
 /// Gives an area to a team, or takes it from the one that has it. An area has
@@ -365,11 +387,17 @@ pub fn save(
     id: Option<i64>,
     input: ContextInput,
 ) -> Result<ProjectContext, StoreError> {
-    require_manager(actor)?;
+    if !can_manage(actor) {
+        return save_own(tx, now, actor, project, id, input);
+    }
     let key = project;
     let project = get_project(tx, key)?;
     let name = contexts::clean_name(&input.name)?;
-    let instructions = contexts::clean_instructions(&input.instructions)?;
+    let instructions = input
+        .instructions
+        .as_deref()
+        .map(contexts::clean_instructions)
+        .transpose()?;
     let duplicate = |err| {
         refusal(err, || {
             format!("this project already has a context named {name:?}")
@@ -390,7 +418,12 @@ pub fn save(
         ).optional()?.ok_or_else(|| not_found("project context"))?;
         let stored: Vec<String> = serde_json::from_str(&current.3).unwrap_or_default();
         let paths = wanted.unwrap_or_else(|| stored.clone());
-        let changed = current.0 != name || current.1 != instructions || current.2 != input.archived;
+        let instructions = instructions.unwrap_or_else(|| current.1.clone());
+        let rewritten = current.1 != instructions;
+        if rewritten {
+            area_versions::record_in_force(tx, now, actor.user_id, id, &instructions)?;
+        }
+        let changed = current.0 != name || rewritten || current.2 != input.archived;
         if changed {
             tx.execute(
                 "UPDATE project_context SET name = ?1, instructions = ?2, archived = ?3,
@@ -438,6 +471,7 @@ pub fn save(
     } else {
         let paths = wanted.unwrap_or_default();
         areas::check_context_paths(&paths)?;
+        let instructions = instructions.unwrap_or_default();
         tx.execute(
             "INSERT INTO project_context
                  (project_id, name, instructions, archived, paths, limit_paths, owns)
@@ -453,12 +487,11 @@ pub fn save(
             ],
         )
         .map_err(duplicate)?;
-        (
-            tx.last_insert_rowid(),
-            true,
-            "project_context.created",
-            paths,
-        )
+        let created = tx.last_insert_rowid();
+        if !instructions.is_empty() {
+            area_versions::record_in_force(tx, now, actor.user_id, created, &instructions)?;
+        }
+        (created, true, "project_context.created", paths)
     };
     if changed {
         emit(
@@ -472,10 +505,83 @@ pub fn save(
             &json!({"name": name, "archived": input.archived, "paths": paths}),
         )?;
     }
-    list(tx, key)?
-        .into_iter()
-        .find(|context| context.id == id)
-        .ok_or_else(|| not_found("project context"))
+    find(tx, key, id)
+}
+
+/// What the agent team that owns an area may change there, when it may manage
+/// its contexts: the instructions, which wait for approval, and the paths. The
+/// rest of `input` must say what is stored or nothing.
+fn save_own(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+    id: Option<i64>,
+    input: ContextInput,
+) -> Result<ProjectContext, StoreError> {
+    let forbidden = |why: &str| StoreError::from(Rejection::Forbidden(why.into()));
+    let Some(id) = id else {
+        return Err(forbidden("creating a context requires the owner"));
+    };
+    let key = project;
+    let project = get_project(tx, key)?;
+    let current = find(tx, key, id)?;
+    let may: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1 AND manage_contexts = 1)",
+        [actor.user_id],
+        |row| row.get(0),
+    )?;
+    if !may || current.team_user_id != Some(actor.user_id) {
+        return Err(forbidden(
+            "changing a context requires the owner, or the agent team that owns the area \
+             and may manage its contexts",
+        ));
+    }
+    if current.archived {
+        return Err(conflict("an archived context cannot be changed"));
+    }
+    if contexts::clean_name(&input.name)? != current.name
+        || input.archived
+        || input
+            .owns
+            .as_deref()
+            .is_some_and(|owns| owns.trim() != current.owns)
+        || input
+            .limit_paths
+            .is_some_and(|limit| limit != current.limit_paths)
+    {
+        return Err(forbidden(
+            "a team changes the instructions and paths of its area; the rest is the owner's",
+        ));
+    }
+    if let Some(text) = input.instructions.as_deref() {
+        let text = contexts::clean_instructions(text)?;
+        area_versions::propose(tx, now, actor, project.id, id, &text)?;
+    }
+    if let Some(paths) = input.paths.as_deref() {
+        let paths = areas::normalize_all(paths)?;
+        if paths != current.paths {
+            areas::check_context_paths(&paths)?;
+            tx.execute(
+                "UPDATE project_context SET paths = ?1 WHERE id = ?2",
+                params![
+                    serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()),
+                    id
+                ],
+            )?;
+            emit(
+                tx,
+                now,
+                actor,
+                project.id,
+                "project_context",
+                id,
+                "project_context.updated",
+                &json!({"name": current.name, "archived": false, "paths": paths}),
+            )?;
+        }
+    }
+    find(tx, key, id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
