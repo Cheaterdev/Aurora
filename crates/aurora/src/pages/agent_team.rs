@@ -501,7 +501,10 @@ fn queue(data: &AgentData) -> Markup {
                             span.meta {
                                 @if entry.waiting_on == "context" {
                                     (aurora_store::runs::CONTEXT_BUSY)
-                                } @else if matches!(entry.waiting_on, "area" | "blocked" | "cycle") {
+                                } @else if matches!(
+                                    entry.waiting_on,
+                                    "area" | "blocked" | "cycle" | "coordinator"
+                                ) {
                                     (entry.reason)
                                 } @else if entry.waiting_on == "agent" {
                                     "waiting for this agent's limit"

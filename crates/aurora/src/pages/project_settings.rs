@@ -8,6 +8,7 @@
 //! integration are the owner's; the store checks every change.
 
 use aurora_store::auth::{self, Principal, Role, User};
+use aurora_store::coordinator;
 use aurora_store::documents::DocumentSummary;
 use aurora_store::ideas::{self, Approver};
 use aurora_store::notes::NotesInfo;
@@ -59,10 +60,17 @@ pub(super) enum Save {
     New(&'static str),
 }
 
+/// What the owner switches in the General section.
+#[derive(Clone, Copy)]
+pub(super) struct Switches {
+    pub open_cycle_only: bool,
+    pub coordinator: coordinator::Settings,
+}
+
 /// What a section draws from.
 pub(super) enum Section {
-    /// The open-cycle switch, for the owner.
-    General(Option<bool>),
+    /// The switches, for the owner.
+    General(Option<Switches>),
     Columns(Vec<Column>, IssueCounts),
     Types(Vec<IssueType>, IssueCounts),
     Labels(Vec<Label>, IssueCounts),
@@ -156,12 +164,14 @@ fn load(
         return Err(Rejection::NotFound("section".into()).into());
     }
     Ok(match name {
-        "general" => Section::General(
-            actor
-                .is_owner()
-                .then(|| aurora_store::cycles::required(conn, project.id))
-                .transpose()?,
-        ),
+        "general" => Section::General(if actor.is_owner() {
+            Some(Switches {
+                open_cycle_only: aurora_store::cycles::required(conn, project.id)?,
+                coordinator: coordinator::settings(conn, project.id)?,
+            })
+        } else {
+            None
+        }),
         "columns" => Section::Columns(
             projects::list_columns(conn, key)?,
             projects::issue_counts(conn, project.id)?,

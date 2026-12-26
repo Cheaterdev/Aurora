@@ -140,6 +140,7 @@ use crate::blocker_hold;
 use crate::changes;
 use crate::comments::{self, NewComment};
 use crate::contexts;
+use crate::coordinator;
 use crate::cycles;
 use crate::gates;
 use crate::issues::{self, MoveTarget};
@@ -1812,6 +1813,7 @@ pub fn schedule(
             && now - queued_at >= limits.max_queue_wait_ms
             && !held_back(tx, id)?
             && !cycles::queued_waits(tx, id)?
+            && !coordinator::queued_waits(tx, id)?
             && blocker_hold::queue_age_from(tx, id, queued_at)?
                 .is_some_and(|from| now - from >= limits.max_queue_wait_ms)
         {
@@ -2063,8 +2065,14 @@ pub fn queue_view(
                 .blocks
                 .iter()
                 .any(|b| b.gate == cycles::CYCLE_HOLD_GATE);
+            let paused = decision
+                .blocks
+                .iter()
+                .any(|b| b.gate == coordinator::COORDINATOR_GATE);
             let (waiting_on, reason) = if let Some(hold) = hold.as_ref().filter(|_| cycle) {
                 ("cycle", hold.clone())
+            } else if let Some(hold) = hold.as_ref().filter(|_| paused) {
+                ("coordinator", hold.clone())
             } else if let Some(hold) = hold.as_ref().filter(|_| blocked) {
                 ("blocked", hold.clone())
             } else if context_busy {

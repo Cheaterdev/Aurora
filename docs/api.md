@@ -446,6 +446,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/projects/{key}/issues/{number}/cycle` | Owner | - |
 | GET | `/projects/{key}/cycle-requirement` | Any | - |
 | PUT | `/projects/{key}/cycle-requirement` | Owner | - |
+| GET | `/projects/{key}/coordinator` | Any | - |
+| PUT | `/projects/{key}/coordinator` | Owner | - |
 
 ### Initiatives and documents
 
@@ -2600,6 +2602,31 @@ condition field `in_open_cycle` of workflows and automations. See
 Owner only (`403` otherwise). Body `{"required": bool}`; `200` with
 `{"required"}`. A change writes `project.updated` `{require_open_cycle}`; the
 same value again writes nothing. It takes a request id.
+
+### `GET /api/v1/projects/{key}/coordinator`
+
+`{"state", "daily_limit", "started_today", "waiting": [{"number", "title",
+"why"}]}`. The coordinator starts the ready cards of the open cycle by itself,
+with no model involved. `state` is `off` (the default), `on` or `paused`;
+`waiting` lists the open-cycle cards it does not take now.
+
+A card is ready when it is in a backlog or unstarted column, its initiative is
+approved and open, nothing blocks it, it has no open question, it meets the
+cycle's rules, no run in progress touches the same areas and the day's limit
+(UTC) is not used up. Cards are taken by priority, then board order: a card
+without a team gets the team that owns its area, moves to the first unstarted
+column, and its agent team's run starts. A human team's card is only moved. A
+card is taken once per cycle. It wakes on events, not on a timer.
+
+### `PUT /api/v1/projects/{key}/coordinator`
+
+Owner only (`403` otherwise). Body: any of `state`, `on` (`true` is `on`,
+`false` is `off`) and `daily_limit` (0 to 1000, 10 by default). While it is
+paused or off it starts nothing, and runs it had queued wait
+(`waiting_on: "coordinator"`). Runs already going are left alone, and so are
+starts made by assigning a team or by a workflow. A change writes
+`coordinator.updated` `{state, daily_limit}`; each card it takes writes
+`coordinator.queued` `{issue_id, number, run_id}`. It takes a request id.
 
 ## Initiatives
 

@@ -2629,6 +2629,13 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(json!({"required": true}), json!({"required": false})),
         sample(
             "PUT",
+            "/projects/{key}/coordinator",
+            "/projects/TRK/coordinator",
+            200,
+        )
+        .body(json!({"state": "on"}), json!({"state": "paused"})),
+        sample(
+            "PUT",
             "/projects/{key}/agent-approvals",
             "/projects/TRK/agent-approvals",
             200,

@@ -3066,6 +3066,26 @@ async fn the_cycle_pages_count_the_cards_and_offer_only_the_owner_its_actions() 
         .api(&cookie, "POST", state, json!({"state": "open"}))
         .await;
     assert_eq!(status, 200, "{opened}");
+    // Off until it is switched on, and the page says what that means.
+    let shown = page(one, cookie.clone()).await.body;
+    for part in ["Nothing starts by itself", "Switch on the coordinator"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let theirs = page(one, member.clone()).await.body;
+    assert!(theirs.contains("Nothing starts by itself"), "{theirs}");
+    assert!(!theirs.contains("coordinator-state"), "{theirs}");
+    for (switch, says) in [
+        ("on", "It is on. 0 of 10 starts used today."),
+        ("paused", "Resume the coordinator"),
+    ] {
+        let path = "/projects/WEB/coordinator";
+        let (status, set) = server
+            .api(&cookie, "PUT", path, json!({"state": switch}))
+            .await;
+        assert_eq!(status, 200, "{set}");
+        let shown = page(one, cookie.clone()).await.body;
+        assert!(shown.contains(says), "{says}: {shown}");
+    }
     let shown = page(one, cookie.clone()).await.body;
     assert!(shown.contains(r#"data-state="paused""#), "{shown}");
     assert!(!shown.contains("are not started"), "{shown}");

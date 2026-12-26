@@ -3,6 +3,7 @@
 //! which lets only an owner do it.
 
 use aurora_store::auth::{self, Principal, Role, User};
+use aurora_store::coordinator;
 use aurora_store::cycle_check;
 use aurora_store::cycles::{self, Cycle, CycleCard, CycleState};
 use aurora_store::initiatives::{Initiative, InitiativeStatus, Progress};
@@ -10,7 +11,7 @@ use aurora_store::issues::Issue;
 use aurora_store::projects::{self, Column, IssueType, Label, Project, StateType};
 use aurora_store::rusqlite::Connection;
 use aurora_store::validation_gate::{self, Status};
-use aurora_store::{Store, StoreError, events};
+use aurora_store::{Store, StoreError, events, now_millis};
 use axum::extract::{Extension, Path, State};
 use maud::{Markup, html};
 
@@ -60,6 +61,8 @@ struct CycleData {
     offers: Option<Offers>,
     /// What keeps cards of the open cycle from starting; empty otherwise.
     held: String,
+    /// The coordinator's switch and what waits; `None` for a closed cycle.
+    coordinator: Option<coordinator::Overview>,
     last_event: i64,
 }
 
@@ -156,8 +159,12 @@ fn load_cycle(
     } else {
         String::new()
     };
+    let coordinator = (entry.cycle.state != CycleState::Closed)
+        .then(|| coordinator::overview(conn, key, now_millis()))
+        .transpose()?;
     Ok(CycleData {
         held,
+        coordinator,
         user,
         other_open: cycles::list_cycles(conn, key, Some(CycleState::Open))?
             .into_iter()
@@ -307,8 +314,9 @@ fn how_dialog() -> Markup {
         (
             listing::ICON_PLAY,
             "Open it",
-            "One cycle of a project is open at a time. A switch in Project settings lets agents \
-             start only the cards of the open cycle.",
+            "One cycle of a project is open at a time. With the coordinator on, its ready cards \
+             start by themselves. A switch in Project settings lets agents start only the cards \
+             of the open cycle.",
         ),
         (
             listing::ICON_PAUSE,
@@ -627,6 +635,89 @@ fn next_step(data: &CycleData, progress: &Progress) -> Next {
     }
 }
 
+fn coordinator_button(state: &str, variant: &str, icon: &str, words: &str) -> Markup {
+    html! {
+        button.btn data-variant=(variant) data-size="sm" type="button"
+            data-action="coordinator-state" data-state=(state) { (shell::icon(icon)) (words) }
+    }
+}
+
+/// While the coordinator is not on, says that this cycle starts nothing by
+/// itself; while it is, what it started and what waits.
+fn coordinator_box(data: &CycleData) -> Markup {
+    let Some(overview) = &data.coordinator else {
+        return html! {};
+    };
+    let owner = data.user.role == Role::Owner;
+    let key = data.project.key.as_str();
+    let open = data.entry.cycle.state == CycleState::Open;
+    let (why, action) = match overview.state {
+        coordinator::State::On => {
+            return card(
+                "cycle-coordinator-h",
+                "Coordinator",
+                None,
+                "",
+                html! {
+                    @if owner {
+                        (coordinator_button("paused", "outline", listing::ICON_PAUSE, "Pause"))
+                    }
+                },
+                html! {
+                    section #cycle-coordinator {
+                        p {
+                            "It is on. " (overview.started_today) " of " (overview.daily_limit)
+                            " starts used today."
+                            @if !open { " It takes this cycle's cards once the cycle is open." }
+                        }
+                        @if open && !overview.waiting.is_empty() {
+                            ul.val-rows.ini-issues aria-label="Cards that wait" {
+                                @for card in &overview.waiting {
+                                    li {
+                                        (shell::icon(listing::ICON_PAUSE))
+                                        span.ident { (key) "-" (card.number) }
+                                        a.val-open href={ "/p/" (key) "/" (card.number) } { (card.title) }
+                                        span.meta { "Waits: " (card.why) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        coordinator::State::Off => (
+            "The coordinator is off. Switch it on and it starts the ready cards of the open cycle \
+             in order; until then you start each card yourself.",
+            coordinator_button(
+                "on",
+                "primary",
+                listing::ICON_PLAY,
+                "Switch on the coordinator",
+            ),
+        ),
+        coordinator::State::Paused => (
+            "The coordinator is paused. What it had not started yet waits. Resume it to go on.",
+            coordinator_button(
+                "on",
+                "primary",
+                listing::ICON_PLAY,
+                "Resume the coordinator",
+            ),
+        ),
+    };
+    html! {
+        div.alert #cycle-coordinator role="status" {
+            (shell::icon(listing::ICON_PAUSE))
+            h2 { "Nothing starts by itself" }
+            section {
+                p { (why) }
+                @if owner { (action) } @else { p { "Only the owner can change this." } }
+            }
+        }
+    }
+}
+
 fn stage_card(data: &CycleData, progress: &Progress) -> Markup {
     let next = next_step(data, progress);
     html! {
@@ -910,6 +1001,7 @@ fn one(data: &CycleData) -> Markup {
                     }
                     div.val-stack {
                         (stage_card(data, &progress))
+                        (coordinator_box(data))
                         div.ini-columns {
                             div.val-stack {
                                 (goal_card(data))

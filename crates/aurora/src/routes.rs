@@ -827,6 +827,11 @@ fn api_tables() -> (Table, Table) {
         )
         .route("/projects/{key}/areas", &["GET"], get(areas::get_map))
         .route(
+            "/projects/{key}/coordinator",
+            &["GET", "PUT"],
+            get(crate::coordinator::get_coordinator).put(crate::coordinator::put_coordinator),
+        )
+        .route(
             "/projects/{key}/notes",
             &["GET", "PUT", "DELETE"],
             get(notes::get_notes)

@@ -14,6 +14,7 @@ pub mod completion;
 pub mod config;
 mod contained;
 pub mod contexts;
+pub mod coordinator;
 pub mod copies;
 pub mod dashboards;
 pub mod extensions;

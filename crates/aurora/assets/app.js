@@ -916,6 +916,8 @@
       clearListFilter();
     } else if (action === 'cycle-state') {
       setCycleState(button);
+    } else if (action === 'coordinator-state') {
+      setCoordinatorState(button);
     } else if (action === 'set-initiative-status') {
       setInitiativeStatus(button);
     } else if (action === 'delete-initiative-row') {
@@ -2656,6 +2658,16 @@
       { cycle_id: Number($('#cycle-content').dataset.cycleId) });
   }
 
+  function setCoordinatorState(button) {
+    button.disabled = true;
+    message($('#page-msg'), '');
+    api('PUT', '/projects/' + encodeURIComponent(project) + '/coordinator', { state: button.dataset.state })
+      .then(showInitiative).catch(function (err) {
+        button.disabled = false;
+        message($('#page-msg'), err.message);
+      });
+  }
+
   // Closing is final, so it asks first.
   function setCycleState(button) {
     var state = button.dataset.state;
@@ -3730,7 +3742,7 @@
         scheduleInitiativeRefresh();
       }
     } else if (page === 'cycles' || page === 'cycle') {
-      if (data.entity_kind === 'cycle' || data.entity_kind === 'issue') { scheduleInitiativeRefresh(); }
+      if (data.entity_kind === 'cycle' || data.entity_kind === 'issue' || data.entity_kind === 'coordinator') { scheduleInitiativeRefresh(); }
     } else if (page === 'documents') {
       if (data.entity_kind === 'document') { scheduleDocumentRefresh(); }
     } else if (page === 'document') {
@@ -4452,13 +4464,19 @@
   document.addEventListener('change', function (event) {
     var input = event.target;
     if (!input.matches || !input.matches('#project-window [data-setting]')) { return; }
+    var number = input.type === 'number';
     var payload = {};
-    payload[input.name] = input.checked;
+    payload[input.name] = number ? Number(input.value) : input.checked;
+    if (number && (input.value === '' || !input.checkValidity())) {
+      input.value = input.defaultValue;
+      return;
+    }
     api('PUT', settingsPath(input.dataset.setting), payload).then(function () {
       settingsChanged = true;
+      if (number) { input.defaultValue = input.value; }
       toast('Saved');
     }, function (err) {
-      input.checked = !input.checked;
+      if (number) { input.value = input.defaultValue; } else { input.checked = !input.checked; }
       toast(err.message, 'error');
     });
   });

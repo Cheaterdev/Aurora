@@ -22,6 +22,7 @@ fn owner_text(owner: Owner) -> &'static str {
         Owner::Review => "review",
         Owner::Validation => "validation",
         Owner::Cycles => "cycles",
+        Owner::Coordinator => "the coordinator",
     }
 }
 

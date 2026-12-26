@@ -1,0 +1,753 @@
+//! The coordinator's rules: which ready cards of the open cycle start, with no
+//! model involved. Off until the owner switches it on, per project.
+//!
+//! A card without a team gets the one that owns its area.
+//!
+//! A card is ready when it is in the open cycle and still in a backlog or
+//! unstarted column, its initiative (if any) is approved and open, nothing
+//! blocks it, it has no open question, it meets the cycle's rules, a team can
+//! be given to it, no run in progress touches the same areas and the day's
+//! limit (UTC) is not used up. Ready cards are taken by priority, then board
+//! order: each is given its team, moved to the first unstarted column and
+//! started, in one transaction.
+//!
+//! [`step`] is the event consumer: one batch of events becomes at most one pass
+//! per project. A pass repeated finds nothing new to do. Runs it started wait
+//! while it is paused or off ([`CoordinatorHold`]).
+//!
+//! Events: `coordinator.updated` `{state, daily_limit}` and `coordinator.queued`
+//! `{issue_id, number, run_id}`, entity kind `coordinator`.
+
+use std::collections::{BTreeSet, HashMap};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::StoreError;
+use crate::auth::{self, Principal, Role, Scope};
+use crate::events::{self, EventFilter, Start};
+use crate::gates::{self, Block, Gate, Lasting, Lift, Mover, Operation, Owner, Subject, Verdict};
+use crate::issues::{self, IssuePatch, MoveTarget};
+use crate::projects::{Project, Rejection, StateType, emit, get_project, invalid, list_columns};
+use crate::runs;
+
+pub const CONSUMER: &str = "coordinator";
+pub const DEFAULT_DAILY_LIMIT: i64 = 10;
+pub const MAX_DAILY_LIMIT: i64 = 1000;
+pub const COORDINATOR_GATE: &str = "coordinator";
+const USER_NAME: &str = "Coordinator";
+const DAY_MILLIS: i64 = 86_400_000;
+const BATCH: i64 = 200;
+
+/// The kinds of thing whose changes can make a card ready.
+const WAKING: [&str; 8] = [
+    "coordinator",
+    "cycle",
+    "issue",
+    "link",
+    "run",
+    "initiative",
+    "project",
+    "agent",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Off,
+    On,
+    Paused,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Off => "off",
+            State::On => "on",
+            State::Paused => "paused",
+        }
+    }
+
+    fn parse(text: &str) -> State {
+        match text {
+            "on" => State::On,
+            "paused" => State::Paused,
+            _ => State::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Settings {
+    pub state: State,
+    pub daily_limit: i64,
+    #[serde(skip)]
+    user_id: Option<i64>,
+}
+
+/// Only what is present changes. `on` is the settings switch: `true` is
+/// `state: on`, `false` is `state: off`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub state: Option<State>,
+    pub on: Option<bool>,
+    pub daily_limit: Option<i64>,
+}
+
+/// An open-cycle card that does not start now, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Waiting {
+    pub number: i64,
+    pub title: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Overview {
+    pub state: State,
+    pub daily_limit: i64,
+    pub started_today: i64,
+    pub waiting: Vec<Waiting>,
+}
+
+/// What the coordinator asks of the runner.
+pub trait Starter {
+    fn start(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        request: &Request<'_>,
+    ) -> Result<runs::Created, StoreError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    pub agent_id: i64,
+    pub project: &'a str,
+    pub number: i64,
+    /// The card's last change, so that the assignment the coordinator made
+    /// and its start are one run.
+    pub trigger_event_id: Option<i64>,
+    pub actor: i64,
+}
+
+pub fn settings(conn: &Connection, project_id: i64) -> Result<Settings, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT state, daily_limit, user_id FROM coordinator WHERE project_id = ?1",
+            [project_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((state, daily_limit, user_id)) => Settings {
+            state: State::parse(&state),
+            daily_limit,
+            user_id: Some(user_id),
+        },
+        None => Settings {
+            state: State::Off,
+            daily_limit: DEFAULT_DAILY_LIMIT,
+            user_id: None,
+        },
+    })
+}
+
+/// Changes the switch or the limit; the owner only. Nothing changed writes
+/// nothing.
+pub fn set(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    key: &str,
+    change: Change,
+) -> Result<Settings, StoreError> {
+    if !actor.is_owner() {
+        return Err(
+            Rejection::Forbidden("only the owner can change the coordinator".into()).into(),
+        );
+    }
+    let project = get_project(tx, key)?;
+    let current = settings(tx, project.id)?;
+    let switched = change.on.map(|on| if on { State::On } else { State::Off });
+    let state = change.state.or(switched).unwrap_or(current.state);
+    let daily_limit = change.daily_limit.unwrap_or(current.daily_limit);
+    if !(0..=MAX_DAILY_LIMIT).contains(&daily_limit) {
+        return Err(invalid(format!(
+            "the daily limit must be 0 to {MAX_DAILY_LIMIT}"
+        )));
+    }
+    if state == current.state && daily_limit == current.daily_limit {
+        return Ok(current);
+    }
+    let user_id = match current.user_id {
+        Some(id) => id,
+        None => {
+            let name = crate::teams::free_name(tx, USER_NAME, "")?;
+            auth::create_automation_user(tx, now, &name)?.id
+        }
+    };
+    tx.execute(
+        "INSERT INTO coordinator (project_id, state, daily_limit, user_id, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (project_id) DO UPDATE SET
+             state = excluded.state, daily_limit = excluded.daily_limit,
+             updated = excluded.updated",
+        params![project.id, state.as_str(), daily_limit, user_id, now],
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "coordinator",
+        project.id,
+        "coordinator.updated",
+        &json!({ "state": state, "daily_limit": daily_limit }),
+    )?;
+    settings(tx, project.id)
+}
+
+/// Runs it started today (UTC).
+fn started_today(conn: &Connection, project_id: i64, now: i64) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM coordinator_pick p JOIN cycle c ON c.id = p.cycle_id
+         WHERE c.project_id = ?1 AND p.run_id IS NOT NULL AND p.picked >= ?2",
+        [project_id, now - now.rem_euclid(DAY_MILLIS)],
+        |r| r.get(0),
+    )?)
+}
+
+struct Card {
+    id: i64,
+    number: i64,
+    title: String,
+    column_id: i64,
+    backlog: bool,
+    assignee: Option<i64>,
+    initiative: Option<i64>,
+    area: Option<i64>,
+}
+
+/// The open cycle and its cards that have not started, in the order they are
+/// taken.
+fn candidates(conn: &Connection, project_id: i64) -> Result<(Option<i64>, Vec<Card>), StoreError> {
+    let cycle: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM cycle WHERE project_id = ?1 AND state = 'open'",
+            [project_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(cycle) = cycle else {
+        return Ok((None, Vec::new()));
+    };
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.number, i.title, i.column_id, c.state_type = 'backlog',
+                i.assignee_id, i.initiative_id, i.context_id
+         FROM cycle_card m JOIN issue i ON i.id = m.issue_id
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE m.cycle_id = ?1 AND i.archived = 0 AND c.state_type IN ('backlog', 'unstarted')
+         ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+                      WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+                  c.state_type = 'backlog', i.position, i.number",
+    )?;
+    let cards = stmt
+        .query_map([cycle], |r| {
+            Ok(Card {
+                id: r.get(0)?,
+                number: r.get(1)?,
+                title: r.get(2)?,
+                column_id: r.get(3)?,
+                backlog: r.get(4)?,
+                assignee: r.get(5)?,
+                initiative: r.get(6)?,
+                area: r.get(7)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok((Some(cycle), cards))
+}
+
+/// What to do with a card.
+enum Judged {
+    /// Nothing is left for the coordinator: it is at work or was taken.
+    Done,
+    Wait(String),
+    /// `team` is given when the card has none; `agent` is absent when no run
+    /// is to be started.
+    Ready {
+        team: Option<i64>,
+        agent: Option<i64>,
+    },
+}
+
+struct Pass<'a> {
+    project: &'a Project,
+    cycle: i64,
+    /// Where a ready card goes.
+    todo: i64,
+    actor: Principal,
+    blockers: HashMap<i64, Vec<String>>,
+}
+
+fn pass<'a>(
+    conn: &Connection,
+    project: &'a Project,
+    cycle: i64,
+    user_id: i64,
+) -> Result<Option<Pass<'a>>, StoreError> {
+    let todo = list_columns(conn, &project.key)?
+        .into_iter()
+        .find(|c| c.state_type == StateType::Unstarted);
+    let Some(todo) = todo else {
+        return Ok(None);
+    };
+    let blockers = crate::links::open_blockers(conn, &project.key)?
+        .into_iter()
+        .map(|(id, open)| (id, open.into_iter().map(|b| b.identifier).collect()))
+        .collect();
+    Ok(Some(Pass {
+        project,
+        cycle,
+        todo: todo.id,
+        actor: Principal {
+            user_id,
+            role: Role::Agent,
+            scope: Scope::Write,
+        },
+        blockers,
+    }))
+}
+
+/// The team that owns the card's area.
+fn area_team(conn: &Connection, area: i64) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT team_user_id FROM project_context WHERE id = ?1 AND archived = 0",
+            [area],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+fn judge(conn: &Connection, pass: &Pass<'_>, card: &Card) -> Result<Judged, StoreError> {
+    let wait = |why: String| Ok(Judged::Wait(why));
+    let (any_run, active): (bool, bool) = conn.query_row(
+        "SELECT COUNT(*) > 0,
+                COALESCE(SUM(status IN ('queued', 'starting', 'running')), 0) > 0
+         FROM run WHERE issue_id = ?1 AND question_id IS NULL",
+        [card.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM coordinator_pick WHERE cycle_id = ?1 AND issue_id = ?2)",
+        [pass.cycle, card.id],
+        |r| r.get(0),
+    )?;
+    if !card.backlog && active {
+        return Ok(Judged::Done);
+    }
+    if taken {
+        // A card for people starts no run; in its column it is where it belongs.
+        if !card.backlog && !any_run {
+            return Ok(Judged::Done);
+        }
+        return wait("it was started once already; a person decides what happens next".into());
+    }
+    if !card.backlog && any_run {
+        return wait("it already had a run; a person decides what happens next".into());
+    }
+    if let Some(initiative) = card.initiative {
+        let found = crate::initiatives::find(conn, pass.project.id, initiative)?;
+        use crate::initiatives::InitiativeStatus as Status;
+        let why = match found.status {
+            Status::Proposed => Some("is not approved yet"),
+            Status::Paused => Some("is paused"),
+            Status::Completed => Some("is completed"),
+            Status::Canceled => Some("is canceled"),
+            Status::Planned | Status::Active => None,
+        };
+        if let Some(why) = why {
+            return wait(format!("its initiative \"{}\" {why}", found.name));
+        }
+    }
+    if let Some(open) = pass.blockers.get(&card.id) {
+        return wait(format!("waits for {}", open.join(", ")));
+    }
+    let question: Option<String> = conn
+        .query_row(
+            "SELECT open_question FROM issue_readiness WHERE issue_id = ?1",
+            [card.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(question) = question {
+        return wait(format!("it has an open question: {question}"));
+    }
+    if let Some(check) = crate::cycle_check::of_open_card(conn, card.id)? {
+        return wait(check.text());
+    }
+
+    let (team, holder) = match card.assignee {
+        Some(holder) => (None, Some(holder)),
+        None => match card.area {
+            Some(area) => area_team(conn, area)?,
+            None => None,
+        }
+        .map_or_else(|| (None, None), |team| (Some(team), Some(team))),
+    };
+    let Some(holder) = holder else {
+        return wait("it has no team; give it one".into());
+    };
+    let found: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT a.id, a.enabled = 1 AND u.disabled = 0
+                    AND EXISTS (SELECT 1 FROM agent_project ap
+                                WHERE ap.agent_id = a.id AND ap.project_id = ?2)
+             FROM agent a JOIN user u ON u.id = a.user_id WHERE a.user_id = ?1",
+            [holder, pass.project.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let agent = match found {
+        // People's card: it is ready for them, and nothing is started.
+        None => None,
+        Some((_, false)) => return wait("its team is off or may not work on this project".into()),
+        Some((agent, true)) => {
+            let other: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND agent_id <> ?2
+                     AND status IN ('queued', 'starting', 'running') AND question_id IS NULL)",
+                [card.id, agent],
+                |r| r.get(0),
+            )?;
+            if other {
+                return wait("another team is at work on it".into());
+            }
+            // The team may have been started when it was given the card.
+            (!active).then_some(agent)
+        }
+    };
+    if agent.is_some() {
+        let holders = crate::areas::hold_for(conn, pass.project.id, card.id, None)?;
+        if !holders.is_empty() {
+            return wait(crate::areas::hold_reason(&holders));
+        }
+    }
+    if agent.is_none() && team.is_none() && card.column_id == pass.todo {
+        return Ok(Judged::Done);
+    }
+    if card.column_id != pass.todo {
+        let decision = gates::evaluate(
+            conn,
+            Operation::MoveCard,
+            Subject::Move {
+                project_id: pass.project.id,
+                issue_id: card.id,
+                from_column: Some(card.column_id),
+                to_column: pass.todo,
+                mover: Mover::of(&pass.actor),
+            },
+        )?;
+        if let Some(why) = decision.reason() {
+            return wait(why);
+        }
+    }
+    Ok(Judged::Ready { team, agent })
+}
+
+fn over_limit(limit: i64) -> String {
+    format!("today's limit of {limit} starts is used up")
+}
+
+/// The switch, the day's count and the cards of the open cycle that wait.
+pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, StoreError> {
+    let project = get_project(conn, key)?;
+    let current = settings(conn, project.id)?;
+    let started = started_today(conn, project.id, now)?;
+    let mut waiting = Vec::new();
+    let (cycle, cards) = candidates(conn, project.id)?;
+    let pass = match cycle {
+        // Who would move is only asked about for the gates; before the first
+        // switch-on there is no user of its own yet.
+        Some(cycle) => pass(conn, &project, cycle, current.user_id.unwrap_or(0))?,
+        None => None,
+    };
+    if let Some(pass) = &pass {
+        for card in cards {
+            let why = match judge(conn, pass, &card)? {
+                Judged::Wait(why) => why,
+                Judged::Ready { agent: Some(_), .. } if started >= current.daily_limit => {
+                    over_limit(current.daily_limit)
+                }
+                Judged::Done | Judged::Ready { .. } => continue,
+            };
+            waiting.push(Waiting {
+                number: card.number,
+                title: card.title,
+                why,
+            });
+        }
+    }
+    Ok(Overview {
+        state: current.state,
+        daily_limit: current.daily_limit,
+        started_today: started,
+        waiting,
+    })
+}
+
+/// Gives the card its team, moves it and starts the team.
+fn take(
+    tx: &Transaction<'_>,
+    now: i64,
+    pass: &Pass<'_>,
+    card: &Card,
+    team: Option<i64>,
+    agent: Option<i64>,
+    starter: &dyn Starter,
+) -> Result<Option<runs::Created>, StoreError> {
+    let key = pass.project.key.as_str();
+    if let Some(team) = team {
+        let patch = IssuePatch {
+            assignee_id: Some(Some(team)),
+            ..IssuePatch::default()
+        };
+        issues::update_issue(tx, now, &pass.actor, key, card.number, patch)?;
+    }
+    if card.column_id != pass.todo {
+        let target = MoveTarget {
+            column_id: pass.todo,
+            ..MoveTarget::default()
+        };
+        issues::move_issue(tx, now, &pass.actor, key, card.number, target)?;
+    }
+    let mut created = None;
+    if let Some(agent_id) = agent {
+        // The assignment if one was made: the runner answers that event too.
+        let trigger: Option<i64> = tx.query_row(
+            "SELECT MAX(id) FROM event WHERE entity_kind = 'issue' AND entity_id = ?1
+             AND kind = ?2",
+            params![
+                card.id,
+                if team.is_some() {
+                    "issue.updated"
+                } else {
+                    "issue.moved"
+                }
+            ],
+            |r| r.get(0),
+        )?;
+        // A card already in the column has no new event to answer.
+        let trigger = trigger.filter(|_| team.is_some() || card.column_id != pass.todo);
+        let request = Request {
+            agent_id,
+            project: key,
+            number: card.number,
+            trigger_event_id: trigger,
+            actor: pass.actor.user_id,
+        };
+        created = Some(starter.start(tx, now, &request)?);
+    }
+    let run_id = created.as_ref().filter(|c| !c.duplicate).map(|c| c.run.id);
+    tx.execute(
+        "INSERT INTO coordinator_pick (cycle_id, issue_id, picked, run_id) VALUES (?1, ?2, ?3, ?4)",
+        params![pass.cycle, card.id, now, run_id],
+    )?;
+    emit(
+        tx,
+        now,
+        &pass.actor,
+        pass.project.id,
+        "coordinator",
+        pass.project.id,
+        "coordinator.queued",
+        &json!({ "issue_id": card.id, "number": card.number, "run_id": run_id }),
+    )?;
+    Ok(created.filter(|c| !c.duplicate))
+}
+
+/// One pass over a project that has the coordinator on. A card that cannot be
+/// taken is left as it was and does not stop the others.
+pub fn run_project(
+    tx: &Transaction<'_>,
+    now: i64,
+    project_id: i64,
+    starter: &dyn Starter,
+) -> Result<Vec<runs::Created>, StoreError> {
+    let current = settings(tx, project_id)?;
+    let (State::On, Some(user_id)) = (current.state, current.user_id) else {
+        return Ok(Vec::new());
+    };
+    let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
+        r.get(0)
+    })?;
+    let project = get_project(tx, &key)?;
+    let (cycle, cards) = candidates(tx, project_id)?;
+    let Some(cycle) = cycle else {
+        return Ok(Vec::new());
+    };
+    let Some(pass) = pass(tx, &project, cycle, user_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut started = started_today(tx, project_id, now)?;
+    let mut made = Vec::new();
+    for card in cards {
+        let Judged::Ready { team, agent } = judge(tx, &pass, &card)? else {
+            continue;
+        };
+        if agent.is_some() && started >= current.daily_limit {
+            continue;
+        }
+        tx.execute_batch("SAVEPOINT coordinator_card")?;
+        match take(tx, now, &pass, &card, team, agent, starter) {
+            Ok(created) => {
+                tx.execute_batch("RELEASE coordinator_card")?;
+                if let Some(created) = created {
+                    started += 1;
+                    made.push(created);
+                }
+            }
+            Err(StoreError::Rejected(why)) => {
+                tx.execute_batch("ROLLBACK TO coordinator_card; RELEASE coordinator_card")?;
+                tracing::warn!(card = card.number, %why, "the coordinator could not take a card");
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(made)
+}
+
+/// The projects that have it on.
+fn on_projects(conn: &Connection) -> Result<BTreeSet<i64>, StoreError> {
+    let mut stmt = conn.prepare("SELECT project_id FROM coordinator WHERE state = 'on'")?;
+    let ids = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// A pass over every project: at start-up and when a new day renews the limit,
+/// which no event says.
+pub fn run_all(
+    tx: &Transaction<'_>,
+    now: i64,
+    starter: &dyn Starter,
+) -> Result<Vec<runs::Created>, StoreError> {
+    let mut made = Vec::new();
+    for project in on_projects(tx)? {
+        made.extend(run_project(tx, now, project, starter)?);
+    }
+    Ok(made)
+}
+
+pub fn register_consumer(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
+    events::register_consumer(tx, now, CONSUMER, Start::Latest).map(|_| ())
+}
+
+#[derive(Default)]
+pub struct Step {
+    pub more: bool,
+    pub started: Vec<runs::Created>,
+}
+
+/// Reads the next events, passes once over each project they concern and moves
+/// the cursor past them, all in the caller's transaction.
+pub fn step(tx: &Transaction<'_>, now: i64, starter: &dyn Starter) -> Result<Step, StoreError> {
+    let cursor = events::get_cursor(tx, CONSUMER)?;
+    let batch = events::read_events(
+        tx,
+        cursor.last_event_id,
+        Some(BATCH),
+        &EventFilter::default(),
+    )?;
+    let Some(last) = batch.last().map(|e| e.id) else {
+        return Ok(Step::default());
+    };
+    let on = on_projects(tx)?;
+    let mut woken = BTreeSet::new();
+    for event in &batch {
+        if event.kind == gates::DECIDED_EVENT || !WAKING.contains(&event.entity_kind.as_str()) {
+            continue;
+        }
+        match event.project_id {
+            Some(project) if on.contains(&project) => {
+                woken.insert(project);
+            }
+            // A team's settings belong to no project.
+            None => woken.extend(&on),
+            Some(_) => {}
+        }
+    }
+    let mut started = Vec::new();
+    for project in woken {
+        started.extend(run_project(tx, now, project, starter)?);
+    }
+    events::ack_background(tx, now, CONSUMER, last)?;
+    Ok(Step {
+        more: batch.len() as i64 == BATCH,
+        started,
+    })
+}
+
+/// Whether the queued run is one the coordinator started and it is not on.
+pub(crate) fn queued_waits(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    Ok(held(conn, run_id)?.is_some())
+}
+
+fn held(conn: &Connection, run_id: i64) -> Result<Option<State>, StoreError> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT k.state FROM run q
+             JOIN coordinator_pick p ON p.run_id IN (q.id, q.restart_of)
+             JOIN coordinator k ON k.project_id = q.project_id
+             WHERE q.id = ?1 AND q.status = 'queued' AND k.state <> 'on'",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(state.map(|s| State::parse(&s)))
+}
+
+/// Pausing or switching off stops the starts that are still to come.
+pub struct CoordinatorHold;
+
+impl Gate for CoordinatorHold {
+    fn name(&self) -> &'static str {
+        COORDINATOR_GATE
+    }
+
+    fn guards(&self, operation: Operation) -> bool {
+        operation == Operation::StartRun
+    }
+
+    fn rechecked_on(&self) -> &'static [&'static str] {
+        &["coordinator.updated"]
+    }
+
+    fn check(
+        &self,
+        conn: &Connection,
+        _: Operation,
+        subject: &Subject,
+    ) -> Result<Verdict, StoreError> {
+        let Subject::Run { run_id, .. } = *subject else {
+            return Ok(Verdict::Allow);
+        };
+        Ok(held(conn, run_id)?.map_or(Verdict::Allow, |state| {
+            Verdict::Block(Block {
+                reason: format!(
+                    "the coordinator is {}; this starts when it is on again",
+                    state.as_str()
+                ),
+                owner: Owner::Coordinator,
+                lasting: Lasting::Permanent,
+                lift: Lift::Nobody,
+            })
+        }))
+    }
+}

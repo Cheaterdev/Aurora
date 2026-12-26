@@ -1176,6 +1176,10 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         | "run.hold_overridden"
         | "gate.decided"
         | "gate.overridden"
+        // The coordinator's switch and what it took: its changes to the cards
+        // are events of their own.
+        | "coordinator.updated"
+        | "coordinator.queued"
         // The state an integration moves is in `change.state_changed`.
         | "change.integrated"
         | "change.conflicted"

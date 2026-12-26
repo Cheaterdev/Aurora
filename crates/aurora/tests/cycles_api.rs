@@ -374,3 +374,48 @@ fn the_owner_puts_cards_in_cycles_over_http_and_mcp() {
     drop(server);
     assert_checks_green(&db, "after the assignments");
 }
+
+/// The running server itself takes the cards: nothing outside it is asked.
+#[test]
+fn the_server_starts_the_open_cycle_once_the_coordinator_is_on() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let db = dir.path().join("test.db");
+    let owner = bootstrap(&db);
+    let server = start(&db, None);
+    let addr = server.addr.clone();
+    let post = |path: &str, body: Value| ok(&addr, &owner, "POST", path, Some(body));
+    post("/api/v1/projects", json!({"key": "AA", "name": "A"}));
+    let kind = post("/api/v1/projects/AA/issue-types", json!({"name": "Task"}));
+    let bot = post(
+        "/api/v1/agents",
+        json!({"name": "bot", "command": "no-such-program", "projects": ["AA"],
+               "on_assign": false}),
+    );
+    let team = bot["agent"]["user_id"]
+        .as_i64()
+        .or_else(|| bot["user_id"].as_i64())
+        .unwrap_or_else(|| panic!("{bot}"));
+    post("/api/v1/projects/AA/cycles", json!({"name": "First"}));
+    post(
+        "/api/v1/projects/AA/issues",
+        json!({"title": "One", "description": "Do it", "type_id": kind["id"],
+               "assignee_id": team}),
+    );
+    ok(
+        &addr,
+        &owner,
+        "PUT",
+        "/api/v1/projects/AA/issues/1/cycle",
+        Some(json!({"cycle_id": 1})),
+    );
+    post(STATE, json!({"state": "open"}));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 0);
+    let path = "/api/v1/projects/AA/coordinator";
+    ok(&addr, &owner, "PUT", path, Some(json!({"on": true})));
+    let waiting = std::time::Instant::now();
+    while ok(&addr, &owner, "GET", path, None)["started_today"] != 1 {
+        assert!(waiting.elapsed() < READY, "nothing was started");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM run"), 1);
+}

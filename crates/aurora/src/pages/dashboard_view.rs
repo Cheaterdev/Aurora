@@ -250,7 +250,7 @@ fn held_by(waiting_on: &str, reason: &str) -> String {
             aurora_store::runs::CONTEXT_BUSY
         ),
         "area" => format!("held back by an overlap ({reason})"),
-        "blocked" | "cycle" => reason.to_string(),
+        "blocked" | "cycle" | "coordinator" => reason.to_string(),
         "agent" => "held back by the agent's own limit".to_string(),
         _ => "held back by the overall limit".to_string(),
     }

@@ -68,6 +68,7 @@ pub static REGISTRY: &[&dyn Gate] = &[
     &crate::areas::AreaHold,
     &crate::blocker_hold::BlockerHold,
     &crate::cycles::CycleHold,
+    &crate::coordinator::CoordinatorHold,
     &crate::workflow_engine::WorkflowPause,
     &crate::workflow_engine::WorkflowLimit::NOW,
     &crate::workflow_engine::CreationCap::NOW,
@@ -200,6 +201,8 @@ pub enum Owner {
     Validation,
     /// Cycles: the project starts only cards of its open cycle.
     Cycles,
+    /// The coordinator: paused or switched off.
+    Coordinator,
 }
 
 /// Whether a block clears by itself.

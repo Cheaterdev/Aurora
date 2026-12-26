@@ -149,8 +149,25 @@ pub async fn run(
             return Err(err).context("starting the gate re-check");
         }
     };
+    let coordinator = match crate::coordinator::spawn(store.clone(), runner.clone()).await {
+        Ok(task) => Some(task),
+        Err(err) => {
+            store.close().await;
+            return Err(err).context("starting the coordinator");
+        }
+    };
     let stuck = Some(crate::notifications::spawn_stuck(store.clone()));
-    let timers: Vec<_> = [schedule, drill, retention, webhooks, engine, recheck, stuck]
+    let tasks = [
+        schedule,
+        drill,
+        retention,
+        webhooks,
+        engine,
+        recheck,
+        coordinator,
+        stuck,
+    ];
+    let timers: Vec<_> = tasks
         .into_iter()
         .flatten()
         .map(|task| task.abort_handle())

@@ -13342,4 +13342,9 @@ form[data-form="mcp-key"] > .btn {
   .artifact-facts {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  /* ---- coordinator ---- */
+  .window-switches label > input[type="number"] {
+    width: 6rem;
+  }
 }

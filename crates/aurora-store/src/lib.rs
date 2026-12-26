@@ -25,6 +25,7 @@ pub mod comments;
 pub mod completion;
 pub mod confirmation;
 pub mod contexts;
+pub mod coordinator;
 pub mod copies;
 pub mod cycle_check;
 pub mod cycles;
@@ -1285,6 +1286,8 @@ mod tests_comments;
 mod tests_contexts;
 #[cfg(test)]
 mod tests_coordinator;
+#[cfg(test)]
+mod tests_coordinator_rules;
 #[cfg(test)]
 mod tests_cycle_check;
 #[cfg(test)]

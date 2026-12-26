@@ -3,6 +3,7 @@
 //! the sections that are only a form or a list. Teams and webhooks have
 //! files of their own.
 
+use aurora_store::coordinator::{MAX_DAILY_LIMIT, State};
 use aurora_store::ideas::Approver;
 use aurora_store::notes::NotesInfo;
 use aurora_store::projects::{
@@ -11,7 +12,7 @@ use aurora_store::projects::{
 };
 use maud::{Markup, html};
 
-use super::project_settings::{Approvers, Integration, Save, Section, Shell, Shown};
+use super::project_settings::{Approvers, Integration, Save, Section, Shell, Shown, Switches};
 use super::time::when_tag;
 use super::view::project_hue;
 use super::{listing, shell};
@@ -338,11 +339,7 @@ fn row_menu(
 
 pub(super) fn section(shell: &Shell, section: &Section) -> Shown {
     let (name, body, save) = match section {
-        Section::General(open_cycle_only) => (
-            "general",
-            general(shell, *open_cycle_only),
-            Some(Save::Changes),
-        ),
+        Section::General(switches) => ("general", general(shell, *switches), Some(Save::Changes)),
         Section::Columns(columns, counts) => {
             ("columns", columns_body(shell, columns, counts), None)
         }
@@ -368,8 +365,8 @@ pub(super) fn section(shell: &Shell, section: &Section) -> Shown {
     }
 }
 
-/// `open_cycle_only` is the owner's switch; `None` for everyone else.
-fn general(shell: &Shell, open_cycle_only: Option<bool>) -> Markup {
+/// `switches` are the owner's; `None` for everyone else.
+fn general(shell: &Shell, switches: Option<Switches>) -> Markup {
     let project = &shell.project;
     html! {
         (head(&project.key, "General", "What this project is called and what every agent in it must follow.", html! {}))
@@ -393,8 +390,30 @@ fn general(shell: &Shell, open_cycle_only: Option<bool>) -> Markup {
                 }
             }))
         }
-        @if let Some(on) = open_cycle_only {
+        @if let Some(Switches { open_cycle_only, coordinator }) = switches {
             div.window-switches {
+                label {
+                    span {
+                        strong { "Coordinator" }
+                        span.meta {
+                            "Starts the ready cards of the open cycle by itself, in order. "
+                            @if coordinator.state == State::Paused {
+                                "It is paused: resume it on the cycle page. "
+                            }
+                            "Saves at once."
+                        }
+                    }
+                    input.input type="checkbox" role="switch" name="on" data-setting="/coordinator"
+                        checked[coordinator.state != State::Off];
+                }
+                label {
+                    span {
+                        strong { "Coordinator starts per day" }
+                        span.meta { "The most cards it starts in one day (UTC). Saves at once." }
+                    }
+                    input.input type="number" name="daily_limit" min="0" max=(MAX_DAILY_LIMIT)
+                        data-setting="/coordinator" value=(coordinator.daily_limit);
+                }
                 label {
                     span {
                         strong { "Agents work only on the open cycle" }
@@ -402,7 +421,8 @@ fn general(shell: &Shell, open_cycle_only: Option<bool>) -> Markup {
                             "A run of any other card waits in the queue. Runs already going are left alone. Saves at once."
                         }
                     }
-                    input.input type="checkbox" role="switch" name="required" data-setting="/cycle-requirement" checked[on];
+                    input.input type="checkbox" role="switch" name="required" data-setting="/cycle-requirement"
+                        checked[open_cycle_only];
                 }
             }
         }
