@@ -1180,6 +1180,8 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // are events of their own.
         | "coordinator.updated"
         | "coordinator.queued"
+        | "coordinator.retried"
+        | "coordinator.asked"
         // The state an integration moves is in `change.state_changed`.
         | "change.integrated"
         | "change.conflicted"

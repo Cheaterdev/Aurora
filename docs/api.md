@@ -2616,7 +2616,17 @@ cycle's rules, no run in progress touches the same areas and the day's limit
 (UTC) is not used up. Cards are taken by priority, then board order: a card
 without a team gets the team that owns its area, moves to the first unstarted
 column, and its agent team's run starts. A human team's card is only moved. A
-card is taken once per cycle. It wakes on events, not on a timer.
+card is taken once per cycle. It wakes on events, and once a minute to find
+stalled cards.
+
+A card of the open cycle has stopped when it is in an unstarted or started
+column, its agent team has run it before, no run of it is queued or going and
+nothing else says what it waits for. A failed or interrupted run is tried once
+more at once, a run that ended without finishing the card after 10 minutes;
+the second start counts towards the day's limit. After that, and at once after
+the 10 minutes for a canceled run, a budget stop or a change left waiting, the
+coordinator asks in the inbox (`coordinator_question`), once per cycle. Events:
+`coordinator.retried` and `coordinator.asked` `{issue_id, number, run_id}`.
 
 ### `PUT /api/v1/projects/{key}/coordinator`
 
@@ -4885,8 +4895,8 @@ for a person. Reading only; the actions, assignment and deferral are on the
 
 Read scope. The items of the `/inbox` page, with its filters as query
 parameters: `project` (a key) and `kind` (`confirmation`, `needs_person`,
-`run_failed`, `review_request`, `validation_failed`, `outside_paths`, `link_confirmation`,
-`workflow_limit`, `held`, `idea_questions`,
+`coordinator_question`, `run_failed`, `review_request`, `validation_failed`, `outside_paths`,
+`link_confirmation`, `workflow_limit`, `held`, `idea_questions`,
 `idea_breakdown`; an item matches when any of its signals has that kind). An
 empty value is no filter. The answer is `{"count", "items", "deferred"}`:
 
@@ -4903,7 +4913,7 @@ is `card` or `idea`; `label` is `KEY-n` or `KEY idea n`; `link` is the page of
 the card or idea; `since` (milliseconds) is the oldest signal's start and
 `age_ms` the time since. `signals` lists every cause, most pressing first, each
 `{kind, since, reason, blocks, run_id, firing_id, review_id, link}` (`run_id`
-for `needs_person` and `run_failed`, `firing_id` for the two workflow kinds, `review_id` and
+for `needs_person`, `coordinator_question` and `run_failed`, `firing_id` for the two workflow kinds, `review_id` and
 `link`, the card's change page, for `review_request`, else `null`). A
 `review_request` item is in the inbox of the requested person only: the key's
 own user. A `validation_failed` item of a card assigned to a person is in that

@@ -23,6 +23,7 @@ use crate::runner::StartRequest;
 /// How long the task sleeps when it has caught up with the log.
 const IDLE: Duration = Duration::from_millis(250);
 const DAY_MILLIS: i64 = 86_400_000;
+const SWEEP_MILLIS: i64 = 60_000;
 
 impl Starter for Runner {
     fn start(
@@ -71,9 +72,11 @@ pub async fn spawn(store: Store, runner: Runner) -> Result<JoinHandle<()>, Store
         let mut failing = false;
         // The day of the last pass over every project; none yet at start-up.
         let mut day = None;
+        let mut swept = 0;
         loop {
             let today = now_millis() / DAY_MILLIS;
-            let whole = day != Some(today);
+            // A card that stalls sends no event either.
+            let whole = day != Some(today) || now_millis() - swept >= SWEEP_MILLIS;
             let starter = runner.clone();
             let step = store
                 .write_background(move |tx| {
@@ -92,6 +95,9 @@ pub async fn spawn(store: Store, runner: Runner) -> Result<JoinHandle<()>, Store
                 Ok(step) => {
                     failing = false;
                     day = Some(today);
+                    if whole {
+                        swept = now_millis();
+                    }
                     launch(&runner, step.started);
                     if step.more {
                         continue;

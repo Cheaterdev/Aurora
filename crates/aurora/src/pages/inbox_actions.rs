@@ -92,10 +92,10 @@ impl Action {
             Action::Answer => has(Kind::NeedsPerson),
             Action::ConfirmLink(id) | Action::RejectLink(id) => firing(Kind::LinkConfirmation, id),
             Action::Dismiss(id) => firing(Kind::WorkflowLimit, id),
-            Action::DismissRun(id) => item
-                .signals
-                .iter()
-                .any(|s| s.kind == Kind::RunFailed && s.run_id == Some(id)),
+            Action::DismissRun(id) => item.signals.iter().any(|s| {
+                matches!(s.kind, Kind::RunFailed | Kind::CoordinatorQuestion)
+                    && s.run_id == Some(id)
+            }),
             Action::AnswerQuestion(_) => has(Kind::IdeaQuestions),
             Action::Accept(_) | Action::Refuse(_) => has(Kind::IdeaBreakdown),
         }

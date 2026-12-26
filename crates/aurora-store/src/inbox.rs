@@ -10,6 +10,7 @@
 //! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
 //! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
 //! | `needs_person` (uncommitted) | a successful run left files uncommitted in its working copy and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
+//! | `coordinator_question` | the coordinator asked about a stopped card and the run it asked about is still the card's newest | a newer run, a person's comment or a person moving the card to another column after the question, Dismiss. It takes the place of that run's `run_failed` |
 //! | `run_failed` | the card's newest run failed, was interrupted or was stopped by a budget | a newer run, a person moving the card to another column after the run ended, Dismiss |
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
@@ -56,6 +57,8 @@ pub enum Kind {
     Confirmation,
     /// A run ended asking a question or after being refused an action.
     NeedsPerson,
+    /// The coordinator asks what to do with a card that stopped.
+    CoordinatorQuestion,
     /// The card's newest run failed, was interrupted or was stopped by a
     /// budget.
     RunFailed,
@@ -80,9 +83,10 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
+        Kind::CoordinatorQuestion,
         Kind::RunFailed,
         Kind::ReviewRequest,
         Kind::ValidationFailed,
@@ -98,6 +102,7 @@ impl Kind {
         match self {
             Kind::Confirmation => "confirmation",
             Kind::NeedsPerson => "needs_person",
+            Kind::CoordinatorQuestion => "coordinator_question",
             Kind::RunFailed => "run_failed",
             Kind::ReviewRequest => "review_request",
             Kind::ValidationFailed => "validation_failed",
@@ -114,6 +119,7 @@ impl Kind {
         Some(match text {
             "confirmation" => Kind::Confirmation,
             "needs_person" => Kind::NeedsPerson,
+            "coordinator_question" => Kind::CoordinatorQuestion,
             "run_failed" => Kind::RunFailed,
             "review_request" => Kind::ReviewRequest,
             "validation_failed" => Kind::ValidationFailed,
@@ -163,7 +169,7 @@ pub struct Signal {
     pub reason: String,
     /// What does not go on until a person acts.
     pub blocks: String,
-    /// The run of `needs_person` and `run_failed`.
+    /// The run of `needs_person`, `coordinator_question` and `run_failed`.
     pub run_id: Option<i64>,
     /// The workflow firing of `link_confirmation` and `workflow_limit`.
     pub firing_id: Option<i64>,
@@ -277,6 +283,30 @@ const SIGNALS: &str = concat!(
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
                          AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
      UNION ALL
+     SELECT 'coordinator_question', p.key, 'card', i.number, i.title,
+            f.asked, f.question,
+            'the coordinator does nothing more with the card until you decide',
+            r.id, NULL, NULL, NULL
+     FROM coordinator_follow f INDEXED BY coordinator_follow_asked
+     JOIN run r ON r.id = f.asked_run_id
+     JOIN issue i ON i.id = f.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE f.asked IS NOT NULL AND r.dismissed IS NULL AND ",
+    open_card!(),
+    "
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
+                       AND n.question_id IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
+                       WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
+                         AND h.kind = 'human' AND m.created >= f.asked)
+       AND NOT EXISTS (SELECT 1 FROM event e JOIN user h ON h.id = e.actor_id
+                       WHERE e.entity_kind = 'issue' AND e.entity_id = r.issue_id
+                         AND e.kind = 'issue.moved' AND h.kind = 'human'
+                         AND e.time >= f.asked
+                         AND json_extract(e.payload_json, '$.from.column_id')
+                             <> json_extract(e.payload_json, '$.to.column_id'))
+     UNION ALL
      SELECT 'run_failed', p.key, 'card', i.number, i.title,
             COALESCE(r.finished, r.created),
             'the run of ' || u.name
@@ -305,6 +335,8 @@ const SIGNALS: &str = concat!(
                          AND e.time >= COALESCE(r.finished, r.created)
                          AND json_extract(e.payload_json, '$.from.column_id')
                              <> json_extract(e.payload_json, '$.to.column_id'))
+       AND NOT EXISTS (SELECT 1 FROM coordinator_follow f INDEXED BY coordinator_follow_asked
+                       WHERE f.asked_run_id = r.id AND f.asked IS NOT NULL)
      UNION ALL
      SELECT 'review_request', p.key, 'card', i.number, i.title,
             rr.requested,
@@ -468,6 +500,22 @@ const SIGNALS: &str = concat!(
      JOIN project p ON p.id = d.project_id
      WHERE d.stage = 'breakdown_proposed'"
 );
+
+/// The numbers of the project's cards that already wait for a person for
+/// another reason than a stopped run.
+pub(crate) fn asked_elsewhere(
+    conn: &Connection,
+    project: &str,
+) -> Result<std::collections::HashSet<i64>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT number FROM ({SIGNALS}) WHERE project = ?1 AND subject = 'card'
+             AND kind NOT IN ('run_failed', 'coordinator_question')"
+    ))?;
+    let numbers = stmt
+        .query_map([project], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(numbers)
+}
 
 /// The union of every source, for the query-plan test.
 #[cfg(test)]

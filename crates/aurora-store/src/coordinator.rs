@@ -15,10 +15,14 @@
 //! per project. A pass repeated finds nothing new to do. Runs it started wait
 //! while it is paused or off ([`CoordinatorHold`]).
 //!
-//! Events: `coordinator.updated` `{state, daily_limit}` and `coordinator.queued`
-//! `{issue_id, number, run_id}`, entity kind `coordinator`.
+//! A card that stopped gets one more start, within the same day's limit, and
+//! then one question ([`coordinator_watch`](crate::coordinator_watch)).
+//!
+//! Events: `coordinator.updated` `{state, daily_limit}` and `coordinator.queued`,
+//! `coordinator.retried`, `coordinator.asked` `{issue_id, number, run_id}`,
+//! entity kind `coordinator`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -26,6 +30,7 @@ use serde_json::json;
 
 use crate::StoreError;
 use crate::auth::{self, Principal, Role, Scope};
+use crate::coordinator_watch::{self as watch, At, Next, Stopped};
 use crate::events::{self, EventFilter, Start};
 use crate::gates::{self, Block, Gate, Lasting, Lift, Mover, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssuePatch, MoveTarget};
@@ -210,11 +215,13 @@ pub fn set(
     settings(tx, project.id)
 }
 
-/// Runs it started today (UTC).
+/// Runs it started today (UTC), the second starts included.
 fn started_today(conn: &Connection, project_id: i64, now: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM coordinator_pick p JOIN cycle c ON c.id = p.cycle_id
-         WHERE c.project_id = ?1 AND p.run_id IS NOT NULL AND p.picked >= ?2",
+        "SELECT (SELECT COUNT(*) FROM coordinator_pick p JOIN cycle c ON c.id = p.cycle_id
+                 WHERE c.project_id = ?1 AND p.run_id IS NOT NULL AND p.picked >= ?2)
+              + (SELECT COUNT(*) FROM coordinator_follow f JOIN cycle c ON c.id = f.cycle_id
+                 WHERE c.project_id = ?1 AND f.retried >= ?2)",
         [project_id, now - now.rem_euclid(DAY_MILLIS)],
         |r| r.get(0),
     )?)
@@ -478,7 +485,26 @@ pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, Stor
         None => None,
     };
     if let Some(pass) = &pass {
-        for card in cards {
+        let mut told = HashSet::new();
+        for card in stopped(conn, pass, now)? {
+            let why = match card.next {
+                Next::Asked => match watch::question_of(conn, pass.cycle, card.id)? {
+                    Some(question) => format!("it asked you in the inbox: {question}"),
+                    None => continue,
+                },
+                Next::Retry { .. } if started >= current.daily_limit => {
+                    over_limit(current.daily_limit)
+                }
+                Next::Retry { .. } | Next::Ask { .. } => continue,
+            };
+            told.insert(card.id);
+            waiting.push(Waiting {
+                number: card.number,
+                title: card.title,
+                why,
+            });
+        }
+        for card in cards.into_iter().filter(|c| !told.contains(&c.id)) {
             let why = match judge(conn, pass, &card)? {
                 Judged::Wait(why) => why,
                 Judged::Ready { agent: Some(_), .. } if started >= current.daily_limit => {
@@ -499,6 +525,77 @@ pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, Stor
         started_today: started,
         waiting,
     })
+}
+
+/// The cards of the pass that came to a stop.
+fn stopped(conn: &Connection, pass: &Pass<'_>, now: i64) -> Result<Vec<Stopped>, StoreError> {
+    let blocked = pass.blockers.keys().copied().collect();
+    watch::stopped(conn, pass.project, pass.cycle, &blocked, now)
+}
+
+/// Why a second start of the card must wait, if it must.
+fn retry_waits(conn: &Connection, pass: &Pass<'_>, card: i64) -> Result<bool, StoreError> {
+    let closed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM issue i JOIN initiative n ON n.id = i.initiative_id
+                        WHERE i.id = ?1 AND n.status NOT IN ('planned', 'active'))",
+        [card],
+        |r| r.get(0),
+    )?;
+    Ok(closed || !crate::areas::hold_for(conn, pass.project.id, card, None)?.is_empty())
+}
+
+/// Retries or asks about each stopped card, and returns the runs made.
+fn follow_up(
+    tx: &Transaction<'_>,
+    now: i64,
+    pass: &Pass<'_>,
+    daily_limit: i64,
+    starter: &dyn Starter,
+) -> Result<Vec<runs::Created>, StoreError> {
+    let mut started = started_today(tx, pass.project.id, now)?;
+    let mut made = Vec::new();
+    let at = At {
+        now,
+        actor: &pass.actor,
+        project: pass.project,
+        cycle: pass.cycle,
+    };
+    for card in stopped(tx, pass, now)? {
+        match &card.next {
+            Next::Asked => {}
+            Next::Ask { run, question } => {
+                watch::ask(tx, &at, &card, *run, question)?;
+            }
+            Next::Retry { agent, why } => {
+                if started >= daily_limit || retry_waits(tx, pass, card.id)? {
+                    continue;
+                }
+                tx.execute_batch("SAVEPOINT coordinator_card")?;
+                match watch::retry(tx, &at, &card, *agent, starter) {
+                    Ok(created) => {
+                        tx.execute_batch("RELEASE coordinator_card")?;
+                        started += 1;
+                        made.push(created);
+                    }
+                    Err(StoreError::Rejected(refused)) => {
+                        tx.execute_batch("ROLLBACK TO coordinator_card; RELEASE coordinator_card")?;
+                        let run: i64 = tx.query_row(
+                            "SELECT MAX(id) FROM run WHERE issue_id = ?1 AND question_id IS NULL",
+                            [card.id],
+                            |r| r.get(0),
+                        )?;
+                        let question = format!(
+                            "{why}, and it could not be started again: {refused}. What should \
+                             happen with the card?"
+                        );
+                        watch::ask(tx, &at, &card, run, &question)?;
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+    }
+    Ok(made)
 }
 
 /// Gives the card its team, moves it and starts the team.
@@ -594,8 +691,9 @@ pub fn run_project(
     let Some(pass) = pass(tx, &project, cycle, user_id)? else {
         return Ok(Vec::new());
     };
+    // Cards that stopped come first: they are work already begun.
+    let mut made = follow_up(tx, now, &pass, current.daily_limit, starter)?;
     let mut started = started_today(tx, project_id, now)?;
-    let mut made = Vec::new();
     for card in cards {
         let Judged::Ready { team, agent } = judge(tx, &pass, &card)? else {
             continue;
@@ -703,9 +801,12 @@ fn held(conn: &Connection, run_id: i64) -> Result<Option<State>, StoreError> {
     let state: Option<String> = conn
         .query_row(
             "SELECT k.state FROM run q
-             JOIN coordinator_pick p ON p.run_id IN (q.id, q.restart_of)
              JOIN coordinator k ON k.project_id = q.project_id
-             WHERE q.id = ?1 AND q.status = 'queued' AND k.state <> 'on'",
+             WHERE q.id = ?1 AND q.status = 'queued' AND k.state <> 'on'
+               AND (EXISTS (SELECT 1 FROM coordinator_pick p
+                            WHERE p.run_id IN (q.id, q.restart_of))
+                    OR EXISTS (SELECT 1 FROM coordinator_follow f
+                               WHERE f.retry_run_id IN (q.id, q.restart_of)))",
             [run_id],
             |r| r.get(0),
         )

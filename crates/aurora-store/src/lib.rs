@@ -26,6 +26,7 @@ pub mod completion;
 pub mod confirmation;
 pub mod contexts;
 pub mod coordinator;
+mod coordinator_watch;
 pub mod copies;
 pub mod cycle_check;
 pub mod cycles;

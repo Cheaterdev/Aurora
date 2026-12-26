@@ -57,6 +57,12 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             listing::ICON_AT,
             3,
         ),
+        Kind::CoordinatorQuestion => (
+            "Coordinator asks",
+            "Questions from the coordinator",
+            listing::ICON_QUESTION,
+            3,
+        ),
         Kind::RunFailed => (
             "Run failed",
             "Runs that did not finish",
@@ -317,6 +323,17 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                         (text_form(item, filter, "answer", html! {}, &format!("{base}-answer"),
                             "Answer", "Your answer (added to the card as a comment)",
                             "Post answer"))
+                    }
+                    Kind::CoordinatorQuestion => {
+                        a.btn data-variant="primary" data-size="sm" href=(item.link) {
+                            "Open the card" span.sr-only { " " (item.label) }
+                        }
+                        @for signal in item.signals.iter().filter(|s| s.kind == kind) {
+                            @if let Some(run) = signal.run_id {
+                                (button_form(item, filter, "dismiss_run", hidden("run", run),
+                                    "outline", "Dismiss"))
+                            }
+                        }
                     }
                     Kind::RunFailed => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {

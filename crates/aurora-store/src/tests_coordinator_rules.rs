@@ -371,3 +371,124 @@ async fn only_the_owner_switches_it_and_a_card_without_a_team_waits() {
     assert_eq!(why[0].0, 3);
     assert!(why[0].1.contains("TRK-3"), "{}", why[0].1);
 }
+
+/// Ends the card's newest run as `status` with the matching outcome, at `NOW`.
+async fn end(store: &Store, number: i64, status: &'static str) {
+    store
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE run SET status = ?1, finished = ?2, started = ?2,
+                        outcome = CASE ?1 WHEN 'succeeded' THEN 'success' ELSE ?1 END
+                 WHERE id = (SELECT MAX(r.id) FROM run r JOIN issue i ON i.id = r.issue_id
+                             WHERE i.number = ?3)",
+                rusqlite::params![status, NOW, number],
+            )?;
+            tx.execute("UPDATE issue SET updated = ?1", [NOW])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn pass(store: &Store, now: i64) -> usize {
+    store
+        .write(move |tx| coordinator::run_all(tx, now, &Fake))
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn questions(store: &Store) -> Vec<(i64, String)> {
+    store
+        .read(|c| {
+            Ok(crate::inbox::items(c, NOW, None, Some(1))?
+                .into_iter()
+                .filter(|i| i.has_signal(crate::inbox::Kind::CoordinatorQuestion))
+                .map(|i| (i.number, i.reason))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// Card 3 alone has run: started by the coordinator, then ended as `status`.
+async fn one_card_ended(status: &'static str) -> (tempfile::TempDir, Store) {
+    let (dir, store) = world(true).await;
+    change(
+        &store,
+        Change {
+            on: Some(true),
+            daily_limit: Some(1),
+            ..Change::default()
+        },
+    )
+    .await;
+    assert_eq!(wake(&store, NOW).await, 1);
+    change(
+        &store,
+        Change {
+            daily_limit: Some(2),
+            ..Change::default()
+        },
+    )
+    .await;
+    end(&store, 3, status).await;
+    (dir, store)
+}
+
+#[tokio::test]
+async fn a_failed_run_gets_one_retry_and_then_one_question() {
+    let (_dir, store) = one_card_ended("failed").await;
+    assert_eq!(pass(&store, NOW).await, 1);
+    assert_eq!(numbers(&store).await, [3, 3]);
+    assert!(questions(&store).await.is_empty());
+
+    end(&store, 3, "failed").await;
+    // Card 1 is not started: the retry used the second start of the day.
+    assert_eq!(pass(&store, NOW).await, 0);
+    let asked = questions(&store).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, 3);
+    assert!(asked[0].1.contains("tried once more"), "{}", asked[0].1);
+    assert!(waiting(&store).await[0].1.contains("asked you"));
+    // Asking again adds nothing, and the failed run is not listed beside it.
+    assert_eq!(pass(&store, NOW + DAY).await, 1);
+    assert_eq!(numbers(&store).await, [3, 3, 1]);
+    assert_eq!(questions(&store).await.len(), 1);
+    let report = store.read(|c| Ok(invariants::check(c))).await.unwrap();
+    let failed = format!("{:?}", report.failed());
+    assert!(!failed.contains("does not know the event"), "{failed}");
+}
+
+#[tokio::test]
+async fn paused_or_off_neither_retries_nor_asks() {
+    for state in [State::Paused, State::Off] {
+        let (_dir, store) = one_card_ended("failed").await;
+        set(&store, state).await;
+        assert_eq!(pass(&store, NOW + DAY).await, 0);
+        assert!(questions(&store).await.is_empty());
+        assert_eq!(numbers(&store).await, [3]);
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_card_is_retried_only_after_a_while_and_a_canceled_one_asked_about() {
+    let later = NOW + crate::coordinator_watch::STALL_AFTER;
+    let (_dir, store) = one_card_ended("succeeded").await;
+    // With only the retry's start left today, card 1 cannot take it early.
+    let limit = |daily_limit| Change {
+        daily_limit: Some(daily_limit),
+        ..Change::default()
+    };
+    change(&store, limit(1)).await;
+    assert_eq!(pass(&store, later - 1).await, 0);
+    change(&store, limit(2)).await;
+    assert_eq!(pass(&store, later).await, 1);
+    assert_eq!(numbers(&store).await, [3, 3]);
+
+    let (_dir, store) = one_card_ended("canceled").await;
+    // Only card 1 starts: the canceled run is not repeated.
+    assert_eq!(pass(&store, later).await, 1);
+    assert_eq!(numbers(&store).await, [3, 1]);
+    assert_eq!(questions(&store).await[0].0, 3);
+}
